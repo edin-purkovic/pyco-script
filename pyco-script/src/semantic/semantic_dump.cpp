@@ -279,6 +279,28 @@ namespace pyco_script
                 return core::text("array_push");
             case resolution_t::array_pop:
                 return core::text("array_pop");
+            case resolution_t::array_last:
+                return core::text("array_last");
+            case resolution_t::array_insert:
+                return core::text("array_insert");
+            case resolution_t::array_remove:
+                return core::text("array_remove");
+            case resolution_t::array_clear:
+                return core::text("array_clear");
+            case resolution_t::array_reserve:
+                return core::text("array_reserve");
+            case resolution_t::array_contains:
+                return core::text("array_contains");
+            case resolution_t::array_index_of:
+                return core::text("array_index_of");
+            case resolution_t::array_sort:
+                return core::text("array_sort");
+            case resolution_t::array_reversed:
+                return core::text("array_reversed");
+            case resolution_t::array_swap:
+                return core::text("array_swap");
+            case resolution_t::fixed_walk_in_place:
+                return core::text("fixed_walk_in_place");
             }
             return {};
         }

@@ -934,6 +934,32 @@ void fixed_matrix_runs_alike_on_bytecode(test::context_t *context)
     PYCO_SCRIPT_CHECK_EQUAL(context, wrong, 0u);
 }
 
+void comparisons_charge_their_pairs(test::context_t *context)
+{
+    // R33: `==` spends one step for each pair of a dynamic array's elements it compares, the differing pair included,
+    // in every array it reaches, and past the budget traps `budget_exhausted` at the comparison, on every engine after
+    // as many steps. AQ175's shape, `a_k := [a_(k-1), a_(k-1)]` to 20 levels (2^20 pairs of leaves, k storages), under
+    // budgets that end it early, at a nested array and not, and with room to finish; a fixed array's own elements count
+    // nothing, of floats so it is no plain record and is walked element by element.
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    bool written = core::append(&text, core::text("main :: function() (bool, bool, bool) {\n    a1 := [1, 2]\n"));
+    for (uint32_t level = 2; level <= 20 && written; level++)
+    {
+        written = core::append(&text, core::text("    a")) && core::append_unsigned(&text, level) && core::append(&text, core::text(" := [a")) && core::append_unsigned(&text, level - 1) &&
+                  core::append(&text, core::text(", a")) && core::append_unsigned(&text, level - 1) && core::append(&text, core::text("]\n"));
+    }
+    written = written && core::append(&text, core::text("    grid := [64]float{}\n    other := grid\n    return a20 == a20, a3 != a3, grid == other\n}\n")) && core::append_byte(&text, '\0');
+    PYCO_SCRIPT_REQUIRE(context, written);
+    const uint64_t BUDGETS[] = {50, 10000, 4000000};
+    for (uint64_t budget : BUDGETS)
+    {
+        char name[96];
+        snprintf(name, sizeof(name), "AQ175's shape compared under a budget of %llu", static_cast<unsigned long long>(budget));
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, text.bytes.data, {.recursion_limit = 200, .step_budget = budget}, name));
+    }
+    core::destroy(&text.bytes);
+}
+
 void constant_indexes_fold_to_offsets(test::context_t *context)
 {
     // 06-2b: a fixed array's constant index inside it is no index row: `store_through` and `load_through` at the
@@ -959,4 +985,78 @@ void constant_indexes_fold_to_offsets(test::context_t *context)
                                  "     2  call 0 pick, r0, 1 in, 1 out\n"
                                  "     4  return_values r0, 1\n";
     PYCO_SCRIPT_CHECK(context, disassembles_as(context, TEXT, false, EXPECTED, "constant indexes folded"));
+}
+
+void array_methods_run_alike_on_bytecode(test::context_t *context)
+{
+    // 09's other methods (005/06-2c) on bytecode three ways at O0 and optimized: each on a dynamic array of ints, of
+    // strings and of records holding strings, a fixed array's five, a shared array written (made its own first) and
+    // cleared (let go of), `sort` of every scalar width and of strings, `last` of an empty array, and each trap at its
+    // call: an index outside, a negative `reserve`, a `uint64` count past R1's bound, and `sort`'s charge.
+    struct program_row_t
+    {
+        const char *name;
+        const char *text;
+    };
+    static const program_row_t PROGRAMS[] = {
+        {"ints", "main :: function() (int, int, int, bool, bool, []int, []int, int, int) {\n    a := [5, 3, 9, 1]\n    a.insert(1, 7)\n    removed := a.remove(3)\n    a.swap(0, 3)\n    first := a.index_of(3) ?? -1\n"
+                 "    missing := a.index_of(8) ?? -1\n    has := a.contains(7)\n    lacks := a.contains(4)\n    r := a.reversed()\n    a.sort()\n    b := a\n    b.clear()\n    b.reserve(10)\n"
+                 "    return removed, first, missing, has, lacks, a, r, a.last() ?? 0, b.length()\n}\n"},
+        {"strings and records", "point :: struct { x int = 0, name string = \"p\" }\n\nmain :: function() (string, int, int, int, int, []point) {\n    names := [\"b\", \"a\", \"c\"]\n    names.sort()\n"
+                                "    names.insert(0, \"z\")\n    gone := names.remove(1)\n    spots := [point { .x = 1 }, point { .x = 2 }]\n    spots.insert(1, point { .x = 5, .name = \"q\" })\n"
+                                "    taken := spots.remove(0)\n    where := spots.index_of(point { .x = 2 }) ?? -1\n    last := spots.last() ?? point{}\n"
+                                "    return names[0] + names[2] + gone + taken.name, gone.length() + taken.x, spots.reversed()[0].x, where, last.x, spots\n}\n"},
+        {"a shared array written and cleared", "main :: function() ([]string, []string, []string, int) {\n    a := [\"x\", \"y\", \"z\"]\n    b := a\n    b.swap(0, 2)\n    c := a\n    c.clear()\n"
+                                               "    d := a[1 ..< 3]\n    d.insert(0, \"w\")\n    return a, b, d, c.length()\n}\n"},
+        {"its own array cleared keeps nothing", "main :: function() ([]string, int) {\n    a := [\"x\", \"y\"]\n    a.clear()\n    a.push(\"z\")\n    return a, a.length()\n}\n"},
+        {"sorts of every width", "main :: function() ([]int8, []uint16, []int32, []uint64, []float32, []float, []string) {\n    a := [int8(3), -2, 7, -128]\n    a.sort()\n    b := [uint16(300), 2, 65535]\n    b.sort()\n"
+                                 "    c := [int32(5), -5, 0]\n    c.sort()\n    d := [uint64(18446744073709551615), 1, 0]\n    d.sort()\n    zero := float32(0.0)\n    e := [float32(2.5), zero / zero, -1.0, -0.0, 0.0]\n    e.sort()\n"
+                                 "    f := [1.5, -0.5]\n    f.sort()\n    g := [\"bb\", \"b\", \"\", \"ab\"]\n    g.sort()\n    return a, b, c, d, e[0 ..< 4], f, g\n}\n"},
+        // Strings made at run time through every copying method, so a count a method fails to move shows as a string
+        // freed while held, or held past the run.
+        {"strings made at run time", "point :: struct { x int = 0, name string = \"p\" }\n\nmain :: function() ([]point, point, int, []string, [2]point) {\n    made := \"a\"\n    made += \"b\"\n"
+                                     "    spots := [point { .name = made }]\n    spots.insert(0, point { .x = 2, .name = made + \"c\" })\n    last := spots.last() ?? point{}\n    flipped := spots.reversed()\n    spots.clear()\n"
+                                     "    names := [made, made + \"d\"]\n    gone := names.remove(0)\n    names.insert(1, gone)\n    pair := [2]point{}\n    pair[0] = point { .name = made + \"e\" }\n    other := pair.reversed()\n    pair = other\n"
+                                     "    return flipped, last, spots.length(), names, pair\n}\n"},
+        // NaNs first, where an order by `<` alone would leave them: each is placed after every number.
+        {"NaNs sorted last", "main :: function() ([]float32, []float) {\n    zero := float32(0.0)\n    narrow := [zero / zero, 2.5, zero / zero, -1.0, 0.5]\n    narrow.sort()\n    wide := float(zero) / float(zero)\n"
+                             "    values := [wide, 1.5, wide, -2.0]\n    values.sort()\n    return narrow, values\n}\n"},
+        {"a stable sort of equal strings", "main :: function() ([]string, int) {\n    a := [\"b\", \"a\", \"b\", \"a\"]\n    a.sort()\n    return a, a.length()\n}\n"},
+        {"last of an empty array", "point :: struct { x int = 3, name string = \"n\" }\n\nmain :: function() (int, string, bool) {\n    a := []int{}\n    b := []point{}\n    return a.last() ?? -1, (b.last() ?? point{}).name, b.last() == none\n}\n"},
+        {"contains and index_of of nested arrays", "main :: function() (bool, int, bool) {\n    lists := [[1, 2], [3], []int{}]\n    probe := [3]\n    return lists.contains(probe), lists.index_of([]int{}) ?? -1, lists.contains([4])\n}\n"},
+        {"a fixed array's five", "main :: function() (bool, int, int, int, int) {\n    g := [4]int{}\n    g[0] = 4\n    g[1] = 2\n    g[2] = 8\n    g[3] = 6\n    has := g.contains(8)\n    where := g.index_of(6) ?? -1\n    r := g.reversed()\n"
+                                 "    g.swap(0, 2)\n    swapped := g[0] * 1000 + g[1] * 100 + g[2] * 10 + g[3]\n    g.sort()\n    return has, where, r[0] * 1000 + r[1] * 100 + r[2] * 10 + r[3], swapped, g[0] * 1000 + g[1] * 100 + g[2] * 10 + g[3]\n}\n"},
+        {"a fixed array of strings reversed into itself", "main :: function() ([3]string, [3]string, bool, int) {\n    names := [3]string{}\n    names[0] = \"a\"\n    names[2] = \"c\"\n    other := names.reversed()\n    names = names.reversed()\n"
+                                                         "    names.sort()\n    return names, other, other.contains(\"c\"), other.index_of(\"\") ?? -1\n}\n"},
+        {"a fixed array of records", "point :: struct { x int = 0, name string = \"p\" }\n\nmain :: function() ([2]point, int) {\n    spots := [2]point{}\n    spots[1] = point { .x = 4, .name = \"q\" }\n    flipped := spots.reversed()\n    spots.swap(0, 1)\n"
+                                     "    return spots, flipped.index_of(point{}) ?? -1\n}\n"},
+        {"an insert past the end", "main :: function() int {\n    a := [1]\n    at := 2\n    a.insert(at, 2)\n    return a.length()\n}\n"},
+        {"an insert of a negative index", "main :: function() int {\n    a := [\"a\"]\n    at := -1\n    a.insert(at, \"b\")\n    return a.length()\n}\n"},
+        {"a remove outside", "point :: struct { x int = 0 }\n\nmain :: function() int {\n    a := [point{}]\n    at := uint8(1)\n    return a.remove(at).x\n}\n"},
+        {"a swap outside", "main :: function() []int {\n    a := [1, 2]\n    at := -1\n    a.swap(0, at)\n    return a\n}\n"},
+        {"a fixed swap outside", "main :: function() [2]int {\n    a := [2]int{}\n    at := 2\n    a.swap(at, 0)\n    return a\n}\n"},
+        {"a negative reserve", "main :: function() int {\n    a := [1]\n    count := int8(-1)\n    a.reserve(count)\n    return a.length()\n}\n"},
+        {"a reserve past the bound", "main :: function() int {\n    a := [\"a\"]\n    count := uint64(18446744073709551615)\n    a.reserve(count)\n    return a.length()\n}\n"},
+        {"a reserve within the length", "main :: function() ([]int, int) {\n    a := [1, 2, 3]\n    b := a\n    b.reserve(1)\n    b.push(4)\n    return a, b.length()\n}\n"},
+        {"an insert at the end", "point :: struct { x int = 0, name string = \"p\" }\n\nmain :: function() ([]int, []point) {\n    a := [1]\n    at := 1\n    a.insert(at, 2)\n    b := [point{}]\n    b.insert(at, point { .x = 3 })\n    return a, b\n}\n"},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
+    }
+    // `sort` of 8 elements charges 24 steps before it starts, with the entry's 25; a `contains` its pairs, the nested
+    // arrays' too: 2 for the first list (unequal by length, none), then 1 + 2 for the second.
+    const char *const SORTED = "main :: function() []int {\n    a := [5, 4, 3, 2, 1, 0, 9, 8]\n    a.sort()\n    return a\n}\n";
+    const char *const FOUND = "main :: function() bool {\n    lists := [[1], [7, 8]]\n    return lists.contains([7, 8])\n}\n";
+    // A fixed array's own pairs count nothing, a dynamic array's reached through them their own: the `[4]int`'s none,
+    // then the `[3][]int`'s two for `[7, 8]`, its shorter elements none (R33). Its sort is charged as a dynamic one's.
+    const char *const FIXED_FOUND = "main :: function() (bool, bool) {\n    g := [4]int{}\n    lists := [3][]int{}\n    lists[1] = [7]\n    lists[2] = [7, 8]\n    return g.contains(1), lists.contains([7, 8])\n}\n";
+    const char *const FIXED_SORTED = "main :: function() [8]int {\n    g := [8]int{}\n    g[0] = 5\n    g[7] = -1\n    g.sort()\n    return g\n}\n";
+    for (uint64_t budget = 1; budget <= 27; budget++)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, SORTED, {.recursion_limit = 64, .step_budget = budget}, "a sort near its budget"));
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, FOUND, {.recursion_limit = 64, .step_budget = budget}, "a contains near its budget"));
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, FIXED_FOUND, {.recursion_limit = 64, .step_budget = budget}, "a fixed contains near its budget"));
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, FIXED_SORTED, {.recursion_limit = 64, .step_budget = budget}, "a fixed sort near its budget"));
+    }
 }

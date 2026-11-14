@@ -38,6 +38,8 @@ static const test::case_t CASES[] = {
     {"calls_and_limits_run_as_the_evaluator_runs_them", calls_and_limits_run_as_the_evaluator_runs_them},
     {"a_zero_budget_is_no_budget", a_zero_budget_is_no_budget},
     {"an_interrupt_stops_the_next_step_or_call", an_interrupt_stops_the_next_step_or_call},
+    {"an_interrupt_stops_a_comparison_within_a_pair", an_interrupt_stops_a_comparison_within_a_pair},
+    {"a_sort_is_charged_before_it_starts", a_sort_is_charged_before_it_starts},
     {"a_trap_keeps_its_call_stack", a_trap_keeps_its_call_stack},
     {"the_stacks_grow_to_the_limit_and_no_further", the_stacks_grow_to_the_limit_and_no_further},
     {"a_refused_frame_traps_out_of_memory", a_refused_frame_traps_out_of_memory},

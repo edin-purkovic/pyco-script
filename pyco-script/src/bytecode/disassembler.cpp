@@ -570,6 +570,82 @@ namespace pyco_script
                 _text(disassembly, core::text(slice_inclusive(instruction) ? " ..= " : " ..< "));
                 _register(disassembly, slice_last(instruction));
                 return;
+            case format_t::array_call:
+            {
+                // `array_call contains r1, r2, r3` (005/06-2c): its method's name, then the registers it uses, a scalar
+                // `remove`'s element type, and `last`'s `?T` record.
+                static const char *const METHODS[] = {"last", "remove", "remove_record", "clear", "contains", "index_of", "sort", "reversed", "swap"};
+                static_assert(PYCO_SCRIPT_COUNT_OF(METHODS) == ARRAY_METHOD_COUNT, "a name for each array method");
+                array_method_t method = array_method_of(instruction);
+                _text(disassembly, core::text(" "));
+                _text(disassembly, static_cast<uint32_t>(method) < ARRAY_METHOD_COUNT ? core::text(METHODS[static_cast<uint32_t>(method)]) : core::text("?"));
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                if (method != array_method_t::clear && method != array_method_t::sort)
+                {
+                    _text(disassembly, core::text(", "));
+                    _register(disassembly, instruction.b);
+                }
+                if (method == array_method_t::remove || method == array_method_t::remove_record || method == array_method_t::contains || method == array_method_t::index_of || method == array_method_t::swap)
+                {
+                    _text(disassembly, core::text(", "));
+                    _register(disassembly, array_method_third(instruction));
+                }
+                if (method == array_method_t::remove)
+                {
+                    _text(disassembly, core::text(", "));
+                    _type_word(disassembly, array_method_type(instruction));
+                }
+                if (method == array_method_t::last)
+                {
+                    _text(disassembly, core::text(", record "));
+                    _unsigned(disassembly, array_method_record(instruction));
+                }
+                return;
+            }
+            case format_t::array_insert:
+            case format_t::array_reserve:
+                // `array_insert r1, r2, r3, int32` (005/06-2c): the array, the value or the count (`unsigned` for an
+                // unsigned type's), `insert`'s index, and the element's type or record.
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.b);
+                if (info.format == format_t::array_insert)
+                {
+                    _text(disassembly, core::text(", "));
+                    _register(disassembly, instruction.c);
+                }
+                else if (reserve_unsigned(instruction))
+                {
+                    _text(disassembly, core::text(" unsigned"));
+                }
+                if (instruction.opcode == opcode_t::array_insert || instruction.opcode == opcode_t::array_reserve)
+                {
+                    _text(disassembly, core::text(", "));
+                    _type_word(disassembly, grown_element_of(instruction));
+                }
+                else
+                {
+                    _record_of(disassembly, instruction);
+                }
+                return;
+            case format_t::fixed_method:
+                // `fixed_contains r1, r2, r3, record 4`: the registers its row uses, the fixed array's record.
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                if (instruction.opcode != opcode_t::fixed_sort)
+                {
+                    _text(disassembly, core::text(", "));
+                    _register(disassembly, instruction.b);
+                }
+                if (instruction.opcode != opcode_t::fixed_sort && instruction.opcode != opcode_t::fixed_reversed)
+                {
+                    _text(disassembly, core::text(", "));
+                    _register(disassembly, instruction.c);
+                }
+                _record_of(disassembly, instruction);
+                return;
             case format_t::fixed_slice:
                 // `fixed_slice r1, r2, r3 ..< r4, record 5` (AQ184): the end past the last element kept.
                 _text(disassembly, core::text(" "));

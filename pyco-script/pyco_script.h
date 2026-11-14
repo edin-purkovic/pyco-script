@@ -322,6 +322,7 @@ namespace pyco_script
         array_empty,         // `pop()` of an empty array
         empty_separator,     // `split("")`
         invalid_step,        // a `for` whose `by` step is zero when the loop starts
+        negative_count,      // `reserve(count)` below 0
     };
 
     // A trap, or one frame of its call stack: the function, the offset of its instruction that trapped or of its call

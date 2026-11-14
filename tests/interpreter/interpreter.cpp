@@ -340,7 +340,12 @@ namespace pyco_script
         // (`*limited`) or when the allocator refused.
         static _array_t *_own_array(const _machine_t *machine, uint64_t *slot, ir::type_t element, uint64_t room, bool *limited)
         {
-            *limited = false;
+            // A room past the limit refused before the doubling, which `reserve`'s count could overflow.
+            *limited = room > _ARRAY_LIMIT;
+            if (*limited)
+            {
+                return nullptr;
+            }
             _array_t *array = *slot == 0 ? nullptr : _array(*slot);
             if (array != nullptr && array->count == 1 && array->owner == nullptr && array->capacity >= room)
             {
@@ -486,8 +491,11 @@ namespace pyco_script
         // Whether two records of `type` at leaves `left` and `right` are equal (11 "Equality"): field by field in
         // declaration order, each scalar by core's `equal`, so a float is IEEE's, but an optional by its presence and
         // then, when both are present, its value (005/04 R6), so an empty one's value is never read, and a string by
-        // its bytes (005/05). On a stack of the records open, their next field and their first leaves (K3).
-        static bool _equal_records(const ir::program_t *program, ir::type_t type, const uint64_t *left, const uint64_t *right, const allocator_t *allocator, bool *equal)
+        // its bytes (005/05). On a stack of the records open, their next field and their first leaves (K3). Each pair
+        // of a dynamic array's elements it reaches spends one of `*steps`, the differing pair included, in the VM's
+        // order, depth first, and past `budget` it stops, `*exhausted` set (R33); a fixed array's own elements count
+        // nothing (R35).
+        static bool _equal_records(const ir::program_t *program, ir::type_t type, const uint64_t *left, const uint64_t *right, const allocator_t *allocator, uint64_t *steps, uint64_t budget, bool *equal, bool *exhausted)
         {
             struct open_t
             {
@@ -518,11 +526,17 @@ namespace pyco_script
                     ir::type_t element = program->fields.data[row.first_field];
                     for (uint32_t index = 0; index < _array_length(first) && *equal && kept; index++)
                     {
+                        if (++*steps > budget)
+                        {
+                            *exhausted = true;
+                            *equal = false;
+                            break;
+                        }
                         const uint64_t *one = _elements(_array(first)) + uint64_t{index} * _array(first)->stride;
                         const uint64_t *other = _elements(_array(second)) + uint64_t{index} * _array(second)->stride;
                         if (ir::is_structure(element))
                         {
-                            kept = _equal_records(program, element, one, other, allocator, equal);
+                            kept = _equal_records(program, element, one, other, allocator, steps, budget, equal, exhausted);
                             continue;
                         }
                         uint64_t bits[2] = {*one, *other};
@@ -926,7 +940,327 @@ namespace pyco_script
 
         // An array's operation (005/06): its trap decided first, an index's bounds or an empty pop (R16), then its
         // array made its own where it writes it (R5), then its work, a record's element copied whole with its counts.
-        // False when the allocator refused.
+        // False when the allocator refused. `sort`'s order (09): an integer's by its type, a float's by `<` with every
+        // NaN after every number and equal to every other NaN and -0.0 equal to 0.0, a string's by its bytes.
+        struct _order_t
+        {
+            ir::type_t element;
+            bool string;
+        };
+
+        static bool _sorts_before(const uint64_t &first, const uint64_t &second, void *user_data)
+        {
+            const _order_t *order = static_cast<const _order_t *>(user_data);
+            if (order->string)
+            {
+                return _order(first, second) < 0;
+            }
+            if (ir::is_float(order->element))
+            {
+                double a = 0;
+                double b = 0;
+                if (ir::bit_width(order->element) == 32)
+                {
+                    float narrow[2] = {};
+                    uint32_t bits[2] = {static_cast<uint32_t>(first), static_cast<uint32_t>(second)};
+                    memcpy(narrow, bits, sizeof(narrow));
+                    a = static_cast<double>(narrow[0]);
+                    b = static_cast<double>(narrow[1]);
+                }
+                else
+                {
+                    memcpy(&a, &first, sizeof(a));
+                    memcpy(&b, &second, sizeof(b));
+                }
+                bool a_nan = a != a;
+                bool b_nan = b != b;
+                return !a_nan && (b_nan || a < b);
+            }
+            return ir::is_signed(order->element) ? static_cast<int64_t>(first) < static_cast<int64_t>(second) : first < second;
+        }
+
+        // Whether `element`s at `one` and `other` are equal, a record's walk spending the run's steps (R33). False when
+        // refused; `*exhausted` set past the budget.
+        static bool _elements_equal(const _machine_t *machine, ir::type_t element, const uint64_t *one, const uint64_t *other, uint64_t *steps, uint64_t budget, bool *equal, bool *exhausted)
+        {
+            if (ir::is_structure(element))
+            {
+                return _equal_records(machine->program, element, one, other, machine->allocator, steps, budget, equal, exhausted);
+            }
+            uint64_t bits[2] = {*one, *other};
+            uint64_t result = 0;
+            PYCO_SCRIPT_UNUSED(core::evaluate(core::operation_t::equal, ir::scalar_kind(element), ir::scalar_kind(element), {.data = bits, .count = 2}, &result)); // equality never traps
+            *equal = result != 0;
+            return true;
+        }
+
+        // 09's other methods (005/06-2c), on a dynamic array or, for the five it has, a fixed array: each decides its
+        // trap first (an index's bounds, `insert`'s up to the length; a negative count; the budget, `sort`'s count
+        // charged before it starts, `contains`' and `index_of`'s a step a pair), then a writing one makes its array its
+        // own. A record's counts move with it, a copy retaining what it writes. False when the allocator refused.
+        static bool _array_call(_machine_t *machine, _frame_t *frame, const ir::instruction_t &row, outcome_t *outcome, uint64_t budget)
+        {
+            const ir::program_t *program = machine->program;
+            const ir::function_t &function = program->functions.data[frame->function];
+            const ir::value_t *operands = function.operands.data + row.first_operand;
+            ir::opcode_t opcode = row.opcode;
+            bool destination = opcode == ir::opcode_t::array_last || opcode == ir::opcode_t::array_index_of || opcode == ir::opcode_t::array_reversed || (opcode == ir::opcode_t::array_remove && row.access_count == 2);
+            uint32_t array_access = destination ? 1 : 0;
+            ir::type_t type = _access_type(machine, *frame, row, array_access);
+            bool fixed = ir::is_fixed(program, type);
+            ir::type_t element = fixed ? ir::fixed_element(program, type) : ir::array_element(program, type);
+            uint32_t stride = ir::is_structure(element) ? ir::leaf_count(program, element) : 1;
+            uint32_t at = _leaf(machine, *frame, row, array_access);
+            uint32_t length = fixed ? ir::structure(program, type).length : _array_length(machine->leaves.data[at]);
+            uint64_t *elements = fixed ? machine->leaves.data + at : (length > 0 ? _elements(_array(machine->leaves.data[at])) : nullptr);
+            if (opcode == ir::opcode_t::array_contains || opcode == ir::opcode_t::array_index_of)
+            {
+                bool record = ir::is_structure(element);
+                const uint64_t *value = record ? machine->leaves.data + _leaf(machine, *frame, row, opcode == ir::opcode_t::array_contains ? 1 : 2) : nullptr;
+                uint64_t scalar = record ? 0 : _read(machine, *frame, operands[0]);
+                uint32_t found = length;
+                for (uint32_t index = 0; index < length; index++)
+                {
+                    bool equal = false;
+                    // A dynamic array's own pairs one step each; a fixed array's nothing, as a struct's fields (R33).
+                    bool exhausted = !fixed && ++outcome->steps > budget;
+                    if (!exhausted && !_elements_equal(machine, element, elements + uint64_t{index} * stride, record ? value : &scalar, &outcome->steps, budget, &equal, &exhausted))
+                    {
+                        return false;
+                    }
+                    if (exhausted)
+                    {
+                        _trapped(outcome, ir::trap_t::budget_exhausted, row.range, frame->function);
+                        return true;
+                    }
+                    if (equal)
+                    {
+                        found = index;
+                        break;
+                    }
+                }
+                if (opcode == ir::opcode_t::array_contains)
+                {
+                    machine->values.data[frame->base + row.first_result] = found < length ? 1 : 0;
+                    return true;
+                }
+                uint64_t *to = machine->leaves.data + _leaf(machine, *frame, row, 0);
+                to[0] = found < length ? found : 0; // `?int32`: its value, then its presence (005/04 R5)
+                to[1] = found < length ? 1 : 0;
+                return true;
+            }
+            if (opcode == ir::opcode_t::array_last)
+            {
+                ir::type_t optional = _access_type(machine, *frame, row, 0);
+                uint64_t *to = machine->leaves.data + _leaf(machine, *frame, row, 0);
+                uint32_t leaves = ir::leaf_count(program, optional);
+                if (length > 0)
+                {
+                    _retain_all(machine, element, elements + uint64_t{length - 1} * stride);
+                }
+                _release_all(machine, optional, to);
+                memset(to, 0, sizeof(uint64_t) * leaves);
+                if (length > 0)
+                {
+                    memcpy(to, elements + uint64_t{length - 1} * stride, sizeof(uint64_t) * stride);
+                    to[leaves - 1] = 1;
+                }
+                return true;
+            }
+            if (opcode == ir::opcode_t::array_reversed)
+            {
+                uint64_t *to = machine->leaves.data + _leaf(machine, *frame, row, 0);
+                if (fixed)
+                {
+                    // Through a scratch copy, since the destination may be the source.
+                    core::array_t<uint64_t> copy = {.allocator = machine->allocator};
+                    if (!core::resize(&copy, length * stride))
+                    {
+                        return false;
+                    }
+                    for (uint32_t index = 0; index < length; index++)
+                    {
+                        memcpy(copy.data + uint64_t{index} * stride, elements + uint64_t{length - 1 - index} * stride, sizeof(uint64_t) * stride);
+                        _retain_all(machine, element, copy.data + uint64_t{index} * stride);
+                    }
+                    _release_all(machine, type, to);
+                    memcpy(to, copy.data, sizeof(uint64_t) * length * stride);
+                    core::destroy(&copy);
+                    return true;
+                }
+                uint64_t made = 0;
+                if (length > 0)
+                {
+                    made = _new_array(machine, element, length, length);
+                    if (made == 0)
+                    {
+                        return false;
+                    }
+                    uint64_t *made_elements = _elements(_array(made));
+                    for (uint32_t index = 0; index < length; index++)
+                    {
+                        memcpy(made_elements + uint64_t{index} * stride, elements + uint64_t{length - 1 - index} * stride, sizeof(uint64_t) * stride);
+                        _retain_all(machine, element, made_elements + uint64_t{index} * stride);
+                    }
+                }
+                _release_array(machine, *to);
+                *to = made;
+                return true;
+            }
+            // The writing ones: each trap first.
+            uint64_t index = row.operand_count > 0 ? _read(machine, *frame, operands[0]) : 0;
+            uint64_t room = length;
+            switch (opcode)
+            {
+            case ir::opcode_t::array_insert:
+                // An index's canonical bits as a uint64, so a negative one of a signed type is past every length.
+                if (index > length)
+                {
+                    _trapped(outcome, ir::trap_t::index_out_of_bounds, row.range, frame->function);
+                    return true;
+                }
+                room = uint64_t{length} + 1;
+                break;
+            case ir::opcode_t::array_remove:
+                if (index >= length)
+                {
+                    _trapped(outcome, ir::trap_t::index_out_of_bounds, row.range, frame->function);
+                    return true;
+                }
+                break;
+            case ir::opcode_t::array_swap:
+                if (index >= length || _read(machine, *frame, operands[1]) >= length)
+                {
+                    _trapped(outcome, ir::trap_t::index_out_of_bounds, row.range, frame->function);
+                    return true;
+                }
+                break;
+            case ir::opcode_t::array_reserve:
+            {
+                // A count of any integer type, its value in full: below 0 `negative_count`, past R1's bound
+                // `out_of_memory` as a growth past it is.
+                core::exact_integer_t count = _bound(machine, *frame, operands[0]);
+                if (core::compare(count, core::exact_from_signed(0)) < 0)
+                {
+                    _trapped(outcome, ir::trap_t::negative_count, row.range, frame->function);
+                    return true;
+                }
+                uint64_t wanted = count.magnitude.high != 0 ? UINT64_MAX : count.magnitude.low;
+                room = wanted > length ? wanted : length;
+                break;
+            }
+            case ir::opcode_t::array_sort:
+            {
+                // Charged before it starts (R33): length times ceil(log2(length)), none under two elements, a fixed
+                // array's as a dynamic one's, since a sort's work passes its data's size.
+                uint64_t levels = 0;
+                while ((uint64_t{1} << levels) < length)
+                {
+                    levels++;
+                }
+                // The charge added, then held to the budget, as every engine does.
+                outcome->steps += length < 2 ? 0 : uint64_t{length} * levels;
+                if (outcome->steps > budget)
+                {
+                    _trapped(outcome, ir::trap_t::budget_exhausted, row.range, frame->function);
+                    return true;
+                }
+                break;
+            }
+            case ir::opcode_t::array_clear:
+                if (!fixed && machine->leaves.data[at] != 0 && (_array(machine->leaves.data[at])->count != 1 || _array(machine->leaves.data[at])->owner != nullptr))
+                {
+                    // Shared storage let go of; its own kept, with its capacity (09).
+                    _release_array(machine, machine->leaves.data[at]);
+                    machine->leaves.data[at] = 0;
+                    return true;
+                }
+                break;
+            default:
+                break;
+            }
+            if (!fixed && (length > 0 || room > 0 || opcode == ir::opcode_t::array_insert))
+            {
+                bool limited = false;
+                _array_t *own = _own_array(machine, &machine->leaves.data[at], element, room, &limited);
+                if (own == nullptr)
+                {
+                    if (limited)
+                    {
+                        _trapped(outcome, ir::trap_t::out_of_memory, row.range, frame->function);
+                        return true;
+                    }
+                    return false;
+                }
+                elements = _elements(own);
+            }
+            _array_t *held = fixed || machine->leaves.data[at] == 0 ? nullptr : _array(machine->leaves.data[at]);
+            switch (opcode)
+            {
+            case ir::opcode_t::array_insert:
+            {
+                memmove(elements + (index + 1) * stride, elements + index * stride, sizeof(uint64_t) * (length - index) * stride);
+                if (ir::is_structure(element))
+                {
+                    const uint64_t *from = machine->leaves.data + _leaf(machine, *frame, row, 1);
+                    _retain_all(machine, element, from);
+                    memcpy(elements + index * stride, from, sizeof(uint64_t) * stride);
+                }
+                else
+                {
+                    elements[index] = _read(machine, *frame, operands[1]);
+                }
+                held->length = length + 1;
+                return true;
+            }
+            case ir::opcode_t::array_remove:
+            {
+                if (ir::is_structure(element))
+                {
+                    // Moved out, its counts with it.
+                    uint64_t *to = machine->leaves.data + _leaf(machine, *frame, row, 0);
+                    _release_all(machine, element, to);
+                    memcpy(to, elements + index * stride, sizeof(uint64_t) * stride);
+                }
+                else
+                {
+                    machine->values.data[frame->base + row.first_result] = elements[index];
+                }
+                memmove(elements + index * stride, elements + (index + 1) * stride, sizeof(uint64_t) * (length - index - 1) * stride);
+                held->length = length - 1;
+                return true;
+            }
+            case ir::opcode_t::array_clear:
+                for (uint32_t which = 0; which < length; which++)
+                {
+                    _release_all(machine, element, elements + uint64_t{which} * stride);
+                }
+                if (held != nullptr)
+                {
+                    held->length = 0;
+                }
+                return true;
+            case ir::opcode_t::array_swap:
+            {
+                uint64_t other = _read(machine, *frame, operands[1]);
+                for (uint32_t leaf = 0; leaf < stride; leaf++)
+                {
+                    uint64_t kept = elements[index * stride + leaf];
+                    elements[index * stride + leaf] = elements[other * stride + leaf];
+                    elements[other * stride + leaf] = kept;
+                }
+                return true;
+            }
+            case ir::opcode_t::array_sort:
+            {
+                _order_t order = {.element = element, .string = ir::is_string(program, element)};
+                return core::stable_sort<uint64_t>({.data = elements, .count = length}, _sorts_before, &order, machine->allocator);
+            }
+            default: // array_reserve: its room made above
+                return true;
+            }
+        }
+
         // A fixed array's slice (09, AQ184): its bounds' bits as uint64s, `first <= end <= length` or
         // `index_out_of_bounds`, then a new array of a copy of the elements kept, each retained; empty, the zero leaf;
         // the destination's released after. False when the allocator refused.
@@ -1847,9 +2181,16 @@ namespace pyco_script
                         break;
                     }
                     bool equal = true;
-                    if (!_equal_records(program, _access_type(&machine, *frame, row, 0), machine.leaves.data + left, machine.leaves.data + right, allocator, &equal))
+                    bool exhausted = false;
+                    if (!_equal_records(program, _access_type(&machine, *frame, row, 0), machine.leaves.data + left, machine.leaves.data + right, allocator, &outcome->steps, limits.step_budget, &equal,
+                                        &exhausted))
                     {
                         ran = ran_t::refused;
+                        break;
+                    }
+                    if (exhausted)
+                    {
+                        _trapped(outcome, ir::trap_t::budget_exhausted, row.range, frame->function); // R33: at the comparison
                         break;
                     }
                     machine.values.data[frame->base + row.first_result] = (equal == (row.opcode == ir::opcode_t::equal_structures)) ? 1 : 0;
@@ -1900,6 +2241,9 @@ namespace pyco_script
                     break;
                 case ir::form_t::fixed_slice:
                     ran = _fixed_slice(&machine, frame, row, outcome) ? ran : ran_t::refused;
+                    break;
+                case ir::form_t::array_call:
+                    ran = _array_call(&machine, frame, row, outcome, limits.step_budget) ? ran : ran_t::refused;
                     break;
                 case ir::form_t::measure:
                     machine.values.data[frame->base + row.first_result] = _length(machine.leaves.data[_leaf(&machine, *frame, row, 0)]);

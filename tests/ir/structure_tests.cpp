@@ -49,7 +49,7 @@ function 1 main () -> (bool, int32) @9:1
     %3 int32 = call 0 shift(%2; s4, s2, s3) @13:14
     store s1.1, %3
     copy s5, s1
-    %4 bool = equal_structures s5, s3
+    %4 bool = equal_structures s5, s3 @14:18
     %5 int32 = load s2.0
     return %4, %5
 )dump",

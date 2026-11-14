@@ -63,3 +63,36 @@ export sieve :: function(n int) int {
     }
     return count
 }
+
+# A fixed array's kernels (005/06-2c, AQ187, AQ188): `[1000]int` made at run time and summed by index and by `for`, n
+# rounds, as `sum_index` and `sum_for` sum an array's; its length its type's, each element read in place, and the
+# by-value walk with no copy, since its body writes nothing of it. Their C++ reference is `sum_index`'s.
+fixed_numbers :: function() [1000]int {
+    made := [1000]int{}
+    for index in 0 ..< 1000 {
+        made[index] = index % 3
+    }
+    return made
+}
+
+export fixed_index :: function(n int) int {
+    values := fixed_numbers()
+    total := 0
+    for _ in 0 ..< n {
+        for index in 0 ..< values.length() {
+            total += values[index]
+        }
+    }
+    return total
+}
+
+export fixed_for :: function(n int) int {
+    values := fixed_numbers()
+    total := 0
+    for _ in 0 ..< n {
+        for value in values {
+            total += value
+        }
+    }
+    return total
+}

@@ -95,6 +95,8 @@ The note of a stage that measures sets the three side by side.
 | 1000 ints summed by `for` | `sum_for(n int) int` | 120000 | 20, 19980 | 10, 9990 |
 | 1000 ints pushed from empty | `pushed(n int) int` | 20000 | 20, 20190 | 10, 10045 |
 | a sieve over `[]bool` | `sieve(n int) int` | 6000000 | 2000, 303 | 1000, 168 |
+| `[1000]int` summed by index | `fixed_index(n int) int` | 120000 | 20, 19980 | 10, 9990 |
+| `[1000]int` summed by `for` | `fixed_for(n int) int` | 120000 | 20, 19980 | 10, 9990 |
 | a nested default at the inline bytes, `constants/` | `copied_under(n int) int` | 700000 | 20, 210 | 10, 55 |
 | a nested default past them | `copied_over(n int) int` | 200000 | 20, 210 | 10, 55 |
 

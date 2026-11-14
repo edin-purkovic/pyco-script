@@ -28,6 +28,8 @@ static const test::case_t CASES[] = {
     {"arrays_run_alike_on_bytecode", arrays_run_alike_on_bytecode},
     {"fixed_arrays_run_alike_on_bytecode", fixed_arrays_run_alike_on_bytecode},
     {"fixed_matrix_runs_alike_on_bytecode", fixed_matrix_runs_alike_on_bytecode},
+    {"array_methods_run_alike_on_bytecode", array_methods_run_alike_on_bytecode},
+    {"comparisons_charge_their_pairs", comparisons_charge_their_pairs},
     {"constant_indexes_fold_to_offsets", constant_indexes_fold_to_offsets},
     {"a_branch_with_both_edges_to_one_block_runs_alike", a_branch_with_both_edges_to_one_block_runs_alike},
     {"a_bytecode_run_is_alike_only_whole", a_bytecode_run_is_alike_only_whole},

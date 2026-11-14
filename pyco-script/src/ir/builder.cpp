@@ -5547,20 +5547,39 @@ namespace pyco_script
         // An array's `length()`, `push(value)` and `pop()` (09, 005/06-1): its receiver the postfix before the
         // selector, in place, which the checker typed at the selector; `push` and `pop` write it there (R14). A record
         // element is pushed from a place and popped into a temporary, or the declaration's slot it is built in.
+        // The IR's type of `?value`, which the checker interned for an array method's result (005/06-2c).
+        static type_t _optional_of(_builder_t *builder, semantic::type_t value)
+        {
+            semantic::type_t optional = {0};
+            bool found = semantic::find_optional(&builder->model->types, value, &optional);
+            PYCO_SCRIPT_ASSERT(found, "the checker interned an array method's optional");
+            PYCO_SCRIPT_UNUSED(found); // checked by the assert only
+            return _lowered(builder->model, builder->ir, optional);
+        }
+
+        // 09's array methods (005/06, 06-2c): `length()`, `push` and `pop` by rows of their own; the others by one
+        // `array_call` operation each, the array's place first, then its arguments in order, a scalar's value an
+        // operand and a record's its place, and a result written into a temporary, or the declaration's slot it is
+        // built in, where it is a struct (`last`'s `?T`, `index_of`'s `?int`, `reversed`'s array, a record's
+        // `remove`). A reading method's array is kept from its argument's evaluation, as an index's is; a writing one's
+        // arguments can't reach it (exclusivity, 11).
         PYCO_SCRIPT_NOINLINE static _values_t _array_method(_builder_t *builder, uint32_t node, uint32_t end, semantic::resolution_t resolution)
         {
+            const semantic::model_t *model = builder->model;
             uint32_t selector = _child(builder, node, end - 2);
             uint32_t arguments = _child(builder, node, end - 1);
-            type_t array = _lowered(builder->model, builder->ir, semantic::type_of(builder->model, builder->file, selector));
+            semantic::type_t checked = semantic::representation(&model->types, semantic::type_of(model, builder->file, selector));
+            type_t array = _lowered(model, builder->ir, checked);
             source::range_t range = _range(builder, node);
             range.end = _range(builder, arguments).end;
             _place_t destination = builder->destination;
             builder->destination = _no_place(builder);
-            if (_stopped(builder) || !is_array(builder->ir, array))
+            bool fixed = is_fixed(builder->ir, array);
+            if (_stopped(builder) || (!is_array(builder->ir, array) && !fixed))
             {
                 return {{0}, 0, 0, nullptr};
             }
-            type_t element = array_element(builder->ir, array);
+            type_t element = fixed ? fixed_element(builder->ir, array) : array_element(builder->ir, array);
             _place_t place = _prefix_place(builder, node, end - 2, array);
             if (resolution == semantic::resolution_t::array_length)
             {
@@ -5583,14 +5602,119 @@ namespace pyco_script
                 }
                 return {{0}, 0, 0, nullptr};
             }
-            if (is_structure(element))
+            if (resolution == semantic::resolution_t::array_pop)
             {
-                _place_t places[2] = {destination.slot != 0 ? destination : _temporary(builder, element), place};
-                _emit_places(builder, opcode_t::array_pop_record, nullptr, 0, nullptr, 0, 0, range, places, 2);
-                return {{0}, 1, places[0].slot, nullptr};
+                if (is_structure(element))
+                {
+                    _place_t places[2] = {destination.slot != 0 ? destination : _temporary(builder, element), place};
+                    _emit_places(builder, opcode_t::array_pop_record, nullptr, 0, nullptr, 0, 0, range, places, 2);
+                    return {{0}, 1, places[0].slot, nullptr};
+                }
+                uint32_t instruction = _emit_places(builder, opcode_t::array_pop, nullptr, 0, &element, 1, 0, range, &place, 1);
+                return {instruction == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, instruction).first_result}, 1, 0, nullptr};
             }
-            uint32_t instruction = _emit_places(builder, opcode_t::array_pop, nullptr, 0, &element, 1, 0, range, &place, 1);
-            return {instruction == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, instruction).first_result}, 1, 0, nullptr};
+            bool record = is_structure(element);
+            uint32_t count = _count(builder, arguments);
+            uint32_t argument_nodes[2] = {count > 0 ? _argument_node(builder, _child(builder, arguments, 0)) : 0, count > 1 ? _argument_node(builder, _child(builder, arguments, 1)) : 0};
+            bool reading = resolution == semantic::resolution_t::array_contains || resolution == semantic::resolution_t::array_index_of;
+            if (reading)
+            {
+                place = _kept_from(builder, place, array, argument_nodes[0], range);
+            }
+            value_t operands[2] = {};
+            uint32_t operand_count = 0;
+            _place_t places[3] = {};
+            uint32_t place_count = 0;
+            opcode_t opcode = opcode_t::array_clear;
+            type_t result = TYPE_NONE;
+            switch (resolution)
+            {
+            case semantic::resolution_t::array_last:
+                opcode = opcode_t::array_last;
+                places[place_count++] = destination.slot != 0 ? destination : _temporary(builder, _optional_of(builder, semantic::array_element(&model->types, checked)));
+                places[place_count++] = place;
+                break;
+            case semantic::resolution_t::array_insert:
+                opcode = opcode_t::array_insert;
+                places[place_count++] = place;
+                operands[operand_count++] = _value(builder, argument_nodes[0]);
+                if (record)
+                {
+                    places[place_count++] = _place(builder, argument_nodes[1]);
+                }
+                else
+                {
+                    operands[operand_count++] = _value(builder, argument_nodes[1]);
+                }
+                break;
+            case semantic::resolution_t::array_remove:
+                opcode = opcode_t::array_remove;
+                if (record)
+                {
+                    places[place_count++] = destination.slot != 0 ? destination : _temporary(builder, element);
+                }
+                places[place_count++] = place;
+                operands[operand_count++] = _value(builder, argument_nodes[0]);
+                result = record ? TYPE_NONE : element;
+                break;
+            case semantic::resolution_t::array_clear:
+                opcode = opcode_t::array_clear;
+                places[place_count++] = place;
+                break;
+            case semantic::resolution_t::array_reserve:
+                opcode = opcode_t::array_reserve;
+                places[place_count++] = place;
+                operands[operand_count++] = _value(builder, argument_nodes[0]);
+                break;
+            case semantic::resolution_t::array_contains:
+                opcode = opcode_t::array_contains;
+                places[place_count++] = place;
+                if (record)
+                {
+                    places[place_count++] = _place(builder, argument_nodes[0]);
+                }
+                else
+                {
+                    operands[operand_count++] = _value(builder, argument_nodes[0]);
+                }
+                result = TYPE_BOOL;
+                break;
+            case semantic::resolution_t::array_index_of:
+                opcode = opcode_t::array_index_of;
+                places[place_count++] = destination.slot != 0 ? destination : _temporary(builder, _optional_of(builder, semantic::TYPE_INT32));
+                places[place_count++] = place;
+                if (record)
+                {
+                    places[place_count++] = _place(builder, argument_nodes[0]);
+                }
+                else
+                {
+                    operands[operand_count++] = _value(builder, argument_nodes[0]);
+                }
+                break;
+            case semantic::resolution_t::array_sort:
+                opcode = opcode_t::array_sort;
+                places[place_count++] = place;
+                break;
+            case semantic::resolution_t::array_reversed:
+                opcode = opcode_t::array_reversed;
+                places[place_count++] = destination.slot != 0 ? destination : _temporary(builder, array);
+                places[place_count++] = place;
+                break;
+            default: // array_swap
+                opcode = opcode_t::array_swap;
+                places[place_count++] = place;
+                operands[operand_count++] = _value(builder, argument_nodes[0]);
+                operands[operand_count++] = _value(builder, argument_nodes[1]);
+                break;
+            }
+            uint32_t instruction = _emit_places(builder, opcode, operands, operand_count, &result, same(result, TYPE_NONE) ? 0 : 1, 0, range, places, place_count);
+            if (!same(result, TYPE_NONE))
+            {
+                return {instruction == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, instruction).first_result}, 1, 0, nullptr};
+            }
+            bool slot = resolution == semantic::resolution_t::array_last || resolution == semantic::resolution_t::array_index_of || resolution == semantic::resolution_t::array_reversed || resolution == semantic::resolution_t::array_remove;
+            return slot ? _values_t{{0}, 1, places[0].slot, nullptr} : _values_t{{0}, 0, 0, nullptr};
         }
 
         // `items[i]` (09, 005/06-1): the array kept from its index's evaluation, then its element, a scalar's value, or
@@ -5738,7 +5862,7 @@ namespace pyco_script
             {
                 return _string_search(builder, node, end, resolution, _no_place(builder));
             }
-            if (end > 2 && (resolution == semantic::resolution_t::array_length || resolution == semantic::resolution_t::array_push || resolution == semantic::resolution_t::array_pop))
+            if (end > 2 && resolution >= semantic::resolution_t::array_length && resolution <= semantic::resolution_t::array_swap)
             {
                 return _array_method(builder, node, end, resolution);
             }
@@ -6702,8 +6826,10 @@ namespace pyco_script
         // guard, then the body's entry, the loop's header, with the index and every variable the body writes, where the
         // element there is the value: a scalar's loaded, a record's copied into its variable's slot, so each step's
         // value is a copy, its counts released at the next step's copy and the frame's end. The continue target goes on
-        // to the next index while it is below the length. A fixed array likewise (005/06 R2, R6), its snapshot a copy
-        // of its elements, its length its type's, each element by `fixed_load` or `fixed_load_record`.
+        // to the next index while it is below the length. A fixed array likewise (005/06 R2, R6), its length its
+        // type's, each element by `fixed_load` or `fixed_load_record`; its snapshot a copy of its elements only when
+        // the body writes in place from the variable it is reached from, which the checker marks (AQ188), else the
+        // array itself.
         PYCO_SCRIPT_NOINLINE static void _for_array(_builder_t *builder, uint32_t node, uint32_t bindings, uint32_t subject)
         {
             uint32_t count = _count(builder, node);
@@ -6713,7 +6839,9 @@ namespace pyco_script
             source::range_t keyword = _keyword(builder, node);
             source::range_t range = _range(builder, subject);
             _place_t items = _place(builder, subject);
-            if (items.slot == 0 || items.count != 0 || core::at(&builder->function->slots, items.slot).kind != slot_kind_t::temporary)
+            // A fixed array whose body writes nothing in place from its variable is walked where it is (R6, AQ188).
+            bool in_place = fixed && items.slot != 0 && semantic::resolution_of(builder->model, builder->file, node) == semantic::resolution_t::fixed_walk_in_place;
+            if (!in_place && (items.slot == 0 || items.count != 0 || core::at(&builder->function->slots, items.slot).kind != slot_kind_t::temporary))
             {
                 _place_t copy = _temporary(builder, type);
                 _copy(builder, copy, items, range);

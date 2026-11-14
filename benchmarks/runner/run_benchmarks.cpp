@@ -93,6 +93,9 @@ namespace
         {"sum_for", "sum_for", {_ONE_INT, 1, _INT32_RESULT, 1}, {120000}, {15000}, {20}, {10}, 19980, 9990, benchmarks::sum_index, benchmarks::sum_index_checked, nullptr, "arrays/arrays.pyco"},
         {"pushed", "pushed", {_ONE_INT, 1, _INT32_RESULT, 1}, {20000}, {2500}, {20}, {10}, 20190, 10045, benchmarks::pushed, benchmarks::pushed_checked, nullptr, "arrays/arrays.pyco"},
         {"sieve", "sieve", {_ONE_INT, 1, _INT32_RESULT, 1}, {6000000}, {750000}, {2000}, {1000}, 303, 168, benchmarks::sieve, benchmarks::sieve_checked, nullptr, "arrays/arrays.pyco"},
+        // A fixed array's (005/06-2c), sum_index's sizes until the stage's run alone measures them; its reference.
+        {"fixed_index", "fixed_index", {_ONE_INT, 1, _INT32_RESULT, 1}, {120000}, {15000}, {20}, {10}, 19980, 9990, benchmarks::sum_index, benchmarks::sum_index_checked, nullptr, "arrays/arrays.pyco"},
+        {"fixed_for", "fixed_for", {_ONE_INT, 1, _INT32_RESULT, 1}, {120000}, {15000}, {20}, {10}, 19980, 9990, benchmarks::sum_index, benchmarks::sum_index_checked, nullptr, "arrays/arrays.pyco"},
         // R36's kernels, sized by README's rule in 06-2a's window (C++ 15.8 and 61.2 ns a copy); n(n+1)/2 mod 65536.
         {"copied_under", "copied_under", {_ONE_INT, 1, _INT32_RESULT, 1}, {700000}, {87500}, {20}, {10}, 210, 55, benchmarks::copied_under, benchmarks::copied_under_checked, nullptr, "constants/constants.pyco"},
         {"copied_over", "copied_over", {_ONE_INT, 1, _INT32_RESULT, 1}, {200000}, {25000}, {20}, {10}, 210, 55, benchmarks::copied_over, benchmarks::copied_over_checked, nullptr, "constants/constants.pyco"},
@@ -730,14 +733,24 @@ void sieve_is_benchmarked(test::context_t *context)
     _run_benchmark(context, _BENCHMARKS[17]);
 }
 
-void copied_under_is_benchmarked(test::context_t *context)
+void fixed_index_is_benchmarked(test::context_t *context)
 {
     _run_benchmark(context, _BENCHMARKS[18]);
 }
 
-void copied_over_is_benchmarked(test::context_t *context)
+void fixed_for_is_benchmarked(test::context_t *context)
 {
     _run_benchmark(context, _BENCHMARKS[19]);
+}
+
+void copied_under_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[20]);
+}
+
+void copied_over_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[21]);
 }
 
 void against_compares_every_benchmark_it_measured(test::context_t *context);
@@ -761,6 +774,8 @@ static const test::case_t CASES[] = {
     {"sum_for_is_benchmarked", sum_for_is_benchmarked, false},
     {"pushed_is_benchmarked", pushed_is_benchmarked, false},
     {"sieve_is_benchmarked", sieve_is_benchmarked, false},
+    {"fixed_index_is_benchmarked", fixed_index_is_benchmarked, false},
+    {"fixed_for_is_benchmarked", fixed_for_is_benchmarked, false},
     {"copied_under_is_benchmarked", copied_under_is_benchmarked, false},
     {"copied_over_is_benchmarked", copied_over_is_benchmarked, false},
     {"the_boundary_is_timed", the_boundary_is_timed, false},

@@ -932,9 +932,15 @@ namespace pyco_script
         // The array at `slot`, of `element`s, made its own with room for `room` elements (R1, R5): itself when its
         // count is 1, it has no owner and its room is enough; grown in place when it is its own; else its elements
         // copied into a storage of its own, a counted element retained, the old released. Null past R1's limits or at
-        // the allocator's refusal, the slot then as it was. The caller has decided its own traps first (R16).
+        // the allocator's refusal, the slot then as it was. The caller has decided its own traps first (R16). A room
+        // past R1's bound is refused before any growth is reckoned, so `reserve`'s count of up to 2^64 - 1 never
+        // overflows the doubling (005/06-2c).
         static bytecode::array_header_t *_unique(const context_t *context, uint8_t *slot, uint32_t element, uint64_t room)
         {
+            if (room > bytecode::ARRAY_LENGTH_MAXIMUM)
+            {
+                return nullptr;
+            }
             uint64_t word = _word_at(slot);
             bytecode::array_header_t *header = word == 0 ? nullptr : _array(word);
             uint64_t stride = _stride(context->program, element);
@@ -1624,10 +1630,28 @@ namespace pyco_script
         };
 
         constexpr uint32_t _WALK_ELEMENTS = 1u << 31;
+        // A dynamic array's elements, each pair one step (R33); a fixed array's own count nothing (R35), its frame
+        // bounding them, as a struct's fields count nothing.
+        constexpr uint32_t _WALK_COUNTED = 1u << 30;
         static_assert(sizeof(_equal_entry_t) == 24, "an equality walk entry of 24 bytes");
 
-        static bool _records_equal(const bytecode::verified_program_t *verified, uint32_t record, const uint8_t *left, const uint8_t *right)
+        static inline bool _interrupted(const context_t *context);
+
+        // What `==` found (R33): equal, unequal, or the budget spent or an interrupt met at an element pair.
+        enum class _equality_t : uint8_t
         {
+            equal,
+            unequal,
+            exhausted,
+        };
+
+        // Two records' equality, walked depth first in field and element order, stopping at the first difference: each
+        // pair of a dynamic array's elements it reaches spends one of the run's steps, the differing pair included,
+        // the budget and the interrupt read there as the `step` row reads them (R33), so a walk ends within one pair of
+        // an interrupt however long its arrays. Arrays of two lengths count nothing.
+        static _equality_t _records_equal(const context_t *context, uint32_t record, const uint8_t *left, const uint8_t *right, uint64_t *steps, uint64_t budget)
+        {
+            const bytecode::verified_program_t *verified = context->program;
             const bytecode::program_t *program = bytecode::program(verified);
             _equal_entry_t walk[_COUNT_WALK];
             uint32_t depth = 0;
@@ -1644,7 +1668,11 @@ namespace pyco_script
                         depth--;
                         continue;
                     }
-                    uint32_t element = top.type & ~_WALK_ELEMENTS;
+                    if ((top.type & _WALK_COUNTED) != 0 && (++*steps > budget || _interrupted(context))) [[unlikely]]
+                    {
+                        return _equality_t::exhausted;
+                    }
+                    uint32_t element = top.type & ~(_WALK_ELEMENTS | _WALK_COUNTED);
                     const uint8_t *first = top.left;
                     const uint8_t *second = top.right;
                     uint64_t stride = _stride(verified, element);
@@ -1655,7 +1683,7 @@ namespace pyco_script
                     {
                         if (!_fields_equal(first, second, element))
                         {
-                            return false;
+                            return _equality_t::unequal;
                         }
                         continue;
                     }
@@ -1667,7 +1695,7 @@ namespace pyco_script
                 {
                     if (memcmp(top.left, top.right, bytecode::record_layout(verified, top.type).size) != 0)
                     {
-                        return false;
+                        return _equality_t::unequal;
                     }
                     depth--;
                     continue;
@@ -1678,7 +1706,7 @@ namespace pyco_script
                     // By its bytes (plans/005-data 05 R4).
                     if (_text_order(_word_at(top.left), _word_at(top.right)) != 0)
                     {
-                        return false;
+                        return _equality_t::unequal;
                     }
                     depth--;
                     continue;
@@ -1689,14 +1717,14 @@ namespace pyco_script
                     uint64_t second = _word_at(top.right);
                     if (_array_length(first) != _array_length(second))
                     {
-                        return false;
+                        return _equality_t::unequal;
                     }
                     if (_array_length(first) == 0)
                     {
                         depth--;
                         continue;
                     }
-                    top = {.left = _array(first)->elements, .right = _array(second)->elements, .type = row.fields.data[0] | _WALK_ELEMENTS, .next = _array_length(first)};
+                    top = {.left = _array(first)->elements, .right = _array(second)->elements, .type = row.fields.data[0] | _WALK_ELEMENTS | _WALK_COUNTED, .next = _array_length(first)};
                     continue;
                 }
                 if (row.kind == bytecode::record_kind_t::fixed)
@@ -1717,7 +1745,7 @@ namespace pyco_script
                     uint64_t presence = bytecode::presence_offset(verified, top.type);
                     if (top.left[presence] != top.right[presence])
                     {
-                        return false;
+                        return _equality_t::unequal;
                     }
                     if (top.left[presence] == 0)
                     {
@@ -1734,7 +1762,7 @@ namespace pyco_script
                     memcpy(&tags[1], top.right, sizeof(uint32_t));
                     if (tags[0] != tags[1])
                     {
-                        return false;
+                        return _equality_t::unequal;
                     }
                     uint64_t offset = bytecode::field_offset(verified, top.type, tags[0]);
                     top = {.left = top.left + offset, .right = top.right + offset, .type = fields.data[tags[0]] - bytecode::RECORD_BASE, .next = 0};
@@ -1747,14 +1775,502 @@ namespace pyco_script
                 {
                     if (!_fields_equal(top.left + at, top.right + at, type))
                     {
-                        return false;
+                        return _equality_t::unequal;
                     }
                     continue;
                 }
                 PYCO_SCRIPT_ASSERT(depth < _COUNT_WALK, "a walk within its nesting");
                 walk[depth++] = {.left = top.left + at, .right = top.right + at, .type = type - bytecode::RECORD_BASE, .next = 0};
             }
-            return true;
+            return _equality_t::equal;
+        }
+
+        // ---- 09's other methods (005/06-2c) -------------------------------------------------------------------------
+        //
+        // Each decides its trap first (R16): an index's bounds, a negative count, the budget, before anything is made
+        // or moved; then a writing one makes its dynamic array its own (`_unique`), a fixed array's place being its
+        // frame's. A record's counts move with it, a copy retaining what it writes before it releases what it
+        // overwrites. A dynamic array's element is its header's, asked only of a non-empty one; the rows that make an
+        // empty array's storage (`insert`, `reserve`) or write its `none` (`last`) carry their element's type or
+        // record.
+
+        // The elements a method works on: a dynamic array's storage, each pair it compares one step (R33), or a fixed
+        // array's place in its frame, whose own pairs count nothing.
+        struct _elements_t
+        {
+            uint8_t *at;
+            uint32_t element;
+            uint32_t length;
+            uint64_t stride;
+            bool counted;
+        };
+
+        static _elements_t _dynamic_elements(const context_t *context, uint64_t word)
+        {
+            if (word == 0)
+            {
+                return {.at = nullptr, .element = 0, .length = 0, .stride = 0, .counted = true};
+            }
+            bytecode::array_header_t *header = _array(word);
+            return {.at = header->elements, .element = header->element, .length = header->length, .stride = _stride(context->program, header->element), .counted = true};
+        }
+
+        static _elements_t _fixed_elements(const context_t *context, uint8_t *fixed, uint32_t record)
+        {
+            bytecode::fixed_shape_t shape = bytecode::fixed_shape(context->program, record);
+            return {.at = fixed, .element = shape.element, .length = shape.length, .stride = shape.stride, .counted = false};
+        }
+
+        // The first element equal to the value, `*found` its index or the length: a record's value the slot at `slot`,
+        // a scalar's the register bits `bits`. Each pair of a dynamic array's own spends one step, and a record's walk
+        // what it counts (R33), the budget and the interrupt read at each, as the `step` row reads them.
+        static _equality_t _search(const context_t *context, const _elements_t &elements, const uint8_t *slot, uint64_t bits, uint64_t *steps, uint64_t budget, uint32_t *found)
+        {
+            *found = elements.length;
+            uint64_t field = 0;
+            if (elements.length > 0 && elements.element < bytecode::TYPE_COUNT)
+            {
+                _store_field(reinterpret_cast<uint8_t *>(&field), static_cast<uint8_t>(elements.element), bits);
+                slot = reinterpret_cast<const uint8_t *>(&field);
+            }
+            for (uint32_t index = 0; index < elements.length; index++)
+            {
+                if (elements.counted && (++*steps > budget || _interrupted(context))) [[unlikely]]
+                {
+                    return _equality_t::exhausted;
+                }
+                const uint8_t *at = elements.at + index * elements.stride;
+                _equality_t equality = _equality_t::unequal;
+                if (elements.element < bytecode::TYPE_COUNT)
+                {
+                    equality = _fields_equal(at, slot, elements.element) ? _equality_t::equal : _equality_t::unequal;
+                }
+                else
+                {
+                    equality = _records_equal(context, elements.element - bytecode::RECORD_BASE, at, slot, steps, budget);
+                }
+                if (equality != _equality_t::unequal)
+                {
+                    *found = equality == _equality_t::equal ? index : elements.length;
+                    return equality;
+                }
+            }
+            return _equality_t::unequal;
+        }
+
+        // `index_of`'s `?int32` written whole at `to`: the index and its presence, or `none` (005/04 R5). It holds
+        // nothing counted.
+        static void _write_index(uint8_t *to, uint32_t found, uint32_t length)
+        {
+            uint64_t presence = 0;
+            bytecode::layout_t layout = bytecode::lay_out_optional(bytecode::scalar_layout(bytecode::type_t::int32), &presence);
+            memset(to, 0, static_cast<size_t>(layout.size));
+            if (found < length)
+            {
+                int32_t index = static_cast<int32_t>(found);
+                memcpy(to, &index, sizeof(index));
+                to[presence] = 1;
+            }
+        }
+
+        // `last`'s `?T`, of `record`, written whole at `to`: the last element and its presence, or `none`, the element
+        // retained before what `to` held is released.
+        static void _write_last(const context_t *context, uint8_t *to, uint32_t record, const _elements_t &elements)
+        {
+            uint8_t *last = elements.length > 0 ? elements.at + uint64_t{elements.length - 1} * elements.stride : nullptr;
+            if (last != nullptr)
+            {
+                _count_elements(context, elements.element, last, 1, _counting_t::retain);
+            }
+            _count_record(context, record, to, _counting_t::release);
+            memset(to, 0, static_cast<size_t>(bytecode::record_layout(context->program, record).size));
+            if (last != nullptr)
+            {
+                memcpy(to, last, static_cast<size_t>(elements.stride));
+                to[bytecode::presence_offset(context->program, record)] = 1;
+            }
+        }
+
+        // `sort`'s order (09, 11): an integer's by its type; a float's by `<`, every NaN after every number and equal
+        // to every other NaN, -0.0 equal to 0.0; a string's by its bytes.
+        static bool _ordered_before(const uint8_t *first, const uint8_t *second, uint32_t element)
+        {
+            if (element >= bytecode::RECORD_BASE)
+            {
+                return _text_order(_word_at(first), _word_at(second)) < 0;
+            }
+            uint64_t one = _load_field(first, static_cast<uint8_t>(element));
+            uint64_t other = _load_field(second, static_cast<uint8_t>(element));
+            switch (static_cast<bytecode::type_t>(element))
+            {
+            case bytecode::type_t::float32:
+            {
+                float32_t a = core::from_bits<float32_t>(one);
+                float32_t b = core::from_bits<float32_t>(other);
+                return a == a && (b != b || a < b);
+            }
+            case bytecode::type_t::float64:
+            {
+                float64_t a = core::from_bits<float64_t>(one);
+                float64_t b = core::from_bits<float64_t>(other);
+                return a == a && (b != b || a < b);
+            }
+            case bytecode::type_t::int8:
+            case bytecode::type_t::int16:
+            case bytecode::type_t::int32:
+            case bytecode::type_t::int64:
+                return static_cast<int64_t>(one) < static_cast<int64_t>(other);
+            default:
+                return one < other;
+            }
+        }
+
+        template <typename T>
+        static bool _sorts_before(const T &first, const T &second, void *user_data)
+        {
+            return _ordered_before(reinterpret_cast<const uint8_t *>(&first), reinterpret_cast<const uint8_t *>(&second), *static_cast<const uint32_t *>(user_data));
+        }
+
+        // `sort`'s charge (R33): length x ceil(log2(length)) steps, none under two elements, a fixed array's as a
+        // dynamic one's, since a sort's work passes its data's size; added, then held to the budget, the interrupt
+        // read with it. False when it passes them, before anything is made or moved.
+        static bool _sort_charged(const context_t *context, const _elements_t &elements, uint64_t *steps, uint64_t budget)
+        {
+            if (elements.length < 2)
+            {
+                return true;
+            }
+            uint64_t levels = 0;
+            while ((uint64_t{1} << levels) < elements.length)
+            {
+                levels++;
+            }
+            *steps += uint64_t{elements.length} * levels;
+            return *steps <= budget && !_interrupted(context);
+        }
+
+        // The elements sorted stably, by their size's word, with a scratch of their size from the run's allocator:
+        // false when it refused, the elements as they were.
+        static bool _sort_elements(const context_t *context, const _elements_t &elements)
+        {
+            uint32_t element = elements.element;
+            switch (elements.stride)
+            {
+            case 1:
+                return core::stable_sort<uint8_t>({.data = elements.at, .count = elements.length}, _sorts_before<uint8_t>, &element, context->run_allocator);
+            case 2:
+                return core::stable_sort<uint16_t>({.data = reinterpret_cast<uint16_t *>(elements.at), .count = elements.length}, _sorts_before<uint16_t>, &element, context->run_allocator);
+            case 4:
+                return core::stable_sort<uint32_t>({.data = reinterpret_cast<uint32_t *>(elements.at), .count = elements.length}, _sorts_before<uint32_t>, &element, context->run_allocator);
+            default:
+                PYCO_SCRIPT_ASSERT(elements.stride == 8, "a sorted element of 1, 2, 4 or 8 bytes");
+                return core::stable_sort<uint64_t>({.data = reinterpret_cast<uint64_t *>(elements.at), .count = elements.length}, _sorts_before<uint64_t>, &element, context->run_allocator);
+            }
+        }
+
+        // The elements at `first` and `second` exchanged, byte for byte: their counts stay with them.
+        static void _swap_elements(const _elements_t &elements, uint64_t first, uint64_t second)
+        {
+            uint8_t *one = elements.at + first * elements.stride;
+            uint8_t *other = elements.at + second * elements.stride;
+            for (uint64_t at = 0; at < elements.stride; at++)
+            {
+                uint8_t kept = one[at];
+                one[at] = other[at];
+                other[at] = kept;
+            }
+        }
+
+        // A dynamic array's `reversed` into the array word at `to`: a storage of its own, each element retained, then
+        // what `to` held released, so `to` may be the source's slot. Empty, the zero word.
+        static bytecode::trap_t _reverse_array(const context_t *context, uint8_t *to, const _elements_t &elements)
+        {
+            uint64_t made = 0;
+            if (elements.length > 0)
+            {
+                bytecode::array_header_t *storage = _new_storage(context, elements.element, elements.length, elements.length);
+                if (storage == nullptr)
+                {
+                    return bytecode::trap_t::out_of_memory;
+                }
+                for (uint32_t index = 0; index < elements.length; index++)
+                {
+                    memcpy(storage->elements + uint64_t{index} * elements.stride, elements.at + uint64_t{elements.length - 1 - index} * elements.stride, static_cast<size_t>(elements.stride));
+                }
+                _count_elements(context, elements.element, storage->elements, elements.length, _counting_t::retain);
+                made = reinterpret_cast<uintptr_t>(storage);
+            }
+            _release_array(context, to);
+            _set_word(to, made);
+            return bytecode::trap_t::none;
+        }
+
+        // A fixed array's `reversed` into the place at `to`, of the source's record: in place when it is the source,
+        // its counts unchanged; else each element retained, what `to` held released, then the elements copied. Two
+        // places of one fixed record are the same or apart, since none holds itself.
+        static void _reverse_fixed(const context_t *context, uint8_t *to, const _elements_t &elements, uint32_t record)
+        {
+            if (to == elements.at)
+            {
+                for (uint32_t index = 0; index < elements.length / 2; index++)
+                {
+                    _swap_elements(elements, index, elements.length - 1 - index);
+                }
+                return;
+            }
+            _count_elements(context, elements.element, elements.at, elements.length, _counting_t::retain);
+            _count_record(context, record, to, _counting_t::release);
+            for (uint32_t index = 0; index < elements.length; index++)
+            {
+                memcpy(to + uint64_t{index} * elements.stride, elements.at + uint64_t{elements.length - 1 - index} * elements.stride, static_cast<size_t>(elements.stride));
+            }
+        }
+
+        // An `array_call` row (005/06-2c), its method the second word's low byte, `c` above it: each method's trap
+        // decided first, then its array made its own where it writes it. `budget_exhausted` when the budget or an
+        // interrupt stopped it, which the row's body takes as the `step` row does, consuming the interrupt.
+        static bytecode::trap_t _array_call(const context_t *context, uint64_t *registers, uint32_t word, uint32_t second, uint64_t *steps, uint64_t budget)
+        {
+            auto method = static_cast<bytecode::array_method_t>(second & 0xFF);
+            uint8_t a = _a(word);
+            uint8_t b = _b(word);
+            uint8_t c = static_cast<uint8_t>(second >> 8);
+            switch (method)
+            {
+            case bytecode::array_method_t::last:
+                _write_last(context, reinterpret_cast<uint8_t *>(registers[a]), second >> 8, _dynamic_elements(context, _word_at(reinterpret_cast<const uint8_t *>(registers[b]))));
+                return bytecode::trap_t::none;
+            case bytecode::array_method_t::contains:
+            case bytecode::array_method_t::index_of:
+            {
+                _elements_t elements = _dynamic_elements(context, _word_at(reinterpret_cast<const uint8_t *>(registers[b])));
+                uint32_t found = 0;
+                bool slot = elements.length > 0 && elements.element >= bytecode::RECORD_BASE;
+                _equality_t equality = _search(context, elements, slot ? reinterpret_cast<const uint8_t *>(registers[c]) : nullptr, registers[c], steps, budget, &found);
+                if (equality == _equality_t::exhausted)
+                {
+                    return bytecode::trap_t::budget_exhausted;
+                }
+                if (method == bytecode::array_method_t::contains)
+                {
+                    registers[a] = found < elements.length ? 1 : 0;
+                }
+                else
+                {
+                    _write_index(reinterpret_cast<uint8_t *>(registers[a]), found, elements.length);
+                }
+                return bytecode::trap_t::none;
+            }
+            case bytecode::array_method_t::reversed:
+                return _reverse_array(context, reinterpret_cast<uint8_t *>(registers[a]), _dynamic_elements(context, _word_at(reinterpret_cast<const uint8_t *>(registers[b]))));
+            default:
+                break;
+            }
+            // The writing ones: the array is `a`'s, but `remove`'s, which is `b`'s.
+            bool removes = method == bytecode::array_method_t::remove || method == bytecode::array_method_t::remove_record;
+            uint8_t *slot = reinterpret_cast<uint8_t *>(registers[removes ? b : a]);
+            _elements_t elements = _dynamic_elements(context, _word_at(slot));
+            switch (method)
+            {
+            case bytecode::array_method_t::remove:
+            case bytecode::array_method_t::remove_record:
+                // An index's canonical bits as a uint64, so a negative one of a signed type is past every length.
+                if (registers[c] >= elements.length)
+                {
+                    return bytecode::trap_t::index_out_of_bounds;
+                }
+                break;
+            case bytecode::array_method_t::swap:
+                if (registers[b] >= elements.length || registers[c] >= elements.length)
+                {
+                    return bytecode::trap_t::index_out_of_bounds;
+                }
+                break;
+            case bytecode::array_method_t::sort:
+                if (!_sort_charged(context, elements, steps, budget))
+                {
+                    return bytecode::trap_t::budget_exhausted;
+                }
+                break;
+            case bytecode::array_method_t::clear:
+            {
+                if (_word_at(slot) == 0)
+                {
+                    return bytecode::trap_t::none;
+                }
+                bytecode::array_header_t *header = _array(_word_at(slot));
+                if (header->count != 1 || header->owner != nullptr)
+                {
+                    // Shared storage let go of; its own kept, with its capacity (09).
+                    _release_array(context, slot);
+                    _set_word(slot, 0);
+                    return bytecode::trap_t::none;
+                }
+                _count_elements(context, elements.element, elements.at, elements.length, _counting_t::release);
+                header->length = 0;
+                return bytecode::trap_t::none;
+            }
+            default:
+                break;
+            }
+            if (elements.length < 2 && method == bytecode::array_method_t::sort)
+            {
+                return bytecode::trap_t::none;
+            }
+            bytecode::array_header_t *header = _unique(context, slot, elements.element, elements.length);
+            if (header == nullptr)
+            {
+                return bytecode::trap_t::out_of_memory;
+            }
+            elements.at = header->elements;
+            switch (method)
+            {
+            case bytecode::array_method_t::remove:
+            case bytecode::array_method_t::remove_record:
+            {
+                uint64_t index = registers[c];
+                uint8_t *at = elements.at + index * elements.stride;
+                if (method == bytecode::array_method_t::remove)
+                {
+                    registers[a] = _load_field(at, static_cast<uint8_t>(second >> 16));
+                }
+                else
+                {
+                    // Moved out, its counts with it.
+                    uint8_t *to = reinterpret_cast<uint8_t *>(registers[a]);
+                    _count_record(context, elements.element - bytecode::RECORD_BASE, to, _counting_t::release);
+                    memcpy(to, at, static_cast<size_t>(elements.stride));
+                }
+                memmove(at, at + elements.stride, static_cast<size_t>((elements.length - index - 1) * elements.stride));
+                header->length = elements.length - 1;
+                return bytecode::trap_t::none;
+            }
+            case bytecode::array_method_t::swap:
+                _swap_elements(elements, registers[b], registers[c]);
+                return bytecode::trap_t::none;
+            default: // sort
+                return _sort_elements(context, elements) ? bytecode::trap_t::none : bytecode::trap_t::out_of_memory;
+            }
+        }
+
+        // `insert` (005/06-2c): the index up to the length (R16), then the array made its own with room for one more,
+        // the elements from the index moved up and the value written there: a scalar's register bits, or a record's
+        // slot at `from`, retained.
+        static bytecode::trap_t _insert(const context_t *context, uint8_t *slot, uint64_t index, uint32_t element, uint64_t bits, const uint8_t *from)
+        {
+            uint32_t length = _array_length(_word_at(slot));
+            if (index > length)
+            {
+                return bytecode::trap_t::index_out_of_bounds;
+            }
+            bytecode::array_header_t *header = _unique(context, slot, element, uint64_t{length} + 1);
+            if (header == nullptr)
+            {
+                return bytecode::trap_t::out_of_memory;
+            }
+            uint64_t stride = _stride(context->program, element);
+            uint8_t *at = header->elements + index * stride;
+            memmove(at + stride, at, static_cast<size_t>((length - index) * stride));
+            if (element < bytecode::TYPE_COUNT)
+            {
+                _store_field(at, static_cast<uint8_t>(element), bits);
+            }
+            else
+            {
+                _count_record(context, element - bytecode::RECORD_BASE, const_cast<uint8_t *>(from), _counting_t::retain);
+                memcpy(at, from, static_cast<size_t>(stride));
+            }
+            header->length = length + 1;
+            return bytecode::trap_t::none;
+        }
+
+        // `reserve` (005/06-2c): a count of any integer type read in full, an unsigned one's bits a uint64's, a signed
+        // one's an int64's; below 0 `negative_count`, past R1's bound `out_of_memory`, as a growth past it is; then
+        // the array made its own with room for that many elements in all.
+        static bytecode::trap_t _reserve(const context_t *context, uint8_t *slot, uint64_t count, bool is_unsigned, uint32_t element)
+        {
+            if (!is_unsigned && static_cast<int64_t>(count) < 0)
+            {
+                return bytecode::trap_t::negative_count;
+            }
+            uint32_t length = _array_length(_word_at(slot));
+            uint64_t room = count > length ? count : length;
+            if (room == 0)
+            {
+                return bytecode::trap_t::none;
+            }
+            return _unique(context, slot, element, room) == nullptr ? bytecode::trap_t::out_of_memory : bytecode::trap_t::none;
+        }
+
+        // A fixed array's method row by its extended code (the first word's top byte).
+        static opcode_t _fixed_opcode(uint32_t code)
+        {
+            if (code == bytecode::code_of(opcode_t::fixed_contains))
+            {
+                return opcode_t::fixed_contains;
+            }
+            if (code == bytecode::code_of(opcode_t::fixed_index_of))
+            {
+                return opcode_t::fixed_index_of;
+            }
+            if (code == bytecode::code_of(opcode_t::fixed_sort))
+            {
+                return opcode_t::fixed_sort;
+            }
+            return code == bytecode::code_of(opcode_t::fixed_reversed) ? opcode_t::fixed_reversed : opcode_t::fixed_swap;
+        }
+
+        // A fixed array's row (005/06-2c, R7): `fixed_contains` and `fixed_index_of` a the result, b the fixed array, c
+        // the value; `fixed_sort` a the fixed array; `fixed_reversed` a the destination, b the fixed array;
+        // `fixed_swap` a the fixed array, b and c the indexes. The fixed record above the second word's low byte.
+        static bytecode::trap_t _fixed_method(const context_t *context, uint64_t *registers, opcode_t opcode, uint8_t a, uint8_t b, uint8_t c, uint32_t record, uint64_t *steps, uint64_t budget)
+        {
+            switch (opcode)
+            {
+            case opcode_t::fixed_contains:
+            case opcode_t::fixed_index_of:
+            {
+                _elements_t elements = _fixed_elements(context, reinterpret_cast<uint8_t *>(registers[b]), record);
+                uint32_t found = 0;
+                bool slot = elements.element >= bytecode::RECORD_BASE;
+                _equality_t equality = _search(context, elements, slot ? reinterpret_cast<const uint8_t *>(registers[c]) : nullptr, registers[c], steps, budget, &found);
+                if (equality == _equality_t::exhausted)
+                {
+                    return bytecode::trap_t::budget_exhausted;
+                }
+                if (opcode == opcode_t::fixed_contains)
+                {
+                    registers[a] = found < elements.length ? 1 : 0;
+                }
+                else
+                {
+                    _write_index(reinterpret_cast<uint8_t *>(registers[a]), found, elements.length);
+                }
+                return bytecode::trap_t::none;
+            }
+            case opcode_t::fixed_sort:
+            {
+                _elements_t elements = _fixed_elements(context, reinterpret_cast<uint8_t *>(registers[a]), record);
+                if (!_sort_charged(context, elements, steps, budget))
+                {
+                    return bytecode::trap_t::budget_exhausted;
+                }
+                return elements.length < 2 || _sort_elements(context, elements) ? bytecode::trap_t::none : bytecode::trap_t::out_of_memory;
+            }
+            case opcode_t::fixed_reversed:
+                _reverse_fixed(context, reinterpret_cast<uint8_t *>(registers[a]), _fixed_elements(context, reinterpret_cast<uint8_t *>(registers[b]), record), record);
+                return bytecode::trap_t::none;
+            default: // fixed_swap
+            {
+                _elements_t elements = _fixed_elements(context, reinterpret_cast<uint8_t *>(registers[a]), record);
+                if (registers[b] >= elements.length || registers[c] >= elements.length)
+                {
+                    return bytecode::trap_t::index_out_of_bounds;
+                }
+                _swap_elements(elements, registers[b], registers[c]);
+                return bytecode::trap_t::none;
+            }
+            }
         }
 
         constexpr uint64_t _aligned_8(uint64_t size)
@@ -2486,9 +3002,13 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_memory_compare(format, page, result, operands, evaluation, kind, other)                                                                                 \
     {                                                                                                                                                                             \
         _check<format_t::memory_compare, page_t::extended, type_class_t::none>(net, pc, registers);                                                                               \
-        bool equal = _records_equal(context->program, pc[1] >> 8, reinterpret_cast<const uint8_t *>(registers[_b(word)]),                                                \
-                                    reinterpret_cast<const uint8_t *>(registers[_c<format_t::memory_compare, page_t::extended>(word, pc)]));                                     \
-        registers[_a(word)] = equal == ((word >> 24) == bytecode::code_of(opcode_t::equal_records)) ? 1 : 0;                                                                     \
+        _equality_t found = _records_equal(context, pc[1] >> 8, reinterpret_cast<const uint8_t *>(registers[_b(word)]),                                                          \
+                                           reinterpret_cast<const uint8_t *>(registers[_c<format_t::memory_compare, page_t::extended>(word, pc)]), &steps, budget);              \
+        if (found == _equality_t::exhausted) [[unlikely]]                                                                                                                         \
+        {                                                                                                                                                                         \
+            goto _budget_trapped;                                                                                                                                                 \
+        }                                                                                                                                                                         \
+        registers[_a(word)] = (found == _equality_t::equal) == ((word >> 24) == bytecode::code_of(opcode_t::equal_records)) ? 1 : 0;                                            \
         pc += _WORDS<format_t::memory_compare, page_t::extended>;                                                                                                                 \
         PYCO_SCRIPT_VM_NEXT();                                                                                                                                                    \
     }
@@ -2816,6 +3336,68 @@ namespace pyco_script
         }                                                                                                                             \
         pc += _WORDS<format_t::array_split, page_t::extended>;                                                                         \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
+    }
+
+// 09's other methods (005/06-2c): out of line, each deciding its trap before it makes or moves anything; a budget
+// spent or an interrupt met at a compared pair, or at `sort`'s charge, is the `step` row's trap.
+#define PYCO_SCRIPT_VM_BODY_array_call(format, page, result, operands, evaluation, kind, other)                         \
+    {                                                                                                                  \
+        _check<format_t::array_call, page_t::extended, type_class_t::none>(net, pc, registers);                       \
+        trap = _array_call(context, registers, word, pc[1], &steps, budget);                                           \
+        if (trap != bytecode::trap_t::none) [[unlikely]]                                                               \
+        {                                                                                                              \
+            if (trap == bytecode::trap_t::budget_exhausted)                                                            \
+            {                                                                                                          \
+                goto _budget_trapped;                                                                                  \
+            }                                                                                                          \
+            goto _trapped;                                                                                             \
+        }                                                                                                              \
+        pc += _WORDS<format_t::array_call, page_t::extended>;                                                          \
+        PYCO_SCRIPT_VM_NEXT();                                                                                         \
+    }
+// `insert`'s scalar and record rows, told apart by their operands' class, the element above `c`.
+#define PYCO_SCRIPT_VM_BODY_array_insert(format, page, result, operands, evaluation, kind, other)                       \
+    {                                                                                                                  \
+        _check<format_t::array_insert, page_t::extended, type_class_t::none>(net, pc, registers);                     \
+        constexpr bool RECORD = type_class_t::operands == type_class_t::address;                                       \
+        trap = _insert(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), registers[static_cast<uint8_t>(pc[1])], \
+                       RECORD ? bytecode::RECORD_BASE + (pc[1] >> 8) : pc[1] >> 8, registers[_b(word)],                \
+                       RECORD ? reinterpret_cast<const uint8_t *>(registers[_b(word)]) : nullptr);                    \
+        if (trap != bytecode::trap_t::none) [[unlikely]]                                                               \
+        {                                                                                                              \
+            goto _trapped;                                                                                             \
+        }                                                                                                              \
+        pc += _WORDS<format_t::array_insert, page_t::extended>;                                                        \
+        PYCO_SCRIPT_VM_NEXT();                                                                                         \
+    }
+#define PYCO_SCRIPT_VM_BODY_array_reserve(format, page, result, operands, evaluation, kind, other)                      \
+    {                                                                                                                  \
+        _check<format_t::array_reserve, page_t::extended, type_class_t::none>(net, pc, registers);                    \
+        constexpr bool RECORD = type_class_t::operands == type_class_t::address;                                       \
+        trap = _reserve(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), registers[_b(word)],                \
+                        (pc[1] & bytecode::RESERVE_UNSIGNED) != 0, RECORD ? bytecode::RECORD_BASE + (pc[1] >> 8) : pc[1] >> 8); \
+        if (trap != bytecode::trap_t::none) [[unlikely]]                                                               \
+        {                                                                                                              \
+            goto _trapped;                                                                                             \
+        }                                                                                                              \
+        pc += _WORDS<format_t::array_reserve, page_t::extended>;                                                       \
+        PYCO_SCRIPT_VM_NEXT();                                                                                         \
+    }
+// A fixed array's five, one format, the row's own code (the first word's top byte) telling them apart.
+#define PYCO_SCRIPT_VM_BODY_fixed_method(format, page, result, operands, evaluation, kind, other)                       \
+    {                                                                                                                  \
+        _check<format_t::fixed_method, page_t::extended, type_class_t::none>(net, pc, registers);                     \
+        trap = _fixed_method(context, registers, _fixed_opcode(word >> 24), _a(word), _b(word), static_cast<uint8_t>(pc[1]), pc[1] >> 8, &steps, budget); \
+        if (trap != bytecode::trap_t::none) [[unlikely]]                                                               \
+        {                                                                                                              \
+            if (trap == bytecode::trap_t::budget_exhausted)                                                            \
+            {                                                                                                          \
+                goto _budget_trapped;                                                                                  \
+            }                                                                                                          \
+            goto _trapped;                                                                                             \
+        }                                                                                                              \
+        pc += _WORDS<format_t::fixed_method, page_t::extended>;                                                        \
+        PYCO_SCRIPT_VM_NEXT();                                                                                         \
     }
 
 #define PYCO_SCRIPT_VM_BODY_trap_message(format, page, result, operands, evaluation, kind, other)                                                  \

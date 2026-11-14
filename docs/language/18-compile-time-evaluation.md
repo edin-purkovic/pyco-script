@@ -240,9 +240,16 @@ main :: function() string {
   and every machine, and no host can change them, since whether a program compiles must not depend on where it is
   compiled. Depth and steps are counted as the source writes the program, as at run time
   ([20](20-the-host.md#steps-and-depth)). Memory is counted in the language's own terms, not an allocator's bytes: the
-  elements of arrays and maps and the bytes of strings alive at once. M3 sets the three numbers. Going past one is an
-  error at the constant (E9903) whose message names the limit, so a constant whose computation never ends is an error,
-  not a compiler that hangs.
+  elements of arrays and maps and the bytes of strings alive at once. Going past one is an error (E9903) whose message
+  names the limit, so a constant whose computation never ends is an error, not a compiler that hangs.
+  - **Memory: 16,777,216 (2^24) bytes and elements,** summed over a compile, since a constant lives until the compile
+    ends: the bytes of every string a constant expression makes (a join, an interpolation, a text form, a slice) and
+    the elements of every array one makes (a slice). A literal's own bytes and elements are the source's and count
+    nothing.
+  - **Steps: 1,048,576 (2^20),** each pair of elements a constant comparison compares, as a run counts them, a fixed
+    array's too (a repeated form's pair once), stopping at the first difference.
+  - **Depth** is set with compile-time calls.
+  - E9903 is reported at the expression that passes a limit, once a compile; nothing is made after it.
 
 ```pyco
 first_of :: function(values []int) int {

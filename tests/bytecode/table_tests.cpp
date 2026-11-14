@@ -141,12 +141,17 @@ void the_table_traps_as_the_evaluator_does(test::context_t *context)
         {
             // Only a step, a call, `trap` and `trap_message`, a string's rows and an array's raise a trap no evaluator
             // computes: the limits', `assert`'s and `must`'s, a string's `out_of_memory` and 10's two (005/05), and an
-            // array's bounds, `array_empty` and `empty_separator` (06), and a fixed array's bounds (06 R2), each only
-            // theirs.
-            bool control = opcode == bytecode::opcode_t::step || opcode == bytecode::opcode_t::call || opcode == bytecode::opcode_t::trap || opcode == bytecode::opcode_t::trap_message;
+            // array's bounds, `array_empty` and `empty_separator` (06), a fixed array's bounds (06 R2), and `==`'s and
+            // `!=`'s budget at each pair of array elements (R33), each only theirs; and the methods' (005/06-2c): the
+            // budget of `contains`, `index_of` and `sort` (R33), and `reserve`'s `negative_count`.
+            bool control = opcode == bytecode::opcode_t::step || opcode == bytecode::opcode_t::call || opcode == bytecode::opcode_t::trap || opcode == bytecode::opcode_t::trap_message ||
+                           ((opcode == bytecode::opcode_t::equal_records || opcode == bytecode::opcode_t::not_equal_records) && info.traps == bytecode::TRAP_BUDGET_EXHAUSTED);
             uint32_t strings = bytecode::TRAP_OUT_OF_MEMORY | bytecode::TRAP_INDEX_OUT_OF_BOUNDS | bytecode::TRAP_STRING_BOUNDARY | bytecode::TRAP_ARRAY_EMPTY | bytecode::TRAP_EMPTY_SEPARATOR;
             bool array = info.format >= format_t::array_measure && info.format <= format_t::fixed_slice;
-            bool string = (info.operands == bytecode::type_class_t::address || array) && (info.traps & ~strings) == 0;
+            bool searches = opcode == bytecode::opcode_t::array_call || opcode == bytecode::opcode_t::fixed_contains || opcode == bytecode::opcode_t::fixed_index_of || opcode == bytecode::opcode_t::fixed_sort;
+            bool reserves = info.format == format_t::array_reserve;
+            uint32_t allowed = strings | (searches ? bytecode::TRAP_BUDGET_EXHAUSTED : 0u) | (reserves ? bytecode::TRAP_NEGATIVE_COUNT : 0u);
+            bool string = (info.operands == bytecode::type_class_t::address || array) && (info.traps & ~allowed) == 0;
             PYCO_SCRIPT_CHECK(context, control || string || info.traps == 0);
             continue;
         }
@@ -257,7 +262,8 @@ void the_pages_hold_their_rows(test::context_t *context)
 {
     // Each row has a code on its page, the next in the table's order, and the page gives the row back; `extended` is
     // primary, and every extended row is of a format the extended encoding has (R3): ab, abc, abc_count, a memory
-    // row's (plans/005-data 01 R17, 03 R9), a string row's (05), or an array's record row or split (06).
+    // row's (plans/005-data 01 R17, 03 R9), a string row's (05), an array's record row or split (06), or a method's
+    // (06-2c).
     uint32_t counts[2] = {};
     bool held = true;
     for (uint32_t index = 0; index < bytecode::opcode_count(); index++)
@@ -274,7 +280,8 @@ void the_pages_hold_their_rows(test::context_t *context)
                         info.format == format_t::string_measure || info.format == format_t::string_at || info.format == format_t::string_slice ||
                         info.format == format_t::string_call || info.format == format_t::trap_message || info.format == format_t::array_record_at || info.format == format_t::array_record_put ||
                         info.format == format_t::array_record_push || info.format == format_t::array_record_pop || info.format == format_t::array_split || info.format == format_t::fixed_record_at ||
-                        info.format == format_t::fixed_record_put || info.format == format_t::fixed_fill || info.format == format_t::fixed_record_fill);
+                        info.format == format_t::fixed_record_put || info.format == format_t::fixed_fill || info.format == format_t::fixed_record_fill || info.format == format_t::array_call ||
+                        info.format == format_t::array_insert || info.format == format_t::array_reserve || info.format == format_t::fixed_method);
     }
     PYCO_SCRIPT_CHECK(context, held);
     PYCO_SCRIPT_CHECK(context, counts[0] == bytecode::page_count(bytecode::page_t::primary) && counts[1] == bytecode::page_count(bytecode::page_t::extended));
@@ -289,7 +296,7 @@ void the_pages_hold_their_rows(test::context_t *context)
 void types_and_traps_are_the_irs(test::context_t *context)
 {
     // The traps by name and in order, and the types in core's order with their spellings (03).
-    PYCO_SCRIPT_CHECK_EQUAL(context, bytecode::TRAP_COUNT, static_cast<uint32_t>(ir::trap_t::invalid_step) + 1);
+    PYCO_SCRIPT_CHECK_EQUAL(context, bytecode::TRAP_COUNT, static_cast<uint32_t>(ir::trap_t::negative_count) + 1);
     for (uint32_t index = 0; index < bytecode::TRAP_COUNT; index++)
     {
         PYCO_SCRIPT_CHECK(context, core::equal(bytecode::trap_name(static_cast<bytecode::trap_t>(index)), ir::trap_name(static_cast<ir::trap_t>(index))));

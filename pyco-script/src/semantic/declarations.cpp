@@ -720,10 +720,6 @@ namespace pyco_script
         {
             PYCO_SCRIPT_UNUSED(file);
             diagnostics::report(checker->diagnostics, code_t::e0604, range, name);
-            if (_distinct_conversion_note(checker, type, {}))
-            {
-                return; // R39: the base's methods, which it keeps none of, through a conversion
-            }
             const type_table_t *types = &checker->model->types;
             type_t base = representation(types, type);
             symbol_t owner = is_distinct(types, type) ? symbol_t{distinct_symbol(types, type)}
@@ -756,6 +752,8 @@ namespace pyco_script
             core::destroy(&rows);
             if (nearest._value == 0 || !kept)
             {
+                // R39: a distinct array's base's methods, which it keeps none of, through a conversion.
+                PYCO_SCRIPT_UNUSED(kept && _distinct_conversion_note(checker, type, {}));
                 return;
             }
             core::string_builder_t *note = _scratch(checker);
@@ -766,6 +764,8 @@ namespace pyco_script
                 _refused(checker);
             }
             diagnostics::note(checker->diagnostics, core::view(note));
+            // R39: and a distinct array's base's methods, which it keeps none of, through a conversion.
+            PYCO_SCRIPT_UNUSED(_distinct_conversion_note(checker, type, {}));
         }
 
         // A struct's fields (06), each a symbol of its own right after the struct's, in declaration order: its name's
@@ -3680,6 +3680,7 @@ namespace pyco_script
             core::destroy(&checker->body.declared);
             core::destroy(&checker->body.blocks);
             core::destroy(&checker->body.loops);
+            core::destroy(&checker->body.fixed_walks);
             core::destroy(&checker->body.undefined);
             core::destroy(&checker->body.indexed);
             core::destroy(&checker->body.declarations);
@@ -3735,6 +3736,7 @@ namespace pyco_script
                          .declared = {.allocator = allocator},
                          .blocks = {.allocator = allocator},
                          .loops = {.allocator = allocator},
+                         .fixed_walks = {.allocator = allocator},
                          .defers = 0,
                          .undefined = {.allocator = allocator, .seed = options.map_seed},
                          .dead = false,
@@ -3768,6 +3770,9 @@ namespace pyco_script
                 .shape_depths = {.allocator = allocator},
                 .shape_road_walks = {.allocator = allocator},
                 .shape_road_added = {.allocator = allocator},
+                .folded_bytes = 0,
+                .folded_pairs = 0,
+                .fold_limited = false,
             };
             if (!_start(&checker))
             {

@@ -123,6 +123,11 @@ namespace pyco_script
             // Arrays (plans/005-data 06): every array of the run, the program's first; the entries freed, for reuse.
             core::array_t<_array_t> arrays;
             core::array_t<uint32_t> free_arrays;
+            // The run's steps and budget, which `==`'s walk spends at each pair of a dynamic array's elements, and
+            // whether a walk spent past it (R33).
+            uint64_t *steps;
+            uint64_t step_budget;
+            bool exhausted;
         };
 
         // Whether an assumption holds; when it does not, it is the run's broken one, and the run stops.
@@ -298,6 +303,10 @@ namespace pyco_script
             case format_t::fixed_fill:
             case format_t::fixed_record_fill:
             case format_t::fixed_slice:
+            case format_t::array_call:
+            case format_t::array_insert:
+            case format_t::array_reserve:
+            case format_t::fixed_method:
             {
                 // Each register a string's, an array's or a fixed array's row names, its slice's bounds among them
                 // (005/05, 06).
@@ -354,13 +363,14 @@ namespace pyco_script
         static bool _is_fixed_row(format_t format)
         {
             return format == format_t::fixed_at || format == format_t::fixed_put || format == format_t::fixed_record_at || format == format_t::fixed_record_put || format == format_t::fixed_fill || format == format_t::fixed_record_fill ||
-                   format == format_t::fixed_slice;
+                   format == format_t::fixed_slice || format == format_t::fixed_method;
         }
 
         static bool _is_array_row(format_t format)
         {
             return format == format_t::array_measure || format == format_t::array_at || format == format_t::array_put || format == format_t::array_push || format == format_t::array_pop || format == format_t::array_slice ||
-                   format == format_t::array_record_at || format == format_t::array_record_put || format == format_t::array_record_push || format == format_t::array_record_pop || format == format_t::array_split;
+                   format == format_t::array_record_at || format == format_t::array_record_put || format == format_t::array_record_push || format == format_t::array_record_pop || format == format_t::array_split ||
+                   format == format_t::array_call || format == format_t::array_insert || format == format_t::array_reserve;
         }
 
         static bool _is_memory(format_t format)
@@ -1195,7 +1205,12 @@ namespace pyco_script
         // its elements, a counted one retained, the old released. Null past R1's limits (`*limited`) or when refused.
         static _array_t *_own_array(_machine_t *machine, uint8_t *slot, uint32_t element, uint64_t room, bool *limited)
         {
-            *limited = false;
+            // A room past R1's bound refused before the doubling, which `reserve`'s count could overflow (005/06-2c).
+            *limited = room > bytecode::ARRAY_LENGTH_MAXIMUM;
+            if (*limited)
+            {
+                return nullptr;
+            }
             uint64_t word = 0;
             memcpy(&word, slot, sizeof(word));
             _array_t *array = nullptr;
@@ -1724,7 +1739,8 @@ namespace pyco_script
         }
 
         // Two arrays' words by their elements (plans/005-data 06 R10): equal lengths, then each pair, never by the
-        // words alone, since an element may be a NaN.
+        // words alone, since an element may be a NaN. Each pair spends one of the run's steps, the differing pair
+        // included, in the VM's order; past the budget the walk stops unequal, `exhausted` set (R33).
         static bool _arrays_equal(_machine_t *machine, uint32_t element, uint64_t first, uint64_t second, bool *equal)
         {
             _array_t *arrays[2] = {};
@@ -1737,6 +1753,12 @@ namespace pyco_script
             uint32_t length = _length_of(arrays[0]);
             for (uint32_t which = 0; which < length && *equal; which++)
             {
+                if (++*machine->steps > machine->step_budget)
+                {
+                    machine->exhausted = true;
+                    *equal = false;
+                    return true;
+                }
                 const uint8_t *left = _elements_of(machine, &machine->arrays.data[first - 1]) + which * stride;
                 const uint8_t *right = _elements_of(machine, &machine->arrays.data[second - 1]) + which * stride;
                 if (element < bytecode::TYPE_COUNT)
@@ -2430,6 +2452,601 @@ namespace pyco_script
             *made_place.written = 1;
             PYCO_SCRIPT_UNUSED(_release_array(machine, old)); // a broken assumption is the machine's, kept there
             return true;
+        }
+
+        // ---- 09's other methods (005/06-2c) -------------------------------------------------------------------------
+
+        // A method row's method: an `array_call`'s first nine in its order, then `insert` and `reserve`, rows of their
+        // own; a fixed array's five by their opcodes.
+        enum class _method_t : uint8_t
+        {
+            last,
+            remove,
+            remove_record,
+            clear,
+            contains,
+            index_of,
+            sort,
+            reversed,
+            swap,
+            insert,
+            reserve,
+        };
+
+        static_assert(static_cast<uint32_t>(_method_t::swap) == static_cast<uint32_t>(bytecode::array_method_t::swap) && static_cast<uint32_t>(_method_t::insert) == bytecode::ARRAY_METHOD_COUNT,
+                      "an array_call's methods first, in its order");
+
+        // `sort`'s order (09, 11), the oracle's own: an integer's by its type; a float's by `<`, every NaN after every
+        // number and equal to every other NaN, -0.0 equal to 0.0; a string's by its bytes, a prefix first.
+        static bool _sorts_before(_machine_t *machine, const uint8_t *first, const uint8_t *second, uint32_t element)
+        {
+            if (element >= bytecode::RECORD_BASE)
+            {
+                uint64_t words[2] = {};
+                memcpy(&words[0], first, sizeof(uint64_t));
+                memcpy(&words[1], second, sizeof(uint64_t));
+                _text_t *texts[2] = {};
+                if (!_text_of(machine, words[0], &texts[0]) || !_text_of(machine, words[1], &texts[1]))
+                {
+                    return false; // the broken assumption is the machine's, which ends the run
+                }
+                uint32_t lengths[2] = {_length_of(texts[0]), _length_of(texts[1])};
+                uint32_t common = lengths[0] < lengths[1] ? lengths[0] : lengths[1];
+                int32_t order = common == 0 ? 0 : memcmp(_bytes_of(texts[0]), _bytes_of(texts[1]), common);
+                return order != 0 ? order < 0 : lengths[0] < lengths[1];
+            }
+            bytecode::type_t type = static_cast<bytecode::type_t>(element);
+            uint64_t one = _field_bits(first, element);
+            uint64_t other = _field_bits(second, element);
+            if (type == bytecode::type_t::float32 || type == bytecode::type_t::float64)
+            {
+                double a = 0;
+                double b = 0;
+                if (type == bytecode::type_t::float32)
+                {
+                    float narrow[2] = {};
+                    uint32_t bits[2] = {static_cast<uint32_t>(one), static_cast<uint32_t>(other)};
+                    memcpy(narrow, bits, sizeof(narrow));
+                    a = static_cast<double>(narrow[0]);
+                    b = static_cast<double>(narrow[1]);
+                }
+                else
+                {
+                    memcpy(&a, &one, sizeof(a));
+                    memcpy(&b, &other, sizeof(b));
+                }
+                return a == a && (b != b || a < b);
+            }
+            return bytecode::is_signed(type) ? static_cast<int64_t>(one) < static_cast<int64_t>(other) : one < other;
+        }
+
+        // `length` elements of `stride` bytes at `elements` sorted stably by insertion into a scratch run, the oracle's
+        // own (not core's merge sort): each element placed after every one not after it. False when refused.
+        static bool _sort_elements(_machine_t *machine, uint8_t *elements, uint32_t length, uint64_t stride, uint32_t element)
+        {
+            core::array_t<uint8_t> sorted = {.allocator = machine->arrays.allocator};
+            if (!core::resize(&sorted, static_cast<uint32_t>(uint64_t{length} * stride)))
+            {
+                return false;
+            }
+            for (uint32_t placed = 0; placed < length; placed++)
+            {
+                const uint8_t *next = elements + uint64_t{placed} * stride;
+                // A binary search for the first sorted element `next` goes before, so equal ones keep their order.
+                uint32_t low = 0;
+                uint32_t high = placed;
+                while (low < high)
+                {
+                    uint32_t middle = low + (high - low) / 2;
+                    if (_sorts_before(machine, next, sorted.data + uint64_t{middle} * stride, element))
+                    {
+                        high = middle;
+                    }
+                    else
+                    {
+                        low = middle + 1;
+                    }
+                }
+                memmove(sorted.data + uint64_t{low + 1} * stride, sorted.data + uint64_t{low} * stride, static_cast<size_t>(uint64_t{placed - low} * stride));
+                memcpy(sorted.data + uint64_t{low} * stride, next, static_cast<size_t>(stride));
+            }
+            if (length > 0)
+            {
+                memcpy(elements, sorted.data, static_cast<size_t>(uint64_t{length} * stride));
+            }
+            core::destroy(&sorted);
+            return true;
+        }
+
+        // Whether `record` is an optional whose value is of `element`'s type word (005/04 R5).
+        static bool _optional_of(const _machine_t *machine, uint32_t record, uint32_t element)
+        {
+            return _is_optional(machine, record) && bytecode::record(machine->program, _payload_of(machine, record)).fields.data[0] == element;
+        }
+
+        // 09's other methods (005/06-2c): an `array_call` row, `insert`'s and `reserve`'s rows, and a fixed array's
+        // five. Every bit the row does not use zero, and the record or type it names in range (R1's 9); each reference
+        // live, to a slot of its record: the array an array (a fixed row's the fixed record it names, an `insert`'s or
+        // a `reserve`'s of the element it names), a record element's value or destination of its record, `last`'s an
+        // optional of the element (the record its row names), `index_of`'s a `?int32`, `reversed`'s destination its
+        // source's record; written but where the row writes it whole; mutable where it is written through. Each value
+        // within the element's type, an index or a count within an integer type, `sort`'s element ordered (the memory
+        // and type assumptions). Then the row's work as the IR's interpreter does it, its trap decided before anything
+        // is made or moved (R16): each pair of a dynamic array's own elements compared one step, a fixed array's
+        // nothing, and `sort` charged by its length before it starts, either kind's (R33). False when the allocator
+        // refused.
+        static bool _method_row(_machine_t *machine, outcome_t *outcome, const _frame_t *frame, uint64_t *registers, uint8_t *shadows, const instruction_t &instruction, uint32_t at)
+        {
+            format_t format = bytecode::opcode_info(instruction.opcode).format;
+            bool fixed = format == format_t::fixed_method;
+            _method_t method = _method_t::insert;
+            uint8_t third = instruction.c;
+            bool bits = true;
+            uint32_t named_element = UINT32_MAX; // the element an `insert` or a `reserve` names
+            switch (format)
+            {
+            case format_t::array_call:
+            {
+                uint32_t code = instruction.word & 0xFF;
+                bits = code < bytecode::ARRAY_METHOD_COUNT;
+                method = static_cast<_method_t>(code);
+                third = bytecode::array_method_third(instruction);
+                if (bits && method == _method_t::last)
+                {
+                    bits = bytecode::array_method_record(instruction) < machine->layouts.count;
+                }
+                else if (bits)
+                {
+                    bool reads_third = method == _method_t::remove || method == _method_t::remove_record || method == _method_t::contains || method == _method_t::index_of || method == _method_t::swap;
+                    bits = (instruction.word >> 24) == 0 && (reads_third || third == 0) &&
+                           (method == _method_t::remove ? bytecode::array_method_type(instruction) < bytecode::TYPE_COUNT : bytecode::array_method_type(instruction) == 0);
+                }
+                break;
+            }
+            case format_t::fixed_method:
+                method = instruction.opcode == opcode_t::fixed_contains   ? _method_t::contains
+                         : instruction.opcode == opcode_t::fixed_index_of ? _method_t::index_of
+                         : instruction.opcode == opcode_t::fixed_sort     ? _method_t::sort
+                         : instruction.opcode == opcode_t::fixed_reversed ? _method_t::reversed
+                                                                          : _method_t::swap;
+                bits = bytecode::record_of(instruction) < machine->layouts.count;
+                break;
+            default: // array_insert, array_reserve
+            {
+                bool scalar = instruction.opcode == opcode_t::array_insert || instruction.opcode == opcode_t::array_reserve;
+                method = format == format_t::array_insert ? _method_t::insert : _method_t::reserve;
+                uint32_t named = bytecode::grown_element_of(instruction);
+                bits = scalar ? named < bytecode::TYPE_COUNT : named < machine->layouts.count;
+                bits = bits && (format != format_t::array_reserve || (instruction.word & 0xFF & ~bytecode::RESERVE_UNSIGNED) == 0);
+                named_element = scalar ? named : bytecode::RECORD_BASE + named;
+                break;
+            }
+            }
+            if (!_assumed(machine, assumption_t::operands, bits))
+            {
+                return true;
+            }
+            // The array, or the fixed array: `b`'s for the reading ones and `remove`, else `a`'s.
+            bool array_in_b = method == _method_t::last || method == _method_t::remove || method == _method_t::remove_record || method == _method_t::contains || method == _method_t::index_of || method == _method_t::reversed;
+            bool writes_array = method == _method_t::remove || method == _method_t::remove_record || method == _method_t::clear || method == _method_t::sort || method == _method_t::swap || method == _method_t::insert ||
+                                method == _method_t::reserve;
+            uint8_t array_register = array_in_b ? instruction.b : instruction.a;
+            uint8_t array_shadow = shadows[array_register];
+            _referred_t array_place = {};
+            bool live = (writes_array ? array_shadow == _MUTABLE : _is_reference(array_shadow)) && _resolve(machine, registers[array_register], &array_place);
+            bytecode::record_t array_row = live ? bytecode::record(machine->program, array_place.record) : bytecode::record_t{};
+            bool fits = live && (fixed ? array_place.record == bytecode::record_of(instruction) && array_row.kind == bytecode::record_kind_t::fixed : array_row.kind == bytecode::record_kind_t::array);
+            uint32_t element = fits ? array_row.fields.data[0] : UINT32_MAX;
+            fits = fits && (named_element == UINT32_MAX || element == named_element);
+            if (!_assumed(machine, assumption_t::memory, fits && *array_place.written != 0))
+            {
+                return true;
+            }
+            bool record_element = element >= bytecode::RECORD_BASE;
+            uint32_t element_record = record_element ? element - bytecode::RECORD_BASE : 0;
+            // The other slot a row names: `last`'s, `index_of`'s, `reversed`'s and a record `remove`'s destination,
+            // written whole and mutable; a record element's value for `contains`, `index_of` and `insert`, written.
+            _referred_t other = {};
+            bool other_holds = true;
+            switch (method)
+            {
+            case _method_t::last:
+                other_holds = shadows[instruction.a] == _MUTABLE && _resolve(machine, registers[instruction.a], &other) && other.record == bytecode::array_method_record(instruction) &&
+                              _optional_of(machine, other.record, element) && (*other.written != 0 || !other.field);
+                break;
+            case _method_t::index_of:
+            case _method_t::reversed:
+            case _method_t::remove_record:
+            {
+                bool held = false;
+                if (shadows[instruction.a] == _MUTABLE && _resolve(machine, registers[instruction.a], &other))
+                {
+                    held = method == _method_t::index_of ? _optional_of(machine, other.record, static_cast<uint32_t>(bytecode::type_t::int32))
+                           : method == _method_t::reversed ? other.record == array_place.record
+                                                           : record_element && other.record == element_record;
+                }
+                other_holds = held && (*other.written != 0 || !other.field);
+                break;
+            }
+            default:
+                break;
+            }
+            if (!_assumed(machine, assumption_t::memory, other_holds))
+            {
+                return true;
+            }
+            // A record element's value slot, or a scalar's value register.
+            uint8_t value_register = method == _method_t::insert ? instruction.b : third;
+            bool takes_value = method == _method_t::contains || method == _method_t::index_of || method == _method_t::insert;
+            _referred_t value_place = {};
+            if (takes_value && record_element)
+            {
+                bool held = _is_reference(shadows[value_register]) && _resolve(machine, registers[value_register], &value_place) && value_place.record == element_record && *value_place.written != 0;
+                if (!_assumed(machine, assumption_t::memory, held))
+                {
+                    return true;
+                }
+            }
+            else if (takes_value && !_assumed(machine, assumption_t::types, _is_set(shadows[value_register]) && bytecode::set_within(_set_of(shadows[value_register]), static_cast<bytecode::type_t>(element))))
+            {
+                return true;
+            }
+            // The element a row's form needs: a scalar `remove`'s the type it names, a record `remove`'s a record;
+            // `sort`'s ordered.
+            bool element_holds = true;
+            if (method == _method_t::remove)
+            {
+                element_holds = element == bytecode::array_method_type(instruction);
+            }
+            else if (method == _method_t::sort)
+            {
+                element_holds = record_element ? bytecode::record(machine->program, element_record).kind == bytecode::record_kind_t::string : element != static_cast<uint32_t>(bytecode::type_t::boolean);
+            }
+            if (!_assumed(machine, assumption_t::memory, element_holds))
+            {
+                return true;
+            }
+            // Indexes and a count: integers.
+            uint8_t integers[2] = {};
+            uint32_t integer_count = 0;
+            switch (method)
+            {
+            case _method_t::remove:
+            case _method_t::remove_record:
+            case _method_t::insert:
+                integers[integer_count++] = third;
+                break;
+            case _method_t::swap:
+                integers[integer_count++] = instruction.b;
+                integers[integer_count++] = third;
+                break;
+            case _method_t::reserve:
+                integers[integer_count++] = instruction.b;
+                break;
+            default:
+                break;
+            }
+            for (uint32_t which = 0; which < integer_count; which++)
+            {
+                if (!_assumed(machine, assumption_t::types, _is_set(shadows[integers[which]]) && bytecode::set_in_class(bytecode::type_class_t::integer, _set_of(shadows[integers[which]]))))
+                {
+                    return true;
+                }
+            }
+            // The elements: a fixed array's in its place, a dynamic array's in its entry.
+            uint64_t word = 0;
+            _array_t *array = nullptr;
+            if (!fixed)
+            {
+                memcpy(&word, array_place.bytes, sizeof(word));
+                if (!_array_of(machine, word, &array))
+                {
+                    return true;
+                }
+            }
+            uint64_t stride = element == UINT32_MAX ? 0 : _stride_of(machine, element);
+            uint32_t length = fixed ? array_row.length : _length_of(array);
+            uint8_t *elements = fixed ? array_place.bytes : _elements_of(machine, array);
+            switch (method)
+            {
+            case _method_t::contains:
+            case _method_t::index_of:
+            {
+                uint64_t scalar = record_element ? 0 : registers[value_register];
+                const uint8_t *value = record_element ? value_place.bytes : reinterpret_cast<const uint8_t *>(&scalar);
+                uint32_t found = length;
+                for (uint32_t index = 0; index < length && found == length; index++)
+                {
+                    if (!fixed && ++*machine->steps > machine->step_budget)
+                    {
+                        machine->exhausted = true;
+                        break;
+                    }
+                    bool equal = false;
+                    const uint8_t *held = elements + uint64_t{index} * stride;
+                    if (!record_element)
+                    {
+                        equal = _scalars_equal(held, value, element);
+                    }
+                    else if (!_equal(machine, element_record, held, value, &equal))
+                    {
+                        return false;
+                    }
+                    if (machine->exhausted)
+                    {
+                        break;
+                    }
+                    found = equal ? index : length;
+                }
+                if (machine->exhausted)
+                {
+                    _trapped(machine, outcome, bytecode::trap_t::budget_exhausted, frame->function, at, false); // R33: at the row
+                    return true;
+                }
+                if (method == _method_t::contains)
+                {
+                    PYCO_SCRIPT_UNUSED(_write(machine, registers, shadows, instruction, found < length ? 1 : 0));
+                    return true;
+                }
+                // `?int32`: its value, then its presence; nothing counted in it.
+                memset(other.bytes, 0, static_cast<size_t>(_record_size(machine, other.record)));
+                if (found < length)
+                {
+                    int32_t index = static_cast<int32_t>(found);
+                    memcpy(other.bytes, &index, sizeof(index));
+                    other.bytes[_presence_of(machine, other.record)] = 1;
+                }
+                *other.written = 1;
+                return true;
+            }
+            case _method_t::last:
+            {
+                uint8_t *last = length > 0 ? elements + uint64_t{length - 1} * stride : nullptr;
+                if ((last != nullptr && record_element && !_count(machine, element_record, last, _counting_t::retain)) || !_count(machine, other.record, other.bytes, _counting_t::release))
+                {
+                    return true;
+                }
+                memset(other.bytes, 0, static_cast<size_t>(_record_size(machine, other.record)));
+                if (last != nullptr)
+                {
+                    memcpy(other.bytes, last, static_cast<size_t>(stride));
+                    other.bytes[_presence_of(machine, other.record)] = 1;
+                }
+                *other.written = 1;
+                return true;
+            }
+            case _method_t::reversed:
+            {
+                if (fixed)
+                {
+                    // In place when the destination is the source; else each element retained, the destination's
+                    // old elements released, then the copy.
+                    if (other.bytes == elements)
+                    {
+                        for (uint32_t index = 0; index < length / 2; index++)
+                        {
+                            for (uint64_t place = 0; place < stride; place++)
+                            {
+                                uint8_t kept = elements[index * stride + place];
+                                elements[index * stride + place] = elements[(length - 1 - index) * stride + place];
+                                elements[(length - 1 - index) * stride + place] = kept;
+                            }
+                        }
+                        return true;
+                    }
+                    for (uint32_t index = 0; index < length && record_element; index++)
+                    {
+                        if (!_count(machine, element_record, elements + uint64_t{index} * stride, _counting_t::retain))
+                        {
+                            return true;
+                        }
+                    }
+                    if (!_count(machine, other.record, other.bytes, _counting_t::release))
+                    {
+                        return true;
+                    }
+                    for (uint32_t index = 0; index < length; index++)
+                    {
+                        memcpy(other.bytes + uint64_t{index} * stride, elements + uint64_t{length - 1 - index} * stride, static_cast<size_t>(stride));
+                    }
+                    *other.written = 1;
+                    return true;
+                }
+                uint64_t made = 0;
+                if (length > 0)
+                {
+                    made = _new_array(machine, element, length, length);
+                    if (made == 0)
+                    {
+                        return false;
+                    }
+                    // The table may have moved: the source's elements found again.
+                    const uint8_t *from = _elements_of(machine, &machine->arrays.data[word - 1]);
+                    uint8_t *to = _elements_of(machine, &machine->arrays.data[made - 1]);
+                    for (uint32_t index = 0; index < length; index++)
+                    {
+                        memcpy(to + uint64_t{index} * stride, from + uint64_t{length - 1 - index} * stride, static_cast<size_t>(stride));
+                        if (record_element && !_count(machine, element_record, to + uint64_t{index} * stride, _counting_t::retain))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                uint64_t old = 0;
+                memcpy(&old, other.bytes, sizeof(old));
+                memcpy(other.bytes, &made, sizeof(made));
+                *other.written = 1;
+                PYCO_SCRIPT_UNUSED(_release_array(machine, old)); // a broken assumption is the machine's, kept there
+                return true;
+            }
+            default:
+                break;
+            }
+            // The writing ones: each trap first, then the array made its own.
+            uint64_t room = length;
+            switch (method)
+            {
+            case _method_t::insert:
+                // An index's canonical bits as a uint64, so a negative one of a signed type is past every length.
+                if (registers[third] > length)
+                {
+                    _trapped(machine, outcome, bytecode::trap_t::index_out_of_bounds, frame->function, at, false);
+                    return true;
+                }
+                room = uint64_t{length} + 1;
+                break;
+            case _method_t::remove:
+            case _method_t::remove_record:
+                if (registers[third] >= length)
+                {
+                    _trapped(machine, outcome, bytecode::trap_t::index_out_of_bounds, frame->function, at, false);
+                    return true;
+                }
+                break;
+            case _method_t::swap:
+                if (registers[instruction.b] >= length || registers[third] >= length)
+                {
+                    _trapped(machine, outcome, bytecode::trap_t::index_out_of_bounds, frame->function, at, false);
+                    return true;
+                }
+                break;
+            case _method_t::reserve:
+            {
+                // In full, an unsigned count's bits a uint64's (its row's flag): below 0 `negative_count`.
+                uint64_t count = registers[instruction.b];
+                if (!bytecode::reserve_unsigned(instruction) && static_cast<int64_t>(count) < 0)
+                {
+                    _trapped(machine, outcome, bytecode::trap_t::negative_count, frame->function, at, false);
+                    return true;
+                }
+                room = count > length ? count : length;
+                break;
+            }
+            case _method_t::sort:
+            {
+                // Charged before it starts: length x ceil(log2(length)) steps, none under two, a fixed array's too.
+                uint64_t levels = 0;
+                while ((uint64_t{1} << levels) < length)
+                {
+                    levels++;
+                }
+                *machine->steps += length < 2 ? 0 : uint64_t{length} * levels;
+                if (*machine->steps > machine->step_budget)
+                {
+                    _trapped(machine, outcome, bytecode::trap_t::budget_exhausted, frame->function, at, false);
+                    return true;
+                }
+                if (length < 2)
+                {
+                    return true;
+                }
+                break;
+            }
+            case _method_t::clear:
+            {
+                if (array == nullptr)
+                {
+                    return true;
+                }
+                if (array->count != 1 || array->owner != 0)
+                {
+                    // Shared storage let go of; its own kept, with its capacity (09).
+                    uint64_t zero = 0;
+                    memcpy(array_place.bytes, &zero, sizeof(zero));
+                    PYCO_SCRIPT_UNUSED(_release_array(machine, word));
+                    return true;
+                }
+                for (uint32_t index = 0; index < length && record_element; index++)
+                {
+                    if (!_count(machine, element_record, elements + uint64_t{index} * stride, _counting_t::release))
+                    {
+                        return true;
+                    }
+                }
+                array->length = 0;
+                return true;
+            }
+            default:
+                break;
+            }
+            if (!fixed && room > 0)
+            {
+                bool limited = false;
+                _array_t *own = _own_array(machine, array_place.bytes, element, room, &limited);
+                if (own == nullptr)
+                {
+                    if (limited)
+                    {
+                        _trapped(machine, outcome, bytecode::trap_t::out_of_memory, frame->function, at, false);
+                    }
+                    return limited || machine->broken != assumption_t::none;
+                }
+                array = own;
+                elements = _elements_of(machine, own);
+            }
+            switch (method)
+            {
+            case _method_t::insert:
+            {
+                uint64_t index = registers[third];
+                uint8_t *to = elements + index * stride;
+                memmove(to + stride, to, static_cast<size_t>((length - index) * stride));
+                if (record_element)
+                {
+                    if (!_count(machine, element_record, value_place.bytes, _counting_t::retain))
+                    {
+                        return true;
+                    }
+                    memcpy(to, value_place.bytes, static_cast<size_t>(stride));
+                }
+                else
+                {
+                    uint64_t value = registers[value_register];
+                    memcpy(to, &value, static_cast<size_t>(stride));
+                }
+                array->length = length + 1;
+                return true;
+            }
+            case _method_t::remove:
+            case _method_t::remove_record:
+            {
+                uint64_t index = registers[third];
+                uint8_t *from = elements + index * stride;
+                if (method == _method_t::remove)
+                {
+                    PYCO_SCRIPT_UNUSED(_write(machine, registers, shadows, instruction, _field_bits(from, element)));
+                }
+                else
+                {
+                    // Moved out, its counts with it.
+                    if (!_count(machine, element_record, other.bytes, _counting_t::release))
+                    {
+                        return true;
+                    }
+                    memcpy(other.bytes, from, static_cast<size_t>(stride));
+                    *other.written = 1;
+                }
+                memmove(from, from + stride, static_cast<size_t>((length - index - 1) * stride));
+                array->length = length - 1;
+                return true;
+            }
+            case _method_t::swap:
+            {
+                uint8_t *one = elements + registers[instruction.b] * stride;
+                uint8_t *two = elements + registers[third] * stride;
+                for (uint64_t place = 0; place < stride; place++)
+                {
+                    uint8_t kept = one[place];
+                    one[place] = two[place];
+                    two[place] = kept;
+                }
+                return true;
+            }
+            case _method_t::sort:
+                return _sort_elements(machine, elements, length, stride, element);
+            default: // reserve: its room made above
+                return true;
+            }
         }
 
         static bool _string_row(_machine_t *machine, outcome_t *outcome, const _frame_t *frame, uint64_t *registers, uint8_t *shadows, const instruction_t &instruction, uint32_t at)
@@ -3281,7 +3898,10 @@ namespace pyco_script
                                   .free_texts = {.allocator = allocator},
                                   .counted = {.allocator = allocator},
                                   .arrays = {.allocator = allocator},
-                                  .free_arrays = {.allocator = allocator}};
+                                  .free_arrays = {.allocator = allocator},
+                                  .steps = &outcome->steps,
+                                  .step_budget = limits.step_budget,
+                                  .exhausted = false};
             ran_t ran = ran_t::ran;
             const bytecode::function_t entry = bytecode::function(program, function);
             bool refused = !_mark_starts(&machine) || !_lay_out(&machine) || (machine.broken == assumption_t::none && (!_prepare_texts(&machine) || !_hold_texts(&machine) || !_prepare_arrays(&machine)));
@@ -4024,6 +4644,11 @@ namespace pyco_script
                         ran = ran_t::refused;
                         break;
                     }
+                    if (machine.exhausted)
+                    {
+                        _trapped(&machine, outcome, bytecode::trap_t::budget_exhausted, frame->function, at, false); // R33: at the comparison
+                        break;
+                    }
                     registers[instruction.a] = equal == (instruction.opcode == opcode_t::equal_records) ? 1 : 0;
                     shadows[instruction.a] = _shadow_of(bytecode::type_set_t::boolean);
                     break;
@@ -4062,6 +4687,12 @@ namespace pyco_script
                     break;
                 case format_t::fixed_slice:
                     ran = _fixed_slice_row(&machine, outcome, frame, registers, shadows, instruction, at) ? ran : ran_t::refused;
+                    break;
+                case format_t::array_call:
+                case format_t::array_insert:
+                case format_t::array_reserve:
+                case format_t::fixed_method:
+                    ran = _method_row(&machine, outcome, frame, registers, shadows, instruction, at) ? ran : ran_t::refused;
                     break;
                 case format_t::extended:
                     PYCO_SCRIPT_UNUSED(_assumed(&machine, assumption_t::decoding, false)); // decoding gives the row, never `extended`

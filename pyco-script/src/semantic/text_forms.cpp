@@ -456,10 +456,16 @@ namespace pyco_script
             return !wide && !precise;
         }
 
-        // Folds an interpolated string whose every part is constant and checked: its pieces in order, each held to a
-        // string's limit (R1, R26), E9920 at the string past it.
+        // Folds an interpolated string whose every part is constant and checked: its pieces in order, each held to the
+        // memory compile-time evaluation has left (R38), so a text form never writes far past it, a fixed array's
+        // repeated form's of any length among them (R35); past it E9903 at the string, and after E9903 nothing.
         static _operand_t _fold(_checker_t *checker, const _context_t &context, uint32_t node)
         {
+            if (checker->fold_limited)
+            {
+                return ERROR_OPERAND;
+            }
+            uint64_t left = FOLD_MEMORY_MOST - checker->folded_bytes;
             core::string_builder_t text = {};
             text.bytes.allocator = checker->allocator;
             text_form_t result = text_form_t::written;
@@ -471,7 +477,7 @@ namespace pyco_script
                 {
                     const syntax::token_t &token = core::at(&context.tree->tokens.tokens, _node(context, part).first_token);
                     core::string_view_t piece = core::at(&context.tree->tokens.strings, token.payload);
-                    if (!joined_string_fits(text.bytes.count, piece.length))
+                    if (uint64_t{text.bytes.count} + piece.length > left)
                     {
                         result = text_form_t::too_long;
                     }
@@ -492,12 +498,14 @@ namespace pyco_script
                 }
                 type_t type = type_of(checker->model, context.file, expression);
                 value_t value = value_of(checker->model, context.file, expression);
-                result = append_text_form(&text, checker->model, checker->program, checker->interner, type, value, formatted ? &specifier : nullptr, bytecode::STRING_BYTES_MAXIMUM);
+                result = append_text_form(&text, checker->model, checker->program, checker->interner, type, value, formatted ? &specifier : nullptr, left);
             }
             _operand_t folded = ERROR_OPERAND;
-            if (result == text_form_t::too_long)
+            if (result == text_form_t::too_long || (result == text_form_t::written && !_fold_within(checker, _fold_limit_t::memory, text.bytes.count, _range(context, node))))
             {
-                diagnostics::report(checker->diagnostics, code_t::e9920, _range(context, node));
+                // Past the memory left: E9903 at the string, once a compile (R38).
+                PYCO_SCRIPT_UNUSED(result == text_form_t::too_long && _fold_within(checker, _fold_limit_t::memory, left + 1, _range(context, node)));
+                result = text_form_t::too_long;
             }
             else if (result == text_form_t::refused)
             {

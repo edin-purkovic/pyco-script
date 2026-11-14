@@ -136,6 +136,15 @@ namespace pyco_script
             bool left;
         };
 
+        // A by-value loop over a fixed array open around the statement being checked (005/06 R6, AQ188): the variable
+        // its subject's path starts at, and whether its body has written that variable in place, so its array is
+        // copied.
+        struct _fixed_walk_t
+        {
+            symbol_t root;
+            bool written;
+        };
+
         // A function body's scope (05 R1): one map from name to symbol, since the shadowing ban lets at most one
         // symbol of a name be visible, with the names each open block declared, which its end removes. Labels have a
         // namespace of their own, the loops' (04).
@@ -146,6 +155,7 @@ namespace pyco_script
             core::array_t<symbol_t> declared;
             core::array_t<_block_t> blocks;
             core::array_t<_loop_t> loops;
+            core::array_t<_fixed_walk_t> fixed_walks; // innermost last
             uint32_t defers;                                // the deferred blocks around the statement being checked
             core::hash_map_t<core::name_t, bool> undefined; // E0202 and E0203, once per name of a body (V3)
             bool dead;                                      // the statement being checked can never run, which a block's W0401 has said already
@@ -281,6 +291,12 @@ namespace pyco_script
             // a deeper road is followed again and a cycle or a diamond of names ends.
             core::array_t<uint32_t> shape_road_walks;
             core::array_t<uint32_t> shape_road_added;
+            // Compile-time evaluation's limits on folding (18, R38, AQ182): the bytes of strings and the elements of
+            // arrays every constant expression has made, and the pairs of elements its comparisons have compared,
+            // summed over the compile; and whether E9903 is reported, once a compile, after which no fold makes more.
+            uint64_t folded_bytes;
+            uint64_t folded_pairs;
+            bool fold_limited;
         };
 
         // Where an expression is checked: its file, with its tree and side arrays, whether a constant expression is
@@ -356,6 +372,9 @@ namespace pyco_script
         _operand_t _this(_checker_t *checker, const _context_t &context, uint32_t node);
         // The variable a path's base names: a name's symbol, past an import, or `this`'s receiver; 0 for anything else.
         symbol_t _base_variable(_checker_t *checker, const _context_t &context, uint32_t node);
+        // A write of `variable` in place (an assignment, a compound one, `++`, a `&mutable` argument, a mutable
+        // method's or a writing array method's receiver): each open fixed walk from it is written (005/06 R6, AQ188).
+        void _wrote_in_place(_checker_t *checker, symbol_t variable);
         // What a symbol a scope holds means: an imported name the definition it names; anything else, an imported name
         // in error among them, itself.
         symbol_t _meaning(const _checker_t *checker, symbol_t symbol);
@@ -658,6 +677,23 @@ namespace pyco_script
         value_t _array_value(_checker_t *checker, type_t type, core::view_t<const value_t> elements);
         // A string constant of `text`'s bytes (005/05 R1), below 2^31 of them.
         value_t _string_value(_checker_t *checker, core::string_view_t text);
+
+        // Compile-time evaluation's limits on folding (18, R38): the bytes of strings and elements of arrays the
+        // constant expressions of a compile make, together, and the pairs of elements their comparisons compare.
+        constexpr uint64_t FOLD_MEMORY_MOST = uint64_t{1} << 24;
+        constexpr uint64_t FOLD_STEPS_MOST = uint64_t{1} << 20;
+
+        enum class _fold_limit_t : uint8_t
+        {
+            memory,
+            steps,
+        };
+
+        // Whether a fold may make `count` more bytes or elements (memory), or compare `count` more pairs (steps),
+        // within compile-time evaluation's limits, asked before it makes or compares anything: counted when it may;
+        // past a limit E9903 at `range`, naming the limit, once a compile, and false. Once E9903 is reported every
+        // later ask is false and reports nothing, so the compile's memory stops at the limit (R38, AQ182).
+        bool _fold_within(_checker_t *checker, _fold_limit_t limit, uint64_t count, source::range_t range);
         value_t _integer_value(_checker_t *checker, const core::exact_integer_t &integer);
         value_t _float_value(_checker_t *checker, float32_t as_float32, float64_t as_float64, const _float_detail_t &detail);
         const constant_t &_constant(const _checker_t *checker, value_t value);

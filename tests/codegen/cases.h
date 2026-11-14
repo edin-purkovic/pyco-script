@@ -29,6 +29,8 @@ void results_run_alike_on_bytecode(pyco_script::test::context_t *context);
 void arrays_run_alike_on_bytecode(pyco_script::test::context_t *context);
 void fixed_arrays_run_alike_on_bytecode(pyco_script::test::context_t *context);
 void fixed_matrix_runs_alike_on_bytecode(pyco_script::test::context_t *context);
+void array_methods_run_alike_on_bytecode(pyco_script::test::context_t *context);
+void comparisons_charge_their_pairs(pyco_script::test::context_t *context);
 void constant_indexes_fold_to_offsets(pyco_script::test::context_t *context);
 void a_branch_with_both_edges_to_one_block_runs_alike(pyco_script::test::context_t *context);
 void a_bytecode_run_is_alike_only_whole(pyco_script::test::context_t *context);

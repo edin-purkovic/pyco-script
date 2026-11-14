@@ -59,7 +59,7 @@ void codes_match_the_catalogue(test::context_t *context)
             PYCO_SCRIPT_REQUIRE(context, core::push(&listed, code));
         }
     }
-    PYCO_SCRIPT_CHECK(context, all_known && none_retired && retired_count == 1);
+    PYCO_SCRIPT_CHECK(context, all_known && none_retired && retired_count == 2); // E0602 and E9920 (005/06-2c, R38)
     // The reverse: every table code is a catalogue row, once.
     bool all_listed = true;
     for (uint32_t index = 0; index < diagnostics::code_count(); index++)

@@ -166,7 +166,6 @@ namespace pyco_script
             case code_t::e1001:
             case code_t::e1006:
             case code_t::e1802:
-            case code_t::e9920:
             case code_t::e1002:
             case code_t::e1003:
             case code_t::e9921:
@@ -411,7 +410,10 @@ namespace pyco_script
             // N16: the run's strings from a capped tracker of its own, which the run, its areas released, leaves empty.
             core::tracking_allocator_t run = {.parent = compiled->allocator, .limit_bytes = differential::RUN_BYTES_MOST};
             vm::ran_t ran = kept ? vm::run(&machine, &compiled->bytecode, entry, {.data = arguments.data, .count = arguments.count}, raw.data, core::allocator_of(&run)) : vm::ran_t::returned;
-            kept = kept && !(ran == vm::ran_t::trapped && machine.trap == bytecode::trap_t::out_of_memory);
+            // An `out_of_memory` from the cap or a refusal is the judge's, not the example's (AQ161's rule, as the
+            // differential keeps it); one with neither is the language's own, past an array's most (09), which an
+            // example may expect (005/06-2c).
+            kept = kept && !(ran == vm::ran_t::trapped && machine.trap == bytecode::trap_t::out_of_memory && (core::past_limit(&run) > 0 || core::refused_count(&run) > 0));
             compiled->vm_trap = ran == vm::ran_t::trapped ? machine.trap : bytecode::trap_t::none;
             compiled->vm_range = machine.trap_range;
             // Its message, copied out before the context's next run frees it (005/05 R28).

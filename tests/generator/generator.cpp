@@ -128,7 +128,7 @@ namespace pyco_script
                                                        "array reads", "array pops", "array slices", "array loops", "array comparisons", "splits",
                                                        "holder locals", "holder literals", "field array methods", "field array stores",
                                                        "arrays into optionals", "typed slice bounds", "range steps", "wide structs", "wide enums", "wide optionals", "wide arrays",
-                                                       "fixed locals", "fixed comparisons", "fixed fields", "fixed fills", "fixed slices"};
+                                                       "fixed locals", "fixed comparisons", "fixed fields", "fixed fills", "fixed slices", "fixed empties", "array methods", "array searches", "fixed methods"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -268,6 +268,8 @@ namespace pyco_script
             _FIXED_LISTED,
             _FIXED_ROW,
             _FIXED_DISTINCT,
+            _FIXED_EMPTY,
+            _FIXED_HOLLOW,
             _FIXED_NAMES,
         };
 
@@ -3067,7 +3069,8 @@ namespace pyco_script
         // `f_G` holding `[512]f_T` (8 KB, a repeated value past CONSTANT_INLINE_BYTES of a default not zero, filled in
         // place) and an int; `f_Z` holding `[512]int` (4 KB, all zero, its constant's zero run) and an int; and `f_L`,
         // a function giving a listed `[4]int` of its two arguments; `f_R` an alias of `[3]f_T` and `f_D` a distinct
-        // type over it (005/06-2b-b). Only `_fixed_statement` writes them.
+        // type over it (005/06-2b-b); `f_E`, an empty struct, and `f_H`, fields of no leaves beside an `int` (AQ191).
+        // Only `_fixed_statement` writes them.
         static void _write_fixed(_state_t *state)
         {
             for (uint32_t name = 0; name < _FIXED_NAMES; name++)
@@ -3117,6 +3120,14 @@ namespace pyco_script
             _write_name(state, "f_", fixed[_FIXED_DISTINCT]);
             _write_name(state, " :: distinct f_", fixed[_FIXED_ROW]);
             _write(state, "\n\n");
+            _write_name(state, "f_", fixed[_FIXED_EMPTY]);
+            _write(state, " :: struct {}\n\n");
+            _write_name(state, "f_", fixed[_FIXED_HOLLOW]);
+            _write(state, " :: struct { blanks [2000][0]int, n int = ");
+            _write_leaf_value(state);
+            _write_name(state, ", gaps [10]f_", fixed[_FIXED_EMPTY]);
+            _write_name(state, ", tail [3000]f_", fixed[_FIXED_EMPTY]);
+            _write(state, " }\n\n");
             state->unbudgeted += state->out.bytes.count - before; // as the wide family's, not the budget's
         }
 
@@ -3340,6 +3351,18 @@ namespace pyco_script
             }
             type_t array = _array_type(state);
             bool varying = false;
+            _variable_t searched = {};
+            if (ir::same(type, ir::TYPE_BOOL) && _below(state, 3) == 0 && _pick_variable(state, array, false, &searched))
+            {
+                // `contains` (005/06-2c).
+                _write_name(state, "v_", searched.number);
+                _write(state, ".contains(");
+                _element_expression(state, _element_of(array));
+                _write(state, ")");
+                _count(state, construct_t::array_search);
+                _record(state, first, range_kind_t::expression, type);
+                return true;
+            }
             if (ir::same(type, ir::TYPE_BOOL))
             {
                 _write(state, "(");
@@ -3357,7 +3380,37 @@ namespace pyco_script
             type_t read = ir::same(array, _ARRAY_GRID) || ir::same(array, _ARRAY_STRING) ? array : _ARRAY_INT;
             bool readable = _pick_variable(state, read, false, &variable);
             bool counted = !ir::same(read, _ARRAY_INT);
-            uint32_t pick = readable ? _below(state, 4) : 0;
+            uint32_t pick = readable ? _below(state, 5) : 0;
+            if (pick == 4)
+            {
+                // `index_of`, `last` or `reversed` (005/06-2c): an index, an `int` or a length through `??`, or an
+                // element's index in the reversed copy.
+                uint32_t form = _below(state, 3);
+                _write(state, "(");
+                _write_name(state, "v_", variable.number);
+                if (form == 0)
+                {
+                    _write(state, ".index_of(");
+                    _element_expression(state, _element_of(read));
+                    _write(state, ") ?? -1)");
+                }
+                else if (form == 1)
+                {
+                    _write(state, ".last() ?? ");
+                    _element_expression(state, _element_of(read));
+                    _write(state, counted ? ").length()" : ")");
+                }
+                else
+                {
+                    // Its order read: an element's place in the reversed copy.
+                    _write(state, ".reversed().index_of(");
+                    _element_expression(state, _element_of(read));
+                    _write(state, ") ?? -1)");
+                }
+                _count(state, construct_t::array_search);
+                _record(state, first, range_kind_t::expression, type);
+                return true;
+            }
             _variable_t popped = {};
             if (pick == 3 && !_pick_variable(state, _ARRAY_INT, true, &popped))
             {
@@ -3409,11 +3462,106 @@ namespace pyco_script
             return varying;
         }
 
+        // An array method's statement on a local (005/06-2c): `insert` of an element at an index the length allows, or
+        // at one past it where traps are planted; `remove` or `swap` guarded by the length, or past it; `clear`;
+        // `reserve` of a small count, or of a negative one where traps are planted; and `sort` of `[]int` or
+        // `[]string`.
+        static void _array_method_statement(_state_t *state, const _variable_t &variable, type_t type, type_t element)
+        {
+            bool sortable = ir::same(type, _ARRAY_INT) || ir::same(type, _ARRAY_STRING);
+            uint32_t which = _below(state, sortable ? 6 : 5);
+            bool planted = which != 3 && _has(state, FEATURE_TRAPS) && _chance(state, state->options.trap_per_thousand);
+            uint32_t at = _below(state, 2);
+            if (which == 3)
+            {
+                _write_name(state, "v_", variable.number);
+                _write(state, ".clear()");
+                _count(state, construct_t::array_method);
+                return;
+            }
+            if (which == 5)
+            {
+                _write_name(state, "v_", variable.number);
+                _write(state, ".sort()");
+                _count(state, construct_t::array_method);
+                return;
+            }
+            if (which == 4)
+            {
+                // A count of any integer type: a `uint8` one time in three.
+                _write_name(state, "v_", variable.number);
+                if (planted)
+                {
+                    _write_name(state, ".reserve(-1 - v_", variable.number);
+                    _write(state, ".length())");
+                    state->program->planted[static_cast<uint32_t>(trap_t::negative_count)]++;
+                }
+                else
+                {
+                    bool narrow = _below(state, 3) == 0;
+                    _write(state, narrow ? ".reserve(uint8(" : ".reserve(");
+                    _write_unsigned(state, _below(state, 9));
+                    _write(state, narrow ? "))" : ")");
+                }
+                _count(state, construct_t::array_method);
+                return;
+            }
+            if (planted)
+            {
+                state->program->planted[static_cast<uint32_t>(trap_t::index_out_of_bounds)]++;
+            }
+            else
+            {
+                // `insert`'s index may be the length; `remove`'s must be under it, and `swap`'s two of 0 and 1 too.
+                _write(state, "if ");
+                _write_name(state, "v_", variable.number);
+                _write(state, which == 0 ? ".length() >= " : ".length() > ");
+                _write_unsigned(state, which == 2 ? 1 : at);
+                _write(state, " {\n");
+                state->indent++;
+                _write_indent(state);
+            }
+            if (which == 1)
+            {
+                _write(state, "_ = ");
+            }
+            _write_name(state, "v_", variable.number);
+            _write(state, which == 0 ? ".insert(" : which == 1 ? ".remove(" : ".swap(");
+            if (which == 2)
+            {
+                _write(state, "0, ");
+            }
+            if (planted)
+            {
+                _write_name(state, "v_", variable.number);
+                _write(state, which == 0 ? ".length() + 1" : ".length()");
+            }
+            else
+            {
+                _write_unsigned(state, which == 2 ? 1 : at);
+            }
+            if (which == 0)
+            {
+                _write(state, ", ");
+                _element_expression(state, element);
+            }
+            _write(state, ")");
+            if (!planted)
+            {
+                _write(state, "\n");
+                state->indent--;
+                _write_indent(state);
+                _write(state, "}");
+            }
+            _count(state, construct_t::array_method);
+        }
+
         // An array's statement: a local declared, or an empty one popped where traps are planted; a push; a pop guarded
-        // by the length; an element stored, guarded by the length or planted past it; the local assigned; or, not too
-        // deep, a by-value walk of it, with positions at a rate, the body a loop's, which may push onto the array it
-        // walks; or, one time in three where the holder is, and three in four while a holder local is held, the
-        // holder's statement (005/06-2a: at one in four and one in two, field array stores were too rare).
+        // by the length; an element stored, guarded by the length or planted past it; the local assigned; a method
+        // (005/06-2c); or, not too deep, a by-value walk of it, with positions at a rate, the body a loop's, which may
+        // push onto the array it walks; or, one time in three where the holder is, and three in four while a holder
+        // local is held, the holder's statement (005/06-2a: at one in four and one in two, field array stores were too
+        // rare).
         static void _array_statement(_state_t *state, uint32_t depth)
         {
             _variable_t holder = {};
@@ -3429,10 +3577,15 @@ namespace pyco_script
             type_t element = _element_of(type);
             _variable_t variable = {};
             bool held = _pick_variable(state, type, true, &variable);
-            // With a local held: a push 3 times in 11, a store and a walk 2 each, a declaration 2, an assignment 1 and
-            // a pop 1.
-            uint32_t draw = held ? _below(state, 11) : 0;
-            uint32_t pick = draw < 2 ? 0 : draw < 5 ? 1 : draw < 7 ? 2 : draw < 8 ? 3 : draw < 10 ? 4 : 5;
+            // With a local held: a push 3 times in 13, a store, a walk and a method 2 each, a declaration 2, an
+            // assignment 1 and a pop 1.
+            uint32_t draw = held ? _below(state, 13) : 0;
+            uint32_t pick = draw < 2 ? 0 : draw < 5 ? 1 : draw < 7 ? 2 : draw < 8 ? 3 : draw < 10 ? 4 : draw < 11 ? 5 : 6;
+            if (pick == 6)
+            {
+                _array_method_statement(state, variable, type, element);
+                return;
+            }
             if (pick == 5)
             {
                 _write(state, "if ");
@@ -4802,7 +4955,11 @@ namespace pyco_script
         // - an `f_G`, filled, an element written and one read, compared with a copy, and an `f_Z`, a zero run, read;
         // - an `f_R{}` (an alias's literal, AQ186), an element written, sliced from a run-time first bound (AQ184),
         //   converted to `f_D` and back, its loop over records through the conversion (AQ185, R39), `==` of two `f_D`s,
-        //   and where strings are, a `[3]string` with a string made at run time sliced and looped.
+        //   and where strings are, a `[3]string` with a string made at run time sliced and looped;
+        // - an `f_H` of fields of no leaves past and under the inline bytes beside an `int` (AQ190, AQ191), copied, the
+        //   copy's `int` written, the two compared, and their lengths read.
+        // - a `[4]int`'s and an `f_R`'s methods: `reversed`, `swap`, `index_of`, `contains` and the int array's `sort`
+        //   (005/06-2c).
         // False when there is no `int` local to fold into.
         static bool _fixed_statement(_state_t *state)
         {
@@ -4812,7 +4969,7 @@ namespace pyco_script
                 return false;
             }
             const uint32_t *fixed = state->fixed;
-            uint32_t form = _below(state, 5);
+            uint32_t form = _below(state, 7);
             _write(state, "{\n");
             state->indent++;
             if (form == 0)
@@ -4898,6 +5055,100 @@ namespace pyco_script
                 _write_name(state, ".cells.length() ^ v_", holder);
                 _write(state, ".n)\n");
                 _count(state, construct_t::fixed_field);
+            }
+            else if (form == 5)
+            {
+                uint32_t hollow = _wide_local(state);
+                _write_name(state, "f_", fixed[_FIXED_HOLLOW]);
+                _write(state, "{}\n");
+                uint32_t copy = _wide_local(state);
+                _write_name(state, "v_", hollow);
+                _write(state, "\n");
+                _write_indent(state);
+                _write_name(state, "v_", copy);
+                _write(state, ".n = ");
+                _expression(state, ir::TYPE_INT32, 0);
+                _write(state, "\n");
+                _fold_into(state, sink.number);
+                _write_name(state, "v_", hollow);
+                _write_name(state, ".n ^ v_", copy);
+                _write_name(state, ".blanks.length() ^ v_", hollow);
+                _write_name(state, ".tail.length() ^ v_", copy);
+                _write_name(state, ".gaps.length() ^ (if v_", hollow);
+                _write_name(state, " == v_", copy);
+                _write(state, " then 1 else 2))\n");
+                _count(state, construct_t::fixed_empty);
+            }
+            else if (form == 6)
+            {
+                // A fixed array's five (005/06-2c): of a `[4]int` written at run-time indexes, and of an `f_R`'s
+                // records, each read folded in, the reversed copy's and the sorted array's order among them.
+                uint32_t array = _wide_local(state);
+                _write(state, "[4]int{}\n");
+                for (uint32_t written = 0; written < 2; written++)
+                {
+                    _write_indent(state);
+                    _write_name(state, "v_", array);
+                    _fixed_index(state, 3);
+                    _write(state, " = ");
+                    _expression(state, ir::TYPE_INT32, 0);
+                    _write(state, "\n");
+                }
+                uint32_t reversed = _wide_local(state);
+                _write_name(state, "v_", array);
+                _write(state, ".reversed()\n");
+                _write_indent(state);
+                _write_name(state, "v_", array);
+                _write(state, ".swap((");
+                _expression(state, ir::TYPE_INT32, 0);
+                _write(state, ") & 3, (");
+                _expression(state, ir::TYPE_INT32, 0);
+                _write(state, ") & 3)\n");
+                _fold_into(state, sink.number);
+                _write(state, "(");
+                _write_name(state, "v_", array);
+                _write(state, ".index_of(");
+                _expression(state, ir::TYPE_INT32, 0);
+                _write(state, ") ?? -1) ^ (if ");
+                _write_name(state, "v_", array);
+                _write(state, ".contains(");
+                _expression(state, ir::TYPE_INT32, 0);
+                _write_name(state, ") then 4 else 8) ^ v_", reversed);
+                _write(state, "[1])\n");
+                _write_indent(state);
+                _write_name(state, "v_", array);
+                _write(state, ".sort()\n");
+                _fold_into(state, sink.number);
+                _write_name(state, "v_", array);
+                _write_name(state, "[0] ^ v_", array);
+                _write(state, "[3])\n");
+                uint32_t row = _wide_local(state);
+                _write_name(state, "f_", fixed[_FIXED_ROW]);
+                _write(state, "{}\n");
+                _write_indent(state);
+                _write_name(state, "v_", row);
+                _fixed_index(state, 1);
+                _write_name(state, " = f_", fixed[_FIXED_ELEMENT]);
+                _write(state, " { .k = ");
+                _expression(state, ir::TYPE_INT32, 0);
+                _write(state, " }\n");
+                uint32_t flipped = _wide_local(state);
+                _write_name(state, "v_", row);
+                _write(state, ".reversed()\n");
+                _write_indent(state);
+                _write_name(state, "v_", row);
+                _write(state, ".swap(0, 2)\n");
+                _fold_into(state, sink.number);
+                _write(state, "(");
+                _write_name(state, "v_", flipped);
+                _write_name(state, ".index_of(f_", fixed[_FIXED_ELEMENT]);
+                _write(state, " { .k = ");
+                _expression(state, ir::TYPE_INT32, 0);
+                _write(state, " }) ?? -1) ^ (if ");
+                _write_name(state, "v_", row);
+                _write_name(state, ".contains(v_", flipped);
+                _write(state, "[0]) then 1 else 2))\n");
+                _count(state, construct_t::fixed_method);
             }
             else if (form == 4)
             {

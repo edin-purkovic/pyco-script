@@ -115,9 +115,10 @@ namespace pyco_script
             array_empty,         // `pop()` of an empty array (09, plans/005-data 06 R16)
             empty_separator,     // `split("")` (10, plans/005-data 06 R16)
             invalid_step,        // a `for` whose `by` step is zero when the loop starts (09, plans/005-data 06 R13)
+            negative_count,      // `reserve(count)` below 0 (09, plans/005-data 06-2c)
         };
 
-        constexpr uint32_t TRAP_COUNT = 16;
+        constexpr uint32_t TRAP_COUNT = 17;
 
         constexpr uint32_t trap_bit(trap_t trap)
         {
@@ -139,6 +140,7 @@ namespace pyco_script
         constexpr uint32_t TRAP_ARRAY_EMPTY = trap_bit(trap_t::array_empty);
         constexpr uint32_t TRAP_EMPTY_SEPARATOR = trap_bit(trap_t::empty_separator);
         constexpr uint32_t TRAP_INVALID_STEP = trap_bit(trap_t::invalid_step);
+        constexpr uint32_t TRAP_NEGATIVE_COUNT = trap_bit(trap_t::negative_count);
 
         core::string_view_t trap_name(trap_t trap); // as 03 writes it: "integer_overflow"
         // The trap core's evaluator reports, as bytecode names it.
@@ -236,6 +238,15 @@ namespace pyco_script
                                // type in the second word's low byte
             fixed_record_fill, // extended: a a mutable reference read, the fixed array; b a reference read, the element's
                               // slot
+            array_call,        // extended: 09's other methods on a dynamic array (005/06-2c), its method the second
+                               // word's low byte, `c` the byte above it; each register by the method (array_method_t)
+            array_insert,      // extended: a a mutable reference read, the array; b the value (a register of the type,
+                               // or a reference read, the record's slot); the second word's low byte `c`, the index;
+                               // the element's type, or its record, above it
+            array_reserve,     // extended: a a mutable reference read, the array; b the count, of any integer type; the
+                               // second word's low byte RESERVE_UNSIGNED or 0, the element's type or record above it
+            fixed_method,      // extended: a fixed array's five methods, a row each (R7): a and b, `c` the second word's
+                               // low byte, the fixed array's record above it, each register by the row
             fixed_slice,       // a a mutable reference, the `[]T` made; b a reference read, the fixed array; c the first
                                // index; the second word's low byte the end's register; each index's bits a uint64
                                // (005/06-2b-b, AQ184: codegen gives `..=`'s end and an index's sign in them)
@@ -368,6 +379,68 @@ namespace pyco_script
         constexpr uint8_t slice_last(const instruction_t &instruction)
         {
             return static_cast<uint8_t>(instruction.word >> 8);
+        }
+
+        // An `array_call` row's method (005/06-2c), its second word's low byte, and each method's registers: `last` a
+        // the `?T` slot, b the array, its `?T`'s record above the method byte (an empty array has no header to tell
+        // it); `remove` a the element (a scalar's register written, its type in the second word's third byte), b the
+        // array, c the index, `remove_record` a the element's slot; `clear` and `sort` a the array; `contains` a its
+        // bool written, b the array, c the value (a register, or a record's slot); `index_of` a the `?int32` slot, b
+        // the array, c the value; `reversed` a the destination array, b the array; `swap` a the array, b and c the
+        // indexes. `insert` and `reserve` are rows of their own, carrying their element (ruled at 06-2c).
+        enum class array_method_t : uint8_t
+        {
+            last = 0,
+            remove,
+            remove_record,
+            clear,
+            contains,
+            index_of,
+            sort,
+            reversed,
+            swap,
+        };
+
+        constexpr uint32_t ARRAY_METHOD_COUNT = 9;
+
+        constexpr array_method_t array_method_of(const instruction_t &instruction)
+        {
+            return static_cast<array_method_t>(instruction.word & 0xFF);
+        }
+
+        // An `array_call` row's `c`: the second word's second byte.
+        constexpr uint8_t array_method_third(const instruction_t &instruction)
+        {
+            return static_cast<uint8_t>(instruction.word >> 8);
+        }
+
+        // A scalar `remove`'s element type, which it writes `a` with: the second word's third byte, every other
+        // method's zero.
+        constexpr uint8_t array_method_type(const instruction_t &instruction)
+        {
+            return static_cast<uint8_t>(instruction.word >> 16);
+        }
+
+        // `last`'s `?T` record: the second word above its method byte.
+        constexpr uint32_t array_method_record(const instruction_t &instruction)
+        {
+            return instruction.word >> 8;
+        }
+
+        // An `array_insert`'s or an `array_reserve`'s element (005/06-2c): the type of a scalar row, the record of a
+        // record row, the second word above its low byte (`insert`'s `c`, `reserve`'s flags).
+        constexpr uint32_t grown_element_of(const instruction_t &instruction)
+        {
+            return instruction.word >> 8;
+        }
+
+        // `reserve`'s count is of an unsigned type (its low byte's flag), so its bits are a uint64's: a count of any
+        // integer type is read in full, below 0 `negative_count`, past R1's bound `out_of_memory` (005/06-2c).
+        constexpr uint32_t RESERVE_UNSIGNED = 1;
+
+        constexpr bool reserve_unsigned(const instruction_t &instruction)
+        {
+            return (instruction.word & RESERVE_UNSIGNED) != 0;
         }
 
         // A fixed array's slice's end register (005/06-2b-b): the second word's low byte, its record above it.
@@ -572,6 +645,18 @@ namespace pyco_script
                 return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
             case format_t::fixed_record_fill:
                 return {.a = true, .b = true, .c = false, .words = 2, .second = 0xFFFFFF00u, .second_is_c = false, .second_is_d = false};
+            case format_t::array_call:
+                // Its method, then `c` and a scalar `remove`'s element type, or `last`'s `?T` record.
+                return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
+            case format_t::array_insert:
+                // `c`, and the element's type or record above it.
+                return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = true, .second_is_d = false};
+            case format_t::array_reserve:
+                // Its flags in the low byte, the element's type or record above it.
+                return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
+            case format_t::fixed_method:
+                // `c`, and the fixed array's record above it, as fixed_record_at's.
+                return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = true, .second_is_d = false};
             case format_t::fixed_slice:
                 // The end's register, and the fixed array's record above it.
                 return {.a = true, .b = true, .c = true, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};

@@ -506,13 +506,16 @@ the same place at every optimization level ([20](20-the-host.md#steps-and-depth)
 - **`stack_overflow`.** A call that would nest deeper than the host's recursion limit traps with `stack_overflow`
   instead of being made. Depth counts the calls of script functions as written, inlined ones included.
 - **`budget_exhausted`.** A host may give each entry a budget of execution steps: one step is one iteration of a loop
-  body or one call of a script function, as the source writes them. When the budget runs out, the entry traps with
-  `budget_exhausted`. That is how a host stops a loop or a recursion that never ends; without a budget, such a program
-  runs until the host interrupts it, from another thread, which traps it with `budget_exhausted` at its next step or
-  call.
+  body, one call of a script function, or one pair of array elements compared by `==`, `!=`, `contains` or
+  `index_of`, as the source writes them, and a `sort` is charged by its length before it starts
+  ([20](20-the-host.md#steps-and-depth)). When the budget runs out, the entry traps with `budget_exhausted`, a
+  comparison or a sort at itself. That is how a host stops a loop or a recursion that
+  never ends; without a budget, such a program runs until the host interrupts it, from another thread, which traps it
+  with `budget_exhausted` at its next step, call or compared pair.
 - **`out_of_memory`.** A value, or a call's frame, that needs memory the host's allocator does not give (an array
   that grows, a string that is built, the registers of a call) traps with `out_of_memory`, a call's at the call. When
-  that happens is the host's allocator's decision, which may refuse at any size.
+  that happens is the host's allocator's decision, which may refuse at any size; an array past the most it holds
+  ([09](09-arrays-and-maps.md#operations)) traps so whatever the allocator would give, as the example's does.
 
 ```pyco
 forever :: function() int {
@@ -534,7 +537,7 @@ main :: function() int {
 ```pyco
 main :: function() int {
     values := []int{}
-    values.reserve(1_000_000_000)   # expect trap out_of_memory
+    values.reserve(int64(3_000_000_000))   # expect trap out_of_memory
     return values.length()
 }
 ```

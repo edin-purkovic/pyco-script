@@ -112,6 +112,7 @@ void interpolations_fold_to_text_forms(pyco_script::test::context_t *context);
 void text_forms_are_held_to_their_limit(pyco_script::test::context_t *context);
 // array_tests.cpp: dynamic arrays (plans/005-data 06, 06-1).
 void array_literals_take_one_element_type(pyco_script::test::context_t *context);
+void array_methods_hold_their_rules(pyco_script::test::context_t *context);
 void array_elements_and_slices_are_checked(pyco_script::test::context_t *context);
 void array_methods_and_loops_are_checked(pyco_script::test::context_t *context);
 void arrays_are_fields_of_structs(pyco_script::test::context_t *context);
@@ -119,6 +120,7 @@ void fixed_arrays_are_checked(pyco_script::test::context_t *context);
 void fixed_lengths_resolve_across_modules_and_chains(pyco_script::test::context_t *context);
 void alias_roads_count_at_their_depth(pyco_script::test::context_t *context);
 void values_without_elements_are_e0914(pyco_script::test::context_t *context);
+void folds_are_held_to_compile_time_limits(pyco_script::test::context_t *context);
 // conversion_tests.cpp: every conversion by its target's kind and its operand's (AQ176).
 void conversions_cover_every_pair(pyco_script::test::context_t *context);
 // scale_tests.cpp: long inputs, each a cost paid once per item of a program (003-05-2's AL1-AL2 and their sweep).

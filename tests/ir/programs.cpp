@@ -217,13 +217,17 @@ static bool _structure(const built_program_t *built, core::string_builder_t *out
         {
             written = core::append(out, core::text_of(&built->interner, semantic::symbol(&built->model, row.symbol).name)) && core::append(out, core::text(" {"));
         }
-        if (written && top.next == row.field_count)
+        // A fixed array as its type is written, every element in braces: `[3]int { 1, 2, 3 }` (005/06 R2), its one
+        // field each element's type, repeated its length times.
+        bool fixed = row.kind == ir::structure_kind_t::fixed;
+        uint32_t field_count = fixed ? row.length : row.field_count;
+        if (written && top.next == field_count)
         {
-            written = some || core::append(out, row.field_count == 0 ? core::text("}") : core::text(" }"));
+            written = some || core::append(out, field_count == 0 ? core::text("}") : core::text(" }"));
             open.count--;
             continue;
         }
-        ir::type_t field = built->ir.fields.data[row.first_field + top.next];
+        ir::type_t field = built->ir.fields.data[row.first_field + (fixed ? 0 : top.next)];
         written = written && (some || core::append(out, top.next == 0 ? core::text(" ") : core::text(", ")));
         top.next++;
         written = written && (ir::is_structure(field) ? core::push(&open, {.type = field, .next = 0}) : (*leaf < leaves.count && _scalar(out, leaves.data[(*leaf)++], field)));

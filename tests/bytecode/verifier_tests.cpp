@@ -1449,6 +1449,131 @@ static const _rule_case_t FIXED_CASES[] = {
     {"a slice into no array", bytecode::rule_t::reference_record, 0, 52, false, _slice_into_no_array},
 };
 
+// ---- the methods base's patches (005/06-2c) -------------------------------------------------------------------------
+
+// A methods row's case: its row found by opcode, the `nth` of them in the code (METHOD_FUNCTIONS), its words patched to
+// break one rule; the rejection named at that row.
+struct _method_case_t
+{
+    const char *name;
+    bytecode::rule_t rule;
+    opcode_t opcode;
+    uint32_t nth;
+    void (*patch)(uint32_t *words);
+};
+
+// The methods program's array_calls, in order: remove 0, swap 1, contains 2, index_of 3, reversed 4, sort 5, last 6,
+// remove_record 7, clear 8.
+static void _method_past_the_table(uint32_t *words)
+{
+    _set_byte(&words[1], 0, bytecode::ARRAY_METHOD_COUNT);
+}
+
+static void _last_naming_a_struct(uint32_t *words)
+{
+    words[1] = static_cast<uint32_t>(bytecode::array_method_t::last) | 1u << 8; // the point, no optional
+}
+
+static void _remove_of_another_type(uint32_t *words)
+{
+    _set_byte(&words[1], 2, static_cast<uint32_t>(type_t::int64));
+}
+
+static void _sort_with_a_third(uint32_t *words)
+{
+    _set_byte(&words[1], 1, 3);
+}
+
+static void _insert_of_another_type_value(uint32_t *words)
+{
+    _set_byte(&words[0], 2, 12); // the int64 index into the []int32
+}
+
+static void _insert_naming_another_type(uint32_t *words)
+{
+    _set_byte(&words[1], 1, static_cast<uint32_t>(type_t::int64));
+}
+
+static void _record_insert_naming_another_record(uint32_t *words)
+{
+    words[1] = (words[1] & 0xFFu) | 0u << 8; // the []int32's record, not the point's
+}
+
+static void _reserve_of_another_flag(uint32_t *words)
+{
+    words[1] |= 2u;
+}
+
+static void _reversed_into_another_array(uint32_t *words)
+{
+    _set_byte(&words[0], 1, 1); // s1, a []point, for the []int32's copy
+}
+
+static void _index_into_another_optional(uint32_t *words)
+{
+    _set_byte(&words[0], 1, 5); // s5, a ?point, for the ?int32
+}
+
+static void _fixed_method_naming_a_struct(uint32_t *words)
+{
+    words[1] = (words[1] & 0xFFu) | 1u << 8;
+}
+
+static void _fixed_swap_by_a_reference(uint32_t *words)
+{
+    _set_byte(&words[0], 2, 6); // r6, the fixed array's own reference
+}
+
+static void _record_remove_into_another_slot(uint32_t *words)
+{
+    _set_byte(&words[0], 1, 4); // s4, a ?int32, for the point
+}
+
+static void _contains_of_another_type(uint32_t *words)
+{
+    _set_byte(&words[1], 1, 17); // a uint32 sought in the []int32
+}
+
+static const _method_case_t METHOD_CASES[] = {
+    {"a method past the table", bytecode::rule_t::built_in, opcode_t::array_call, 0, _method_past_the_table},
+    {"`last` naming a struct's record", bytecode::rule_t::reference_record, opcode_t::array_call, 6, _last_naming_a_struct},
+    {"a scalar `remove` of another type", bytecode::rule_t::reference_record, opcode_t::array_call, 0, _remove_of_another_type},
+    {"`sort` with a third register", bytecode::rule_t::built_in, opcode_t::array_call, 5, _sort_with_a_third},
+    {"an `insert` of another type's value", bytecode::rule_t::operand_type, opcode_t::array_insert, 0, _insert_of_another_type_value},
+    {"an `insert` naming another type", bytecode::rule_t::reference_record, opcode_t::array_insert, 0, _insert_naming_another_type},
+    {"a record `insert` naming another record", bytecode::rule_t::reference_record, opcode_t::array_insert_record, 0, _record_insert_naming_another_record},
+    {"a `reserve` of another flag", bytecode::rule_t::built_in, opcode_t::array_reserve, 0, _reserve_of_another_flag},
+    {"`reversed` into another array", bytecode::rule_t::reference_record, opcode_t::array_call, 4, _reversed_into_another_array},
+    {"`index_of` into another optional", bytecode::rule_t::reference_record, opcode_t::array_call, 3, _index_into_another_optional},
+    {"a fixed method naming a struct's record", bytecode::rule_t::reference_record, opcode_t::fixed_contains, 0, _fixed_method_naming_a_struct},
+    {"a fixed `swap` by a reference", bytecode::rule_t::reference_read, opcode_t::fixed_swap, 0, _fixed_swap_by_a_reference},
+    {"a record `remove` into another slot", bytecode::rule_t::reference_record, opcode_t::array_call, 7, _record_remove_into_another_slot},
+    {"`contains` of another type's value", bytecode::rule_t::operand_type, opcode_t::array_call, 2, _contains_of_another_type},
+};
+
+// The word offset of the `nth` row of `opcode` in function 0's code, or NO_OFFSET.
+static uint32_t _row_offset(bytecode::program_t *program, opcode_t opcode, uint32_t nth)
+{
+    const uint32_t *code = _code(program, 0);
+    uint32_t count = _record(program, 0)->code_count;
+    uint32_t seen = 0;
+    for (uint32_t at = 0; at < count;)
+    {
+        bytecode::instruction_t instruction = {};
+        uint32_t words = 0;
+        if (!bytecode::decode(code, count, at, &instruction, &words))
+        {
+            return bytecode::NO_OFFSET;
+        }
+        if (instruction.opcode == opcode && seen++ == nth)
+        {
+            return at;
+        }
+        at += words;
+    }
+    return bytecode::NO_OFFSET;
+}
+
 static const _rule_case_t STRING_CASES[] = {
     {"a string's count not the program's", bytecode::rule_t::string_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _string_counted_once},
     {"a string's bytes not UTF-8", bytecode::rule_t::string_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _string_not_utf8},
@@ -1821,6 +1946,28 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
         {
             core::string_view_t name = bytecode::rule_name(rejection.rule);
             printf("%s: twin %s, verified %u, %.*s at function %u, offset %u\n", rule_case.name, twin ? "accepted" : "not accepted", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, twin && named);
+        bytecode::destroy(&program);
+    }
+    // The methods base's, each breaking one rule of a method's row alone (005/06-2c).
+    for (const _method_case_t &method_case : METHOD_CASES)
+    {
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, METHOD_FUNCTIONS, 1, false, &program, &METHOD_MEMORY));
+        bytecode::rejection_t rejection = {};
+        bool twin = bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::accepted;
+        bytecode::program_t view = program;
+        uint32_t offset = _row_offset(&view, method_case.opcode, method_case.nth);
+        PYCO_SCRIPT_REQUIRE(context, offset != bytecode::NO_OFFSET);
+        method_case.patch(_code(&view, 0) + offset);
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &view, &rejection);
+        bool named = verified == bytecode::verified_t::rejected && rejection.rule == method_case.rule && rejection.function == 0 && rejection.offset == offset;
+        if (!twin || !named)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: twin %s, verified %u, %.*s at function %u, offset %u (the row at %u)\n", method_case.name, twin ? "accepted" : "not accepted", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function,
+                   rejection.offset, offset);
         }
         PYCO_SCRIPT_CHECK(context, twin && named);
         bytecode::destroy(&program);

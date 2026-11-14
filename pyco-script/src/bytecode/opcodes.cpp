@@ -108,7 +108,7 @@ namespace pyco_script
 
         // ---- traps --------------------------------------------------------------------------------------------------
 
-        static const char *const TRAP_NAMES[TRAP_COUNT] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped", "index_out_of_bounds", "string_boundary", "array_empty", "empty_separator", "invalid_step"};
+        static const char *const TRAP_NAMES[TRAP_COUNT] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped", "index_out_of_bounds", "string_boundary", "array_empty", "empty_separator", "invalid_step", "negative_count"};
 
         core::string_view_t trap_name(trap_t trap)
         {
@@ -160,7 +160,8 @@ namespace pyco_script
                    format == format_t::memory_compare || format == format_t::memory_field || format == format_t::memory_case || format == format_t::string_pair || format == format_t::string_join ||
                    format == format_t::string_compare || format == format_t::string_measure || format == format_t::string_at || format == format_t::string_slice || format == format_t::string_call ||
                    format == format_t::trap_message || format == format_t::array_record_at || format == format_t::array_record_put || format == format_t::array_record_push ||
-                   format == format_t::array_record_pop || format == format_t::array_split || format == format_t::fixed_record_at || format == format_t::fixed_record_put || format == format_t::fixed_fill || format == format_t::fixed_record_fill;
+                   format == format_t::array_record_pop || format == format_t::array_split || format == format_t::fixed_record_at || format == format_t::fixed_record_put || format == format_t::fixed_fill || format == format_t::fixed_record_fill ||
+                   format == format_t::array_call || format == format_t::fixed_method || format == format_t::array_insert || format == format_t::array_reserve;
         }
 
         static constexpr _pages_t _layout()
@@ -439,6 +440,59 @@ namespace pyco_script
                 registers->reads[registers->read_count++] = instruction.b;
                 registers->reads[registers->read_count++] = slice_first(instruction);
                 registers->reads[registers->read_count++] = slice_last(instruction);
+                break;
+            case format_t::array_call:
+            {
+                // Each method's registers (array_method_t): a scalar's `remove` and `contains` write `a`; every other
+                // register is read, a reference or a value.
+                array_method_t method = array_method_of(instruction);
+                if (method == array_method_t::remove || method == array_method_t::contains)
+                {
+                    registers->writes[registers->write_count++] = instruction.a;
+                }
+                else
+                {
+                    registers->reads[registers->read_count++] = instruction.a;
+                }
+                bool second = method != array_method_t::clear && method != array_method_t::sort;
+                bool third = method == array_method_t::remove || method == array_method_t::remove_record || method == array_method_t::contains || method == array_method_t::index_of || method == array_method_t::swap;
+                if (second)
+                {
+                    registers->reads[registers->read_count++] = instruction.b;
+                }
+                if (third)
+                {
+                    registers->reads[registers->read_count++] = array_method_third(instruction);
+                }
+                break;
+            }
+            case format_t::array_insert:
+                registers->reads[registers->read_count++] = instruction.a;
+                registers->reads[registers->read_count++] = instruction.b;
+                registers->reads[registers->read_count++] = instruction.c;
+                break;
+            case format_t::array_reserve:
+                registers->reads[registers->read_count++] = instruction.a;
+                registers->reads[registers->read_count++] = instruction.b;
+                break;
+            case format_t::fixed_method:
+                // `fixed_contains` writes `a`; the rest read it; `sort` reads a alone, `reversed` a and b.
+                if (instruction.opcode == opcode_t::fixed_contains)
+                {
+                    registers->writes[registers->write_count++] = instruction.a;
+                }
+                else
+                {
+                    registers->reads[registers->read_count++] = instruction.a;
+                }
+                if (instruction.opcode != opcode_t::fixed_sort)
+                {
+                    registers->reads[registers->read_count++] = instruction.b;
+                }
+                if (instruction.opcode != opcode_t::fixed_sort && instruction.opcode != opcode_t::fixed_reversed)
+                {
+                    registers->reads[registers->read_count++] = instruction.c;
+                }
                 break;
             case format_t::fixed_slice:
                 registers->reads[registers->read_count++] = instruction.a;

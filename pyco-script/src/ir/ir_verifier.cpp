@@ -690,6 +690,115 @@ namespace pyco_script
             return true;
         }
 
+        // Whether `value` is an index or a count: of any integer type, compared in full (R31).
+        static bool _is_index(const function_t *function, value_t value)
+        {
+            return is_integer(function->values.data[value._value].type);
+        }
+
+        // One of 09's other methods (005/06-2c, operations.inc): its array access an array's, or a fixed array's for
+        // the five a fixed array has; its accesses, operands and result by its method and its element, a scalar's value
+        // an operand and a record's a slot of the element's type; and no access it writes inside an optional or an
+        // enum.
+        static bool _check_array_call(_verifier_t *verifier, uint32_t instruction)
+        {
+            const function_t *function = verifier->function;
+            const program_t *program = verifier->program;
+            const instruction_t &row = function->instructions.data[instruction];
+            opcode_t opcode = row.opcode;
+            const value_t *operands = function->operands.data + row.first_operand;
+            bool destination = opcode == opcode_t::array_last || opcode == opcode_t::array_index_of || opcode == opcode_t::array_reversed || (opcode == opcode_t::array_remove && row.access_count == 2);
+            uint32_t array_access = destination ? 1 : 0;
+            if (row.access_count <= array_access)
+            {
+                return _fail(verifier, row.block, instruction, "an array's method has another number of operands, results or accesses than its method and element");
+            }
+            type_t array = _access_type(verifier, row, array_access);
+            bool fixed_method = opcode == opcode_t::array_contains || opcode == opcode_t::array_index_of || opcode == opcode_t::array_sort || opcode == opcode_t::array_reversed || opcode == opcode_t::array_swap;
+            bool fixed = is_fixed(program, array);
+            if (!is_array(program, array) && !(fixed && fixed_method))
+            {
+                return _fail(verifier, row.block, instruction, "an array's method reaches no array, or a fixed array a method it has not");
+            }
+            type_t element = fixed ? fixed_element(program, array) : array_element(program, array);
+            bool record = is_structure(element);
+            uint32_t accesses = 1;
+            uint32_t operand_count = 0;
+            uint32_t results = 0;
+            bool held = true;
+            switch (opcode)
+            {
+            case opcode_t::array_last:
+            {
+                accesses = 2;
+                type_t optional = _access_type(verifier, row, 0);
+                held = is_optional(program, optional) && same(optional_value(program, optional), element);
+                break;
+            }
+            case opcode_t::array_insert:
+                accesses = record ? 2 : 1;
+                operand_count = record ? 1 : 2;
+                held = row.operand_count == operand_count && _is_index(function, operands[0]) && (record ? row.access_count != 2 || same(_access_type(verifier, row, 1), element) : same(function->values.data[operands[1]._value].type, element));
+                break;
+            case opcode_t::array_remove:
+                accesses = record ? 2 : 1;
+                operand_count = 1;
+                results = record ? 0 : 1;
+                held = row.operand_count == 1 && _is_index(function, operands[0]) && (record ? row.access_count != 2 || same(_access_type(verifier, row, 0), element) : row.result_count != 1 || same(function->values.data[row.first_result].type, element));
+                break;
+            case opcode_t::array_reserve:
+                operand_count = 1;
+                held = row.operand_count == 1 && _is_index(function, operands[0]);
+                break;
+            case opcode_t::array_contains:
+                accesses = record ? 2 : 1;
+                operand_count = record ? 0 : 1;
+                results = 1;
+                held = (record ? row.access_count != 2 || same(_access_type(verifier, row, 1), element) : row.operand_count != 1 || same(function->values.data[operands[0]._value].type, element)) &&
+                       (row.result_count != 1 || same(function->values.data[row.first_result].type, TYPE_BOOL));
+                break;
+            case opcode_t::array_index_of:
+            {
+                accesses = record ? 3 : 2;
+                operand_count = record ? 0 : 1;
+                type_t optional = _access_type(verifier, row, 0);
+                held = is_optional(program, optional) && same(optional_value(program, optional), TYPE_INT32) &&
+                       (record ? row.access_count != 3 || same(_access_type(verifier, row, 2), element) : row.operand_count != 1 || same(function->values.data[operands[0]._value].type, element));
+                break;
+            }
+            case opcode_t::array_reversed:
+                accesses = 2;
+                held = same(_access_type(verifier, row, 0), array);
+                break;
+            case opcode_t::array_swap:
+                operand_count = 2;
+                held = row.operand_count == 2 && _is_index(function, operands[0]) && _is_index(function, operands[1]);
+                break;
+            default: // array_clear, array_sort
+                break;
+            }
+            if (row.access_count != accesses || row.operand_count != operand_count || row.result_count != results)
+            {
+                return _fail(verifier, row.block, instruction, "an array's method has another number of operands, results or accesses than its method and element");
+            }
+            if (!held)
+            {
+                return _fail(verifier, row.block, instruction, "an array's method's element, index, value, result or other slot is not of the types its method holds");
+            }
+            // The accesses it writes: the array a writing method changes, and the destination it writes whole.
+            bool writes = opcode == opcode_t::array_insert || opcode == opcode_t::array_remove || opcode == opcode_t::array_clear || opcode == opcode_t::array_reserve || opcode == opcode_t::array_sort || opcode == opcode_t::array_swap;
+            bool tag = false;
+            for (uint32_t index = 0; index < row.access_count; index++)
+            {
+                bool written = (destination && index == 0) || (writes && index == array_access);
+                if (written && (_enters_optional(verifier, row, index) || _enters_enumeration(verifier, row, index, &tag)))
+                {
+                    return _fail(verifier, row.block, instruction, "an array's method writes into an optional or an enum, which only their whole writes do");
+                }
+            }
+            return true;
+        }
+
         static bool _check_types(_verifier_t *verifier, uint32_t instruction)
         {
             const function_t *function = verifier->function;
@@ -816,6 +925,12 @@ namespace pyco_script
             case form_t::fixed_slice:
                 operand_count = 2;
                 access_count = 2;
+                break;
+            case form_t::array_call:
+                // By its method and element, which _check_array_call holds.
+                operand_count = row.operand_count;
+                result_count = row.result_count;
+                access_count = row.access_count;
                 break;
             case form_t::unary:
             case form_t::conversion:
@@ -1263,6 +1378,8 @@ namespace pyco_script
             case form_t::fixed_record_fill:
             case form_t::fixed_slice:
                 return _check_fixed_types(verifier, instruction);
+            case form_t::array_call:
+                return _check_array_call(verifier, instruction);
             case form_t::copy_constant:
                 if (row.immediate >= verifier->program->constants.count || !same(verifier->program->constants.data[row.immediate].type, _access_type(verifier, row, 0)))
                 {
@@ -1660,7 +1777,9 @@ namespace pyco_script
                         uint32_t first_whole = held.access_count;
                         if (form == form_t::copy || form == form_t::copy_constant || form == form_t::zero || form == form_t::make_case || form == form_t::unpack_case || form == form_t::join || form == form_t::slice || form == form_t::move ||
                             form == form_t::find || form == form_t::trim || form == form_t::array_slice || form == form_t::array_split || form == form_t::array_record_load || form == form_t::array_record_pop ||
-                            form == form_t::fixed_record_load || form == form_t::fixed_slice)
+                            form == form_t::fixed_record_load || form == form_t::fixed_slice ||
+                            (form == form_t::array_call &&
+                             (held.opcode == opcode_t::array_last || held.opcode == opcode_t::array_index_of || held.opcode == opcode_t::array_reversed || (held.opcode == opcode_t::array_remove && held.access_count == 2))))
                         {
                             first_whole = 0; // the destination; a copy's source, its second, is read
                         }

@@ -53,7 +53,8 @@ escape: without a garbage collector, nothing can hold one past the call it belon
 
 - strings by their bytes; vectors, quaternions and matrices component by component;
 - structs field by field, in declaration order, when every field type has `==`;
-- arrays and spans by length, then element by element; maps by their keys and values, in any order;
+- arrays and spans by length, then element by element, each pair of a dynamic array's elements a step of the host's
+  budget ([20](20-the-host.md#steps-and-depth)); maps by their keys and values, in any order;
 - optionals and enums by case, then payload.
 
 Floats inside them keep their IEEE meaning, so a struct holding a NaN is unequal to itself, and `a != b` is always

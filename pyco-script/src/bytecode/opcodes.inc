@@ -388,8 +388,8 @@ PYCO_SCRIPT_OPCODE(address_of, address_of, primary, address, none, 0, none, none
 PYCO_SCRIPT_OPCODE(copy, memory_copy, extended, none, address, 0, none, none, none, "a's slot = b's slot, the record's bytes")
 PYCO_SCRIPT_OPCODE(copy_constant, memory_constant, extended, none, address, 0, none, none, none, "a's slot = the struct constant the second word names")
 PYCO_SCRIPT_OPCODE(zero, memory_zero, extended, none, address, 0, none, none, none, "a's slot = zeros, the record's bytes")
-PYCO_SCRIPT_OPCODE(equal_records, memory_compare, extended, boolean, address, 0, none, none, none, "a = b's slot == c's slot, field by field")
-PYCO_SCRIPT_OPCODE(not_equal_records, memory_compare, extended, boolean, address, 0, none, none, none, "a = b's slot != c's slot, field by field")
+PYCO_SCRIPT_OPCODE(equal_records, memory_compare, extended, boolean, address, TRAP_BUDGET_EXHAUSTED, none, none, none, "a = b's slot == c's slot, field by field, a step a pair of array elements")
+PYCO_SCRIPT_OPCODE(not_equal_records, memory_compare, extended, boolean, address, TRAP_BUDGET_EXHAUSTED, none, none, none, "a = b's slot != c's slot, field by field, a step a pair of array elements")
 // An enum with payloads (plans/005-data 03 R9, C6), each row naming a case by its payload's record: one slot is the
 // enum's, the other the payload's, and each writes its `a` whole.
 PYCO_SCRIPT_OPCODE(make_case, memory_case, extended, none, address, 0, none, none, none, "a's enum = the payload's case, its tag that case, its payload b's slot, the rest of its union zero")
@@ -453,6 +453,20 @@ PYCO_SCRIPT_OPCODE(fixed_load_record, fixed_record_at, extended, none, address, 
 PYCO_SCRIPT_OPCODE(fixed_store_record, fixed_record_put, extended, none, address, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, "the element at index c of b's fixed array = a copy of a's slot, trapping outside it")
 PYCO_SCRIPT_OPCODE(fixed_fill, fixed_fill, extended, none, scalar, 0, none, none, none, "every element of a's fixed array = b, of the type in the second word")
 PYCO_SCRIPT_OPCODE(fixed_fill_record, fixed_record_fill, extended, none, address, 0, none, none, none, "every element of a's fixed array = a copy of b's slot")
+// 09's other methods (005/06-2c): a dynamic array's ten in one row, its method in the second word (array_method_t); a
+// fixed array's five a row each, in fixed_record_at's form, its record above `c` (R7 ruled). A writing method makes its
+// array its own first; `contains` and `index_of` spend a step a pair they compare, `sort` its count before it starts
+// (R33); an index is compared in full, `insert`'s may equal the length.
+PYCO_SCRIPT_OPCODE(array_call, array_call, extended, none, address, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY | TRAP_BUDGET_EXHAUSTED, none, none, none, "the array method in the second word, its registers by the method")
+PYCO_SCRIPT_OPCODE(array_insert, array_insert, extended, none, scalar, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none, none, none, "a's array gains b, of the second word's type, before index c, trapping past its length")
+PYCO_SCRIPT_OPCODE(array_insert_record, array_insert, extended, none, address, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none, none, none, "a's array gains a copy of b's slot before index c, trapping past its length")
+PYCO_SCRIPT_OPCODE(array_reserve, array_reserve, extended, none, scalar, TRAP_NEGATIVE_COUNT | TRAP_OUT_OF_MEMORY, none, none, none, "a's array of the second word's type made room for b elements in all")
+PYCO_SCRIPT_OPCODE(array_reserve_record, array_reserve, extended, none, address, TRAP_NEGATIVE_COUNT | TRAP_OUT_OF_MEMORY, none, none, none, "a's array of the second word's record made room for b elements in all")
+PYCO_SCRIPT_OPCODE(fixed_contains, fixed_method, extended, none, address, TRAP_BUDGET_EXHAUSTED, none, none, none, "a = whether b's fixed array holds c, a register or a record's slot")
+PYCO_SCRIPT_OPCODE(fixed_index_of, fixed_method, extended, none, address, TRAP_BUDGET_EXHAUSTED, none, none, none, "a's ?int32 = the first index of c in b's fixed array, or none")
+PYCO_SCRIPT_OPCODE(fixed_sort, fixed_method, extended, none, address, TRAP_BUDGET_EXHAUSTED | TRAP_OUT_OF_MEMORY, none, none, none, "a's fixed array sorted, stably")
+PYCO_SCRIPT_OPCODE(fixed_reversed, fixed_method, extended, none, address, 0, none, none, none, "a's fixed array = b's elements in reverse order")
+PYCO_SCRIPT_OPCODE(fixed_swap, fixed_method, extended, none, address, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, "the elements at indexes b and c of a's fixed array exchanged")
 // A fixed array's slice (09: a new `[]T` of the elements kept, copied, since it can't share a frame's memory; AQ184):
 // its bounds' bits read as uint64s, the first c's and the end the second word's low byte's register, `..=`'s end and a
 // negative index made so by codegen, so `first <= end <= length` is the whole test, outside it `index_out_of_bounds`.

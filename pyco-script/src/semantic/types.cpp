@@ -195,6 +195,13 @@ namespace pyco_script
             return _intern(table, type_kind_t::array, {.data = operands, .count = 1}, array);
         }
 
+        bool find_optional(const type_table_t *table, type_t value, type_t *optional)
+        {
+            const uint32_t operands[] = {value._value};
+            *optional = {_found(table, type_kind_t::optional, {.data = operands, .count = 1})};
+            return optional->_value != 0;
+        }
+
         bool find_array(const type_table_t *table, type_t element, type_t *array)
         {
             const uint32_t operands[] = {element._value};

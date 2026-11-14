@@ -415,6 +415,10 @@ void every_row_runs_as_the_evaluator_runs_it(test::context_t *context)
         case format_t::fixed_fill:
         case format_t::fixed_record_fill:
         case format_t::fixed_slice:
+        case format_t::array_call:
+        case format_t::array_insert:
+        case format_t::array_reserve:
+        case format_t::fixed_method:
             break;
         }
     }

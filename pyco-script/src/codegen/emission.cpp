@@ -729,6 +729,162 @@ namespace pyco_script
             return !state->refused;
         }
 
+        // 09's other methods (005/06-2c): a dynamic array's `array_call` row, its method the second word's low byte,
+        // or `insert`'s and `reserve`'s rows of their own, each naming its element's type or record; a fixed array's
+        // five rows, each naming the fixed record. Every access a reference in a register, a scalar's value, an index
+        // and a count fed in registers; a record element's value a reference to its slot.
+        static bool _array_method(_function_state_t *state, const ir::instruction_t &row)
+        {
+            const ir::function_t *function = state->function;
+            ir::opcode_t opcode = row.opcode;
+            uint32_t feeds[3] = {_NONE, _NONE, _NONE};
+            for (uint32_t index = 0; index < row.access_count && index < 3; index++)
+            {
+                feeds[index] = state->access_feeds.data[row.first_access + index];
+            }
+            uint32_t operands[2] = {row.operand_count > 0 ? _feed(state, row, 0) : _NONE, row.operand_count > 1 ? _feed(state, row, 1) : _NONE};
+            bool destination = opcode == ir::opcode_t::array_last || opcode == ir::opcode_t::array_index_of || opcode == ir::opcode_t::array_reversed || (opcode == ir::opcode_t::array_remove && row.access_count == 2);
+            uint32_t array_access = destination ? 1 : 0;
+            uint32_t leaf = 0;
+            ir::type_t array = ir::access_type(state->ir, function, function->accesses.data[row.first_access + array_access], &leaf);
+            bool fixed = ir::is_fixed(state->ir, array);
+            ir::type_t element = fixed ? ir::fixed_element(state->ir, array) : ir::array_element(state->ir, array);
+            bool record = ir::is_structure(element);
+            uint32_t element_record = 0;
+            uint32_t fixed_record = 0;
+            if ((record && !_record_of(state, element, &element_record)) || (fixed && !_record_of(state, array, &fixed_record)))
+            {
+                state->refused = true;
+                return false;
+            }
+            uint32_t type = record ? 0u : static_cast<uint32_t>(type_of(element));
+            // The values in a, b and the third register, `_NONE` where the row reads none; `a` a result where it is
+            // one.
+            uint32_t values[3] = {_NONE, _NONE, _NONE};
+            bool writes_a = false;
+            bytecode::array_method_t method = bytecode::array_method_t::clear;
+            uint32_t above = 0; // a dynamic array_call's bits above its third register: a type or `last`'s record
+            bytecode::instruction_t emitted = {.opcode = bytecode::opcode_t::array_call, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0};
+            switch (opcode)
+            {
+            case ir::opcode_t::array_last:
+            {
+                uint32_t optional = 0;
+                if (!_record_of(state, ir::access_type(state->ir, function, function->accesses.data[row.first_access], &leaf), &optional))
+                {
+                    state->refused = true;
+                    return false;
+                }
+                method = bytecode::array_method_t::last;
+                values[0] = feeds[0];
+                values[1] = feeds[1];
+                above = optional;
+                break;
+            }
+            case ir::opcode_t::array_insert:
+                emitted.opcode = record ? bytecode::opcode_t::array_insert_record : bytecode::opcode_t::array_insert;
+                values[0] = feeds[0];
+                values[1] = record ? feeds[1] : operands[1];
+                values[2] = operands[0];
+                emitted.word = (record ? element_record : type) << 8;
+                break;
+            case ir::opcode_t::array_remove:
+                method = record ? bytecode::array_method_t::remove_record : bytecode::array_method_t::remove;
+                values[0] = record ? feeds[0] : row.first_result;
+                values[1] = record ? feeds[1] : feeds[0];
+                values[2] = operands[0];
+                writes_a = !record;
+                above = record ? 0u : type << 8;
+                break;
+            case ir::opcode_t::array_clear:
+                method = bytecode::array_method_t::clear;
+                values[0] = feeds[0];
+                break;
+            case ir::opcode_t::array_reserve:
+            {
+                ir::type_t count = function->values.data[function->operands.data[row.first_operand]._value].type;
+                emitted.opcode = record ? bytecode::opcode_t::array_reserve_record : bytecode::opcode_t::array_reserve;
+                values[0] = feeds[0];
+                values[1] = operands[0];
+                emitted.word = (ir::is_signed(count) ? 0u : bytecode::RESERVE_UNSIGNED) | (record ? element_record : type) << 8;
+                break;
+            }
+            case ir::opcode_t::array_contains:
+                method = bytecode::array_method_t::contains;
+                emitted.opcode = bytecode::opcode_t::fixed_contains;
+                values[0] = row.first_result;
+                values[1] = feeds[0];
+                values[2] = record ? feeds[1] : operands[0];
+                writes_a = true;
+                break;
+            case ir::opcode_t::array_index_of:
+                method = bytecode::array_method_t::index_of;
+                emitted.opcode = bytecode::opcode_t::fixed_index_of;
+                values[0] = feeds[0];
+                values[1] = feeds[1];
+                values[2] = record ? feeds[2] : operands[0];
+                break;
+            case ir::opcode_t::array_sort:
+                method = bytecode::array_method_t::sort;
+                emitted.opcode = bytecode::opcode_t::fixed_sort;
+                values[0] = feeds[0];
+                break;
+            case ir::opcode_t::array_reversed:
+                method = bytecode::array_method_t::reversed;
+                emitted.opcode = bytecode::opcode_t::fixed_reversed;
+                values[0] = feeds[0];
+                values[1] = feeds[1];
+                break;
+            default: // array_swap
+                method = bytecode::array_method_t::swap;
+                emitted.opcode = bytecode::opcode_t::fixed_swap;
+                values[0] = feeds[0];
+                values[1] = operands[0];
+                values[2] = operands[1];
+                break;
+            }
+            uint8_t registers[3] = {};
+            for (uint32_t index = 0; index < 3; index++)
+            {
+                registers[index] = values[index] == _NONE ? uint8_t{0} : _register(state, values[index]);
+            }
+            emitted.a = registers[0];
+            emitted.b = registers[1];
+            bool own_row = opcode == ir::opcode_t::array_insert || opcode == ir::opcode_t::array_reserve;
+            if (fixed)
+            {
+                // `opcode` set above to the fixed row of the method; its third register `c`, its record above.
+                emitted.c = registers[2];
+                emitted.word = fixed_record << 8;
+            }
+            else if (own_row)
+            {
+                emitted.c = registers[2];
+            }
+            else
+            {
+                emitted.opcode = bytecode::opcode_t::array_call;
+                emitted.word = static_cast<uint32_t>(method) | (method == bytecode::array_method_t::last ? above << 8 : uint32_t{registers[2]} << 8 | above << 8);
+            }
+            if (!_put(state, emitted, row.range))
+            {
+                return false;
+            }
+            // Its reads in the order its format lists them (bytecode::registers_of): a, b, then the third.
+            for (uint32_t index = 0; index < 3; index++)
+            {
+                if (values[index] != _NONE && !(index == 0 && writes_a))
+                {
+                    _read(state, registers[index], values[index]);
+                }
+            }
+            if (writes_a)
+            {
+                _write(state, registers[0], row.first_result);
+            }
+            return !state->refused;
+        }
+
         // A slot operation (plans/005-data 01 R4, R17): a memory slot's field by its frame offset, a parameter's or a
         // result's through its address, and the whole-slot rows through references.
         static bool _memory(_function_state_t *state, uint32_t instruction)
@@ -766,6 +922,10 @@ namespace pyco_script
                 PYCO_SCRIPT_UNUSED(offset);
                 PYCO_SCRIPT_UNUSED(emitted);
                 return _fixed_operation(state, row);
+            case ir::form_t::array_call:
+                PYCO_SCRIPT_UNUSED(offset);
+                PYCO_SCRIPT_UNUSED(emitted);
+                return _array_method(state, row);
             case ir::form_t::load:
             {
                 uint8_t type = static_cast<uint8_t>(type_of(function->values.data[row.first_result].type));

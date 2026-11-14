@@ -172,6 +172,8 @@ namespace pyco_script
         constexpr uint64_t RESULT_FAILED = 1; // and `failed`
         // `[]T` of `element`, interned: one type however it is spelled (005/06 R1).
         [[nodiscard]] bool intern_array(type_table_t *table, type_t element, type_t *array);
+        // `?value`, when the checker interned it (an array method's result, 005/06-2c); false otherwise.
+        bool find_optional(const type_table_t *table, type_t value, type_t *optional);
         // `[]element`, when the checker interned it (a fixed array's slice's, 09); false otherwise.
         bool find_array(const type_table_t *table, type_t element, type_t *array);
         bool is_array(const type_table_t *table, type_t type);
@@ -366,6 +368,22 @@ namespace pyco_script
             array_length, // the arguments of an array's `length()`, an `int` (09, 005/06)
             array_push,   // `push(value)`, its receiver a `&mutable` argument (R14), no value
             array_pop,    // `pop()`, its receiver likewise, the element taken
+            // 09's other methods (005/06-2c): `last()` a `?T`; `insert(index, value)`, `clear()`, `reserve(count)`,
+            // `sort()` and `swap(i, j)` writing their receiver, no value; `remove(index)` writing it, the element;
+            // `contains(value)` a `bool`, `index_of(value)` a `?int`, `reversed()` the receiver's type.
+            array_last,
+            array_insert,
+            array_remove,
+            array_clear,
+            array_reserve,
+            array_contains,
+            array_index_of,
+            array_sort,
+            array_reversed,
+            array_swap,
+            // A by-value `for` over a fixed array whose body writes nothing in place from its subject's variable, on
+            // the `for`: the loop walks the array where it is, with no copy (005/06 R6, AQ188).
+            fixed_walk_in_place,
         };
 
         // What the checker learns of one file, indexed by node (02 R2). A node it never reached keeps zeros.

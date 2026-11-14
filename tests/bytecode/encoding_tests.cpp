@@ -209,6 +209,22 @@ static instruction_t _sample(opcode_t opcode)
         instruction.b = 254;
         instruction.word = 0xABCDEF00;
         break;
+    // 09's other methods (005/06-2c): `array_call`'s and `reserve`'s second word whole (a method, `c` and a type, or
+    // `last`'s record; flags and an element); `insert`'s and a fixed method's `c` its low byte, an element or a record
+    // above it.
+    case format_t::array_call:
+    case format_t::array_reserve:
+        instruction.a = 1;
+        instruction.b = 254;
+        instruction.word = 0xFEDCBA98;
+        break;
+    case format_t::array_insert:
+    case format_t::fixed_method:
+        instruction.a = 1;
+        instruction.b = 2;
+        instruction.c = 254;
+        instruction.word = 0xABCDEF00;
+        break;
     }
     return instruction;
 }
@@ -363,6 +379,11 @@ static _layout_t _layout(opcode_t opcode)
         return {true, true, false, 2, 0xFFFFFF00};
     case format_t::fixed_slice:
         return {true, true, true, 2, UINT32_MAX}; // the end's register, the record above it
+    case format_t::array_call:
+    case format_t::array_reserve:
+    case format_t::array_insert:
+    case format_t::fixed_method:
+        return {true, true, false, 2, UINT32_MAX}; // the method or flags, or `c`, and what is above them (005/06-2c)
     }
     return {};
 }
@@ -524,6 +545,27 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         {{.opcode = opcode_t::fixed_fill, .a = 1, .b = 2, .c = 0, .d = 0, .word = 4u | 3u << 8}, "12", "", -1},
         {{.opcode = opcode_t::fixed_fill_record, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3u << 8}, "12", "", -1},
         {{.opcode = opcode_t::fixed_slice, .a = 1, .b = 2, .c = 3, .d = 0, .word = 4u | 3u << 8}, "1234", "", -1},
+        // 09's other methods (005/06-2c): an `array_call`'s registers by its method (its second word the method, `c`
+        // above it and a scalar `remove`'s type above that, or `last`'s record), a fixed array's by its row, and
+        // `insert`'s and `reserve`'s; a type, a record and a flag no register.
+        {{.opcode = opcode_t::array_call, .a = 1, .b = 2, .c = 0, .d = 0, .word = 0u | 3u << 8}, "12", "", -1},
+        {{.opcode = opcode_t::array_call, .a = 1, .b = 2, .c = 0, .d = 0, .word = 1u | 3u << 8 | 4u << 16}, "23", "1", -1},
+        {{.opcode = opcode_t::array_call, .a = 1, .b = 2, .c = 0, .d = 0, .word = 2u | 3u << 8}, "123", "", -1},
+        {{.opcode = opcode_t::array_call, .a = 1, .b = 0, .c = 0, .d = 0, .word = 3u}, "1", "", -1},
+        {{.opcode = opcode_t::array_call, .a = 1, .b = 2, .c = 0, .d = 0, .word = 4u | 3u << 8}, "23", "1", -1},
+        {{.opcode = opcode_t::array_call, .a = 1, .b = 2, .c = 0, .d = 0, .word = 5u | 3u << 8}, "123", "", -1},
+        {{.opcode = opcode_t::array_call, .a = 1, .b = 0, .c = 0, .d = 0, .word = 6u}, "1", "", -1},
+        {{.opcode = opcode_t::array_call, .a = 1, .b = 2, .c = 0, .d = 0, .word = 7u}, "12", "", -1},
+        {{.opcode = opcode_t::array_call, .a = 1, .b = 2, .c = 0, .d = 0, .word = 8u | 3u << 8}, "123", "", -1},
+        {{.opcode = opcode_t::array_insert, .a = 1, .b = 2, .c = 3, .d = 0, .word = 4u << 8}, "123", "", -1},
+        {{.opcode = opcode_t::array_insert_record, .a = 1, .b = 2, .c = 3, .d = 0, .word = 4u << 8}, "123", "", -1},
+        {{.opcode = opcode_t::array_reserve, .a = 1, .b = 2, .c = 0, .d = 0, .word = bytecode::RESERVE_UNSIGNED | 4u << 8}, "12", "", -1},
+        {{.opcode = opcode_t::array_reserve_record, .a = 1, .b = 2, .c = 0, .d = 0, .word = 4u << 8}, "12", "", -1},
+        {{.opcode = opcode_t::fixed_contains, .a = 1, .b = 2, .c = 3, .d = 0, .word = 4u << 8}, "23", "1", -1},
+        {{.opcode = opcode_t::fixed_index_of, .a = 1, .b = 2, .c = 3, .d = 0, .word = 4u << 8}, "123", "", -1},
+        {{.opcode = opcode_t::fixed_sort, .a = 1, .b = 0, .c = 0, .d = 0, .word = 4u << 8}, "1", "", -1},
+        {{.opcode = opcode_t::fixed_reversed, .a = 1, .b = 2, .c = 0, .d = 0, .word = 4u << 8}, "12", "", -1},
+        {{.opcode = opcode_t::fixed_swap, .a = 1, .b = 2, .c = 3, .d = 0, .word = 4u << 8}, "123", "", -1},
     };
     // A slot for each format, the last a fixed array's slice.
     constexpr uint32_t FORMATS = static_cast<uint32_t>(format_t::fixed_slice) + 1;
@@ -544,7 +586,9 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
     {
         opcode_t opcode = static_cast<opcode_t>(index);
         format_t format = bytecode::opcode_info(opcode).format;
-        if (format == format_t::extended || format == format_t::call || format == format_t::return_values)
+        // A call's and a return's registers are by their counts, an `array_call`'s by its method and a fixed method's
+        // by its row: each held by its own rows above.
+        if (format == format_t::extended || format == format_t::call || format == format_t::return_values || format == format_t::array_call || format == format_t::fixed_method)
         {
             continue;
         }

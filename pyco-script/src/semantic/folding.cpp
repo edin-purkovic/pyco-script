@@ -36,11 +36,31 @@ namespace pyco_script
             return _add_value(checker, {.type = type, .bits = bits}, {});
         }
 
+        bool _fold_within(_checker_t *checker, _fold_limit_t limit, uint64_t count, source::range_t range)
+        {
+            if (checker->fold_limited)
+            {
+                return false;
+            }
+            bool memory = limit == _fold_limit_t::memory;
+            uint64_t *spent = memory ? &checker->folded_bytes : &checker->folded_pairs;
+            uint64_t most = memory ? FOLD_MEMORY_MOST : FOLD_STEPS_MOST;
+            if (count <= most - *spent)
+            {
+                *spent += count;
+                return true;
+            }
+            checker->fold_limited = true;
+            diagnostics::report(checker->diagnostics, diagnostics::code_t::e9903, range, memory ? core::text("memory limit") : core::text("step limit"));
+            return false;
+        }
+
         value_t _string_value(_checker_t *checker, core::string_view_t text)
         {
             // Its bytes appended to the model's pool, grown by doubling (AQ119), its bits their run (005/05 R1). A
-            // string of 2^31 bytes or more is the caller's E9920, so the run's length fits its 32 bits; a pool past
-            // 2^32 bytes is refused, since its offset no longer fits.
+            // folded string is held to FOLD_MEMORY_MOST by its caller (R38) and a literal below 2^31 bytes by E9904,
+            // so the run's length fits its 32 bits; a pool past 2^32 bytes is refused, since its offset no longer
+            // fits.
             model_t *model = checker->model;
             PYCO_SCRIPT_ASSERT(text.length < (uint64_t{1} << 31), "a string constant below 2^31 bytes");
             uint64_t first = model->string_bytes.count;

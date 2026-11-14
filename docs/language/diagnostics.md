@@ -15,7 +15,7 @@ the rule and shows an example that triggers it.
   compile-time evaluation, `19` annotations, `20` the host, `23` coroutines. The `math` and `strings` modules (21 and
   22) have no codes of their own. Later chapters continue the series, and `99` is the implementation limits.
 - A code is never reused and never renumbered. A code that is retired stays in this file, marked retired, so its
-  number is never given to anything else. One code has been retired: E0602.
+  number is never given to anything else. Two codes have been retired: E0602 and E9920.
 
 ## Errors and warnings together
 
@@ -394,7 +394,7 @@ what the fix does, and which kind it is.
 | E9917 | A function needing more than 32,763 places for its struct values: for each struct type, the most of its values live at once; then one for each struct parameter and result; and one for each struct a reference reaches through a field path. Two values of one struct type whose lives do not meet share a place, so a function's length alone never reaches it. Reported at the function's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9918 | A type that nests more than 64 deep: a struct is 1 more than its deepest field, an enum with payloads or an optional 2 more than the deepest value it holds, its record and its case's or its value's payload, and a scalar, an enum without payloads among them, adds none; so a struct of scalar fields alone, or of none, is 1 deep, and `?int` 2. Reported at the name of the first struct or enum, in containment order, that reaches 65, the structs that hold it not reported again, or at a written optional type that reaches it where no struct or enum holds it: a local's, a parameter's, a result's or a type definition's. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9919 | An enum with more than 65,535 cases. Reported at the enum's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
-| E9920 | A constant string of 2^31 bytes or more, which only joining constants can make, since E9904 keeps every literal below it. Reported at the `+`, or at the string of a constant interpolation whose pieces reach it. Reaching it takes a gigabyte of constants, so the library's tests hold its length test at the boundary instead. Shown by the library's tests, not by an example | [Strings](10-strings.md#strings) |
+| E9920 | Retired in 005/06-2c: a constant string of 2^31 bytes or more. Compile-time evaluation's memory limit (E9903, 2^24 bytes over a compile) stops every fold long before it, and E9904 keeps every literal below it | [Strings](10-strings.md#strings) |
 | E9921 | A format specifier whose width or precision is more than 65,535. Reported at that part of the specifier: the width with its leading `0`, or the `.` and the precision. A specifier with both over is two errors | [Format specifiers](10-strings.md#format-specifiers) |
 
 E9904 and E9905 keep a compilation's memory bounded whatever its input: every location of a compilation is below
@@ -476,6 +476,7 @@ it has one, `none_unwrapped` the `must`'s, and `failure_unwrapped` the `must`'s 
 | `failure_unwrapped` | `must` on a failed result | [Getting the value out](08-optionals-and-results.md#getting-the-value-out) |
 | `string_boundary` | A string slice whose end falls inside a character's bytes | [Strings](10-strings.md#strings) |
 | `invalid_step` | A `for` whose `by` step is zero when the loop starts | [Iteration](09-arrays-and-maps.md#iteration) |
+| `negative_count` | `reserve(count)` with a `count` below 0 | [Operations](09-arrays-and-maps.md#operations) |
 | `empty_separator` | `split` with an empty separator | [Strings](10-strings.md#strings) |
 | `negative_count` | A count below zero where a count is required: an array's `reserve`, `strings.repeat` | [Operations](09-arrays-and-maps.md#operations), [Case, repeating, joining and padding](22-strings.md#case-repeating-joining-and-padding) |
 | `assertion_failed` | An `assert` whose condition is false | [assert](04-statements.md#assert) |

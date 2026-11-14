@@ -76,9 +76,9 @@ void array_methods_and_loops_are_checked(test::context_t *context)
 {
     // 09 "Operations" and "Iteration", R14: `length()`; `push(v)`, v taking the element's type (E0316); `pop()`; their
     // receiver assignable (E0609) and held as a `&mutable` argument while the argument is checked (E0511); `len()`,
-    // `size()`, `count()` and `length` without parentheses E0911, its machine fix `length()`; 06-2's methods
-    // unsupported; `==` and `!=` alone (E0302 on `<`, `+`); a by-value loop with its element and its position; E0907
-    // for a scalar; a reference loop 06-3's; `split` a `[]string`, E1005 for a constant empty separator.
+    // `size()`, `count()` and `length` without parentheses E0911, its machine fix `length()`; `==` and `!=` alone
+    // (E0302 on `<`, `+`); a by-value loop with its element and its position; E0907 for a scalar; a reference loop
+    // 06-3's; `split` a `[]string`, E1005 for a constant empty separator.
     const program_case_t PROGRAMS[] = {
         _one("length, push and pop", "main :: function() (int, int) {\n    items := [1, 2]\n    items.push(3)\n    last := items.pop()\n    return items.length(), last\n}\n", ""),
         // `pop` reads its array for the element it gives; `push` alone writes it, never reads it (02's W0202).
@@ -98,6 +98,30 @@ void array_methods_and_loops_are_checked(test::context_t *context)
         _one("a scalar iterated", "main :: function() int {\n    for item in 5 {\n    }\n    return 0\n}\n", "E0907 main.pyco:2 `5`\n"),
         _one("split", "main :: function() []string {\n    text := \"a,b\"\n    return text.split(\",\")\n}\n", ""),
         _one("split by nothing", "main :: function() []string {\n    text := \"a,b\"\n    return text.split(\"\")\n}\n", "E1005 main.pyco:3 `\"\"`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void array_methods_hold_their_rules(test::context_t *context)
+{
+    // 09's other methods (005/06-2c, R31): each with its arguments (E0505 otherwise); an index or a count of any
+    // integer type (E0910 otherwise); a value adapting to the element (E0316 otherwise); a writing one's receiver
+    // assignable (E0609); `sort`'s element ordered (E0302, its note naming the element); a result left unused E0403,
+    // its fix `_ = `; a fixed array's five alone (E0604 for the rest), and its constant index outside E0901, in `swap`
+    // as in `[i]`.
+    const program_case_t PROGRAMS[] = {
+        _one("each method", "main :: function() (?int, int, bool, ?int, []int) {\n    a := [3, 1, 2]\n    a.insert(uint8(1), 7)\n    removed := a.remove(int64(0))\n    a.swap(0, uint16(1))\n    a.reserve(uint64(9))\n    a.sort()\n"
+                            "    copy := a.reversed()\n    a.clear()\n    return a.last(), removed, copy.contains(2), copy.index_of(7), copy\n}\n", ""),
+        _one("a fixed array's five", "main :: function() (bool, ?int, [3]int) {\n    g := [3]int{}\n    g.swap(0, 2)\n    g.sort()\n    return g.contains(1), g.index_of(0), g.reversed()\n}\n", ""),
+        _one("an argument too few", "main :: function() int {\n    a := [1]\n    a.insert(0)\n    return 0\n}\n", "E0505 main.pyco:3 `a.insert(0)`\n"),
+        _one("an argument too many", "main :: function() int {\n    a := [1]\n    a.clear(1)\n    return 0\n}\n", "E0505 main.pyco:3 `a.clear(1)`\n"),
+        _one("an index that is no integer", "main :: function() int {\n    a := [1]\n    a.insert(1.5, 2)\n    a.swap(0, \"b\")\n    _ = a.remove(true)\n    a.reserve(2.0)\n    return 0\n}\n", "E0910 main.pyco:3 `1.5`\nE0910 main.pyco:4 `\"b\"`\nE0910 main.pyco:5 `true`\nE0910 main.pyco:6 `2.0`\n"),
+        _one("a value of another type", "main :: function() int {\n    a := [1]\n    a.insert(0, \"x\")\n    _ = a.contains(\"x\")\n    _ = a.index_of(1.5)\n    return 0\n}\n", "E0316 main.pyco:3 `\"x\"`\nE0316 main.pyco:4 `\"x\"`\nE0305 main.pyco:5 `1.5`\n"),
+        _one("a writing method on a constant", "ITEMS :: [1, 2]\n\nmain :: function() int {\n    ITEMS.sort()\n    ITEMS.clear()\n    return ITEMS.reversed().length() + (ITEMS.last() ?? 0)\n}\n", "E0609 main.pyco:4 `ITEMS`\nE0609 main.pyco:5 `ITEMS`\n"),
+        _one("a sort of no order", "point :: struct { x int }\n\nmain :: function() int {\n    a := [point{}]\n    a.sort()\n    b := [true]\n    b.sort()\n    return 0\n}\n", "E0302 main.pyco:5 `sort`\n  note `sort` orders its elements, and `point` has no order: 11 orders scalars and strings\nE0302 main.pyco:7 `sort`\n  note `sort` orders its elements, and `bool` has no order: 11 orders scalars and strings\n"),
+        _one("a result unused", "main :: function() int {\n    a := [1]\n    a.contains(1)\n    a.remove(0)\n    return 0\n}\n", "E0403 main.pyco:3 `a.contains(1)`\nE0403 main.pyco:4 `a.remove(0)`\n"),
+        _one("a fixed array has five", "main :: function() int {\n    g := [3]int{}\n    g.insert(0, 1)\n    _ = g.last()\n    return 0\n}\n", "E0604 main.pyco:3 `insert`\nE0604 main.pyco:4 `last`\n"),
+        _one("a fixed array's constant index outside", "main :: function() int {\n    g := [3]int{}\n    g.swap(0, 3)\n    g.swap(-1, 1)\n    at := 3\n    g.swap(at, 0)\n    return 0\n}\n", "E0901 main.pyco:3 `3`\nE0901 main.pyco:4 `-1`\n"),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }
@@ -307,10 +331,169 @@ void values_without_elements_are_e0914(test::context_t *context)
         _one("a chain", "f :: function() int {\n    count := 1\n    return count[0 ..< 1][0] + count[0][0 ..< 1]\n}\n", "E0914 main.pyco:3 `count[0 ..< 1]`\nE0914 main.pyco:3 `count[0]`\n"),
         _one("constants", "LIMIT :: 3\n\nX :: LIMIT[0]\n\nY :: LIMIT[0 ..< 1]\n\npoint :: struct { x int = 5[1 ..= 2] }\n", "E0914 main.pyco:3 `LIMIT[0]`\nE0914 main.pyco:5 `LIMIT[0 ..< 1]`\nE0914 main.pyco:7 `5[1 ..= 2]`\n"),
         _one("a distinct type over a named fixed array", "row :: [3]int\n\ncells :: distinct row\n\nf :: function() int {\n    grid := cells{}\n    total := 0\n    for value in grid {\n        total += value\n    }\n    return grid[1] + grid.length() + total\n}\n", "E0907 main.pyco:8 `grid`\n  note `cells` keeps none of its base's elements or methods, only its operators: convert it to its base first, `row(grid)`\nE0914 main.pyco:11 `grid[1]`\n  note `cells` keeps none of its base's elements or methods, only its operators: convert it to its base first, `row(grid)`\nE0604 main.pyco:11 `length`\n  note `cells` keeps none of its base's elements or methods, only its operators: convert it to its base first, `row`\n"),
+        _one("a distinct fixed array's own method near the name", "row :: [3]int\n\ncells :: distinct row\n\ncells.lengths :: function() int {\n    return row(this).length()\n}\n\nf :: function() int {\n    grid := cells{}\n    return grid.length() + grid.size()\n}\n", "E0604 main.pyco:11 `length`\n  note the nearest method is `lengths`\n  note `cells` keeps none of its base's elements or methods, only its operators: convert it to its base first, `row`\nE0604 main.pyco:11 `size`\n  note the nearest method is `lengths`\n  note `cells` keeps none of its base's elements or methods, only its operators: convert it to its base first, `row`\n"),
         _one("a distinct type over a written fixed array", "cells :: distinct [3]int\n\nf :: function() int {\n    grid := cells{}\n    return grid[0 ..< 1].length()\n}\n", "E0914 main.pyco:5 `grid[0 ..< 1]`\n  note `cells` keeps none of its base's elements or methods, only its operators: convert it through an alias of `[3]int`, written as `base :: [3]int`\n"),
         _one("a distinct array and string", "names :: distinct []string\n\nlabel :: distinct string\n\nf :: function() (int, int, bool) {\n    all := names{}\n    text := label{}\n    other := text\n    return all[0].length(), text[0 ..< 1].length(), text < other || all == names{}\n}\n", "E0914 main.pyco:9 `all[0]`\n  note `names` keeps none of its base's elements or methods, only its operators: convert it through an alias of `[]string`, written as `base :: []string`\n"),
         _one("a distinct string's slice and join as committed", "label :: distinct string\n\nsliced :: function(text label) label {\n    return text[0 ..< 1]\n}\n\njoined :: function(text label) label {\n    return text + text\n}\n\nmeasured :: function(text label) int {\n    count := 0\n    for each in text {\n        count += 1\n    }\n    return count + text.length()\n}\n", "W0203 main.pyco:3 `sliced`\nW0203 main.pyco:7 `joined`\nW0203 main.pyco:11 `measured`\nW0201 main.pyco:13 `each`\n"),
         _one("a distinct fixed array through its conversion", "row :: [3]int\n\ncells :: distinct row\n\nf :: function() (int, bool) {\n    grid := cells{}\n    other := grid\n    total := 0\n    for value in row(grid) {\n        total += value\n    }\n    return row(grid)[1] + row(grid).length() + row(grid)[0 ..< 2].length() + total, grid == other && !(grid != other)\n}\n", "W0203 main.pyco:1 `row`\nW0203 main.pyco:3 `cells`\nW0203 main.pyco:5 `f`\n"),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
+}
+
+void folds_are_held_to_compile_time_limits(test::context_t *context)
+{
+    // R38 (AQ182): a fold counts against 18's limits, summed over a compile: memory 2^24 bytes of strings and elements
+    // of arrays a constant expression makes (a literal's own nothing), steps 2^20 pairs a constant comparison compares
+    // (a fixed array's too, a repeated pair once). Past one, E9903 at the expression, naming the limit, once a compile;
+    // nothing more is made after it. AQ182's doubling join, a fixed array's repeated form sliced and as text by a
+    // length no source bounds, AQ175's shape compared, and constants each under the limit whose sum passes it.
+    const program_case_t PROGRAMS[] = {
+        _one("a repeated form's slice past the memory", "BIG :: [100000000]int8{}\n\nPART :: BIG[0 ..< 100000000]\n\nmain :: function() int {\n    return PART.length()\n}\n", "E9903 main.pyco:3 `BIG[0 ..< 100000000]`\n"),
+        _one("a repeated form's text past the memory", "BIG :: [6000000]int8{}\n\nTEXT :: \"{BIG}\"\n\nmain :: function() int {\n    return TEXT.length()\n}\n", "E9903 main.pyco:3 `\"{BIG}\"`\n"),
+        _one("constants whose sum passes the memory", "A :: [10000000]int8{}\n\nB :: A[0 ..< 10000000]\n\nC :: A[0 ..< 10000000]\n\nD :: A[0 ..< 10]\n\nE :: A[0 ..< 10000000]\n\nmain :: function() int {\n    return B.length() + C.length() + D.length() + E.length()\n}\n", "E9903 main.pyco:5 `A[0 ..< 10000000]`\n"),
+        _one("within the memory", "A :: [10000000]int8{}\n\nB :: A[0 ..< 10000000]\n\nmain :: function() int {\n    return B.length()\n}\n", ""),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+    // Generated: AQ182's join, `S_k :: S_(k-1) + S_(k-1)` over 16 bytes to 24 levels; AQ175's shape in constants,
+    // `A_k :: [A_(k-1), A_(k-1)]` to 21 levels, compared with itself.
+    for (uint32_t trial = 0; trial < 3; trial++)
+    {
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        bool written = true;
+        if (trial == 2)
+        {
+            // String slices: S18's joins make 8,388,576 bytes, and the third 4,000,000-byte slice passes the limit.
+            written = core::append(&text, core::text("S0 :: \"0123456789abcdef\"\n"));
+            for (uint32_t level = 1; level <= 18 && written; level++)
+            {
+                written = core::append_byte(&text, 'S') && core::append_unsigned(&text, level) && core::append(&text, core::text(" :: S")) && core::append_unsigned(&text, level - 1) && core::append(&text, core::text(" + S")) &&
+                          core::append_unsigned(&text, level - 1) && core::append_byte(&text, '\n');
+            }
+            written = written && core::append(&text, core::text("P :: S18[0 ..< 4000000]\nQ :: S18[0 ..< 4000000]\nR :: S18[0 ..< 4000000]\n\nmain :: function() int {\n    return P.length() + Q.length() + R.length()\n}\n"));
+        }
+        else if (trial == 0)
+        {
+            written = core::append(&text, core::text("S0 :: \"0123456789abcdef\"\n"));
+            for (uint32_t level = 1; level <= 24 && written; level++)
+            {
+                written = core::append_byte(&text, 'S') && core::append_unsigned(&text, level) && core::append(&text, core::text(" :: S")) && core::append_unsigned(&text, level - 1) && core::append(&text, core::text(" + S")) &&
+                          core::append_unsigned(&text, level - 1) && core::append_byte(&text, '\n');
+            }
+            written = written && core::append(&text, core::text("\nmain :: function() int {\n    return S24.length()\n}\n"));
+        }
+        else
+        {
+            written = core::append(&text, core::text("A1 :: [1, 2]\n"));
+            for (uint32_t level = 2; level <= 21 && written; level++)
+            {
+                written = core::append_byte(&text, 'A') && core::append_unsigned(&text, level) && core::append(&text, core::text(" :: [A")) && core::append_unsigned(&text, level - 1) && core::append(&text, core::text(", A")) &&
+                          core::append_unsigned(&text, level - 1) && core::append(&text, core::text("]\n"));
+            }
+            written = written && core::append(&text, core::text("SAME :: A21 == A21\n\nmain :: function() bool {\n    return SAME\n}\n"));
+        }
+        written = written && core::append_byte(&text, '\0');
+        PYCO_SCRIPT_REQUIRE(context, written);
+        const program_file_t files[] = {{"main.pyco", text.bytes.data}};
+        compiled_program_t compiled = {};
+        compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+        const char *const LISTINGS[] = {"E9903 main.pyco:21 `S19 + S19`\n", "E9903 main.pyco:22 `A21 == A21`\n", "E9903 main.pyco:22 `S18[0 ..< 4000000]`\n"};
+        const char *const NAMES[] = {"AQ182's join", "AQ175's shape compared", "string slices past the memory"};
+        PYCO_SCRIPT_CHECK(context, lists_as(context, &compiled, LISTINGS[trial], NAMES[trial]));
+        destroy_program(&compiled);
+        core::destroy(&text.bytes);
+    }
+    // The folder's pairs counted exactly (the auditor's ruling on R38): `A_k := [A_(k-1), A_(k-1)]` from `[1, 2]`
+    // compares in 2^(k+1) - 2 pairs, so A19's comparison leaves 2 of 2^20 and two of A18's 4. Two defaults compare as
+    // one pair whatever their length, a default against a literal (a struct's default holding it) a pair an element,
+    // and each nesting by the same rule: so each trial's comparisons fill the limit exactly and compile, and one pair
+    // more is E9903 at the comparison that passes it.
+    struct pairs_t
+    {
+        const char *name;
+        uint32_t base;     // the level of A compared with itself: 19, or 18 twice
+        const char *added; // declarations after the base's, one a line
+        uint32_t past;     // the 1-based line among `added` whose comparison passes the limit, or 0
+    };
+    const pairs_t PAIRS[] = {
+        {"two defaults, a pair each", 19, "X :: [3]int{} == [3]int{}\nY :: [300]int{} == [300]int{}\n", 0},
+        {"two defaults, a pair too many", 19, "X :: [3]int{} == [3]int{}\nY :: [300]int{} == [300]int{}\nZ :: [3]int{} == [3]int{}\n", 3},
+        {"a default against a literal, a pair an element", 19, "pair :: struct { v [2]int = [0, 0] }\nX :: [2]int{} == pair{}.v\n", 0},
+        {"a default against a literal, a pair too many", 19, "pair :: struct { v [2]int = [0, 0] }\nX :: [2]int{} == pair{}.v\nY :: [3]int{} == [3]int{}\n", 3},
+        {"a nesting of defaults", 19, "X :: [2][3]int{} == [2][3]int{}\n", 0},
+        {"a nesting of defaults, a pair too many", 19, "X :: [2][3]int{} == [2][3]int{}\nY :: [3]int{} == [3]int{}\n", 2},
+        {"a nesting of a default against a literal", 18, "pair :: struct { v [2][1]int = [[0], [0]] }\nX :: [2][1]int{} == pair{}.v\n", 0},
+        {"a nesting of a default against a literal, a pair too many", 18, "pair :: struct { v [2][1]int = [[0], [0]] }\nX :: [2][1]int{} == pair{}.v\nY :: [3]int{} == [3]int{}\n", 3},
+    };
+    for (const pairs_t &trial : PAIRS)
+    {
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        bool written = core::append(&text, core::text("A1 :: [1, 2]\n"));
+        for (uint32_t level = 2; level <= trial.base && written; level++)
+        {
+            written = core::append_byte(&text, 'A') && core::append_unsigned(&text, level) && core::append(&text, core::text(" :: [A")) && core::append_unsigned(&text, level - 1) && core::append(&text, core::text(", A")) &&
+                      core::append_unsigned(&text, level - 1) && core::append(&text, core::text("]\n"));
+        }
+        // Lines: A1 to A_base, then F (and G for two of A18), then the trial's.
+        written = written && core::append(&text, core::text("F :: A")) && core::append_unsigned(&text, trial.base) && core::append(&text, core::text(" == A")) && core::append_unsigned(&text, trial.base) && core::append_byte(&text, '\n');
+        uint32_t first = trial.base + 2;
+        if (trial.base == 18)
+        {
+            written = written && core::append(&text, core::text("G :: A18 == A18\n"));
+            first++;
+        }
+        written = written && core::append(&text, core::text(trial.added)) && core::append(&text, core::text("\nmain :: function() bool {\n    return F\n}\n")) && core::append_byte(&text, '\0');
+        PYCO_SCRIPT_REQUIRE(context, written);
+        const program_file_t files[] = {{"main.pyco", text.bytes.data}};
+        compiled_program_t compiled = {};
+        compile_program(context->allocator, context->allocator, files, 1, nullptr, &compiled);
+        // Each constant but F unused (W0203) and, past the limit, the comparison that passes it.
+        bool counted = compiled.checked;
+        uint32_t errors = 0;
+        for (uint32_t index = 0; index < diagnostics::count(&compiled.diagnostics); index++)
+        {
+            diagnostics::diagnostic_t shown = diagnostics::diagnostic(&compiled.diagnostics, index);
+            if (shown.code == diagnostics::code_t::w0203)
+            {
+                continue;
+            }
+            source::position_t position = source::position(&compiled.registry, shown.range.start);
+            counted = counted && shown.code == diagnostics::code_t::e9903 && trial.past != 0 && position.line == first + trial.past - 1;
+            errors++;
+        }
+        counted = counted && errors == (trial.past != 0 ? 1u : 0u);
+        if (!counted)
+        {
+            lists_as(context, &compiled, "", trial.name);
+        }
+        PYCO_SCRIPT_CHECK(context, counted);
+        destroy_program(&compiled);
+        core::destroy(&text.bytes);
+    }
+    // Flat in a repeated form's length past the limit: its slice and its text form compile to E9903 with the compile's
+    // tracked peak alike at two lengths past it (a slice at 2^25 and 2^30 elements, a text form, three bytes an
+    // element, at 2^23 and 2^26), since nothing is made by the length before it is counted.
+    for (uint32_t shape = 0; shape < 2; shape++)
+    {
+        const uint32_t LENGTHS[] = {uint32_t{1} << (shape == 0 ? 25 : 23), uint32_t{1} << (shape == 0 ? 30 : 26)};
+        size_t peaks[2] = {};
+        for (uint32_t index = 0; index < 2; index++)
+        {
+            char source[256];
+            snprintf(source, sizeof(source), shape == 0 ? "BIG :: [%u]int8{}\n\nPART :: BIG[0 ..< %u]\n\nmain :: function() int {\n    return PART.length()\n}\n"
+                                                        : "BIG :: [%u]int8{}\n\nTEXT :: \"{BIG}\"\n\nmain :: function() int {\n    return TEXT.length()\n}\n",
+                     LENGTHS[index], LENGTHS[index]);
+            core::tracking_allocator_t tracking = {.parent = context->allocator};
+            const allocator_t *allocator = core::allocator_of(&tracking);
+            const program_file_t files[] = {{"main.pyco", source}};
+            compiled_program_t compiled = {};
+            compile_program(allocator, allocator, files, 1, "main", &compiled);
+            bool limited = compiled.checked && diagnostics::count(&compiled.diagnostics) == 1 && diagnostics::diagnostic(&compiled.diagnostics, 0).code == diagnostics::code_t::e9903;
+            PYCO_SCRIPT_CHECK(context, limited);
+            peaks[index] = core::peak_bytes(&tracking);
+            destroy_program(&compiled);
+            core::destroy(&tracking);
+        }
+        printf("a repeated form's %s past the limit: a tracked peak of %zu bytes at %u elements, %zu at %u\n", shape == 0 ? "slice" : "text form", peaks[0], LENGTHS[0], peaks[1], LENGTHS[1]);
+        PYCO_SCRIPT_CHECK(context, peaks[1] <= peaks[0] + peaks[0] / 8);
+    }
 }

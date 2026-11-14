@@ -123,6 +123,8 @@ extern const hand_memory_t FIXED_MEMORY;
 extern const hand_function_t FIXED_FUNCTIONS[1];
 extern const hand_memory_t FIXED_COUNTED_MEMORY;
 extern const hand_function_t FIXED_COUNTED_FUNCTIONS[1];
+extern const hand_memory_t METHOD_MEMORY;
+extern const hand_function_t METHOD_FUNCTIONS[1];
 // A shared array stored out of bounds (R16), of ARRAY_MEMORY: `main` traps with index_out_of_bounds.
 extern const hand_function_t ARRAY_BOUNDS_FUNCTIONS[1];
 // The text program of programs.cpp (plans/005-data 05 R25, R27): a struct holding a string, an enum with payloads, an

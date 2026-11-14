@@ -169,3 +169,130 @@ void fixed_arrays_run_to_their_values(test::context_t *context)
     printf("pyco-script-ir-tests: the fixed matrix: %u programs run, %u wrong\n", ran, wrong);
     PYCO_SCRIPT_CHECK_EQUAL(context, wrong, 0u);
 }
+
+void comparisons_spend_steps_at_every_level(test::context_t *context)
+{
+    // R33: `==` spends a step a pair of a dynamic array's elements, the differing pair included, and traps
+    // `budget_exhausted` at the comparison past the budget; a comparison whose value is dropped stays at every
+    // optimization level, since it can trap (runs_as runs the program again optimized, its steps alike).
+    const char *const TEXT = "main :: function() int {\n    a := [1, 2, 3, 4, 5, 6, 7, 8]\n    b := a\n    _ = a == b\n    return 1\n}\n";
+    PYCO_SCRIPT_CHECK(context, runs_as(context, TEXT, {.recursion_limit = 64, .step_budget = 5}, "trapped with budget_exhausted at 4:11", "an unused comparison past its budget"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, TEXT, {.recursion_limit = 64, .step_budget = 9}, "returned 1", "an unused comparison within its budget"));
+    // Its count: the entry's step, then pairs up to the first difference, that pair counted: four of the five here.
+    const char *const DIFFERING = "main :: function() bool {\n    a := [1, 2, 3, 9, 5]\n    b := [1, 2, 3, 4, 5]\n    return a == b\n}\n";
+    PYCO_SCRIPT_CHECK(context, runs_as(context, DIFFERING, {.recursion_limit = 64, .step_budget = 4}, "trapped with budget_exhausted at 4:14", "a differing pair past its budget"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, DIFFERING, {.recursion_limit = 64, .step_budget = 5}, "returned false", "a differing pair within its budget"));
+}
+
+void array_methods_run_to_their_values(test::context_t *context)
+{
+    // 09's other methods (005/06-2c), each by its value as 09 gives it, worked by hand: on ints, strings and records,
+    // a fixed array's five, and each trap at its call: an index outside (`insert`'s past the length), a negative
+    // `reserve`, and `sort`'s charge past the budget, length x ceil(log2(length)) before it starts (R33).
+    const _row_t ROWS[] = {
+        {"ints",
+         "main :: function() (int, int, int, bool, bool, []int, []int, int, int) {\n    a := [5, 3, 9, 1]\n    a.insert(1, 7)\n    removed := a.remove(3)\n    a.swap(0, 3)\n    first := a.index_of(3) ?? -1\n"
+         "    missing := a.index_of(8) ?? -1\n    has := a.contains(7)\n    lacks := a.contains(4)\n    r := a.reversed()\n    a.sort()\n    b := a\n    b.clear()\n    b.reserve(10)\n"
+         "    return removed, first, missing, has, lacks, a, r, a.last() ?? 0, b.length()\n}\n",
+         "returned 9, 2, -1, true, false, [1, 3, 5, 7], [5, 3, 7, 1], 7, 0"},
+        {"strings and records",
+         "point :: struct { x int = 0, y int = 0 }\n\nmain :: function() (string, int, int, int, int) {\n    names := [\"b\", \"a\", \"c\"]\n    names.sort()\n    names.insert(0, \"z\")\n    gone := names.remove(1)\n"
+         "    spots := [point { .x = 1 }, point { .x = 2 }]\n    spots.insert(1, point { .x = 5 })\n    taken := spots.remove(0)\n    where := spots.index_of(point { .x = 2 }) ?? -1\n"
+         "    return names[0] + names[2], gone.length() + taken.x, spots.reversed()[0].x, where, (spots.last() ?? point{}).x\n}\n",
+         "returned \"zc\", 2, 2, 1, 2"},
+        {"floats sorted, NaNs last", "main :: function() []float {\n    zero := 0.0\n    values := [2.5, zero / zero, -1.0, 0.5]\n    values.sort()\n    return values[0 ..< 3]\n}\n", "returned [-1.0, 0.5, 2.5]"},
+        {"a fixed array's five",
+         "main :: function() (bool, int, int, int, int) {\n    g := [4]int{}\n    g[0] = 4\n    g[1] = 2\n    g[2] = 8\n    g[3] = 6\n    has := g.contains(8)\n    where := g.index_of(6) ?? -1\n    r := g.reversed()\n"
+         "    g.swap(0, 2)\n    swapped := g[0] * 1000 + g[1] * 100 + g[2] * 10 + g[3]\n    g.sort()\n    return has, where, r[0] * 1000 + r[1] * 100 + r[2] * 10 + r[3], swapped, g[0] * 1000 + g[1] * 100 + g[2] * 10 + g[3]\n}\n",
+         "returned true, 3, 6824, 8246, 2468"},
+        {"an insert past the end", "main :: function() int {\n    a := [1]\n    at := 2\n    a.insert(at, 2)\n    return a.length()\n}\n", "trapped with index_out_of_bounds at 4:5"},
+        {"an insert at the end", "main :: function() []int {\n    a := [1]\n    at := 1\n    a.insert(at, 2)\n    return a\n}\n", "returned [1, 2]"},
+        {"a swap outside", "main :: function() []int {\n    a := [1, 2]\n    at := -1\n    a.swap(0, at)\n    return a\n}\n", "trapped with index_out_of_bounds at 4:5"},
+        {"a negative reserve", "main :: function() int {\n    a := [1]\n    count := -1\n    a.reserve(count)\n    return a.length()\n}\n", "trapped with negative_count at 4:5"},
+        // A shared array written is made its own first, and cleared is let go of; its own cleared keeps its storage.
+        {"a shared array written and cleared",
+         "main :: function() ([]string, []string, []string, int) {\n    a := [\"x\", \"y\", \"z\"]\n    b := a\n    b.swap(0, 2)\n    c := a\n    c.clear()\n    d := a[1 ..< 3]\n    d.insert(0, \"w\")\n"
+         "    return a, b, d, c.length()\n}\n",
+         "returned [\"x\", \"y\", \"z\"], [\"z\", \"y\", \"x\"], [\"w\", \"y\", \"z\"], 0"},
+        {"its own array cleared", "main :: function() ([]string, int) {\n    a := [\"x\", \"y\"]\n    a.clear()\n    a.push(\"z\")\n    return a, a.length()\n}\n", "returned [\"z\"], 1"},
+        // `sort` of every width: an integer by its type, -0.0 and 0.0 equal and kept in their order, a NaN last, a
+        // string by its bytes, a prefix first.
+        {"sorts of every width",
+         "main :: function() ([]int8, []uint16, []int32, []uint64, []float32, []float, []string) {\n    a := [int8(3), -2, 7, -128]\n    a.sort()\n    b := [uint16(300), 2, 65535]\n    b.sort()\n"
+         "    c := [int32(5), -5, 0]\n    c.sort()\n    d := [uint64(18446744073709551615), 1, 0]\n    d.sort()\n    zero := float32(0.0)\n    e := [float32(2.5), zero / zero, -1.0, -0.0, 0.0]\n    e.sort()\n"
+         "    f := [1.5, -0.5]\n    f.sort()\n    g := [\"bb\", \"b\", \"\", \"ab\"]\n    g.sort()\n    return a, b, c, d, e[0 ..< 4], f, g\n}\n",
+         "returned [-128, -2, 3, 7], [2, 300, 65535], [-5, 0, 5], [0, 1, 18446744073709551615], [-1.0, -0.0, 0.0, 2.5], [-0.5, 1.5], [\"\", \"ab\", \"b\", \"bb\"]"},
+        {"last of an empty array",
+         "point :: struct { x int = 3, name string = \"n\" }\n\nmain :: function() (int, string, bool) {\n    a := []int{}\n    b := []point{}\n    return a.last() ?? -1, (b.last() ?? point{}).name, b.last() == none\n}\n",
+         "returned -1, \"n\", true"},
+        {"contains and index_of of nested arrays",
+         "main :: function() (bool, int, bool) {\n    lists := [[1, 2], [3], []int{}]\n    probe := [3]\n    return lists.contains(probe), lists.index_of([]int{}) ?? -1, lists.contains([4])\n}\n", "returned true, 2, false"},
+        {"a fixed array of strings reversed into itself",
+         "main :: function() ([3]string, [3]string, bool, int) {\n    names := [3]string{}\n    names[0] = \"a\"\n    names[2] = \"c\"\n    other := names.reversed()\n    names = names.reversed()\n"
+         "    names.sort()\n    return names, other, other.contains(\"c\"), other.index_of(\"\") ?? -1\n}\n",
+         "returned [3]string { \"\", \"a\", \"c\" }, [3]string { \"c\", \"\", \"a\" }, true, 1"},
+        {"a reserve within the length", "main :: function() ([]int, int) {\n    a := [1, 2, 3]\n    b := a\n    b.reserve(1)\n    b.push(4)\n    return a, b.length()\n}\n", "returned [1, 2, 3], 4"},
+        {"a reserve past the bound", "main :: function() int {\n    a := [\"a\"]\n    count := uint64(18446744073709551615)\n    a.reserve(count)\n    return a.length()\n}\n",
+         "trapped with out_of_memory at 4:5"},
+        {"a negative reserve of a narrow type", "main :: function() int {\n    a := [1]\n    count := int8(-1)\n    a.reserve(count)\n    return a.length()\n}\n", "trapped with negative_count at 4:5"},
+    };
+    for (const _row_t &row : ROWS)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_as(context, row.text, row.expected, row.name));
+    }
+    // `sort` of 8 elements charges 24 steps before it starts: with the entry's, 25.
+    const char *const SORTED = "main :: function() []int {\n    a := [5, 4, 3, 2, 1, 0, 9, 8]\n    a.sort()\n    return a\n}\n";
+    PYCO_SCRIPT_CHECK(context, runs_as(context, SORTED, {.recursion_limit = 64, .step_budget = 24}, "trapped with budget_exhausted at 3:5", "a sort past its budget"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, SORTED, {.recursion_limit = 64, .step_budget = 25}, "returned [0, 1, 2, 3, 4, 5, 8, 9]", "a sort within its budget"));
+}
+
+void fixed_walks_copy_only_when_written(test::context_t *context)
+{
+    // R6 (AQ188): a by-value loop over a fixed array copies it only when its body writes in place from the variable
+    // it is reached from (a store, a whole assignment, a field of its holder, a `&mutable` argument, a writing method,
+    // an inner loop's write), so each step reads the array as the loop began; with no such write it walks the array
+    // where it is, the program holding no copy. Each value by hand: the snapshot's 0 + 2 + 0 + 5, or its order 4321.
+    struct walk_t
+    {
+        const char *name;
+        const char *text;
+        const char *expected;
+        bool copied;
+    };
+    static const walk_t WALKS[] = {
+        {"a read alone", "main :: function() int {\n    g := [4]int{}\n    g[1] = 2\n    g[3] = 5\n    total := 0\n    for v in g {\n        total += v + g[0]\n    }\n    return total\n}\n", "returned 7", false},
+        {"an element stored ahead", "main :: function() int {\n    g := [4]int{}\n    g[1] = 2\n    g[3] = 5\n    total := 0\n    for v in g {\n        g[3] = 100\n        total += v\n    }\n    return total\n}\n", "returned 7", true},
+        {"the whole array assigned", "main :: function() int {\n    g := [4]int{}\n    g[1] = 2\n    g[3] = 5\n    total := 0\n    for v in g {\n        g = [4]int{}\n        total += v\n    }\n    return total\n}\n", "returned 7", true},
+        {"its holder's field", "holder :: struct { cells [4]int, n int = 0 }\n\nmain :: function() int {\n    h := holder{}\n    h.cells[1] = 2\n    h.cells[3] = 5\n    total := 0\n    for v in h.cells {\n        h.cells[3] = 100\n        total += v\n    }\n    return total\n}\n", "returned 7", true},
+        {"a `&mutable` argument", "bump :: function(&mutable cells [4]int) {\n    cells[3] = 100\n}\n\nmain :: function() int {\n    g := [4]int{}\n    g[1] = 2\n    g[3] = 5\n    total := 0\n    for v in g {\n        bump(&mutable g)\n        total += v\n    }\n    return total\n}\n", "returned 7", true},
+        {"a writing method", "main :: function() int {\n    g := [4]int{}\n    g[0] = 4\n    g[1] = 3\n    g[2] = 2\n    g[3] = 1\n    total := 0\n    for v in g {\n        g.sort()\n        total = total * 10 + v\n    }\n    return total\n}\n", "returned 4321", true},
+        {"a mutable method of its holder", "holder :: struct { cells [4]int, n int = 0 }\n\nholder.spoil :: mutable function() {\n    this.cells[3] = 100\n}\n\nmain :: function() int {\n    h := holder{}\n    h.cells[1] = 2\n    h.cells[3] = 5\n    total := 0\n    for v in h.cells {\n        h.spoil()\n        total += v\n    }\n    return total\n}\n", "returned 7", true},
+        {"a walk of `this`'s field read alone", "holder :: struct { cells [4]int, n int = 0 }\n\nholder.sum :: function() int {\n    total := 0\n    for v in this.cells {\n        total += v\n    }\n    return total\n}\n\nmain :: function() int {\n    h := holder{}\n    h.cells[1] = 2\n    h.cells[3] = 5\n    return h.sum()\n}\n", "returned 7", false},
+        {"a walk of `this`'s field written", "holder :: struct { cells [4]int, n int = 0 }\n\nholder.sum :: mutable function() int {\n    total := 0\n    for v in this.cells {\n        this.cells[3] = 100\n        total += v\n    }\n    return total\n}\n\nmain :: function() int {\n    h := holder{}\n    h.cells[1] = 2\n    h.cells[3] = 5\n    return h.sum()\n}\n", "returned 7", true},
+        {"an inner loop's write", "main :: function() int {\n    g := [4]int{}\n    g[1] = 2\n    g[3] = 5\n    total := 0\n    for v in g {\n        for w in g {\n            g[3] = w + 100\n        }\n        total += v\n    }\n    return total\n}\n", "returned 7", true},
+    };
+    for (const walk_t &walk : WALKS)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_as(context, walk.text, walk.expected, walk.name));
+        built_program_t built = {};
+        build_text(context->allocator, walk.text, &built);
+        PYCO_SCRIPT_REQUIRE(context, built.built && built.ir.entry >= 0);
+        // Every function's copies: the walk is `main`'s, or a method's.
+        uint32_t copies = 0;
+        for (uint32_t function = 0; function < built.ir.functions.count; function++)
+        {
+            const ir::function_t &held = built.ir.functions.data[function];
+            for (uint32_t index = 0; index < held.instructions.count; index++)
+            {
+                copies += held.instructions.data[index].opcode == ir::opcode_t::copy ? 1 : 0;
+            }
+        }
+        bool held = walk.copied ? copies > 0 : copies == 0;
+        if (!held)
+        {
+            printf("%s: %u copies\n", walk.name, copies);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        destroy(&built);
+    }
+}

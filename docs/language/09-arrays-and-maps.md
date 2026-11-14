@@ -189,14 +189,14 @@ are an error (E0911) whose fix writes `length()`.
 | `push(value)` | Appends; amortized O(1) |
 | `pop()` | Removes and returns the last element; **traps with `array_empty`** when there is none |
 | `last()` | The last element as a `?T`, without removing it |
-| `insert(index, value)`, `remove(index)` | Insert before `index` (which may equal `length()`), or remove and return the element at `index`; trap with `index_out_of_bounds` |
+| `insert(index, value)`, `remove(index)` | Insert before `index` (which may equal `length()`), or remove and return the element at `index`. The index is one as `items[i]` takes: of any integer type, compared in full, and outside the array it traps with `index_out_of_bounds` |
 | `clear()` | Removes every element |
-| `reserve(count)` | Makes room for `count` elements in total, so pushing up to that many does not reallocate. A negative `count` traps with `negative_count` |
+| `reserve(count)` | Makes room for `count` elements in total, so pushing up to that many does not reallocate. `count` is of any integer type; a negative one traps with `negative_count`, and one past the most an array holds (2^31 − 1 elements) with `out_of_memory`, as any growth past it does |
 | `contains(value)`, `index_of(value)` | Whether `value` is an element, and the index of its first occurrence as a `?int`; need `T` comparable |
 | `sort()` | Sorts ascending, stably (equal elements keep their order); needs `T` ordered. On floats it orders by `<`, with every NaN after every number and equal to every other NaN, and `-0.0` equal to `0.0`, so the result is fully determined |
 | `sort_by(key)` | Sorts stably by `key(element)`, where `key` is a function from the element to an ordered type ([12](12-functions-as-parameters.md)); a float key orders as in `sort()`. This is how an array of structs is sorted |
 | `reversed()` | A copy in reverse order |
-| `swap(i, j)` | Exchanges two elements, which two `&mutable` arguments could not ([11](11-values-and-references.md#exclusivity)) |
+| `swap(i, j)` | Exchanges two elements, which two `&mutable` arguments could not ([11](11-values-and-references.md#exclusivity)). Each index is one as `items[i]` takes, and one outside the array traps with `index_out_of_bounds`; on a fixed array a constant one outside its length is E0901, as in `[i]` |
 | `race()` | On an array of tasks, an async method: waits for the first to finish, returns its index and results, and cancels the rest ([23](23-coroutines.md#race)) |
 
 A fixed array has `length()`, indexing, slicing, `contains`, `index_of`, `sort`, `reversed` and `swap`; it never

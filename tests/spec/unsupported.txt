@@ -22,16 +22,13 @@
 #
 # Empty lines and lines that start with `#` are not entries.
 
-05-functions.md#limits-the-host-sets d4e10a8fcca79519 arrays
 06-structs-and-methods.md#struct-definitions 00ccaaf1b341cbac vectors
 06-structs-and-methods.md#struct-definitions 24fb3a94770e0a24 compile_time_calls
 09-arrays-and-maps.md#types-and-literals 9f3eb563fd2cb7b3 maps
 09-arrays-and-maps.md#indexing-and-slicing e7ef82faea11d1e8 maps
-09-arrays-and-maps.md#operations eaeefe46d7a78458 arrays
 09-arrays-and-maps.md#operations 5e0bdae055678642 maps
 09-arrays-and-maps.md#operations 547fcaf4583db814 maps
-09-arrays-and-maps.md#operations cf3da605a06d45b3 arrays
-09-arrays-and-maps.md#operations 696552eb5911527d arrays
+09-arrays-and-maps.md#operations cf3da605a06d45b3 function_values
 09-arrays-and-maps.md#operations fcd90ad4bf240b02 maps
 09-arrays-and-maps.md#iteration fcf4c95e3522ee16 element_references
 09-arrays-and-maps.md#iteration ac873932cbbbd642 element_references

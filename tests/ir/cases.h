@@ -43,6 +43,9 @@ void conversions_run_to_their_values(pyco_script::test::context_t *context);
 void arrays_run_as_values(pyco_script::test::context_t *context);
 // 09's forms over a fixed array by element and by how its type is written (005/06-2b-b).
 void fixed_arrays_run_to_their_values(pyco_script::test::context_t *context);
+void comparisons_spend_steps_at_every_level(pyco_script::test::context_t *context);
+void array_methods_run_to_their_values(pyco_script::test::context_t *context);
+void fixed_walks_copy_only_when_written(pyco_script::test::context_t *context);
 
 // ir/interpreter_tests.cpp: the builder's IR run, the host's limits, and two runs compared.
 void the_interpreter_runs_what_the_builder_makes(pyco_script::test::context_t *context);

@@ -593,7 +593,7 @@ namespace pyco_script
 
         // `+ - * / %` and `& | ^`, after 03's operand rules.
         // `a + b` of two strings (10, 005/05): a string, every other operator E0302, and a string beside another type
-        // E0301; two constants joined, past 2^31 bytes E9920 (R1).
+        // E0301; two constants joined, their bytes held to compile-time evaluation's memory (R38: E9903).
         PYCO_SCRIPT_NOINLINE static _operand_t _joined(_checker_t *checker, _operator_t operation, const _side_t &left, const _side_t &right, source::range_t range)
         {
             if (same(left.operand.type, TYPE_ERROR) || same(right.operand.type, TYPE_ERROR))
@@ -616,11 +616,13 @@ namespace pyco_script
             }
             core::string_view_t first = string_constant(checker->model, left.operand.value);
             core::string_view_t second = string_constant(checker->model, right.operand.value);
-            if (!joined_string_fits(first.length, second.length))
+            // Its bytes counted against compile-time evaluation's memory before any is made (R38): past it E9903, so no
+            // folded string nears 2^31 bytes (E9920, retired).
+            if (!_fold_within(checker, _fold_limit_t::memory, uint64_t{first.length} + second.length, range))
             {
-                diagnostics::report(checker->diagnostics, code_t::e9920, range);
                 return ERROR_OPERAND;
             }
+            PYCO_SCRIPT_ASSERT(joined_string_fits(first.length, second.length), "a folded string within the fold's memory");
             core::string_builder_t *joined = _scratch(checker);
             if (!core::append(joined, first) || !core::append(joined, second))
             {
@@ -983,17 +985,34 @@ namespace pyco_script
         // Whether two struct values are equal (11 "Equality"): field by field in declaration order, each float as IEEE
         // compares it, so a NaN in a field makes the two unequal; an enum with payloads by case, then its case's
         // payload, field by field (005/03 R9). Nested records are walked on a stack of their own (K3), whatever their
-        // depth.
-        static bool _equal_values(_checker_t *checker, value_t first, value_t second)
+        // depth, each level's pairs pushed last first so they are compared in order, as a run compares them, stopping
+        // at the first difference. Each pair of an array's or a fixed array's elements counts one of compile-time
+        // evaluation's steps when it is compared (R38: a repeated form's pair once, R35), past the limit E9903 at
+        // `range` and `*within` false.
+        static bool _equal_values(_checker_t *checker, value_t first, value_t second, source::range_t range, bool *within)
         {
             const model_t *model = checker->model;
-            core::array_t<value_t> pending = {.allocator = checker->allocator};
-            bool kept = core::push(&pending, first) && core::push(&pending, second);
+            struct pair_t
+            {
+                value_t left;
+                value_t right;
+                bool counted; // a pair of an array's elements, a step (R38)
+            };
+            core::array_t<pair_t> pending = {.allocator = checker->allocator};
+            bool kept = core::push(&pending, pair_t{.left = first, .right = second, .counted = false});
             bool equal = true;
+            *within = true;
             while (kept && equal && pending.count > 0)
             {
-                value_t right = pending.data[--pending.count];
-                value_t left = pending.data[--pending.count];
+                pair_t pair = pending.data[--pending.count];
+                if (pair.counted && !_fold_within(checker, _fold_limit_t::steps, 1, range))
+                {
+                    *within = false;
+                    equal = false;
+                    break;
+                }
+                value_t left = pair.left;
+                value_t right = pair.right;
                 const constant_t &constant = model->constants.data[left._value];
                 if (is_optional(&model->types, constant.type))
                 {
@@ -1001,7 +1020,7 @@ namespace pyco_script
                     // (08, 005/04 R6).
                     uint64_t present = model->constants.data[member(model, left, 1)._value].bits;
                     equal = present == model->constants.data[member(model, right, 1)._value].bits;
-                    kept = !equal || present == 0 || (core::push(&pending, member(model, left, 0)) && core::push(&pending, member(model, right, 0)));
+                    kept = !equal || present == 0 || core::push(&pending, pair_t{.left = member(model, left, 0), .right = member(model, right, 0), .counted = false});
                     continue;
                 }
                 if (is_result(&model->types, constant.type))
@@ -1012,9 +1031,9 @@ namespace pyco_script
                     type_t success = result_success(&model->types, constant.type);
                     bool several = tag == RESULT_OK && kind_of(&model->types, success) == type_kind_t::results;
                     uint32_t fields = equal ? (several ? result_count(&model->types, success) : 1) : 0;
-                    for (uint32_t index = 0; index < fields && kept; index++)
+                    for (uint32_t index = fields; index-- > 0 && kept;)
                     {
-                        kept = core::push(&pending, member(model, left, 1 + index)) && core::push(&pending, member(model, right, 1 + index));
+                        kept = core::push(&pending, pair_t{.left = member(model, left, 1 + index), .right = member(model, right, 1 + index), .counted = false});
                     }
                     continue;
                 }
@@ -1024,9 +1043,9 @@ namespace pyco_script
                     uint64_t tag = model->constants.data[member(model, left, 0)._value].bits;
                     equal = tag == model->constants.data[member(model, right, 0)._value].bits;
                     uint32_t fields = equal ? _row(checker, {enumeration_symbol(&model->types, constant.type) + 1 + static_cast<uint32_t>(tag)}).field_count : 0;
-                    for (uint32_t index = 0; index < fields && kept; index++)
+                    for (uint32_t index = fields; index-- > 0 && kept;)
                     {
-                        kept = core::push(&pending, member(model, left, 1 + index)) && core::push(&pending, member(model, right, 1 + index));
+                        kept = core::push(&pending, pair_t{.left = member(model, left, 1 + index), .right = member(model, right, 1 + index), .counted = false});
                     }
                     continue;
                 }
@@ -1043,9 +1062,9 @@ namespace pyco_script
                     bool left_repeated = length > 1 && array_length(model, left) == 1;
                     bool right_repeated = length > 1 && array_length(model, right) == 1;
                     uint32_t walked = left_repeated && right_repeated ? 1 : length;
-                    for (uint32_t index = 0; index < walked && kept; index++)
+                    for (uint32_t index = walked; index-- > 0 && kept;)
                     {
-                        kept = core::push(&pending, member(model, left, left_repeated ? 0 : index)) && core::push(&pending, member(model, right, right_repeated ? 0 : index));
+                        kept = core::push(&pending, pair_t{.left = member(model, left, left_repeated ? 0 : index), .right = member(model, right, right_repeated ? 0 : index), .counted = true});
                     }
                     continue;
                 }
@@ -1054,9 +1073,9 @@ namespace pyco_script
                     // By length, then element by element (11, 005/06).
                     uint32_t length = array_length(model, left);
                     equal = length == array_length(model, right);
-                    for (uint32_t index = 0; index < length && equal && kept; index++)
+                    for (uint32_t index = equal ? length : 0; index-- > 0 && kept;)
                     {
-                        kept = core::push(&pending, member(model, left, index)) && core::push(&pending, member(model, right, index));
+                        kept = core::push(&pending, pair_t{.left = member(model, left, index), .right = member(model, right, index), .counted = true});
                     }
                     continue;
                 }
@@ -1066,9 +1085,9 @@ namespace pyco_script
                     continue;
                 }
                 uint32_t fields = _row(checker, _structure_of(checker, constant.type)).field_count;
-                for (uint32_t index = 0; index < fields && kept; index++)
+                for (uint32_t index = fields; index-- > 0 && kept;)
                 {
-                    kept = core::push(&pending, member(model, left, index)) && core::push(&pending, member(model, right, index));
+                    kept = core::push(&pending, pair_t{.left = member(model, left, index), .right = member(model, right, index), .counted = false});
                 }
             }
             if (!kept)
@@ -1175,7 +1194,12 @@ namespace pyco_script
                 {
                     return {.type = TYPE_BOOL, .value = {0}};
                 }
-                bool alike = _equal_values(checker, left.operand.value, right.operand.value);
+                bool within = true;
+                bool alike = _equal_values(checker, left.operand.value, right.operand.value, range, &within);
+                if (!within)
+                {
+                    return ERROR_OPERAND; // E9903 (R38)
+                }
                 return {.type = TYPE_BOOL, .value = _typed_value(checker, TYPE_BOOL, alike == (operation == _operator_t::equal) ? 1 : 0)};
             }
             // A string by its bytes in order, which for UTF-8 is the code points' (10, 005/05), every order allowed;
@@ -1233,7 +1257,12 @@ namespace pyco_script
                 {
                     return {.type = TYPE_BOOL, .value = {0}};
                 }
-                bool alike = _equal_values(checker, left.operand.value, right.operand.value);
+                bool within = true;
+                bool alike = _equal_values(checker, left.operand.value, right.operand.value, range, &within);
+                if (!within)
+                {
+                    return ERROR_OPERAND; // E9903 (R38)
+                }
                 return {.type = TYPE_BOOL, .value = _typed_value(checker, TYPE_BOOL, alike == (operation == _operator_t::equal) ? 1 : 0)};
             }
             // A distinct type compares as its representation, giving `bool` (16, 005/02 R4); an enum by `==` and `!=`
@@ -1250,8 +1279,13 @@ namespace pyco_script
                     return {.type = TYPE_BOOL, .value = {0}};
                 }
                 type_t compared = representation(&checker->model->types, left.operand.type);
-                bool alike = has_payloads(&checker->model->types, compared) ? _equal_values(checker, left.operand.value, right.operand.value)
+                bool within = true;
+                bool alike = has_payloads(&checker->model->types, compared) ? _equal_values(checker, left.operand.value, right.operand.value, range, &within)
                                                                             : _constant(checker, left.operand.value).bits == _constant(checker, right.operand.value).bits;
+                if (!within)
+                {
+                    return ERROR_OPERAND; // E9903 (R38)
+                }
                 return {.type = TYPE_BOOL, .value = _typed_value(checker, TYPE_BOOL, alike == (operation == _operator_t::equal) ? 1 : 0)};
             }
             type_t type = operand_representation(&checker->model->types, left.operand.type);
@@ -1265,8 +1299,13 @@ namespace pyco_script
             {
                 return {.type = TYPE_BOOL, .value = {0}};
             }
-            bool result = structure ? _equal_values(checker, left.operand.value, right.operand.value) == (operation == _operator_t::equal)
+            bool within = true;
+            bool result = structure ? _equal_values(checker, left.operand.value, right.operand.value, range, &within) == (operation == _operator_t::equal)
                                     : _fold_comparison(type, operation, _constant(checker, left.operand.value).bits, _constant(checker, right.operand.value).bits);
+            if (!within)
+            {
+                return ERROR_OPERAND; // E9903 (R38)
+            }
             return {.type = TYPE_BOOL, .value = _typed_value(checker, TYPE_BOOL, result ? 1 : 0)};
         }
 

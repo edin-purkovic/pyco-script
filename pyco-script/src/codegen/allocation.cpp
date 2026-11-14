@@ -293,7 +293,7 @@ namespace pyco_script
                    form == ir::form_t::array_measure || form == ir::form_t::array_load || form == ir::form_t::array_store || form == ir::form_t::array_push || form == ir::form_t::array_pop || form == ir::form_t::array_slice ||
                    form == ir::form_t::array_record_load || form == ir::form_t::array_record_store || form == ir::form_t::array_record_push || form == ir::form_t::array_record_pop || form == ir::form_t::array_split ||
                    form == ir::form_t::fixed_load || form == ir::form_t::fixed_store || form == ir::form_t::fixed_record_load || form == ir::form_t::fixed_record_store || form == ir::form_t::fixed_fill ||
-                   form == ir::form_t::fixed_record_fill || form == ir::form_t::fixed_slice;
+                   form == ir::form_t::fixed_record_fill || form == ir::form_t::fixed_slice || form == ir::form_t::array_call;
         }
 
         // Each IR local's and temporary's interval over the layout's positions, from its first access to its last, and
@@ -759,6 +759,7 @@ namespace pyco_script
                     case ir::form_t::fixed_fill:
                     case ir::form_t::fixed_record_fill:
                     case ir::form_t::fixed_slice:
+                    case ir::form_t::array_call:
                         // A string's offsets in registers, a constant loaded into one (005/05), and a text write's
                         // scalar value (R27).
                         for (uint32_t slot = 0; slot < row.operand_count; slot++)

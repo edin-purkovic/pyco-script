@@ -302,11 +302,18 @@ namespace pyco_script
             fixed_fill,           // `[512]f_T` of a default not zero, filled in place, and a zero one a zero run (R35)
             fixed_slice,          // an alias's `[3]f_T{}` sliced at a run-time bound, a distinct type over it converted
                                   // both ways and compared, a loop over records, strings sliced (AQ184-AQ186, R39)
+            fixed_empty,          // fields of no leaves, `[2000][0]int` and `[3000]f_E` past the inline bytes and
+                                  // `[10]f_E` under them, beside an `int`, copied, compared and read (AQ190, AQ191)
+            array_method,         // `insert`, `remove`, `swap`, `clear`, `reserve` or `sort` on a local, its index
+                                  // guarded by the length or planted past it, a negative count planted (005/06-2c)
+            array_search,         // `contains`, `index_of`, `last` or `reversed` of a local (005/06-2c)
+            fixed_method,         // a fixed array's `contains`, `index_of`, `swap`, `reversed` and `sort`, of `[4]int`
+                                  // and of `f_R`'s records (005/06-2c)
             count,
         };
 
         constexpr uint32_t CONSTRUCT_COUNT = static_cast<uint32_t>(construct_t::count);
-        constexpr uint32_t TRAP_KINDS = static_cast<uint32_t>(ir::trap_t::invalid_step) + 1;
+        constexpr uint32_t TRAP_KINDS = static_cast<uint32_t>(ir::trap_t::negative_count) + 1;
         // The IR's operations, `trap` its table's last row.
         constexpr uint32_t OPCODE_SLOTS = static_cast<uint32_t>(ir::opcode_t::trap) + 1;
 

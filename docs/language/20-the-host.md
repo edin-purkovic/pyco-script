@@ -572,16 +572,25 @@ when the compilation ends. Host functions called from a script run in Pyco Scrip
 The two limits a host sets on an entry ([05](05-functions.md#limits-the-host-sets)) are counted as the source writes the
 program, so they trap at the same place at every optimization level:
 
-- **one step is one iteration of a loop body or one call of a script function**, as written: a call the optimizer
-  inlines still counts as one, and a loop it unrolls counts each iteration;
+- **one step is one iteration of a loop body, one call of a script function, or one pair of elements compared by
+  `==`, `!=`, `contains` or `index_of`**, in every dynamic array the comparison reaches, as written: a call the
+  optimizer inlines still counts as one, a loop it unrolls counts each iteration, and a comparison whose value is
+  unused still runs. A comparison stops at the first pair that differs, that pair counted; arrays of two lengths count
+  nothing, and a fixed array's own elements count nothing in a comparison, as a struct's fields count nothing, since
+  that work is linear in bytes the frame already holds;
+- **a `sort` is charged `length() × ⌈log2(length())⌉` steps before it starts**, none under two elements, a fixed
+  array's as a dynamic array's, since a sort's work passes its data's size: the budget and the interrupt are read
+  then, before an element moves, so a sort that traps leaves its array as it was;
+- **a comparison past the budget, or interrupted, traps with `budget_exhausted` at the comparison**, the budget and
+  the interrupt read at each pair, so a comparison of long arrays stops within one pair;
 - **depth counts the calls of script functions as written**, inlined ones included;
 - **a call that meets both limits traps with `stack_overflow`**, since a call not made is no step;
 - **the host's call of an entry counts one step and one level**, as any call of a script function does;
 - **an entry that resumes a coroutine** counts both from where its tasks stopped
   ([23](23-coroutines.md#steps-depth-and-events)), with the budget the host passes for that entry;
 - **without a budget, an entry runs until the host interrupts it** from another thread, which traps it with
-  `budget_exhausted` at its next step or call. The trap consumes the interrupt, so none is lost, and one sent between
-  entries stops the next at its first step.
+  `budget_exhausted` at its next step, call or compared pair. The trap consumes the interrupt, so none is lost, and
+  one sent between entries stops the next at its first step.
 
 ### Nested entries
 

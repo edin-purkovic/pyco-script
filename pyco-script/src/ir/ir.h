@@ -86,6 +86,7 @@ namespace pyco_script
             array_empty,         // `pop()` of an empty array (09, plans/005-data 06 R16)
             empty_separator,     // `split("")` (10, plans/005-data 06 R16)
             invalid_step,        // a `for` whose `by` step is zero when the loop starts (09, plans/005-data 06 R13)
+            negative_count,      // `reserve(count)` below 0 (09, plans/005-data 06-2c)
         };
 
         constexpr uint32_t trap_bit(trap_t trap)
@@ -108,6 +109,7 @@ namespace pyco_script
         constexpr uint32_t TRAP_ARRAY_EMPTY = trap_bit(trap_t::array_empty);
         constexpr uint32_t TRAP_EMPTY_SEPARATOR = trap_bit(trap_t::empty_separator);
         constexpr uint32_t TRAP_INVALID_STEP = trap_bit(trap_t::invalid_step);
+        constexpr uint32_t TRAP_NEGATIVE_COUNT = trap_bit(trap_t::negative_count);
 
         core::string_view_t trap_name(trap_t trap); // as 03 and the runner's tags write it: "integer_overflow"
         // The trap core's evaluator reports, as the IR names it.
@@ -182,6 +184,8 @@ namespace pyco_script
             array_record_push,  // an access to the array, grown, then one to the element's slot
             array_record_pop,   // an access to the element's slot, written whole, then one to the array, shrunk
             array_split,        // three accesses: a []string written whole, then the string split and the separator
+            array_call,         // 09's other methods, one an operation (005/06-2c), its accesses and operands by its method
+                                // and its element (a scalar's value an operand, a record's a slot): see operations.inc
             // Fixed arrays (005/06 R2), inline in their slot: each fixed access a fixed array's place, an index an
             // operand of any integer type, compared in full in its own type against the length (R8), a constant one
             // too, so no path ever steps into an element (R4, 06-3's element references).

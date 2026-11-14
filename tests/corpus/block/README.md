@@ -29,4 +29,6 @@ spec suite) runs every `.block` file here through `fuzz_block` each time, listin
   (005/06-2a: a struct constant's nodes, plans/005-data 06 R36) the header gained one section's extent, the constants'
   references, empty after `array_bytes`, and every section moved by its 8 bytes, laid out again as `lay_out_block` lays
   it out, each section's bytes as they were; its struct constants' section is empty, so a constant's two new words
-  change nothing in it.
+  change nothing in it. At version 9 (005/06-2b: a record's fourth word, a fixed array's length) its version byte alone
+  changed, since its records section is empty, and at version 10 (005/06-2c: the extended page's codes, moved by the
+  methods' rows) its version byte alone again, since its code holds no extended instruction.

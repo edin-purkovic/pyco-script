@@ -148,8 +148,9 @@ void array_programs_run_as_the_evaluator_runs_them(test::context_t *context)
     // array's text form, full and empty (R12): (4, 2, 7, 7, 0, 2, false, 3, 18), the evaluator's and the VM's alike,
     // with and without debug info, every array and string released by the case's end. The fixed program (005/06-2b):
     // each fixed row, a constant index's offset, a reference into an element and a slice, run alike and returning (7,
-    // 5, 7, 5, 7, 2); and the counted one, a fill with a run's array, each copy retained, so a push after it copies on
-    // write: (1, 2).
+    // 5, 7, 5, 7, 2); the counted one, a fill with a run's array, each copy retained, so a push after it copies on
+    // write: (1, 2); and the methods program (005/06-2c), every method row of each element kind: (5, true, 2, 3, 7, 4,
+    // 8, 0, true, 3, 0, 6, 3).
     {
         struct fixed_program_t
         {
@@ -157,12 +158,13 @@ void array_programs_run_as_the_evaluator_runs_them(test::context_t *context)
             const hand_memory_t *memory;
             const char *name;
             const char *with_debug;
-            uint64_t expected[6];
+            uint64_t expected[13];
             uint32_t count;
         };
         const fixed_program_t fixed_programs[] = {
             {FIXED_FUNCTIONS, &FIXED_MEMORY, "the fixed program", "the fixed program with debug info", {7, 5, 7, 5, 7, 2}, 6},
             {FIXED_COUNTED_FUNCTIONS, &FIXED_COUNTED_MEMORY, "the counted fixed program", "the counted fixed program with debug info", {1, 2}, 2},
+            {METHOD_FUNCTIONS, &METHOD_MEMORY, "the methods program", "the methods program with debug info", {5, 1, 2, 3, 7, 4, 8, 0, 1, 3, 0, 6, 3}, 13},
         };
         const evaluator::limits_t fixed_limits = {.recursion_limit = 64, .step_budget = 1000};
         for (const fixed_program_t &fixed : fixed_programs)

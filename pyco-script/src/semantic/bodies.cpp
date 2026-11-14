@@ -551,6 +551,7 @@ namespace pyco_script
             }
             _record_symbol(context, target, symbol);
             _row(checker, symbol).writes++; // a write alone, never a use (05 R5)
+            _wrote_in_place(checker, symbol);
             const symbol_row_t &row = _row(checker, symbol);
             if (row.flags & SYMBOL_ERRONEOUS)
             {
@@ -624,6 +625,7 @@ namespace pyco_script
             symbol_row_t &row = _row(checker, receiver);
             row.uses = uses;
             row.writes++;
+            _wrote_in_place(checker, receiver);
             return operand.type;
         }
 
@@ -711,6 +713,7 @@ namespace pyco_script
             symbol_row_t &row = _row(checker, symbol);
             row.uses = uses;
             row.writes++;
+            _wrote_in_place(checker, symbol);
             return operand.type;
         }
 
@@ -946,7 +949,7 @@ namespace pyco_script
             {
                 uint32_t last = syntax::child(context.tree, expression, syntax::child_count(context.tree, expression) - 1);
                 resolution_t resolution = core::at(&context.side->resolutions, last);
-                bool array_method = resolution == resolution_t::array_length || resolution == resolution_t::array_push || resolution == resolution_t::array_pop || resolution == resolution_t::string_split;
+                bool array_method = (resolution >= resolution_t::array_length && resolution <= resolution_t::array_swap) || resolution == resolution_t::string_split;
                 if (_kind(context, last) == syntax::node_kind_t::arguments && (resolution == resolution_t::call || resolution == resolution_t::method_call || resolution == resolution_t::built_in_call || array_method))
                 {
                     if (_is_results(checker, operand.type) && result_count(&checker->model->types, operand.type) == 0)
@@ -1451,6 +1454,29 @@ namespace pyco_script
             return type;
         }
 
+        // The variable a fixed walk's subject starts at: a postfix's base, a name's or `this`'s; 0 for anything else,
+        // whose walk is copied as before (005/06 R6, AQ188).
+        static symbol_t _walk_root(_checker_t *checker, const _context_t &context, uint32_t subject)
+        {
+            uint32_t base = subject;
+            while (_kind(context, base) == syntax::node_kind_t::postfix)
+            {
+                base = syntax::child(context.tree, base, 0);
+            }
+            symbol_t root = _base_variable(checker, context, base);
+            symbol_kind_t kind = root._value != 0 ? _row(checker, root).kind : symbol_kind_t::none;
+            return kind == symbol_kind_t::local || kind == symbol_kind_t::parameter || kind == symbol_kind_t::loop_variable || kind == symbol_kind_t::binding ? root : symbol_t{0};
+        }
+
+        void _wrote_in_place(_checker_t *checker, symbol_t variable)
+        {
+            for (uint32_t index = 0; index < checker->body.fixed_walks.count; index++)
+            {
+                _fixed_walk_t &walk = checker->body.fixed_walks.data[index];
+                walk.written = walk.written || walk.root._value == variable._value;
+            }
+        }
+
         // What a `for` walks: a range, a string's characters (10, 005/05), or a collection, 09's.
         static type_t _iterable(_checker_t *checker, const _context_t &context, uint32_t iterable)
         {
@@ -1528,6 +1554,15 @@ namespace pyco_script
             {
                 _unsupported(checker, feature_t::arrays, context.file, _range(context, bindings));
             }
+            // A by-value walk of a fixed array from a variable is watched for writes of that variable in place: with
+            // none, the loop walks the array where it is (005/06 R6, AQ188).
+            uint32_t subject = syntax::child(context.tree, node, index + 1);
+            symbol_t root = fixed && !reference ? _walk_root(checker, context, subject) : symbol_t{0};
+            uint32_t walk = checker->body.fixed_walks.count;
+            if (root._value != 0 && !core::push(&checker->body.fixed_walks, _fixed_walk_t{.root = root, .written = false}))
+            {
+                _refused(checker);
+            }
             _push_loop(checker, context, node, label);
             _open_block(checker, context, block);
             if (!checker->refused)
@@ -1551,6 +1586,14 @@ namespace pyco_script
             }
             _close_block(checker, context);
             _pop_loop(context);
+            if (root._value != 0 && checker->body.fixed_walks.count > walk)
+            {
+                if (!checker->body.fixed_walks.data[walk].written)
+                {
+                    _record_resolution(context, node, resolution_t::fixed_walk_in_place);
+                }
+                checker->body.fixed_walks.count = walk;
+            }
             return true; // its range may be empty
         }
 

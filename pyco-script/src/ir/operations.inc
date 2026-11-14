@@ -88,7 +88,8 @@ PYCO_SCRIPT_OPERATION(call, "call", call, none, TRAP_BUDGET_EXHAUSTED | TRAP_STA
 
 // A struct's slots (005/01 R3): read and written by field paths, never by an address, and evaluated by no evaluator.
 // A write is an effect, kept until M6's passes learn memory; a read is not. `equal_structures` compares field by field
-// in declaration order, each float as IEEE compares it (11 "Equality").
+// in declaration order, each float as IEEE compares it (11 "Equality"), each pair of a dynamic array's elements it
+// reaches one step, so it can trap `budget_exhausted` (R33) and stays at every level when its value is not used.
 PYCO_SCRIPT_OPERATION(load, "load", load, none, 0, none)
 PYCO_SCRIPT_OPERATION(store, "store", store, scalars, 0, none)
 PYCO_SCRIPT_OPERATION(copy, "copy", copy, none, 0, none)
@@ -96,8 +97,8 @@ PYCO_SCRIPT_OPERATION(copy_constant, "copy_constant", copy_constant, none, 0, no
 // A struct written whole with every scalar zero: before a struct ternary's first condition, so its slot is written by
 // a write that dominates its read after the merge (005/01 R18).
 PYCO_SCRIPT_OPERATION(zero, "zero", zero, none, 0, none)
-PYCO_SCRIPT_OPERATION(equal_structures, "equal_structures", compare, none, 0, none)
-PYCO_SCRIPT_OPERATION(not_equal_structures, "not_equal_structures", compare, none, 0, none)
+PYCO_SCRIPT_OPERATION(equal_structures, "equal_structures", compare, none, TRAP_BUDGET_EXHAUSTED, none)
+PYCO_SCRIPT_OPERATION(not_equal_structures, "not_equal_structures", compare, none, TRAP_BUDGET_EXHAUSTED, none)
 // An enum with payloads (005/03 R9): written whole from a case and its payload, every other case's payload zero, and a
 // payload read whole from it, zeros on another tag (the mismatch rule (i)). Its tag is a `load` at [0], and nothing
 // else reads or writes into one, so an enum slot's inactive payloads are always zero and `equal_structures` compares it
@@ -151,6 +152,26 @@ PYCO_SCRIPT_OPERATION(array_store_record, "array_store_record", array_record_sto
 PYCO_SCRIPT_OPERATION(array_push_record, "array_push_record", array_record_push, none, TRAP_OUT_OF_MEMORY, none)
 PYCO_SCRIPT_OPERATION(array_pop_record, "array_pop_record", array_record_pop, none, TRAP_ARRAY_EMPTY | TRAP_OUT_OF_MEMORY, none)
 PYCO_SCRIPT_OPERATION(array_split, "array_split", array_split, none, TRAP_EMPTY_SEPARATOR | TRAP_OUT_OF_MEMORY, none)
+// 09's other methods on a dynamic array (005/06-2c), and the five a fixed array has, its accesses a fixed array's. A
+// writing one makes its array its own first. Their accesses and operands, a scalar element's value an operand and a
+// record element's a slot: `array_last` the `?T` written whole, then the array; `array_insert` the array (a record's
+// element slot after it), an index (a scalar's value after it); `array_remove` the array (a record's destination slot
+// before it, written whole), an index (a scalar's element its result); `array_clear` the array; `array_reserve` the
+// array, a count; `array_contains` the array (a record's value slot after it; a scalar's value its operand), a bool;
+// `array_index_of` the `?int32` written whole, the array (a record's value slot after it; a scalar's value its
+// operand); `array_sort` the array; `array_reversed` the destination written whole, the array; `array_swap` the array,
+// two indexes. An index is compared in full, `insert`'s may equal the length; `contains` and `index_of` spend a step a
+// pair they compare and `sort` its count before it starts (R33).
+PYCO_SCRIPT_OPERATION(array_last, "array_last", array_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(array_insert, "array_insert", array_call, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none)
+PYCO_SCRIPT_OPERATION(array_remove, "array_remove", array_call, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none)
+PYCO_SCRIPT_OPERATION(array_clear, "array_clear", array_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(array_reserve, "array_reserve", array_call, none, TRAP_NEGATIVE_COUNT | TRAP_OUT_OF_MEMORY, none)
+PYCO_SCRIPT_OPERATION(array_contains, "array_contains", array_call, none, TRAP_BUDGET_EXHAUSTED, none)
+PYCO_SCRIPT_OPERATION(array_index_of, "array_index_of", array_call, none, TRAP_BUDGET_EXHAUSTED, none)
+PYCO_SCRIPT_OPERATION(array_sort, "array_sort", array_call, none, TRAP_BUDGET_EXHAUSTED | TRAP_OUT_OF_MEMORY, none)
+PYCO_SCRIPT_OPERATION(array_reversed, "array_reversed", array_call, none, TRAP_OUT_OF_MEMORY, none)
+PYCO_SCRIPT_OPERATION(array_swap, "array_swap", array_call, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none)
 // A fixed array's element (005/06 R2), its index compared in full against the length, outside it `index_out_of_bounds`;
 // in place, so nothing is made and nothing refused: a record element's counted words retained where it is copied.
 PYCO_SCRIPT_OPERATION(fixed_load, "fixed_load", fixed_load, none, TRAP_INDEX_OUT_OF_BOUNDS, none)

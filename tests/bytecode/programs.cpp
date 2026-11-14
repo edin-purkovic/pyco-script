@@ -788,6 +788,145 @@ const hand_function_t FIXED_COUNTED_FUNCTIONS[1] = {
      .code = {COUNTED_CODE, PYCO_SCRIPT_COUNT_OF(COUNTED_CODE)}, .name_range = {}, .modes = {}, .slots = {COUNTED_SLOTS, 2}, .memory_size = 32, .counted_first = 0, .counted_count = 2},
 };
 
+// ---- a methods program (005/06-2c) ----------------------------------------------------------------------------------
+
+// Records: 0 []int32; 1 point { int32 x, int32 y }; 2 []point; 3 { int32 } and 4 ?int32 over it; 5 { point } and 6
+// ?point over it; 7 [4]int32. Slots: s0 []int32 at 0, s1 []point at 8, s2 []int32 at 16, counted; s3 point at 24, s4
+// ?int32 at 32, s5 ?point at 40, s6 [4]int32 at 56. `main`: s0 gets 5, 3, 9; insert 7 before an int64 index 1
+// ([5, 7, 3, 9]); remove at a uint8 0 (r13 5; [7, 3, 9]); swap 0 and 2 ([9, 3, 7]); reserve a uint32 10; contains 3
+// (r18 true); index_of 7 into s4 (r21 2); reversed into s2 ([7, 3, 9]); sort ([3, 7, 9]); s0[0] (r23 3) and s2[0] (r25
+// 7). s1 gets point { 4 }, then point { 8 } inserted at 0; last into s5 (r28 4); remove_record at 0 into s3 (r30 8);
+// clear, its length (r31 0). s6 [0, 6, 0, 2]: contains 6 (r35 true), index_of 2 into s4 (r37 3), swap 0 and 3
+// ([2, 6, 0, 0]), reversed into itself ([0, 0, 6, 2], r41 0), sort ([0, 0, 2, 6], r43 6); s0's length (r44 3).
+// Returned (5, true, 2, 3, 7, 4, 8, 0, true, 3, 0, 6, 3).
+namespace
+{
+    using bytecode::instruction_t;
+    using bytecode::opcode_t;
+    using bytecode::slot_kind_t;
+    using bytecode::type_t;
+
+    constexpr uint32_t METHOD_INT32 = static_cast<uint32_t>(type_t::int32);
+    constexpr uint8_t METHOD_INT32_BYTE = static_cast<uint8_t>(type_t::int32);
+    const uint32_t METHOD_INT32_ELEMENT[] = {METHOD_INT32};
+    const uint32_t METHOD_POINT_FIELDS[] = {METHOD_INT32, METHOD_INT32};
+    const uint32_t METHOD_POINT_ELEMENT[] = {bytecode::RECORD_BASE + 1};
+    const uint32_t METHOD_INT_PAYLOAD[] = {bytecode::RECORD_BASE + 3};
+    const uint32_t METHOD_POINT_PAYLOAD[] = {bytecode::RECORD_BASE + 5};
+    const hand_record_t METHOD_RECORDS[] = {{{METHOD_INT32_ELEMENT, 1}, bytecode::record_kind_t::array},
+                                            {{METHOD_POINT_FIELDS, 2}},
+                                            {{METHOD_POINT_ELEMENT, 1}, bytecode::record_kind_t::array},
+                                            {{METHOD_INT32_ELEMENT, 1}},
+                                            {{METHOD_INT_PAYLOAD, 1}, bytecode::record_kind_t::optional},
+                                            {{METHOD_POINT_ELEMENT, 1}},
+                                            {{METHOD_POINT_PAYLOAD, 1}, bytecode::record_kind_t::optional},
+                                            {{METHOD_INT32_ELEMENT, 1}, bytecode::record_kind_t::fixed, 4}};
+    const type_t METHOD_RESULTS[] = {type_t::int32, type_t::boolean, type_t::int32, type_t::int32, type_t::int32, type_t::int32, type_t::int32,
+                                     type_t::int32, type_t::boolean, type_t::int32, type_t::int32, type_t::int32, type_t::int32};
+    const bytecode::slot_t METHOD_SLOTS[] = {{slot_kind_t::memory, 0, 0},  {slot_kind_t::memory, 2, 8},  {slot_kind_t::memory, 0, 16}, {slot_kind_t::memory, 1, 24},
+                                             {slot_kind_t::memory, 4, 32}, {slot_kind_t::memory, 6, 40}, {slot_kind_t::memory, 7, 56}};
+    constexpr uint32_t REMOVE = static_cast<uint32_t>(bytecode::array_method_t::remove);
+    constexpr uint32_t REMOVE_RECORD = static_cast<uint32_t>(bytecode::array_method_t::remove_record);
+    constexpr uint32_t SWAP = static_cast<uint32_t>(bytecode::array_method_t::swap);
+    constexpr uint32_t CONTAINS = static_cast<uint32_t>(bytecode::array_method_t::contains);
+    constexpr uint32_t INDEX_OF = static_cast<uint32_t>(bytecode::array_method_t::index_of);
+    constexpr uint32_t REVERSED = static_cast<uint32_t>(bytecode::array_method_t::reversed);
+    constexpr uint32_t SORT = static_cast<uint32_t>(bytecode::array_method_t::sort);
+    constexpr uint32_t LAST = static_cast<uint32_t>(bytecode::array_method_t::last);
+    constexpr uint32_t CLEAR = static_cast<uint32_t>(bytecode::array_method_t::clear);
+    const instruction_t METHOD_CODE[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 8},
+        {.opcode = opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = 2u << 8},
+        {.opcode = opcode_t::address_of, .a = 2, .b = 0, .c = 0, .d = 0, .word = 16},
+        {.opcode = opcode_t::zero, .a = 2, .b = 0, .c = 0, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::address_of, .a = 3, .b = 0, .c = 0, .d = 0, .word = 24},
+        {.opcode = opcode_t::zero, .a = 3, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::address_of, .a = 4, .b = 0, .c = 0, .d = 0, .word = 32},
+        {.opcode = opcode_t::zero, .a = 4, .b = 0, .c = 0, .d = 0, .word = 4u << 8},
+        {.opcode = opcode_t::address_of, .a = 5, .b = 0, .c = 0, .d = 0, .word = 40},
+        {.opcode = opcode_t::zero, .a = 5, .b = 0, .c = 0, .d = 0, .word = 6u << 8},
+        {.opcode = opcode_t::address_of, .a = 6, .b = 0, .c = 0, .d = 0, .word = 56},
+        {.opcode = opcode_t::zero, .a = 6, .b = 0, .c = 0, .d = 0, .word = 7u << 8},
+        {.opcode = opcode_t::load_immediate, .a = 10, .b = METHOD_INT32_BYTE, .c = 0, .d = 0, .word = 5},
+        {.opcode = opcode_t::array_push, .a = 0, .b = 10, .c = METHOD_INT32_BYTE, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_immediate, .a = 10, .b = METHOD_INT32_BYTE, .c = 0, .d = 0, .word = 3},
+        {.opcode = opcode_t::array_push, .a = 0, .b = 10, .c = METHOD_INT32_BYTE, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_immediate, .a = 10, .b = METHOD_INT32_BYTE, .c = 0, .d = 0, .word = 9},
+        {.opcode = opcode_t::array_push, .a = 0, .b = 10, .c = METHOD_INT32_BYTE, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_immediate, .a = 11, .b = METHOD_INT32_BYTE, .c = 0, .d = 0, .word = 7},
+        {.opcode = opcode_t::load_immediate, .a = 12, .b = static_cast<uint8_t>(type_t::int64), .c = 0, .d = 0, .word = 1},
+        {.opcode = opcode_t::array_insert, .a = 0, .b = 11, .c = 12, .d = 0, .word = METHOD_INT32 << 8},
+        {.opcode = opcode_t::load_immediate, .a = 14, .b = static_cast<uint8_t>(type_t::uint8), .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::array_call, .a = 13, .b = 0, .c = 0, .d = 0, .word = REMOVE | 14u << 8 | METHOD_INT32 << 16},
+        {.opcode = opcode_t::load_immediate, .a = 15, .b = METHOD_INT32_BYTE, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_immediate, .a = 16, .b = METHOD_INT32_BYTE, .c = 0, .d = 0, .word = 2},
+        {.opcode = opcode_t::array_call, .a = 0, .b = 15, .c = 0, .d = 0, .word = SWAP | 16u << 8},
+        {.opcode = opcode_t::load_immediate, .a = 17, .b = static_cast<uint8_t>(type_t::uint32), .c = 0, .d = 0, .word = 10},
+        {.opcode = opcode_t::array_reserve, .a = 0, .b = 17, .c = 0, .d = 0, .word = bytecode::RESERVE_UNSIGNED | METHOD_INT32 << 8},
+        {.opcode = opcode_t::load_immediate, .a = 19, .b = METHOD_INT32_BYTE, .c = 0, .d = 0, .word = 3},
+        {.opcode = opcode_t::array_call, .a = 18, .b = 0, .c = 0, .d = 0, .word = CONTAINS | 19u << 8},
+        {.opcode = opcode_t::load_immediate, .a = 20, .b = METHOD_INT32_BYTE, .c = 0, .d = 0, .word = 7},
+        {.opcode = opcode_t::array_call, .a = 4, .b = 0, .c = 0, .d = 0, .word = INDEX_OF | 20u << 8},
+        {.opcode = opcode_t::load_through, .a = 21, .b = 4, .c = METHOD_INT32_BYTE, .d = 0, .word = 0},
+        {.opcode = opcode_t::array_call, .a = 2, .b = 0, .c = 0, .d = 0, .word = REVERSED},
+        {.opcode = opcode_t::array_call, .a = 0, .b = 0, .c = 0, .d = 0, .word = SORT},
+        {.opcode = opcode_t::load_immediate, .a = 22, .b = METHOD_INT32_BYTE, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::array_load, .a = 23, .b = 0, .c = 22, .d = 0, .word = METHOD_INT32},
+        {.opcode = opcode_t::array_load, .a = 25, .b = 2, .c = 22, .d = 0, .word = METHOD_INT32},
+        {.opcode = opcode_t::load_immediate, .a = 26, .b = METHOD_INT32_BYTE, .c = 0, .d = 0, .word = 4},
+        {.opcode = opcode_t::store_through, .a = 26, .b = 3, .c = METHOD_INT32_BYTE, .d = 0, .word = 0},
+        {.opcode = opcode_t::array_push_record, .a = 1, .b = 3, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::load_immediate, .a = 26, .b = METHOD_INT32_BYTE, .c = 0, .d = 0, .word = 8},
+        {.opcode = opcode_t::store_through, .a = 26, .b = 3, .c = METHOD_INT32_BYTE, .d = 0, .word = 0},
+        {.opcode = opcode_t::array_insert_record, .a = 1, .b = 3, .c = 22, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::array_call, .a = 5, .b = 1, .c = 0, .d = 0, .word = LAST | 6u << 8},
+        {.opcode = opcode_t::load_through, .a = 28, .b = 5, .c = METHOD_INT32_BYTE, .d = 0, .word = 0},
+        {.opcode = opcode_t::array_call, .a = 3, .b = 1, .c = 0, .d = 0, .word = REMOVE_RECORD | 22u << 8},
+        {.opcode = opcode_t::load_through, .a = 30, .b = 3, .c = METHOD_INT32_BYTE, .d = 0, .word = 0},
+        {.opcode = opcode_t::array_call, .a = 1, .b = 0, .c = 0, .d = 0, .word = CLEAR},
+        {.opcode = opcode_t::array_length, .a = 31, .b = 1, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_immediate, .a = 32, .b = METHOD_INT32_BYTE, .c = 0, .d = 0, .word = 6},
+        {.opcode = opcode_t::load_immediate, .a = 33, .b = METHOD_INT32_BYTE, .c = 0, .d = 0, .word = 1},
+        {.opcode = opcode_t::fixed_store, .a = 32, .b = 6, .c = 33, .d = 0, .word = METHOD_INT32 | 7u << 8},
+        {.opcode = opcode_t::load_immediate, .a = 32, .b = METHOD_INT32_BYTE, .c = 0, .d = 0, .word = 2},
+        {.opcode = opcode_t::load_immediate, .a = 33, .b = METHOD_INT32_BYTE, .c = 0, .d = 0, .word = 3},
+        {.opcode = opcode_t::fixed_store, .a = 32, .b = 6, .c = 33, .d = 0, .word = METHOD_INT32 | 7u << 8},
+        {.opcode = opcode_t::load_immediate, .a = 34, .b = METHOD_INT32_BYTE, .c = 0, .d = 0, .word = 6},
+        {.opcode = opcode_t::fixed_contains, .a = 35, .b = 6, .c = 34, .d = 0, .word = 7u << 8},
+        {.opcode = opcode_t::load_immediate, .a = 36, .b = METHOD_INT32_BYTE, .c = 0, .d = 0, .word = 2},
+        {.opcode = opcode_t::fixed_index_of, .a = 4, .b = 6, .c = 36, .d = 0, .word = 7u << 8},
+        {.opcode = opcode_t::load_through, .a = 37, .b = 4, .c = METHOD_INT32_BYTE, .d = 0, .word = 0},
+        {.opcode = opcode_t::fixed_swap, .a = 6, .b = 22, .c = 33, .d = 0, .word = 7u << 8},
+        {.opcode = opcode_t::fixed_reversed, .a = 6, .b = 6, .c = 0, .d = 0, .word = 7u << 8},
+        {.opcode = opcode_t::fixed_load, .a = 41, .b = 6, .c = 22, .d = 0, .word = METHOD_INT32 | 7u << 8},
+        {.opcode = opcode_t::fixed_sort, .a = 6, .b = 0, .c = 0, .d = 0, .word = 7u << 8},
+        {.opcode = opcode_t::fixed_load, .a = 43, .b = 6, .c = 33, .d = 0, .word = METHOD_INT32 | 7u << 8},
+        {.opcode = opcode_t::array_length, .a = 44, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 50, .b = 13, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 51, .b = 18, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 52, .b = 21, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 53, .b = 23, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 54, .b = 25, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 55, .b = 28, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 56, .b = 30, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 57, .b = 31, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 58, .b = 35, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 59, .b = 37, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 60, .b = 41, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 61, .b = 43, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 62, .b = 44, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 50, .b = 13, .c = 0, .d = 0, .word = 0},
+    };
+} // namespace
+
+const hand_memory_t METHOD_MEMORY = {{METHOD_RECORDS, 8}, {}, {}, {}, {}, {}};
+const hand_function_t METHOD_FUNCTIONS[1] = {
+    {.name = "main", .parameters = {}, .results = {METHOD_RESULTS, 13}, .write_back_count = 0, .frame_size = 63, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {METHOD_CODE, PYCO_SCRIPT_COUNT_OF(METHOD_CODE)}, .name_range = {}, .modes = {}, .slots = {METHOD_SLOTS, 7}, .memory_size = 72, .counted_first = 0, .counted_count = 3},
+};
+
 // ---- a text program (plans/005-data 05 R25, R27) -------------------------------------------------------------------
 //
 // Records: 0 a string; 1 point { int32 x, string name }, 16 bytes; 2 circle { float64 radius } and 3 dot {}, the

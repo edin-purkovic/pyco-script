@@ -1818,6 +1818,46 @@ namespace pyco_script
                 }
                 break;
             }
+            case format_t::array_call:
+            {
+                // A method of the table (005/06-2c), `last` naming a record above it, a scalar `remove` a scalar type,
+                // and every other bit zero: `c` where the method reads none, the type byte past `remove`'s.
+                array_method_t method = array_method_of(instruction);
+                bool held = static_cast<uint32_t>(method) < ARRAY_METHOD_COUNT;
+                if (held && method == array_method_t::last)
+                {
+                    held = array_method_record(instruction) < verifier->record_count;
+                }
+                else if (held)
+                {
+                    bool third = method == array_method_t::remove || method == array_method_t::remove_record || method == array_method_t::contains || method == array_method_t::index_of || method == array_method_t::swap;
+                    held = (instruction.word >> 24) == 0 && (third || array_method_third(instruction) == 0) &&
+                           (method == array_method_t::remove ? array_method_type(instruction) < TYPE_COUNT : array_method_type(instruction) == 0);
+                }
+                if (!held)
+                {
+                    return _rejected(verifier, rule_t::built_in, index, at);
+                }
+                break;
+            }
+            case format_t::array_insert:
+            case format_t::array_reserve:
+            {
+                // The element a scalar row's type or a record row's record (005/06-2c), every other bit zero: a
+                // scalar's type one byte, `reserve`'s low byte its flag alone.
+                bool scalar = instruction.opcode == opcode_t::array_insert || instruction.opcode == opcode_t::array_reserve;
+                uint32_t element = grown_element_of(instruction);
+                bool held = scalar ? element < TYPE_COUNT : element < verifier->record_count;
+                if (info.format == format_t::array_reserve)
+                {
+                    held = held && (instruction.word & 0xFF & ~RESERVE_UNSIGNED) == 0;
+                }
+                if (!held)
+                {
+                    return _rejected(verifier, rule_t::built_in, index, at);
+                }
+                break;
+            }
             case format_t::ab_immediate:
             {
                 // The row's one concrete type, which extends its immediate.
@@ -2235,6 +2275,15 @@ namespace pyco_script
         static bool _writes_value(const instruction_t &instruction)
         {
             format_t format = opcode_info(instruction.opcode).format;
+            if (format == format_t::array_call)
+            {
+                // A scalar `remove`'s element and `contains`' bool (005/06-2c).
+                return array_method_of(instruction) == array_method_t::remove || array_method_of(instruction) == array_method_t::contains;
+            }
+            if (format == format_t::fixed_method)
+            {
+                return instruction.opcode == opcode_t::fixed_contains;
+            }
             return format == format_t::string_call ? built_in_writes(built_in_of(instruction)) : _writes_value(format);
         }
 
@@ -2288,7 +2337,8 @@ namespace pyco_script
                 return 1; // its reference's, whose target it reaches (R22a)
             }
             if (!_writes_value(instruction) || info.format == format_t::string_call || info.format == format_t::a_type_immediate || info.format == format_t::a_type_constant || info.format == format_t::frame_load || info.format == format_t::through_load ||
-                info.format == format_t::address_of || info.format == format_t::array_at || info.format == format_t::array_pop || info.format == format_t::fixed_at || _one_type(info.result, &type))
+                info.format == format_t::address_of || info.format == format_t::array_at || info.format == format_t::array_pop || info.format == format_t::fixed_at || info.format == format_t::array_call ||
+                info.format == format_t::fixed_method || _one_type(info.result, &type))
             {
                 return 0;
             }
@@ -2339,6 +2389,18 @@ namespace pyco_script
                 // A search's bool (R6); no other built-in writes a register.
                 *result = type_set(type_t::boolean);
                 return built_in_writes(built_in_of(instruction));
+            }
+            if (info.format == format_t::array_call || info.format == format_t::fixed_method)
+            {
+                // `contains`' bool, and a scalar `remove`'s element, the type it names, which the memory rules hold to
+                // its array's (005/06-2c).
+                bool removes = info.format == format_t::array_call && array_method_of(instruction) == array_method_t::remove;
+                if (removes && array_method_type(instruction) >= TYPE_COUNT)
+                {
+                    return false;
+                }
+                *result = type_set(removes ? static_cast<type_t>(array_method_type(instruction)) : type_t::boolean);
+                return _writes_value(instruction);
             }
             if (_one_type(info.result, &type))
             {
@@ -3023,13 +3085,26 @@ namespace pyco_script
         static bool _is_array_row(format_t format)
         {
             return format == format_t::array_measure || format == format_t::array_at || format == format_t::array_put || format == format_t::array_push || format == format_t::array_pop || format == format_t::array_slice ||
-                   format == format_t::array_record_at || format == format_t::array_record_put || format == format_t::array_record_push || format == format_t::array_record_pop || format == format_t::array_split;
+                   format == format_t::array_record_at || format == format_t::array_record_put || format == format_t::array_record_push || format == format_t::array_record_pop || format == format_t::array_split ||
+                   format == format_t::array_call || format == format_t::array_insert || format == format_t::array_reserve;
         }
 
         static bool _is_fixed_row(format_t format)
         {
             return format == format_t::fixed_at || format == format_t::fixed_put || format == format_t::fixed_record_at || format == format_t::fixed_record_put || format == format_t::fixed_fill || format == format_t::fixed_record_fill ||
-                   format == format_t::fixed_slice;
+                   format == format_t::fixed_slice || format == format_t::fixed_method;
+        }
+
+        // Whether a record is an optional's whose value is of `element`'s type word: its payload a struct of one field
+        // (005/04 R5), `last`'s `?T` (005/06-2c).
+        static bool _is_optional_of(const _verifier_t *verifier, uint32_t record, uint32_t element)
+        {
+            if (record >= verifier->record_count || !_is_optional(verifier, record))
+            {
+                return false;
+            }
+            uint32_t payload = verifier->record_fields[verifier->record_words[_RECORD_WORDS * record]] - RECORD_BASE;
+            return verifier->record_words[_RECORD_WORDS * payload + 1] == 1 && verifier->record_fields[verifier->record_words[_RECORD_WORDS * payload]] == element;
         }
 
         // Whether `record` is a fixed array's of the record the row names, whose element's type word is `element`
@@ -3076,6 +3151,44 @@ namespace pyco_script
         // value (reference_read); each reference's slot of the record the instruction names, or with a field of its
         // type at its offset, or a string row's a string's (reference_record); a reference written through mutable
         // (reference_mutable), a move's source too; then each value within its type (operand_type).
+        // An array method's element (005/06-2c): its array register's target's element type word, or UINT32_MAX when it
+        // holds no reference to an array; for a fixed array's row, the record it names.
+        static uint32_t _method_element(const _verifier_t *verifier, const _function_record_t &record, const instruction_t &instruction, const _state_t *frame)
+        {
+            if (opcode_info(instruction.opcode).format == format_t::fixed_method)
+            {
+                uint32_t named = record_of(instruction);
+                return named < verifier->record_count && _is_fixed(verifier, named) ? _fields_of(verifier, named).data[0] : UINT32_MAX;
+            }
+            array_method_t method = array_method_of(instruction);
+            bool in_b = method != array_method_t::clear && method != array_method_t::sort && method != array_method_t::swap;
+            _state_t state = frame[in_b ? instruction.b : instruction.a];
+            if (!_is_reference(state))
+            {
+                return UINT32_MAX;
+            }
+            uint32_t held = _target_record(verifier, record, state);
+            return held < verifier->record_count && _is_array(verifier, held) ? _fields_of(verifier, held).data[0] : UINT32_MAX;
+        }
+
+        // Whether a method's first reference is written through (005/06-2c): its array changed, or the slot it writes
+        // whole (`last`, `index_of`, `reversed`); `contains` and a scalar `remove`'s value write a register.
+        static bool _method_writes(const instruction_t &instruction)
+        {
+            format_t format = opcode_info(instruction.opcode).format;
+            if (format == format_t::fixed_method)
+            {
+                return instruction.opcode != opcode_t::fixed_contains;
+            }
+            return format == format_t::array_call && array_method_of(instruction) != array_method_t::contains;
+        }
+
+        // Whether `sort` orders an element (11): a scalar but `bool`, or a string's record.
+        static bool _sorts(const _verifier_t *verifier, uint32_t element)
+        {
+            return element < TYPE_COUNT ? element != static_cast<uint32_t>(type_t::boolean) : element != UINT32_MAX && element - RECORD_BASE < verifier->record_count && _is_string(verifier, element - RECORD_BASE);
+        }
+
         static bool _check_memory_reads(_verifier_t *verifier, uint32_t index, uint32_t at, const instruction_t &instruction, const _state_t *frame)
         {
             const _function_record_t &record = verifier->records[index];
@@ -3263,6 +3376,95 @@ namespace pyco_script
                 values[value_count] = fixed_slice_end(instruction);
                 value_types[value_count++] = _ANY_INTEGER;
                 break;
+            // 09's other methods (005/06-2c): the array, or the slot written whole, first; a record element's value a
+            // slot, a scalar's a register of its type; an index or a count of any integer type.
+            case format_t::array_call:
+            case format_t::fixed_method:
+            {
+                bool fixed = format == format_t::fixed_method;
+                uint32_t element = _method_element(verifier, record, instruction, frame);
+                bool slot = element != UINT32_MAX && element >= RECORD_BASE;
+                uint8_t scalar = element < TYPE_COUNT ? static_cast<uint8_t>(element) : static_cast<uint8_t>(TYPE_COUNT);
+                array_method_t method = array_method_t::sort;
+                if (fixed)
+                {
+                    method = instruction.opcode == opcode_t::fixed_contains ? array_method_t::contains
+                             : instruction.opcode == opcode_t::fixed_index_of ? array_method_t::index_of
+                             : instruction.opcode == opcode_t::fixed_reversed ? array_method_t::reversed
+                             : instruction.opcode == opcode_t::fixed_swap ? array_method_t::swap
+                                                                          : array_method_t::sort;
+                }
+                else
+                {
+                    method = array_method_of(instruction);
+                }
+                uint8_t third = fixed ? instruction.c : array_method_third(instruction);
+                switch (method)
+                {
+                case array_method_t::last:
+                case array_method_t::reversed:
+                    references[reference_count++] = instruction.a;
+                    references[reference_count++] = instruction.b;
+                    break;
+                case array_method_t::remove:
+                    references[reference_count++] = instruction.b;
+                    index_register = third;
+                    break;
+                case array_method_t::remove_record:
+                    references[reference_count++] = instruction.b;
+                    references[reference_count++] = instruction.a;
+                    index_register = third;
+                    break;
+                case array_method_t::contains:
+                case array_method_t::index_of:
+                    if (method == array_method_t::index_of)
+                    {
+                        references[reference_count++] = instruction.a;
+                    }
+                    references[reference_count++] = instruction.b;
+                    if (slot)
+                    {
+                        references[reference_count++] = third;
+                    }
+                    else
+                    {
+                        values[value_count] = third;
+                        value_types[value_count++] = scalar;
+                    }
+                    break;
+                case array_method_t::swap:
+                    references[reference_count++] = instruction.a;
+                    values[value_count] = instruction.b;
+                    value_types[value_count++] = _ANY_INTEGER;
+                    values[value_count] = third;
+                    value_types[value_count++] = _ANY_INTEGER;
+                    break;
+                default: // clear, sort
+                    references[reference_count++] = instruction.a;
+                    break;
+                }
+                break;
+            }
+            // `insert` and `reserve` (005/06-2c): the array first; a record's value its slot, a scalar's a register of
+            // the row's type; `insert`'s index and `reserve`'s count of any integer type.
+            case format_t::array_insert:
+                references[reference_count++] = instruction.a;
+                if (instruction.opcode == opcode_t::array_insert_record)
+                {
+                    references[reference_count++] = instruction.b;
+                }
+                else
+                {
+                    values[value_count] = instruction.b;
+                    value_types[value_count++] = static_cast<uint8_t>(grown_element_of(instruction));
+                }
+                index_register = instruction.c;
+                break;
+            case format_t::array_reserve:
+                references[reference_count++] = instruction.a;
+                values[value_count] = instruction.b;
+                value_types[value_count++] = _ANY_INTEGER;
+                break;
             default:
                 break;
             }
@@ -3377,6 +3579,61 @@ namespace pyco_script
                     fits = fixed_record && (array_here ? held == named : held == _fields_of(verifier, named).data[0] - RECORD_BASE);
                     break;
                 }
+                case format_t::array_call:
+                case format_t::fixed_method:
+                {
+                    // Each reference by its method (005/06-2c): the array an array, or the fixed array the row names; a
+                    // record element's slot of its record; `last`'s an optional of the element, `index_of`'s a
+                    // `?int32`, `reversed`'s destination its source's record; `sort`'s element ordered, a scalar
+                    // `remove`'s the type it names.
+                    bool fixed = format == format_t::fixed_method;
+                    uint32_t element = _method_element(verifier, record, instruction, frame);
+                    uint32_t named = record_of(instruction);
+                    bool collection = element != UINT32_MAX && (fixed ? held == named : _is_array(verifier, held));
+                    array_method_t method = fixed ? (instruction.opcode == opcode_t::fixed_contains ? array_method_t::contains
+                                                     : instruction.opcode == opcode_t::fixed_index_of ? array_method_t::index_of
+                                                     : instruction.opcode == opcode_t::fixed_reversed ? array_method_t::reversed
+                                                     : instruction.opcode == opcode_t::fixed_swap ? array_method_t::swap
+                                                                                                  : array_method_t::sort)
+                                                  : array_method_of(instruction);
+                    bool element_slot = element != UINT32_MAX && element >= RECORD_BASE && held == element - RECORD_BASE;
+                    switch (method)
+                    {
+                    case array_method_t::last:
+                        fits = reference == 0 ? held == array_method_record(instruction) && _is_optional_of(verifier, held, element) : collection;
+                        break;
+                    case array_method_t::index_of:
+                        fits = reference == 0 ? _is_int32_optional(verifier, held) : (reference == 1 ? collection : element_slot);
+                        break;
+                    case array_method_t::reversed:
+                        fits = reference == 0 ? element != UINT32_MAX && held == _target_record(verifier, record, frame[instruction.b]) : collection;
+                        break;
+                    case array_method_t::contains:
+                    case array_method_t::remove_record:
+                        fits = reference == 0 ? collection : element_slot;
+                        break;
+                    case array_method_t::remove:
+                        fits = collection && element == array_method_type(instruction);
+                        break;
+                    case array_method_t::sort:
+                        fits = collection && _sorts(verifier, element);
+                        break;
+                    default: // clear, swap
+                        fits = collection;
+                        break;
+                    }
+                    break;
+                }
+                // `insert`'s and `reserve`'s array of the element the row names, a record's value slot of its record
+                // (005/06-2c).
+                case format_t::array_insert:
+                case format_t::array_reserve:
+                {
+                    bool scalar = instruction.opcode == opcode_t::array_insert || instruction.opcode == opcode_t::array_reserve;
+                    uint32_t element = grown_element_of(instruction);
+                    fits = reference == 0 ? _is_array_of(verifier, held, scalar ? element : RECORD_BASE + element) : held == element;
+                    break;
+                }
                 case format_t::fixed_slice:
                 {
                     // The `[]T` made first, of the fixed array's element, then the fixed array the row names.
@@ -3414,8 +3671,13 @@ namespace pyco_script
                           (format == format_t::string_call && !built_in_writes(built_in_of(instruction))) || format == format_t::array_put || format == format_t::array_push || format == format_t::array_pop ||
                           format == format_t::array_slice || format == format_t::array_record_at || format == format_t::array_record_put || format == format_t::array_record_push || format == format_t::array_record_pop ||
                           format == format_t::array_split || format == format_t::fixed_put || format == format_t::fixed_record_at || format == format_t::fixed_record_put || format == format_t::fixed_fill || format == format_t::fixed_record_fill ||
-                          format == format_t::fixed_slice;
+                          format == format_t::fixed_slice || format == format_t::array_insert || format == format_t::array_reserve || _method_writes(instruction);
             if (writes && !_is_mutable(frame[references[0]]))
+            {
+                return _rejected(verifier, rule_t::reference_mutable, index, at);
+            }
+            // A method's record `remove` writes its destination slot whole as well as its array (005/06-2c).
+            if (format == format_t::array_call && array_method_of(instruction) == array_method_t::remove_record && reference_count > 1 && !_is_mutable(frame[references[1]]))
             {
                 return _rejected(verifier, rule_t::reference_mutable, index, at);
             }
@@ -3870,6 +4132,51 @@ namespace pyco_script
                             break;
                         case format_t::fixed_fill:
                             reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                            break;
+                        case format_t::array_call:
+                        case format_t::fixed_method:
+                        {
+                            // A method's array is read (a writing one changes what it holds); `last`'s, `index_of`'s
+                            // and `reversed`'s destination, and a record `remove`'s, written whole; a record's value
+                            // read (005/06-2c).
+                            bool fixed = format == format_t::fixed_method;
+                            array_method_t method = fixed ? (instruction.opcode == opcode_t::fixed_contains ? array_method_t::contains
+                                                             : instruction.opcode == opcode_t::fixed_index_of ? array_method_t::index_of
+                                                             : instruction.opcode == opcode_t::fixed_reversed ? array_method_t::reversed
+                                                             : instruction.opcode == opcode_t::fixed_swap ? array_method_t::swap
+                                                                                                          : array_method_t::sort)
+                                                          : array_method_of(instruction);
+                            uint8_t third = fixed ? instruction.c : array_method_third(instruction);
+                            bool whole = method == array_method_t::last || method == array_method_t::index_of || method == array_method_t::reversed || method == array_method_t::remove_record;
+                            bool array_in_b = whole || method == array_method_t::remove || method == array_method_t::contains;
+                            reads[read_count++] = _state_slot(verifier, record, frame[array_in_b ? instruction.b : instruction.a]);
+                            if (whole)
+                            {
+                                if (_is_field_target(record, frame[instruction.a]))
+                                {
+                                    reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                                }
+                                else
+                                {
+                                    writes[write_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                                }
+                            }
+                            bool slot_value = (method == array_method_t::contains || method == array_method_t::index_of) && _is_reference(frame[third]);
+                            if (slot_value)
+                            {
+                                reads[read_count++] = _state_slot(verifier, record, frame[third]);
+                            }
+                            break;
+                        }
+                        case format_t::array_insert:
+                        case format_t::array_reserve:
+                            // `insert`'s and `reserve`'s array read (it grows what it holds), a record's value read
+                            // (005/06-2c).
+                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                            if (instruction.opcode == opcode_t::array_insert_record)
+                            {
+                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                            }
                             break;
                         case format_t::array_slice:
                         case format_t::array_record_at:

@@ -1101,6 +1101,7 @@ namespace pyco_script
                 }
                 return false;
             }
+            _wrote_in_place(checker, variable);
             if (kind == syntax::node_kind_t::reference_argument)
             {
                 source::range_t marker = _token_range(context, _node(context, argument).first_token);
@@ -1616,6 +1617,7 @@ namespace pyco_script
                 symbol_row_t &row = _row(checker, variable);
                 row.uses -= row.uses > 0 ? 1 : 0;
                 row.writes++;
+                _wrote_in_place(checker, variable);
             }
             _receiver_path_t receiver = {.node = node, .suffixes = index, .variable = variable, .mutable_reference = mutable_method};
             _operand_t result = _arguments_of(checker, context, method, arguments, _through(context, node, index + 1), &receiver);
@@ -1654,6 +1656,7 @@ namespace pyco_script
         static _operand_t _string_method(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, bool called, core::name_t name, _operand_t value);
         static _operand_t _array_method(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, bool called, core::name_t name, _operand_t value);
         static _operand_t _array_access(_checker_t *checker, const _context_t &context, uint32_t suffix, _operand_t value, source::range_t indexed);
+        static bool _outside_fixed(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t at, uint64_t length);
 
         // `maybe?.field` and `maybe?.method()` (08): on an optional alone, E0804 at the `?.` otherwise; its own step,
         // its value's field read or method called, the result an optional of its type, kept at one level, so a method
@@ -1766,52 +1769,55 @@ namespace pyco_script
                 _suffix_parts(checker, context, node, index + (called ? 2 : 1));
                 return ERROR_OPERAND;
             }
-            resolution_t resolution = core::equal(text, core::text("length")) ? resolution_t::array_length
-                                      : core::equal(text, core::text("push"))  ? resolution_t::array_push
-                                      : core::equal(text, core::text("pop"))   ? resolution_t::array_pop
-                                                                               : resolution_t::none;
-            // A fixed array never changes length (09): of the methods it has `length()`, `contains`, `index_of`,
-            // `sort`, `reversed` and `swap`, and no other.
+            // 09's array methods (005/06-2c): each its arguments, whether it writes its receiver, and whether a fixed
+            // array, which never changes length, has it (`length()`, `contains`, `index_of`, `sort`, `reversed`,
+            // `swap`).
+            struct method_t
+            {
+                const char *name;
+                resolution_t resolution;
+                uint32_t arguments;
+                bool writes;
+                bool fixed_has;
+            };
+            static const method_t METHODS[] = {
+                {"length", resolution_t::array_length, 0, false, true},     {"push", resolution_t::array_push, 1, true, false},
+                {"pop", resolution_t::array_pop, 0, true, false},           {"last", resolution_t::array_last, 0, false, false},
+                {"insert", resolution_t::array_insert, 2, true, false},     {"remove", resolution_t::array_remove, 1, true, false},
+                {"clear", resolution_t::array_clear, 0, true, false},       {"reserve", resolution_t::array_reserve, 1, true, false},
+                {"contains", resolution_t::array_contains, 1, false, true}, {"index_of", resolution_t::array_index_of, 1, false, true},
+                {"sort", resolution_t::array_sort, 0, true, true},          {"reversed", resolution_t::array_reversed, 0, false, true},
+                {"swap", resolution_t::array_swap, 2, true, true},
+            };
             bool fixed = is_fixed(types, value.type);
-            static const char *const RESIZING[] = {"push", "pop", "last", "insert", "remove", "clear", "reserve"};
-            bool resizing = false;
-            for (const char *other : RESIZING)
+            const method_t *method = nullptr;
+            for (const method_t &candidate : METHODS)
             {
-                resizing = resizing || core::equal(text, core::text(other));
-            }
-            if (fixed && resizing)
-            {
-                resolution = resolution_t::none;
-            }
-            static const char *const LATER[] = {"last", "insert", "remove", "clear", "reserve", "contains", "index_of", "sort", "reversed", "swap"};
-            bool later = false;
-            for (const char *other : LATER)
-            {
-                later = later || (core::equal(text, core::text(other)) && !(fixed && resizing));
+                method = method == nullptr && core::equal(text, core::text(candidate.name)) && (!fixed || candidate.fixed_has) ? &candidate : method;
             }
             bool function_value = core::equal(text, core::text("sort_by"));
             bool coroutine = core::equal(text, core::text("race"));
-            if (resolution == resolution_t::none && !later && !function_value && !coroutine)
+            if (method == nullptr && !function_value && !coroutine)
             {
                 _no_member(checker, context.file, value.type, text, _token_range(context, token));
                 _suffix_parts(checker, context, node, index + 1);
                 return ERROR_OPERAND;
             }
-            if (!called || later || function_value || coroutine)
+            if (!called || function_value || coroutine)
             {
-                feature_t feature = !called || function_value ? feature_t::function_values : coroutine ? feature_t::coroutines : feature_t::arrays;
+                feature_t feature = !called || function_value ? feature_t::function_values : feature_t::coroutines;
                 _unsupported(checker, feature, context.file, _range(context, suffix));
                 _suffix_parts(checker, context, node, index + 1);
                 return ERROR_OPERAND;
             }
+            resolution_t resolution = method->resolution;
             uint32_t arguments = syntax::child(context.tree, node, index + 1);
             source::range_t call = _through(context, node, index + 1);
             uint32_t count = syntax::child_count(context.tree, arguments);
             _record_resolution(context, arguments, resolution);
             // The receiver's array type at the method's selector, which the IR builder reads (005/06-1).
             _record(context, syntax::child(context.tree, node, index), value.type, {0});
-            uint32_t wanted = resolution == resolution_t::array_push ? 1 : 0;
-            if (count != wanted)
+            if (count != method->arguments)
             {
                 for (uint32_t at = 0; at < count; at++)
                 {
@@ -1827,51 +1833,115 @@ namespace pyco_script
                 value_t folded = fixed ? _typed_value(checker, TYPE_INT32, fixed_length(types, value.type)) : value.value._value != 0 ? _typed_value(checker, TYPE_INT32, array_length(checker->model, value.value)) : value_t{0};
                 return {.type = TYPE_INT32, .value = folded};
             }
-            // `push` and `pop` change their receiver: a `&mutable` argument, assignable and written; `push` does not
-            // use it, as `op=` does not (02's W0202), while `pop` reads it for the element it gives.
-            symbol_t variable = _prefix_variable(checker, context, node, index);
-            if (variable._value == 0 && _element_prefix(context, node, index))
+            if (resolution == resolution_t::array_sort)
             {
-                _unsupported(checker, feature_t::element_references, context.file, _through(context, node, index - 1));
-                _suffix_parts(checker, context, node, index + 2);
-                return ERROR_OPERAND;
+                // Its elements ordered (11: integers, floats, strings, a distinct type of one), E0302 at `sort`
+                // otherwise, its note naming the element type.
+                type_t ordered = operand_representation(types, element);
+                if (!same(element, TYPE_ERROR) && !is_integer(types, ordered) && !is_float(types, ordered) && !is_string(types, ordered))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0302, _token_range(context, token));
+                    core::string_builder_t *note = _scratch(checker);
+                    if (!core::append(note, core::text("`sort` orders its elements, and `")) || !append_type_name(note, types, element) || !core::append(note, core::text("` has no order: 11 orders scalars and strings")))
+                    {
+                        _refused(checker);
+                    }
+                    diagnostics::note(checker->diagnostics, core::view(note));
+                    _suffix_parts(checker, context, node, index + 2);
+                    return ERROR_OPERAND;
+                }
             }
-            if (variable._value == 0 || !_writable(checker, variable))
-            {
-                source::range_t receiver = index > 1 ? _through(context, node, index - 1) : _range(context, syntax::child(context.tree, node, 0));
-                diagnostics::report(checker->diagnostics, code_t::e0609, receiver);
-                _suffix_parts(checker, context, node, index + 2);
-                return ERROR_OPERAND;
-            }
-            symbol_row_t &row = _row(checker, variable);
-            row.uses -= row.uses > 0 && resolution == resolution_t::array_push ? 1 : 0;
-            row.writes++;
-            uint32_t serial = ++checker->calls;
+            // A writing method changes its receiver: a `&mutable` argument, assignable and written; `push` does not
+            // use it, as `op=` does not (02's W0202), while the others read it.
+            symbol_t variable = {0};
+            uint32_t serial = 0;
             uint32_t first_held = checker->held.count;
             uint32_t first_field = checker->held_fields.count;
-            bool failed = !_exclusive(checker, context, serial, _held_receiver(checker, context, node, index, variable, serial, true));
-            if (resolution == resolution_t::array_push)
+            bool failed = false;
+            if (method->writes)
             {
-                uint32_t argument = syntax::child(context.tree, arguments, 0);
-                _operand_t pushed = _argument(checker, context, argument, element);
-                if (!same(pushed.type, TYPE_ERROR))
+                variable = _prefix_variable(checker, context, node, index);
+                if (variable._value == 0 && _element_prefix(context, node, index))
                 {
-                    _adapted_t adapted = _adapt(checker, context, argument, _range(context, argument), &pushed, element);
-                    if (adapted == _adapted_t::mismatch || (adapted == _adapted_t::adapted && !same(pushed.type, element)))
+                    _unsupported(checker, feature_t::element_references, context.file, _through(context, node, index - 1));
+                    _suffix_parts(checker, context, node, index + 2);
+                    return ERROR_OPERAND;
+                }
+                if (variable._value == 0 || !_writable(checker, variable))
+                {
+                    source::range_t receiver = index > 1 ? _through(context, node, index - 1) : _range(context, syntax::child(context.tree, node, 0));
+                    diagnostics::report(checker->diagnostics, code_t::e0609, receiver);
+                    _suffix_parts(checker, context, node, index + 2);
+                    return ERROR_OPERAND;
+                }
+                symbol_row_t &row = _row(checker, variable);
+                row.uses -= row.uses > 0 && resolution == resolution_t::array_push ? 1 : 0;
+                row.writes++;
+                _wrote_in_place(checker, variable);
+                serial = ++checker->calls;
+                failed = !_exclusive(checker, context, serial, _held_receiver(checker, context, node, index, variable, serial, true));
+            }
+            // The arguments in order: an index or a count of any integer type (E0910 otherwise, R31), on a fixed array
+            // a constant index outside it E0901; a value adapting to the element (E0316 otherwise).
+            bool indexes = resolution == resolution_t::array_insert || resolution == resolution_t::array_remove || resolution == resolution_t::array_swap || resolution == resolution_t::array_reserve;
+            for (uint32_t at = 0; at < count; at++)
+            {
+                uint32_t argument = syntax::child(context.tree, arguments, at);
+                bool is_index = indexes && !(resolution == resolution_t::array_insert && at == 1);
+                if (is_index)
+                {
+                    _operand_t position = _defaulted(checker, context, argument, _argument(checker, context, argument, TYPE_NONE));
+                    if (same(position.type, TYPE_ERROR))
                     {
-                        diagnostics::report(checker->diagnostics, _mismatch_code(checker, pushed.type, element, code_t::e0316), _range(context, argument));
+                        failed = true;
+                        continue;
+                    }
+                    if (!is_integer(types, operand_representation(types, position.type)))
+                    {
+                        diagnostics::report(checker->diagnostics, code_t::e0910, _range(context, argument));
+                        failed = true;
+                        continue;
+                    }
+                    failed = failed || (fixed && _outside_fixed(checker, context, argument, position, fixed_length(types, value.type)));
+                    continue;
+                }
+                _operand_t given = _argument(checker, context, argument, element);
+                if (!same(given.type, TYPE_ERROR))
+                {
+                    _adapted_t adapted = _adapt(checker, context, argument, _range(context, argument), &given, element);
+                    if (adapted == _adapted_t::mismatch || (adapted == _adapted_t::adapted && !same(given.type, element)))
+                    {
+                        diagnostics::report(checker->diagnostics, _mismatch_code(checker, given.type, element, code_t::e0316), _range(context, argument));
                         failed = true;
                     }
                     failed = failed || adapted == _adapted_t::failed;
                 }
-                failed = failed || same(pushed.type, TYPE_ERROR);
+                failed = failed || same(given.type, TYPE_ERROR);
             }
-            _release(checker, first_held, first_field);
+            if (method->writes)
+            {
+                _release(checker, first_held, first_field);
+            }
             if (failed)
             {
                 return ERROR_OPERAND;
             }
-            return {.type = resolution == resolution_t::array_push ? _no_results(checker) : element, .value = {0}};
+            switch (resolution)
+            {
+            case resolution_t::array_pop:
+            case resolution_t::array_remove:
+                return {.type = element, .value = {0}};
+            case resolution_t::array_last:
+                return {.type = _optional_type(checker, element), .value = {0}};
+            case resolution_t::array_contains:
+                return {.type = TYPE_BOOL, .value = {0}};
+            case resolution_t::array_index_of:
+                return {.type = _optional_type(checker, TYPE_INT32), .value = {0}};
+            case resolution_t::array_reversed:
+                return {.type = value.type, .value = {0}};
+            default:
+                return {.type = _no_results(checker), .value = {0}};
+            }
         }
 
         // A slice's constant bound in 64 bits (005/06 R24): an integer of any type, held past any length a slice can
@@ -1887,11 +1957,6 @@ namespace pyco_script
             return bits > static_cast<uint64_t>(FAR) ? FAR : static_cast<int64_t>(bits);
         }
 
-        // An array's element, `items[i]`, or slice, `items[first ..< last]` and `..=` (09, 005/06 R8). An index is of
-        // any integer type (E0910 otherwise), compared in full at run time; a slice's bounds are a range's (R24: one
-        // integer type, E0301, E0409), compared in full, a new `[]T` of the same type. Where a constant is required a
-        // constant's element or slice folds, one out of range E1802 at it naming `index_out_of_bounds` (R8, R11);
-        // anywhere else it runs, trapping as 09 says.
         // A constant array's element `index` (005/06 R35): a fixed array's repeated form holds one member for all.
         static value_t _element_member(const _checker_t *checker, value_t value, uint32_t index)
         {
@@ -1951,6 +2016,11 @@ namespace pyco_script
             return outside;
         }
 
+        // An array's element, `items[i]`, or slice, `items[first ..< last]` and `..=` (09, 005/06 R8). An index is of
+        // any integer type (E0910 otherwise), compared in full at run time; a slice's bounds are a range's (R24: one
+        // integer type, E0301, E0409), compared in full, a new `[]T` of the same type. Where a constant is required a
+        // constant's element or slice folds, one out of range E1802 at it naming `index_out_of_bounds` (R8, R11);
+        // anywhere else it runs, trapping as 09 says.
         PYCO_SCRIPT_NOINLINE static _operand_t _array_access(_checker_t *checker, const _context_t &context, uint32_t suffix, _operand_t value, source::range_t indexed)
         {
             const type_table_t *types = &checker->model->types;
@@ -2025,6 +2095,12 @@ namespace pyco_script
                 diagnostics::report(checker->diagnostics, code_t::e1802, indexed, core::text("index_out_of_bounds"));
                 return ERROR_OPERAND;
             }
+            // Its elements counted against compile-time evaluation's memory before any is kept (R38), a fixed array's
+            // repeated form's of any length among them (R35).
+            if (!_fold_within(checker, _fold_limit_t::memory, static_cast<uint64_t>(end - first), indexed))
+            {
+                return ERROR_OPERAND;
+            }
             core::array_t<value_t> kept = {.allocator = checker->allocator};
             bool held = true;
             for (int64_t at = first; at < end && held; at++)
@@ -2089,6 +2165,10 @@ namespace pyco_script
             {
                 diagnostics::report(checker->diagnostics, code_t::e1802, indexed, core::text("string_boundary"));
                 return ERROR_OPERAND;
+            }
+            if (!_fold_within(checker, _fold_limit_t::memory, static_cast<uint64_t>(end - first), indexed))
+            {
+                return ERROR_OPERAND; // E9903 (R38)
             }
             core::string_builder_t *sliced = _scratch(checker);
             if (!core::append(sliced, {.data = text.data + first, .length = static_cast<uint32_t>(end - first)}))

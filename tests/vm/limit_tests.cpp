@@ -5,6 +5,7 @@
 #include "cases.h"
 
 #include <stdio.h>
+#include <string.h>
 
 using namespace pyco_script;
 using bytecode::instruction_t;
@@ -313,6 +314,110 @@ void an_interrupt_stops_the_next_step_or_call(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, machine._interrupted == 0);
     vm::destroy(&machine);
     bytecode::destroy(&program);
+}
+
+void an_interrupt_stops_a_comparison_within_a_pair(test::context_t *context)
+{
+    // R33: `==` reads the interrupt at each pair of a dynamic array's elements, as the `step` row does. With no budget,
+    // the run's first allocation (the push's) sends the interrupt; the program meets no loop and no call after it, so
+    // only the comparison can see it: it traps `budget_exhausted` at `a == b` after one pair, two steps with the
+    // entry's, and the trap consumes the interrupt. No clock decides anything.
+    const char *const TEXT = "main :: function() bool {\n    a := [1, 2, 3]\n    a.push(4)\n    b := a\n    return a == b\n}\n";
+    built_program_t built = {};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, generate_text(context, TEXT, false, true, &built, &program));
+    uint32_t entry = function_named(&program, "main");
+    PYCO_SCRIPT_REQUIRE(context, entry != UINT32_MAX);
+    vm::context_t machine = {};
+    PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+    _interrupting_t interrupting = {.parent = context->allocator, .target = &machine, .at = 1, .count = 0, .view = {}};
+    interrupting.view = {.allocate = _interrupting_allocate, .reallocate = nullptr, .free = _interrupting_free, .user_data = &interrupting};
+    uint64_t result = 0;
+    vm::ran_t ran = vm::run(&machine, &program, entry, {}, &result, &interrupting.view);
+    // At the comparison's `==`, a range of two bytes, its debug range (the registry's locations start at 1).
+    uint32_t start = static_cast<uint32_t>(strstr(TEXT, "== b") - TEXT) + 1;
+    bool stopped = ran == vm::ran_t::trapped && machine.trap == bytecode::trap_t::budget_exhausted && machine.steps == 2 && machine._interrupted == 0 && interrupting.count >= 1 &&
+                   machine.trap_range.start._value == start && machine.trap_range.end._value == start + 2;
+    if (!stopped)
+    {
+        printf("a comparison interrupted: ran %u, trap %u, %llu steps, range %u-%u (`==` at %u), %u allocations\n", static_cast<uint32_t>(ran), static_cast<uint32_t>(machine.trap), static_cast<unsigned long long>(machine.steps),
+               machine.trap_range.start._value, machine.trap_range.end._value, start, interrupting.count);
+    }
+    PYCO_SCRIPT_CHECK(context, stopped);
+    vm::destroy(&machine);
+    bytecode::destroy(&program);
+    destroy(&built);
+}
+
+// The fixed array `g` of a_sort_is_charged_before_it_starts's program in the standing entry frame, as its eight
+// int32s, into `values`: its memory slot is the frame's one of a fixed record.
+static bool _standing_fixed(const vm::context_t *machine, const bytecode::verified_program_t *program, uint32_t entry, int32_t *values)
+{
+    bytecode::function_t function = bytecode::function(bytecode::program(program), entry);
+    for (uint32_t index = 0; index < function.slots.count; index++)
+    {
+        const bytecode::slot_t &slot = function.slots.data[index];
+        if (slot.kind == bytecode::slot_kind_t::memory && bytecode::record(bytecode::program(program), slot.record).kind == bytecode::record_kind_t::fixed && machine->frames[0].memory != nullptr)
+        {
+            memcpy(values, machine->frames[0].memory + slot.place, 8 * sizeof(int32_t));
+            return true;
+        }
+    }
+    return false;
+}
+
+void a_sort_is_charged_before_it_starts(test::context_t *context)
+{
+    // R33 (005/06-2c, ruled for a fixed array's sort): `sort` is charged length x ceil(log2(length)) steps before it
+    // starts, a fixed array's as a dynamic one's, the budget and the interrupt read then, before an element moves.
+    // `[8]int`'s 24 with the entry's step is 25: a budget of 24 traps at the sort, 25 runs it. Interrupted by the
+    // push's allocation, the run's first, with no step or call after it, it traps at the sort with 25 steps, the trap
+    // consuming the interrupt. Either trap leaves the array as it was, read in the standing frame.
+    const char *const TEXT = "main :: function() int {\n    a := [1]\n    a.push(2)\n    g := [8]int{}\n    g[0] = 8\n    g[1] = 7\n    g[2] = 6\n    g[3] = 5\n    g[4] = 4\n    g[5] = 3\n    g[6] = 2\n    g[7] = 1\n"
+                             "    g.sort()\n    return g[0] * 10 + a[1]\n}\n";
+    const int32_t UNSORTED[8] = {8, 7, 6, 5, 4, 3, 2, 1};
+    built_program_t built = {};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, generate_text(context, TEXT, false, true, &built, &program));
+    uint32_t entry = function_named(&program, "main");
+    PYCO_SCRIPT_REQUIRE(context, entry != UINT32_MAX);
+    uint32_t start = static_cast<uint32_t>(strstr(TEXT, "g.sort()") - TEXT) + 1;
+    for (uint32_t budget = 24; budget <= 25; budget++)
+    {
+        vm::context_t machine = {};
+        PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 0, .step_budget = budget, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+        uint64_t result = 0;
+        vm::ran_t ran = vm::run(&machine, &program, entry, {}, &result);
+        int32_t values[8] = {};
+        bool held = budget == 25 ? ran == vm::ran_t::returned && result == 12 && machine.steps == 25
+                                 : ran == vm::ran_t::trapped && machine.trap == bytecode::trap_t::budget_exhausted && machine.steps == 25 && machine.trap_range.start._value >= start &&
+                                       _standing_fixed(&machine, &program, entry, values) && memcmp(values, UNSORTED, sizeof(UNSORTED)) == 0;
+        if (!held)
+        {
+            printf("a fixed sort under a budget of %u: ran %u, trap %u, %llu steps, result %llu, g[0] %d\n", budget, static_cast<uint32_t>(ran), static_cast<uint32_t>(machine.trap), static_cast<unsigned long long>(machine.steps),
+                   static_cast<unsigned long long>(result), values[0]);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        vm::destroy(&machine);
+    }
+    vm::context_t machine = {};
+    PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+    _interrupting_t interrupting = {.parent = context->allocator, .target = &machine, .at = 1, .count = 0, .view = {}};
+    interrupting.view = {.allocate = _interrupting_allocate, .reallocate = nullptr, .free = _interrupting_free, .user_data = &interrupting};
+    uint64_t result = 0;
+    vm::ran_t ran = vm::run(&machine, &program, entry, {}, &result, &interrupting.view);
+    int32_t values[8] = {};
+    bool stopped = ran == vm::ran_t::trapped && machine.trap == bytecode::trap_t::budget_exhausted && machine.steps == 25 && machine._interrupted == 0 && machine.trap_range.start._value >= start &&
+                   _standing_fixed(&machine, &program, entry, values) && memcmp(values, UNSORTED, sizeof(UNSORTED)) == 0;
+    if (!stopped)
+    {
+        printf("a fixed sort interrupted: ran %u, trap %u, %llu steps, range %u (the sort at %u), g[0] %d\n", static_cast<uint32_t>(ran), static_cast<uint32_t>(machine.trap), static_cast<unsigned long long>(machine.steps),
+               machine.trap_range.start._value, start, values[0]);
+    }
+    PYCO_SCRIPT_CHECK(context, stopped);
+    vm::destroy(&machine);
+    bytecode::destroy(&program);
+    destroy(&built);
 }
 
 void a_trap_keeps_its_call_stack(test::context_t *context)

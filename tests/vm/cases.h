@@ -70,6 +70,8 @@ void calls_and_steps_cost(pyco_script::test::context_t *context, step_costs_t *c
 void calls_and_limits_run_as_the_evaluator_runs_them(pyco_script::test::context_t *context);
 void a_zero_budget_is_no_budget(pyco_script::test::context_t *context);
 void an_interrupt_stops_the_next_step_or_call(pyco_script::test::context_t *context);
+void an_interrupt_stops_a_comparison_within_a_pair(pyco_script::test::context_t *context);
+void a_sort_is_charged_before_it_starts(pyco_script::test::context_t *context);
 void a_trap_keeps_its_call_stack(pyco_script::test::context_t *context);
 void the_stacks_grow_to_the_limit_and_no_further(pyco_script::test::context_t *context);
 void a_refused_frame_traps_out_of_memory(pyco_script::test::context_t *context);

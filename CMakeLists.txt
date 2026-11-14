@@ -111,12 +111,33 @@ pyco_script_add_module(vm
     pyco-script/src/vm/vm.cpp)
 # The VM dispatches by computed goto, labels as values being a GNU extension that clang and gcc have and MSVC lacks;
 # the switch is D8's fallback, which MSVC always builds and the debug-switch preset builds here (plans/003 09 R1).
-# vm.cpp marks each use of the extension with `__extension__`, so it builds under -Wpedantic as every file does, with
-# no flag of its own.
+# vm.cpp marks each use of the extension with `__extension__`, so it builds under -Wpedantic as every file does.
+# Computed goto's one flag (AQ194): each row's handler ends in a dispatch of its own, an indirect branch the predictor
+# learns per row. The compiler's tail merging folds those identical tails into one shared branch when the interpreter's
+# size crosses its threshold, which no source change controls: 06-1c's and 06-2c's VMs lost their per-row dispatch so,
+# hash 25 to 35% slower, and 06-2b's had it back. Tail merging is off for this file, clang's and gcc's spelling alike.
 if(PYCO_SCRIPT_VM_SWITCH_DISPATCH OR MSVC)
     target_compile_definitions(pyco-script-vm PRIVATE PYCO_SCRIPT_VM_SWITCH_DISPATCH=1)
 else()
     target_compile_definitions(pyco-script-vm PRIVATE PYCO_SCRIPT_VM_SWITCH_DISPATCH=0)
+    # The option is the compiler's own (clang's an internal LLVM one), so the configure step asks whether the compiler
+    # takes it; where it does not, nothing is applied and the dispatch guard is what fails (tests/CMakeLists.txt).
+    include(CheckCXXCompilerFlag)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        set(PYCO_SCRIPT_NO_TAIL_MERGE "-mllvm -enable-tail-merge=false")
+    elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        set(PYCO_SCRIPT_NO_TAIL_MERGE "-fno-crossjumping")
+    else()
+        set(PYCO_SCRIPT_NO_TAIL_MERGE "")
+    endif()
+    if(PYCO_SCRIPT_NO_TAIL_MERGE)
+        check_cxx_compiler_flag("${PYCO_SCRIPT_NO_TAIL_MERGE}" PYCO_SCRIPT_TAKES_NO_TAIL_MERGE)
+    endif()
+    if(PYCO_SCRIPT_TAKES_NO_TAIL_MERGE)
+        target_compile_options(pyco-script-vm PRIVATE "SHELL:${PYCO_SCRIPT_NO_TAIL_MERGE}")
+    else()
+        message(STATUS "pyco-script: the compiler takes no option against tail merging, so the dispatch guard will fail")
+    endif()
 endif()
 pyco_script_add_module(syntax
     pyco-script/src/syntax/lexer.cpp

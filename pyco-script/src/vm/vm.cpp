@@ -3002,8 +3002,10 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_memory_compare(format, page, result, operands, evaluation, kind, other)                                                                                 \
     {                                                                                                                                                                             \
         _check<format_t::memory_compare, page_t::extended, type_class_t::none>(net, pc, registers);                                                                               \
+        uint64_t counted = steps;                                                                                                                                                 \
         _equality_t found = _records_equal(context, pc[1] >> 8, reinterpret_cast<const uint8_t *>(registers[_b(word)]),                                                          \
-                                           reinterpret_cast<const uint8_t *>(registers[_c<format_t::memory_compare, page_t::extended>(word, pc)]), &steps, budget);              \
+                                           reinterpret_cast<const uint8_t *>(registers[_c<format_t::memory_compare, page_t::extended>(word, pc)]), &counted, budget);            \
+        steps = counted;                                                                                                                                                          \
         if (found == _equality_t::exhausted) [[unlikely]]                                                                                                                         \
         {                                                                                                                                                                         \
             goto _budget_trapped;                                                                                                                                                 \
@@ -3343,7 +3345,9 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_array_call(format, page, result, operands, evaluation, kind, other)                         \
     {                                                                                                                  \
         _check<format_t::array_call, page_t::extended, type_class_t::none>(net, pc, registers);                       \
-        trap = _array_call(context, registers, word, pc[1], &steps, budget);                                           \
+        uint64_t counted = steps;                                                                                      \
+        trap = _array_call(context, registers, word, pc[1], &counted, budget);                                         \
+        steps = counted;                                                                                               \
         if (trap != bytecode::trap_t::none) [[unlikely]]                                                               \
         {                                                                                                              \
             if (trap == bytecode::trap_t::budget_exhausted)                                                            \
@@ -3387,7 +3391,9 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_fixed_method(format, page, result, operands, evaluation, kind, other)                       \
     {                                                                                                                  \
         _check<format_t::fixed_method, page_t::extended, type_class_t::none>(net, pc, registers);                     \
-        trap = _fixed_method(context, registers, _fixed_opcode(word >> 24), _a(word), _b(word), static_cast<uint8_t>(pc[1]), pc[1] >> 8, &steps, budget); \
+        uint64_t counted = steps;                                                                                      \
+        trap = _fixed_method(context, registers, _fixed_opcode(word >> 24), _a(word), _b(word), static_cast<uint8_t>(pc[1]), pc[1] >> 8, &counted, budget); \
+        steps = counted;                                                                                               \
         if (trap != bytecode::trap_t::none) [[unlikely]]                                                               \
         {                                                                                                              \
             if (trap == bytecode::trap_t::budget_exhausted)                                                            \
@@ -3444,6 +3450,10 @@ namespace pyco_script
             const uint32_t *pc = entry.code.data;
             uint64_t *registers = context->registers;
             const uint64_t *constants = frame->constants;
+            // The run's step count, which every `step` row bumps, held in a register across the dispatch: no body takes
+            // its address. One that charges steps out of line passes a copy and takes the count back, so the count
+            // never lives in the frame (AQ194: three bodies given `&steps` at 06-2c made every step a load and a store,
+            // and the loop kernels 21 to 49% slower).
             uint64_t steps = context->steps;
             uint64_t budget = context->step_budget == 0 ? UINT64_MAX : context->step_budget;
             uint32_t word = 0;

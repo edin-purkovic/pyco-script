@@ -175,6 +175,17 @@ target_compile_definitions(pyco-script-spec-tests PRIVATE
 # suite can tell when a preset sets that option wrongly.
 target_compile_definitions(pyco-script-core-tests PRIVATE PYCO_SCRIPT_TEST_EXPECTS_ASSERTS=$<IF:$<CONFIG:Release,MinSizeRel>,0,1>)
 
+# The computed-goto VM's dispatch as the optimized object holds it (AQ194, tools/verification/dispatch_check.py): each
+# primary row's handler ends in a dispatch of its own, and the step row keeps the step count in a register; it prints
+# the dispatches through a copy of pc (AQ195) beside them. Only an optimized build's object says how the dispatch runs,
+# so it is the release and dev presets' entry; on an object it cannot read it fails, never passes unchecked.
+if(NOT PYCO_SCRIPT_VM_SWITCH_DISPATCH AND NOT MSVC AND CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo)$")
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME pyco-script-dispatch-check
+        COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/dispatch_check.py"
+            "$<TARGET_OBJECTS:pyco-script-vm>" "${PROJECT_SOURCE_DIR}/pyco-script/src/bytecode/opcodes.inc")
+endif()
+
 # The runner's failure path, end to end: a deliberately failing case must end the real process with exit code 1 and
 # report the case, the file and the line. A script checks it rather than WILL_FAIL, which would pass on any nonzero
 # exit, a usage error or a crash included.

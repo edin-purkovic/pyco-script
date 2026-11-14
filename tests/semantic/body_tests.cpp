@@ -363,33 +363,18 @@ void bodies_go_on_past_what_m3_lacks(test::context_t *context)
         {"square :: function(value int) int {\n    return value * value\n}\n\nf :: function() {\n    step := square\n}\n", "function_values", ""},
         {"square :: function(value int) int {\n    return value * value\n}\n\nf :: function() int {\n    return square[int](2)\n}\n", "generics", ""},
         {"f :: function() {\n    shape :: interface { area :: function() int }\n    spot := shape\n}\n", "interfaces", "E0212 main.pyco:2 `shape`\n"},
-        {"f :: function() int {\n    count := 1\n    return count[missing]\n}\n", "arrays", "E0202 main.pyco:3 `missing`\n"},
-        // A type's form where a value goes is 06's E0607, M4's, and goes by its form's feature as where a type goes
-        // (on 003-05-1's AK2), wherever the value stands.
-        {"f :: function() {\n    items := [3]int\n}\n", "arrays", ""},
-        // A fixed array's and a map's composite literal go by their forms' features, never taken for a struct's (B81).
-        {"f :: function() {\n    grid := [3]int{}\n}\n", "arrays", ""},
+        // A map's composite literal goes by its form's feature, never taken for a struct's (B81); a fixed array's
+        // compiles since 06-2 (array_tests.cpp's fixed_arrays_are_checked).
         {"f :: function() {\n    table := [string: int]{}\n}\n", "maps", ""},
         // A map literal of type names: its parts' own errors are found (05 R9), each a type where a value goes (06).
         {"f :: function() {\n    table := [int: float]\n}\n", "maps", "E0607 main.pyco:2 `int`\nE0607 main.pyco:2 `float`\n"},
         {"f :: function() {\n    step := function(int) int\n}\n", "function_values", ""},
-        {"f :: function() {\n    total := uint64(1) + [4]int\n}\n", "arrays", ""},
-        {"show :: function(value int) {\n}\n\nf :: function() {\n    show([4]int)\n}\n", "arrays", ""},
         // A result as a type argument goes by `generics` (08's forms are 005/04's, their rows in optional_tests.cpp).
         {"square :: function(value int) int {\n    return value * value\n}\n\nf :: function() int {\n    return square[int or problem](2)\n}\n", "generics", ""},
         // The earliest construct, a body's before a later definition's.
         {"f :: function() {\n    name := [\"a\": 1]\n}\n\npoint :: struct { x int }\n", "maps", ""},
         // A slice is 09's, after any value and as any target or argument, its bounds checked (AQ89: it ended in an
         // error unreported, or compiled with the slice dropped after a call).
-        {"f :: function() int {\n    count := 1\n    return count[1 ..= missing]\n}\n", "arrays", "E0202 main.pyco:3 `missing`\n"},
-        {"f :: function() int {\n    return (5)[1 ..= 2]\n}\n", "arrays", ""},
-        {"helper :: function() int {\n    return 5\n}\n\nf :: function() int {\n    return helper()[1 ..= 2]\n}\n", "arrays", ""},
-        {"helper :: function() int {\n    return 5\n}\n\nf :: function() {\n    helper()[0 ..< 1]\n}\n", "arrays", ""},
-        {"f :: function() int {\n    count := 1\n    return int(count)[0 ..< 1] + abs(count)[0 ..< 1]\n}\n", "arrays", ""},
-        {"point :: struct { x int }\n\npoint.get :: function() int {\n    return this.x\n}\n\nf :: function() int {\n    spot := point{}\n    return spot.get()[0 ..< 1] + spot.x[0 ..< 1]\n}\n", "arrays", ""},
-        {"f :: function() int {\n    count := 1\n    count[1 ..= 2] = 3\n    count[0 ..< 1] += 1\n    count[0 ..< 1]++\n    return count\n}\n", "arrays", ""},
-        {"grow :: function(&mutable value int) {\n    value += 1\n}\n\nf :: function() {\n    count := 1\n    grow(&mutable count[0 ..< 1])\n}\n", "arrays", ""},
-        {"f :: function() int {\n    count := 1\n    return count[0 ..< 1][0] + count[0][0 ..< 1]\n}\n", "arrays", ""},
     };
     uint32_t rows = 0;
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(CASES); index++)

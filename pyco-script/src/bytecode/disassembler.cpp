@@ -59,7 +59,8 @@ namespace pyco_script
 
         static void _specifier(_disassembly_t *disassembly, const text_format_t &format);
 
-        static const char *const _TEXT_KINDS[] = {"scalar", "string", "struct", "enum", "cases", "payload", "optional", "result", "distinct", "array"};
+        static const char *const _TEXT_KINDS[] = {"scalar", "string", "struct", "enum", "cases", "payload", "optional", "result", "distinct", "array", "fixed"};
+        static_assert(PYCO_SCRIPT_COUNT_OF(_TEXT_KINDS) == TEXT_KIND_COUNT, "a name for each text kind");
 
         // A text name, or its place as numbers when it passes the names (an unverified program's).
         static void _text_name(_disassembly_t *disassembly, uint32_t first, uint32_t length)
@@ -527,6 +528,30 @@ namespace pyco_script
                 _element_place(disassembly, instruction.a, instruction.b, instruction.c);
                 _record_of(disassembly, instruction);
                 return;
+            case format_t::fixed_at:
+            case format_t::fixed_put:
+                // `fixed_load r1, r2[r3], int32, record 4` (005/06 R2): the element's type, the array's record.
+                _element_place(disassembly, instruction.a, instruction.b, instruction.c);
+                _text(disassembly, core::text(", "));
+                _type_word(disassembly, element_type_of(instruction));
+                _record_of(disassembly, instruction);
+                return;
+            case format_t::fixed_record_at:
+            case format_t::fixed_record_put:
+                _element_place(disassembly, instruction.a, instruction.b, instruction.c);
+                _record_of(disassembly, instruction);
+                return;
+            case format_t::fixed_fill:
+                // `fixed_fill r1, r2, int32, record 4` (005/06 R35): the element's value and type, the array's record.
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.b);
+                _text(disassembly, core::text(", "));
+                _type_word(disassembly, element_type_of(instruction));
+                _record_of(disassembly, instruction);
+                return;
+            case format_t::fixed_record_fill:
             case format_t::array_record_push:
             case format_t::array_record_pop:
                 _text(disassembly, core::text(" "));
@@ -544,6 +569,18 @@ namespace pyco_script
                 _register(disassembly, slice_first(instruction));
                 _text(disassembly, core::text(slice_inclusive(instruction) ? " ..= " : " ..< "));
                 _register(disassembly, slice_last(instruction));
+                return;
+            case format_t::fixed_slice:
+                // `fixed_slice r1, r2, r3 ..< r4, record 5` (AQ184): the end past the last element kept.
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.b);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.c);
+                _text(disassembly, core::text(" ..< "));
+                _register(disassembly, fixed_slice_end(instruction));
+                _record_of(disassembly, instruction);
                 return;
             case format_t::trap_message:
                 _text(disassembly, core::text(" "));
@@ -769,6 +806,13 @@ namespace pyco_script
                 else if (row.kind == record_kind_t::array)
                 {
                     _text(disassembly, core::text(" array of"));
+                }
+                else if (row.kind == record_kind_t::fixed)
+                {
+                    // `record 4: fixed 16 of int32` (005/06 R2).
+                    _text(disassembly, core::text(" fixed "));
+                    _unsigned(disassembly, row.length);
+                    _text(disassembly, core::text(" of"));
                 }
                 else if (row.kind != record_kind_t::structure)
                 {

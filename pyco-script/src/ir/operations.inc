@@ -151,6 +151,18 @@ PYCO_SCRIPT_OPERATION(array_store_record, "array_store_record", array_record_sto
 PYCO_SCRIPT_OPERATION(array_push_record, "array_push_record", array_record_push, none, TRAP_OUT_OF_MEMORY, none)
 PYCO_SCRIPT_OPERATION(array_pop_record, "array_pop_record", array_record_pop, none, TRAP_ARRAY_EMPTY | TRAP_OUT_OF_MEMORY, none)
 PYCO_SCRIPT_OPERATION(array_split, "array_split", array_split, none, TRAP_EMPTY_SEPARATOR | TRAP_OUT_OF_MEMORY, none)
+// A fixed array's element (005/06 R2), its index compared in full against the length, outside it `index_out_of_bounds`;
+// in place, so nothing is made and nothing refused: a record element's counted words retained where it is copied.
+PYCO_SCRIPT_OPERATION(fixed_load, "fixed_load", fixed_load, none, TRAP_INDEX_OUT_OF_BOUNDS, none)
+PYCO_SCRIPT_OPERATION(fixed_store, "fixed_store", fixed_store, none, TRAP_INDEX_OUT_OF_BOUNDS, none)
+PYCO_SCRIPT_OPERATION(fixed_load_record, "fixed_load_record", fixed_record_load, none, TRAP_INDEX_OUT_OF_BOUNDS, none)
+PYCO_SCRIPT_OPERATION(fixed_store_record, "fixed_store_record", fixed_record_store, none, TRAP_INDEX_OUT_OF_BOUNDS, none)
+// R35's repeated value built in its place: every element written whole, a scalar's value or a record's slot copied.
+PYCO_SCRIPT_OPERATION(fixed_fill, "fixed_fill", fixed_fill, none, 0, none)
+PYCO_SCRIPT_OPERATION(fixed_fill_record, "fixed_fill_record", fixed_record_fill, none, 0, none)
+// A fixed array's slice (09, AQ184): a new `[]T` of a copy of the elements from the first index to the end, their bits
+// read as uint64s, `..=`'s end and a negative index made so by the builder; outside the array `index_out_of_bounds`.
+PYCO_SCRIPT_OPERATION(fixed_slice, "fixed_slice", fixed_slice, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none)
 // A struct moved whole (R3): the destination gets the source's leaves, and the source is left zero, a string in it
 // "", so its counts move with it and none changes.
 PYCO_SCRIPT_OPERATION(move, "move", move, none, 0, none)

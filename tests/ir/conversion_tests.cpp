@@ -46,6 +46,9 @@ static const char *_expected_value(conversion_matrix::target_t target, conversio
         return "returned int or problem { 0, ok { 1 }, failed { 0 } }";
     case kind_t::array:
         return "returned [1]";
+    case kind_t::fixed:
+        // A distinct type over `[1]int` from the literal `[1]`, or from `[1]int{}`, its default (06-2b).
+        return operand.operand == operand_t::literal ? "returned [1]int { 1 }" : "returned [1]int { 0 }";
     case kind_t::count:
         break;
     }

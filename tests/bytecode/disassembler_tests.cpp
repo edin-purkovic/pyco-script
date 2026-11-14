@@ -227,11 +227,11 @@ record 3:
 record 4: enum of record 2, record 3
 record 5: int32
 record 6: kind 2, record 5
-struct constant 0: record 1, 07 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+struct constant 0: record 1, 07 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00
 struct constant 1: record 4, 00 00 00 00 00 00 00 00 00 00 00 00 00 00 04 40
 struct constant 2: record 6, 05 00 00 00 01 00 00 00
-struct constant 3: record 0, 01 00 00 00 00 00 00 00
-struct constant 4: record 0, 02 00 00 00 00 00 00 00
+struct constant 3: record 0, 02 00 00 00 00 00 00 00
+struct constant 4: record 0, 03 00 00 00 00 00 00 00
 string 0: "a\"b"
 string 1: "point { .x = 7, .name = \"a\\\"b\" }shape.circle(2.5)5000fflevel.highmeters(2.5)"
 string 2: " \x09ab c\x0a"

@@ -171,6 +171,38 @@ static instruction_t _sample(opcode_t opcode)
         instruction.c = 254;
         instruction.word = 0xABCDEF00; // a record above c's byte
         break;
+    // A fixed array's rows (005/06 R2): its record above the second word's low byte, a scalar row's element type that
+    // byte, a record row's index register.
+    case format_t::fixed_at:
+    case format_t::fixed_put:
+        instruction.a = 1;
+        instruction.b = 2;
+        instruction.c = 254;
+        instruction.word = 0xABCDEF07; // a record above an element's type
+        break;
+    case format_t::fixed_record_at:
+    case format_t::fixed_record_put:
+        instruction.a = 1;
+        instruction.b = 2;
+        instruction.c = 254;
+        instruction.word = 0xABCDEF00; // a record above c's byte
+        break;
+    case format_t::fixed_fill:
+        instruction.a = 1;
+        instruction.b = 2;
+        instruction.word = 0xABCDEF07; // a record above an element's type
+        break;
+    case format_t::fixed_record_fill:
+        instruction.a = 1;
+        instruction.b = 2;
+        instruction.word = 0xABCDEF00; // a record above a byte of zero
+        break;
+    case format_t::fixed_slice:
+        instruction.a = 1;
+        instruction.b = 2;
+        instruction.c = 3;
+        instruction.word = 0xABCDEFFE; // a record above the end's register
+        break;
     case format_t::array_record_push:
     case format_t::array_record_pop:
         instruction.a = 3;
@@ -317,6 +349,20 @@ static _layout_t _layout(opcode_t opcode)
     case format_t::array_record_push:
     case format_t::array_record_pop:
         return {true, true, false, 2, 0xFFFFFF00};
+    // A fixed array's rows (005/06 R2): the array's record above the low byte, a scalar row's element type, a record
+    // row's index register, and fill's nothing.
+    case format_t::fixed_at:
+    case format_t::fixed_put:
+        return {true, true, true, 2, UINT32_MAX};
+    case format_t::fixed_record_at:
+    case format_t::fixed_record_put:
+        return {true, true, false, 2, UINT32_MAX};
+    case format_t::fixed_fill:
+        return {true, true, false, 2, UINT32_MAX};
+    case format_t::fixed_record_fill:
+        return {true, true, false, 2, 0xFFFFFF00};
+    case format_t::fixed_slice:
+        return {true, true, true, 2, UINT32_MAX}; // the end's register, the record above it
     }
     return {};
 }
@@ -470,9 +516,17 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         {{.opcode = opcode_t::array_push_record, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3u << 8}, "12", "", -1},
         {{.opcode = opcode_t::array_pop_record, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3u << 8}, "12", "", -1},
         {{.opcode = opcode_t::array_split, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8}, "123", "", -1},
+        // A fixed array's rows (005/06 R2): as an array's, the array's record and an element's type no register.
+        {{.opcode = opcode_t::fixed_load, .a = 1, .b = 2, .c = 3, .d = 0, .word = 4u | 3u << 8}, "23", "1", -1},
+        {{.opcode = opcode_t::fixed_store, .a = 1, .b = 2, .c = 3, .d = 0, .word = 4u | 3u << 8}, "123", "", -1},
+        {{.opcode = opcode_t::fixed_load_record, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8}, "123", "", -1},
+        {{.opcode = opcode_t::fixed_store_record, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8}, "123", "", -1},
+        {{.opcode = opcode_t::fixed_fill, .a = 1, .b = 2, .c = 0, .d = 0, .word = 4u | 3u << 8}, "12", "", -1},
+        {{.opcode = opcode_t::fixed_fill_record, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3u << 8}, "12", "", -1},
+        {{.opcode = opcode_t::fixed_slice, .a = 1, .b = 2, .c = 3, .d = 0, .word = 4u | 3u << 8}, "1234", "", -1},
     };
-    // A slot for each format, the last an array's split.
-    constexpr uint32_t FORMATS = static_cast<uint32_t>(format_t::array_split) + 1;
+    // A slot for each format, the last a fixed array's slice.
+    constexpr uint32_t FORMATS = static_cast<uint32_t>(format_t::fixed_slice) + 1;
     bytecode::registers_t registers = {};
     uint32_t reads[FORMATS] = {};
     uint32_t writes[FORMATS] = {};

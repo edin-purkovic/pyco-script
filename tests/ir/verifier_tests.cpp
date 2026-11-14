@@ -562,3 +562,91 @@ void the_verifier_judges_dominance_on_random_graphs(test::context_t *context)
     core::destroy(&successors);
     core::destroy(&stack);
 }
+
+void constants_hold_their_leaves_exactly(test::context_t *context)
+{
+    // The program's leaves partitioned exactly by its struct constants' own and its arrays', each a run in the order
+    // made (005/06-2b, the gap a fixed value read as one leaf showed: `world { cells [4096]tile, n }` a constant of two
+    // leaves passed, and the run read the leaves past it). Sound IR holds; a leaf past every run, the last run moved
+    // by one, a constant short of a leaf, and the first run moved by one onto the next (the runs' end still the
+    // leaves', so only the partition sees it) are each violated.
+    const char *const TEXT = "point :: struct { x int = 1, y int = 2, items []int = [3, 4] }\n\nmain :: function() int {\n    p := point{}\n    return p.x + p.items.length()\n}\n";
+    for (uint32_t trial = 0; trial < 5; trial++)
+    {
+        built_program_t built = {};
+        build_text(context->allocator, TEXT, &built);
+        PYCO_SCRIPT_REQUIRE(context, built.built && built.ir.constants.count == 1 && built.ir.arrays.count == 1);
+        ir::program_t *ir = &built.ir;
+        uint32_t last = ir->constants.count - 1;
+        switch (trial)
+        {
+        case 1:
+            PYCO_SCRIPT_REQUIRE(context, core::push(&ir->leaves, uint64_t{0}));
+            break;
+        case 2:
+            ir->constants.data[last].first_leaf++;
+            break;
+        case 3:
+            ir->leaves.count--;
+            break;
+        case 4:
+            // Two runs, `point`'s and its array's: the one at leaf 0 moved onto the other.
+            if (ir->constants.data[0].first_leaf == 0)
+            {
+                ir->constants.data[0].first_leaf++;
+            }
+            else
+            {
+                PYCO_SCRIPT_REQUIRE(context, ir->arrays.data[0].first_leaf == 0);
+                ir->arrays.data[0].first_leaf++;
+            }
+            break;
+        default:
+            break;
+        }
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        ir::verified_t verified = ir::verify_constants(ir, &message);
+        bool held = trial == 0 ? verified == ir::verified_t::held : verified == ir::verified_t::violated && message.bytes.count > 0;
+        if (!held)
+        {
+            printf("constants' leaves, trial %u: verified %u, %.*s\n", trial, static_cast<uint32_t>(verified), static_cast<int>(message.bytes.count), message.bytes.data);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        core::destroy(&message.bytes);
+        destroy(&built);
+    }
+}
+
+void references_name_fields_of_leaves(test::context_t *context)
+{
+    // AQ190: a field of no leaves shares its first leaf with the next field, so no reference can name it; the builder
+    // holds none for it (codegen writes its zeros from its type) and the verifier refuses one. `holder`'s `cells` is
+    // 2,000 bytes of no leaf beside `n`: as built, no reference; given a zero reference to `cells`, violated.
+    const char *const TEXT = "holder :: struct { cells [2000][0]int, n int = 4 }\n\nmain :: function() int {\n    first := holder{}\n    return first.cells.length() + first.n\n}\n";
+    for (uint32_t trial = 0; trial < 2; trial++)
+    {
+        built_program_t built = {};
+        build_text(context->allocator, TEXT, &built);
+        PYCO_SCRIPT_REQUIRE(context, built.built && built.ir.constants.count == 1);
+        ir::program_t *ir = &built.ir;
+        ir::structure_constant_t &node = ir->constants.data[0];
+        PYCO_SCRIPT_CHECK(context, node.reference_count == 0);
+        if (trial == 1)
+        {
+            ir::type_t cells = ir->fields.data[ir::structure(ir, node.type).first_field];
+            PYCO_SCRIPT_REQUIRE(context, ir::leaf_count(ir, cells) == 0 && core::push(&ir->constant_references, ir::constant_reference_t{.leaf = 0, .constant = ir::CONSTANT_ZERO, .type = cells}));
+            node.first_reference = ir->constant_references.count - 1;
+            node.reference_count = 1;
+        }
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        ir::verified_t verified = ir::verify_constants(ir, &message);
+        bool held = trial == 0 ? verified == ir::verified_t::held : verified == ir::verified_t::violated;
+        if (!held)
+        {
+            printf("references of no leaves, trial %u: verified %u, %.*s\n", trial, static_cast<uint32_t>(verified), static_cast<int>(message.bytes.count), message.bytes.data);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        core::destroy(&message.bytes);
+        destroy(&built);
+    }
+}

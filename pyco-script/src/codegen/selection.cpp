@@ -237,6 +237,21 @@ namespace pyco_script
             return state->function->values.data[value];
         }
 
+        bool _fixed_index_folds(const _function_state_t *state, const ir::instruction_t &row)
+        {
+            ir::form_t form = ir::operation_info(row.opcode).form;
+            uint32_t index = state->function->operands.data[row.first_operand]._value;
+            if ((form != ir::form_t::fixed_load && form != ir::form_t::fixed_store) || !_value_is_constant(state, index))
+            {
+                return false;
+            }
+            uint32_t leaf = 0;
+            ir::type_t fixed = ir::access_type(state->ir, state->function, state->function->accesses.data[row.first_access], &leaf);
+            // Its canonical bits as a uint64, as the row reads them: a negative one of a signed type is past every
+            // length.
+            return _row(state, index).bits < ir::structure(state->ir, fixed).length;
+        }
+
         // ---- an instruction's selection -----------------------------------------------------------------------------
 
         _selection_t _select(_function_state_t *state, uint32_t instruction)
@@ -265,7 +280,9 @@ namespace pyco_script
                 info.form == ir::form_t::byte || info.form == ir::form_t::slice || info.form == ir::form_t::decode || info.form == ir::form_t::move || info.form == ir::form_t::text || info.form == ir::form_t::find || info.form == ir::form_t::trim ||
                 info.form == ir::form_t::array_measure || info.form == ir::form_t::array_load || info.form == ir::form_t::array_store || info.form == ir::form_t::array_push || info.form == ir::form_t::array_pop ||
                 info.form == ir::form_t::array_slice || info.form == ir::form_t::array_record_load || info.form == ir::form_t::array_record_store || info.form == ir::form_t::array_record_push ||
-                info.form == ir::form_t::array_record_pop || info.form == ir::form_t::array_split)
+                info.form == ir::form_t::array_record_pop || info.form == ir::form_t::array_split || info.form == ir::form_t::fixed_load || info.form == ir::form_t::fixed_store ||
+                info.form == ir::form_t::fixed_record_load || info.form == ir::form_t::fixed_record_store || info.form == ir::form_t::fixed_fill || info.form == ir::form_t::fixed_record_fill ||
+                info.form == ir::form_t::fixed_slice)
             {
                 selection.shape = _shape_t::memory;
                 return selection;

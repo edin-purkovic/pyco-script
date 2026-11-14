@@ -15,7 +15,11 @@ void nested_constants_run_alike(pyco_script::test::context_t *context);
 void the_deepest_nodes_copy_whole(pyco_script::test::context_t *context);
 void constants_holding_wide_arrays_are_built_once(pyco_script::test::context_t *context);
 void wide_arrays_run_alike(pyco_script::test::context_t *context);
+void empty_strings_and_arrays_are_zero_words(pyco_script::test::context_t *context);
+void fixed_arrays_cost_nothing_by_their_length(pyco_script::test::context_t *context);
 void an_empty_wide_array_is_a_program_array(pyco_script::test::context_t *context);
+void empty_optionals_are_zero_runs(pyco_script::test::context_t *context);
+void literals_and_slices_cost_their_product(pyco_script::test::context_t *context);
 void methods_run_alike_on_bytecode(pyco_script::test::context_t *context);
 void distinct_types_run_alike_on_bytecode(pyco_script::test::context_t *context);
 void enums_and_matches_run_alike_on_bytecode(pyco_script::test::context_t *context);
@@ -23,6 +27,9 @@ void checked_functions_run_alike_on_bytecode(pyco_script::test::context_t *conte
 void optionals_run_alike_on_bytecode(pyco_script::test::context_t *context);
 void results_run_alike_on_bytecode(pyco_script::test::context_t *context);
 void arrays_run_alike_on_bytecode(pyco_script::test::context_t *context);
+void fixed_arrays_run_alike_on_bytecode(pyco_script::test::context_t *context);
+void fixed_matrix_runs_alike_on_bytecode(pyco_script::test::context_t *context);
+void constant_indexes_fold_to_offsets(pyco_script::test::context_t *context);
 void a_branch_with_both_edges_to_one_block_runs_alike(pyco_script::test::context_t *context);
 void a_bytecode_run_is_alike_only_whole(pyco_script::test::context_t *context);
 

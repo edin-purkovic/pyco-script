@@ -87,8 +87,9 @@ namespace pyco_script
         // 10's E1001 and E1006 and the limit E9920 (R17, R18), E1005 being 06's (R8); from 005/05-1b, E1802 (R24),
         // which only a constant's slice reaches while a compile-time call is unsupported; from 005/05-2, 10's E1002 and
         // E1003 and the limit E9921 (R7, R26), E1004 waiting for a function's value (M4's function_values); from
-        // 005/06-1, 09's E0903, E0907, E0910, E0911 and E0912 and 10's E1005; from 005/06-2, E0908 (R13) (E0901 and
-        // E0902 are 06-2's fixed arrays', E0909 06-3's, and E0904 to E0906 the maps', stage 07's).
+        // 005/06-1, 09's E0903, E0907, E0910, E0911 and E0912 and 10's E1005; from 005/06-2, E0908 (R13); from
+        // 005/06-2b, the fixed arrays' E0901, E0902 and E0913 (R2, R8, R34) (E0909 is 06-3's, and E0904 to E0906 the
+        // maps', stage 07's).
         static bool _checker_reports(code_t code)
         {
             if (_within(code, code_t::e0201, code_t::e0213) || _within(code, code_t::e0301, code_t::e0310) || _within(code, code_t::e0315, code_t::e0318) || _within(code, code_t::e0401, code_t::e0409) ||
@@ -169,6 +170,10 @@ namespace pyco_script
             case code_t::e1002:
             case code_t::e1003:
             case code_t::e9921:
+            case code_t::e0901:
+            case code_t::e0902:
+            case code_t::e0913:
+            case code_t::e0914:
             case code_t::e0903:
             case code_t::e0907:
             case code_t::e0908:
@@ -771,6 +776,35 @@ namespace pyco_script
                     open.count--;
                     written = *leaf < results.count && _append_array(out, compiled, row, results.data[(*leaf)++], text, elements) && _close(out, opened);
                     *leaf += skipped;
+                    continue;
+                }
+                if (row.kind == ir::structure_kind_t::fixed)
+                {
+                    // A fixed array in 10's form, `[0, 7]`, its elements' leaves in order, or its empty form `[0]int{}`
+                    // (005/06 R12), then what it ends passes over.
+                    ir::type_t element = compiled->ir.fields.data[row.first_field];
+                    semantic::type_t declared = semantic::fixed_element(&compiled->model.types, row.checker_type);
+                    if (top.next == row.length || row.length == 0)
+                    {
+                        bool empty = row.length == 0;
+                        uint32_t opened = top.opened;
+                        *leaf += top.skipped;
+                        open.count--;
+                        written = (empty ? semantic::append_written_type(out, &compiled->model, &compiled->program, row.checker_type) && core::append(out, core::text("{}")) : core::append_byte(out, ']')) && _close(out, opened);
+                        continue;
+                    }
+                    written = core::append(out, top.next == 0 ? core::text("[") : core::text(", "));
+                    top.next++;
+                    uint32_t opened = 0;
+                    written = written && _open_distinct(out, compiled, declared, &opened);
+                    if (written && ir::is_structure(element))
+                    {
+                        written = core::push(&open, {.type = element, .next = 0, .opened = opened, .payload = false, .skipped = 0});
+                    }
+                    else if (written)
+                    {
+                        written = *leaf < results.count && _append_declared(out, compiled, declared, results.data[(*leaf)++], element) && _close(out, opened);
+                    }
                     continue;
                 }
                 if (top.next == 0 && row.kind == ir::structure_kind_t::optional)

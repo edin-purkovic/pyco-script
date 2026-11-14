@@ -166,7 +166,7 @@ PYCO_SCRIPT_CODE(e0810, "a result has one error type")
 PYCO_SCRIPT_CODE(e0811, "`??` takes a success of one value")
 
 // 09 Arrays and maps
-PYCO_SCRIPT_CODE(e0901, "the index is outside the fixed array's length")
+PYCO_SCRIPT_CODE(e0901, "the index or slice bound is outside the fixed array's length")
 PYCO_SCRIPT_CODE(e0902, "the literal's length is not the fixed array's")
 PYCO_SCRIPT_CODE(e0903, "the literal's elements have different types")
 PYCO_SCRIPT_CODE(e0904, "the key type is not hashable")
@@ -178,6 +178,8 @@ PYCO_SCRIPT_CODE(e0909, "a reference loop needs a variable, or a field or elemen
 PYCO_SCRIPT_CODE(e0910, "an index must be an integer")
 PYCO_SCRIPT_CODE(e0911, "the size is written `length()`")
 PYCO_SCRIPT_CODE(e0912, "an empty array literal needs its type")
+PYCO_SCRIPT_CODE(e0913, "a fixed array's length must be an integer of 0 or more")
+PYCO_SCRIPT_CODE(e0914, "this has no elements to index or slice")
 
 // 10 Strings
 PYCO_SCRIPT_CODE(e1001, "a string can't be indexed")

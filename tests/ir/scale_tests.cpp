@@ -135,8 +135,10 @@ void verifying_a_constant_of_many_nodes_scales_linearly(test::context_t *context
     // AQ180 (d): a field found by halving the fields' leaves, so a constant of n references over a struct of n fields
     // is held in n log n, where finding each from the first field was n squared.
     const char *const names[1] = {"verifying a constant of many wide fields"};
+    // To 32,000 fields, where n squared outweighs the references' own work (005/06-2a-b: at 8,000, ZR5's scan from
+    // the first field grew 15.1 times for 8 times the fields, under the bound).
     _measured_t measured = {.write = _write_wide_fields, .passes = false, .constants = true};
-    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 8000));
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 32000));
 }
 
 void verifying_returned_structs_scales_linearly(test::context_t *context)

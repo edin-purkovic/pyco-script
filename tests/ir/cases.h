@@ -41,6 +41,8 @@ void the_verifier_refuses_broken_string_forms(pyco_script::test::context_t *cont
 void conversions_run_to_their_values(pyco_script::test::context_t *context);
 // ir/array_tests.cpp: dynamic arrays run as values (005/06), every count released.
 void arrays_run_as_values(pyco_script::test::context_t *context);
+// 09's forms over a fixed array by element and by how its type is written (005/06-2b-b).
+void fixed_arrays_run_to_their_values(pyco_script::test::context_t *context);
 
 // ir/interpreter_tests.cpp: the builder's IR run, the host's limits, and two runs compared.
 void the_interpreter_runs_what_the_builder_makes(pyco_script::test::context_t *context);
@@ -50,6 +52,8 @@ void two_runs_are_alike_only_whole(pyco_script::test::context_t *context);
 // ir/verifier_tests.cpp: the verifier's rules, each broken alone, and a refusal told from a violation.
 void the_verifier_finds_each_violation(pyco_script::test::context_t *context);
 void a_refusal_is_no_violation(pyco_script::test::context_t *context);
+void constants_hold_their_leaves_exactly(pyco_script::test::context_t *context);
+void references_name_fields_of_leaves(pyco_script::test::context_t *context);
 void the_verifier_judges_dominance_on_random_graphs(pyco_script::test::context_t *context);
 
 // ir/pass_tests.cpp: each pass's goldens, and runs that end alike at O0 and optimized.

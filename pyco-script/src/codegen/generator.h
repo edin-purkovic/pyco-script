@@ -310,6 +310,10 @@ namespace pyco_script
         void _destroy_state(_function_state_t *state);
 
         bool _value_is_constant(const _function_state_t *state, uint32_t value);
+        // Whether a fixed array's scalar load or store has a constant index inside the array (005/06-2b): it is folded
+        // to an offset, `load_through` or `store_through` at the element through the array's reference, the verifier
+        // holding the offset inside it; any other keeps its row, which traps when it runs.
+        bool _fixed_index_folds(const _function_state_t *state, const ir::instruction_t &row);
         uint32_t _value_count(const _function_state_t *state); // the IR's values and the loads
         _selection_t _select(_function_state_t *state, uint32_t instruction);
         // The form of a block's branch: its fused comparison's, or a bool branch's, jumping when it holds or fails.

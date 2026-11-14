@@ -1035,6 +1035,20 @@ namespace pyco_script
                     equal = core::equal(string_constant(model, left), string_constant(model, right)); // by its bytes (005/05)
                     continue;
                 }
+                if (is_fixed(&model->types, constant.type))
+                {
+                    // Element by element, its length its type's (005/06 R2); a repeated form (R35) holds one member for
+                    // every element, and two of them compare by their elements once.
+                    uint32_t length = fixed_length(&model->types, constant.type);
+                    bool left_repeated = length > 1 && array_length(model, left) == 1;
+                    bool right_repeated = length > 1 && array_length(model, right) == 1;
+                    uint32_t walked = left_repeated && right_repeated ? 1 : length;
+                    for (uint32_t index = 0; index < walked && kept; index++)
+                    {
+                        kept = core::push(&pending, member(model, left, left_repeated ? 0 : index)) && core::push(&pending, member(model, right, right_repeated ? 0 : index));
+                    }
+                    continue;
+                }
                 if (is_array(&model->types, constant.type))
                 {
                     // By length, then element by element (11, 005/06).
@@ -1205,8 +1219,10 @@ namespace pyco_script
                 return {.type = TYPE_BOOL, .value = _typed_value(checker, TYPE_BOOL, result ? 1 : 0)};
             }
             // An array by `==` and `!=` alone, by length and then element by element (11, 005/06), every element type
-            // having `==` so far; two constants folded so.
-            if (is_array(&checker->model->types, left.operand.type))
+            // having `==` so far; two constants folded so. A fixed array likewise, its length its type's (06-2). A
+            // distinct one's are its base's (16, R39: E0302 there was the checker's).
+            type_t compared_base = representation(&checker->model->types, left.operand.type);
+            if (is_array(&checker->model->types, compared_base) || is_fixed(&checker->model->types, compared_base))
             {
                 if (!equality)
                 {
@@ -1599,7 +1615,7 @@ namespace pyco_script
                 }
                 else if (row.kind == symbol_kind_t::alias || row.kind == symbol_kind_t::distinct_type)
                 {
-                    type = _definition_type(checker, symbol); // an alias is its target's handle (005/02 R5)
+                    type = _definition_type_walked(checker, symbol); // an alias is its target's handle (005/02 R5); its lengths' constants first (R34)
                 }
                 else if (row.kind == symbol_kind_t::enumeration)
                 {
@@ -1620,7 +1636,8 @@ namespace pyco_script
                 type = _array_type(checker, _resolve_type(checker, context, syntax::child(context.tree, node, 0)));
                 break;
             case syntax::node_kind_t::fixed_array_type:
-                _unsupported(checker, feature_t::arrays, context.file, range); // 06-2
+                // `[N]T` (09, 005/06 R2), E9918 and E9915 at it once the records are laid out.
+                type = _held_optional(checker, _fixed_type(checker, context, node), range);
                 break;
             case syntax::node_kind_t::map_type:
                 _unsupported(checker, feature_t::maps, context.file, range);
@@ -1661,7 +1678,7 @@ namespace pyco_script
                     }
                     else if ((exported.kind == symbol_kind_t::alias || exported.kind == symbol_kind_t::distinct_type) && !(exported.flags & SYMBOL_ERRONEOUS))
                     {
-                        type = _definition_type(checker, reached);
+                        type = _definition_type_walked(checker, reached);
                     }
                     else if (exported.kind == symbol_kind_t::enumeration && !(exported.flags & SYMBOL_ERRONEOUS))
                     {
@@ -1920,6 +1937,13 @@ namespace pyco_script
                 // `string{}` is `""` (06, 005/05 AQ130); with values it is a type with no fields, below.
                 return {.type = type, .value = _default_value(checker, type)};
             }
+            if ((is_array(&checker->model->types, base) || is_fixed(&checker->model->types, base)) && count == 1)
+            {
+                // An array's or a fixed array's `T{}` named by an alias or a distinct type, `row{}` as `[4]int{}` (09,
+                // AQ186: it reached no arm, an error unreported); with values it is a type with no fields, below.
+                value_t value = _default_value(checker, type);
+                return value._value != 0 ? _operand_t{.type = type, .value = value} : ERROR_OPERAND;
+            }
             if (!is_structure(&checker->model->types, base))
             {
                 // A scalar type's literal with values, `int { .x = 1 }`: a type with no fields, so a named value is
@@ -1994,7 +2018,8 @@ namespace pyco_script
             {
                 return ERROR_OPERAND;
             }
-            value_t value = _array_value(checker, type, {});
+            // `[]T{}` the empty array; `[N]T{}` N of its element's default, the repeated form (005/06 R35).
+            value_t value = _default_value(checker, type);
             return value._value != 0 ? _operand_t{.type = type, .value = value} : ERROR_OPERAND;
         }
 
@@ -2008,14 +2033,18 @@ namespace pyco_script
             const type_table_t *types = &checker->model->types;
             source::range_t range = _range(context, node);
             uint32_t count = syntax::child_count(context.tree, node);
-            type_t element = is_array(types, expected) ? array_element(types, expected) : TYPE_NONE;
+            // Where a fixed array is expected the literal is one of exactly its length (09, 005/06 R2), its element the
+            // fixed array's.
+            bool fixed = is_fixed(types, expected);
+            type_t element = is_array(types, expected) ? array_element(types, expected) : fixed ? fixed_element(types, expected) : TYPE_NONE;
             if (count == 0)
             {
                 diagnostics::report(checker->diagnostics, code_t::e0912, range);
                 if (!same(element, TYPE_NONE))
                 {
                     core::string_builder_t *written = _scratch(checker);
-                    if (!core::append(written, core::text("[]")) || !append_type_name(written, types, element) || !core::append(written, core::text("{}")))
+                    bool spelled = fixed ? append_type_name(written, types, expected) : core::append(written, core::text("[]")) && append_type_name(written, types, element);
+                    if (!spelled || !core::append(written, core::text("{}")))
                     {
                         _refused(checker);
                     }
@@ -2102,7 +2131,12 @@ namespace pyco_script
                     failed = true;
                 }
             }
-            type_t array = failed || same(element, TYPE_ERROR) ? TYPE_ERROR : _array_type(checker, element);
+            if (fixed && !failed && count != fixed_length(types, expected))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0902, range);
+                failed = true;
+            }
+            type_t array = failed || same(element, TYPE_ERROR) ? TYPE_ERROR : fixed ? expected : _array_type(checker, element);
             value_t value = !same(array, TYPE_ERROR) && constant ? _array_value(checker, array, {.data = values.data, .count = values.count}) : value_t{0};
             core::destroy(&operands);
             core::destroy(&values);
@@ -2148,13 +2182,13 @@ namespace pyco_script
                     return value;
                 }
                 syntax::node_kind_t type = _kind(context, syntax::child(context.tree, node, 0));
-                if (type == syntax::node_kind_t::array_type)
+                if (type == syntax::node_kind_t::array_type || type == syntax::node_kind_t::fixed_array_type)
                 {
                     return _array_default(checker, context, node);
                 }
-                if (type == syntax::node_kind_t::fixed_array_type || type == syntax::node_kind_t::map_type)
+                if (type == syntax::node_kind_t::map_type)
                 {
-                    _unsupported(checker, type == syntax::node_kind_t::fixed_array_type ? feature_t::arrays : feature_t::maps, context.file, range);
+                    _unsupported(checker, feature_t::maps, context.file, range);
                     break;
                 }
                 return _struct_literal(checker, context, node);
@@ -2173,10 +2207,11 @@ namespace pyco_script
                 break;
             case syntax::node_kind_t::optional_type:
             case syntax::node_kind_t::array_type:
+            case syntax::node_kind_t::fixed_array_type:
                 // `?int` where a value goes, `?int(5)` among them: a type there is E0607, whose fix writes its default
                 // value `?int{}` (06, 08); a type in error is reported already (005/04-1: the spec's checker fuzz met
                 // `?int(5)` quiet, then the builder's unresolved suffix). `items := []int` likewise, its fix `[]int{}`,
-                // the empty array (06, 09; 005/06-1).
+                // the empty array (06, 09; 005/06-1), and `[4]int` its `[4]int{}` (06-2).
                 if (!same(_resolve_type(checker, context, node), TYPE_ERROR))
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0607, range);
@@ -2184,14 +2219,13 @@ namespace pyco_script
                     diagnostics::edit(checker->diagnostics, {.start = range.end, .end = range.end}, core::text("{}"));
                 }
                 return ERROR_OPERAND;
-            case syntax::node_kind_t::fixed_array_type:
             case syntax::node_kind_t::map_type:
             case syntax::node_kind_t::result_type:
             case syntax::node_kind_t::function_type:
             case syntax::node_kind_t::task_type:
-                // A type's form where a value goes, `[4]int`, is 06's E0607, M4's: unsupported by its form's feature,
-                // as where a type goes, so `[4]int` is fixed arrays'. A result type there, `values[ready or done]`,
-                // is E0313 when its operands are values (08), M4's too.
+                // A type's form where a value goes, `[string: int]`, is 06's E0607, M4's: unsupported by its form's
+                // feature, as where a type goes, so `[string: int]` is maps'. A result type there, `values[ready or
+                // done]`, is E0313 when its operands are values (08), M4's too.
                 _resolve_type(checker, context, node);
                 return ERROR_OPERAND;
             default:

@@ -1463,7 +1463,7 @@ namespace pyco_script
             default:
             {
                 _operand_t operand = _results_or_value(checker, context, iterable, TYPE_NONE);
-                if (is_string(&checker->model->types, operand.type) || is_array(&checker->model->types, operand.type))
+                if (is_string(&checker->model->types, operand.type) || is_array(&checker->model->types, operand.type) || is_fixed(&checker->model->types, operand.type))
                 {
                     return operand.type;
                 }
@@ -1472,6 +1472,7 @@ namespace pyco_script
                 if (!same(operand.type, TYPE_ERROR))
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0907, _range(context, iterable));
+                    PYCO_SCRIPT_UNUSED(_distinct_conversion_note(checker, operand.type, _text(checker, _range(context, iterable)))); // R39
                 }
                 return TYPE_ERROR;
             }
@@ -1497,7 +1498,9 @@ namespace pyco_script
             uint32_t names = syntax::child_count(context.tree, bindings);
             type_t type = _iterable(checker, context, syntax::child(context.tree, node, index + 1));
             bool text = is_string(&checker->model->types, type);
-            bool array = is_array(&checker->model->types, type);
+            // A fixed array iterates as an array does (09, 005/06 R6).
+            bool fixed = is_fixed(&checker->model->types, type);
+            bool array = is_array(&checker->model->types, type) || fixed;
             bool reference = (_node(context, node).flags & syntax::NODE_REFERENCE) != 0;
             if (text && reference)
             {
@@ -1536,7 +1539,8 @@ namespace pyco_script
                     {
                         // Over an array (09, 005/06 R6): each element a copy of its type, and with two names its
                         // position first, an `int`; both read-only.
-                        type_t own = text ? TYPE_INT32 : array ? (names == 2 && binding == 0 ? TYPE_INT32 : array_element(&checker->model->types, type)) : (names == 1 ? type : TYPE_ERROR);
+                        type_t element = fixed ? fixed_element(&checker->model->types, type) : array ? array_element(&checker->model->types, type) : TYPE_NONE;
+                        type_t own = text ? TYPE_INT32 : array ? (names == 2 && binding == 0 ? TYPE_INT32 : element) : (names == 1 ? type : TYPE_ERROR);
                         // A `&mutable` loop's element is the element itself, written through (09); its loop is 06-3's,
                         // but its body is checked as one, so its writes are no E0408.
                         bool written = array && (_node(context, node).flags & syntax::NODE_MUTABLE) != 0 && binding + 1 == names;

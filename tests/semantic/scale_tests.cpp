@@ -982,3 +982,43 @@ void match_arms_scale_linearly(test::context_t *context)
 {
     _scales_linearly(context, "match arms", _phase_t::check, _write_match_arms, _compiles, 32768);
 }
+
+// A chain through lengths, written last first (005/06 R34): `s0` a struct, then for each k a constant `N_k` reading
+// `s_(k-1)`'s default and a struct `s_k` holding `[N_k]int`, so resolving the last struct's field needs every constant
+// and struct before it, and `main` reads the last. The walk resolves them on its explicit stacks, never the native
+// stack, and once each.
+static void _write_lengths(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "main :: function() int {\n    return s");
+    _put_number(written, count - 1);
+    _put(written, "{}.size\n}\n");
+    for (uint32_t index = count - 1; index > 0; index--)
+    {
+        _put(written, "\ns");
+        _put_number(written, index);
+        _put(written, " :: struct { cells [N");
+        _put_number(written, index);
+        _put(written, "]int, size int = 1 }\n\nN");
+        _put_number(written, index);
+        _put(written, " :: s");
+        _put_number(written, index - 1);
+        _put(written, "{}.size\n");
+    }
+    _put(written, "\ns0 :: struct { size int = 1 }\n");
+    _end_part(written);
+}
+
+static bool _lengths_end_right(const compiled_program_t *compiled, uint32_t count)
+{
+    PYCO_SCRIPT_UNUSED(count); // every size compiles
+    return _ends(compiled, semantic::status_t::compiled, 0);
+}
+
+void lengths_through_structs_scale_linearly(test::context_t *context)
+{
+    // 06 R34's stack and growth case: 65,536 structs and constants chained through lengths, last first, resolved by the
+    // walk with no native stack by the chain's length, each once (a rescan per link would be quadratic).
+    _scales_linearly(context, "lengths through structs", _phase_t::check, _write_lengths, _lengths_end_right, 65536);
+}

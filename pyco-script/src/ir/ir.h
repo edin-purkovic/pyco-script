@@ -182,6 +182,17 @@ namespace pyco_script
             array_record_push,  // an access to the array, grown, then one to the element's slot
             array_record_pop,   // an access to the element's slot, written whole, then one to the array, shrunk
             array_split,        // three accesses: a []string written whole, then the string split and the separator
+            // Fixed arrays (005/06 R2), inline in their slot: each fixed access a fixed array's place, an index an
+            // operand of any integer type, compared in full in its own type against the length (R8), a constant one
+            // too, so no path ever steps into an element (R4, 06-3's element references).
+            fixed_load,         // one access to a fixed array, and an index; the element, of its scalar type
+            fixed_store,        // one access to a fixed array, written in it, then an index and the element's value
+            fixed_record_load,  // an access to the element's slot, written whole, then one to the fixed array; an index
+            fixed_record_store, // an access to the fixed array, written in it, then one to the element's slot; an index
+            fixed_fill,         // one access to a fixed array, written in it, every element; the element's value (R35)
+            fixed_record_fill,  // an access to the fixed array, written in it, every element, then one to the element's slot
+            fixed_slice,        // an access to a `[]T` of the element, written whole, then one to the fixed array; its first
+                                // index and its end, of one 64-bit integer type (AQ184)
         };
 
         // What an operation's value operands may be.
@@ -441,6 +452,7 @@ namespace pyco_script
             optional,
             string, // a string (005/05 R1): no fields and one leaf, the word that points at its bytes, counted below
             array,  // a dynamic array (005/06 R1): one field, its element's type, and one leaf, its word, counted below
+            fixed,  // a fixed array (005/06 R2): one field, its element's type, `length` of them inline, its leaves theirs
         };
 
         // A program's struct (005/01 R3): its definition's symbol, for its name and its module's (a payload's: its
@@ -466,6 +478,7 @@ namespace pyco_script
             uint64_t bytes;
             uint32_t alignment;
             uint32_t depth;
+            uint32_t length; // a fixed array's elements (005/06 R2), 0 for any other kind
         };
 
         // An array the program holds (005/06 R1): its element's type, its length, and its elements' leaves from
@@ -547,6 +560,7 @@ namespace pyco_script
             result,
             distinct,
             array,
+            fixed, // 005/06 R12: its elements in place, its length its structure's
         };
 
         struct text_type_t
@@ -663,6 +677,9 @@ namespace pyco_script
         // Whether a type is a dynamic array's structure, and its element's type (005/06 R1).
         bool is_array(const program_t *program, type_t type);
         type_t array_element(const program_t *program, type_t type);
+        // A fixed array's (005/06 R2): its structure's kind, and its one field's type; its length is the structure's.
+        bool is_fixed(const program_t *program, type_t type);
+        type_t fixed_element(const program_t *program, type_t type);
         // Whether a type is a result, R9's enum record of `ok` and `failed` with its checker type (005/04 R5), and how
         // many success values its `ok` holds.
         bool is_result(const program_t *program, type_t type);

@@ -62,9 +62,9 @@ namespace pyco_script
                     return _append(dump, "(") && semantic::append_type_name(dump->out, &dump->model->types, row.checker_type) && _append(dump, ")") &&
                            (whole || _append(dump, row.which == semantic::RESULT_FAILED ? ".failed" : ".ok"));
                 }
-                if (row.kind == structure_kind_t::array || row.kind == structure_kind_t::string)
+                if (row.kind == structure_kind_t::array || row.kind == structure_kind_t::fixed || row.kind == structure_kind_t::string)
                 {
-                    return semantic::append_type_name(dump->out, &dump->model->types, row.checker_type); // `[]int` (005/06), `string`
+                    return semantic::append_type_name(dump->out, &dump->model->types, row.checker_type); // `[]int` and `[4]int` (005/06), `string`
                 }
                 if (row.checker_type._value != 0)
                 {
@@ -236,10 +236,21 @@ namespace pyco_script
             case form_t::array_push:
             case form_t::array_record_load:
             case form_t::array_record_store:
+            case form_t::fixed_load:
+            case form_t::fixed_store:
+            case form_t::fixed_record_load:
+            case form_t::fixed_record_store:
+            case form_t::fixed_fill:
                 written = written && _append(dump, " ") && _accesses(dump, row, 0) && _append(dump, ", ") && _values(dump, operands, row.operand_count);
+                break;
+            case form_t::fixed_record_fill:
+                written = written && _append(dump, " ") && _accesses(dump, row, 0);
                 break;
             case form_t::array_slice:
                 written = written && _append(dump, " ") && _accesses(dump, row, 0) && _append(dump, ", ") && _value(dump, operands[0]) && _append(dump, row.immediate == 1 ? " ..= " : " ..< ") && _value(dump, operands[1]);
+                break;
+            case form_t::fixed_slice:
+                written = written && _append(dump, " ") && _accesses(dump, row, 0) && _append(dump, ", ") && _value(dump, operands[0]) && _append(dump, " ..< ") && _value(dump, operands[1]);
                 break;
             case form_t::store:
                 written = written && _append(dump, " ") && _accesses(dump, row, 0) && _append(dump, ", ") && _value(dump, operands[0]);
@@ -276,7 +287,10 @@ namespace pyco_script
             case form_t::text:
             {
                 // Its destination, its value, then its text type, by its name or kind, and its specifier (005/05 R27).
-                static const char *const KINDS[] = {"scalar", "string", "struct", "enum", "cases", "payload", "optional", "result", "distinct", "array"};
+                static const char *const KINDS[] = {"scalar", "string", "struct", "enum", "cases", "payload", "optional", "result", "distinct", "array", "fixed"};
+                // A name for each kind, the last `fixed` (06-2b: a fixed array's text read past this table, UBSan's
+                // find).
+                static_assert(PYCO_SCRIPT_COUNT_OF(KINDS) == static_cast<uint32_t>(text_kind_t::fixed) + 1, "a name for each text kind");
                 const text_type_t &written_type = text_type(dump->program, row.immediate);
                 written = written && _append(dump, " ") && _accesses(dump, row, 0);
                 written = written && (row.operand_count == 0 || (_append(dump, ", ") && _value(dump, operands[0])));

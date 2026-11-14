@@ -645,7 +645,7 @@ static bytecode::slot_t *_slots(bytecode::program_t *program, uint32_t function)
 // pair's fields one word on: its first field's index not where point's ended.
 static void _record_fields_shifted(bytecode::program_t *program)
 {
-    _record_words(program)[3] += 1;
+    _record_words(program)[bytecode::_RECORD_WORDS * 1 + 0] += 1;
 }
 
 // pair's first field its own record, which is no earlier one.
@@ -707,7 +707,7 @@ static void _result_slot_first(bytecode::program_t *program)
 // pair one field short, its bool a field past the last record's.
 static void _fields_past_the_last_record(bytecode::program_t *program)
 {
-    _record_words(program)[4] -= 1;
+    _record_words(program)[bytecode::_RECORD_WORDS * 1 + 1] -= 1;
 }
 
 // point's constant of pair's record, its 8 bytes not pair's 24.
@@ -903,7 +903,7 @@ static void _result_never_written(bytecode::program_t *program)
 // shape of kind 2, no kind.
 static void _record_of_no_kind(bytecode::program_t *program)
 {
-    _record_words(program)[11] = bytecode::RECORD_KIND_COUNT;
+    _record_words(program)[bytecode::_RECORD_WORDS * 3 + 2] = bytecode::RECORD_KIND_COUNT;
 }
 
 // shape's first case an int32, not a payload's record.
@@ -915,7 +915,7 @@ static void _case_of_a_scalar(bytecode::program_t *program)
 // shape with no case.
 static void _enum_of_no_case(bytecode::program_t *program)
 {
-    _record_words(program)[10] = 0;
+    _record_words(program)[bytecode::_RECORD_WORDS * 3 + 1] = 0;
 }
 
 // other's case shape, an enum's record.
@@ -1001,7 +1001,7 @@ static void _optional_of_a_scalar(bytecode::program_t *program)
 // ?point of two payloads, some's and point, box's first field then point too.
 static void _optional_of_two_payloads(bytecode::program_t *program)
 {
-    _section<uint32_t>(program, bytecode::_section_t::records)[3 * 2 + 1] = 2;
+    _section<uint32_t>(program, bytecode::_section_t::records)[bytecode::_RECORD_WORDS * 2 + 1] = 2;
     _section<uint32_t>(program, bytecode::_section_t::record_fields)[4] = bytecode::RECORD_BASE + 0;
 }
 
@@ -1128,16 +1128,22 @@ static void _string_capacity_past_its_length(bytecode::program_t *program)
     _section<uint32_t>(program, bytecode::_section_t::strings)[2] = 99;
 }
 
-// Constant 1's string word 2, past the program's two strings.
+// Constant 1's string word 4, past the program's three strings, words their indexes plus 1 (rule 1, 06-2b).
 static void _constant_string_past_the_strings(bytecode::program_t *program)
 {
-    _section<uint8_t>(program, bytecode::_section_t::memory_bytes)[8] = 2;
+    _section<uint8_t>(program, bytecode::_section_t::memory_bytes)[8] = 4;
+}
+
+// Constant 1's string word 3, naming the program's empty string, whose one form is 0 (rule 1, 06-2b).
+static void _constant_string_naming_the_empty_one(bytecode::program_t *program)
+{
+    _section<uint8_t>(program, bytecode::_section_t::memory_bytes)[8] = 3;
 }
 
 // named made a string's record, which holds no field.
 static void _string_record_with_fields(bytecode::program_t *program)
 {
-    _section<uint32_t>(program, bytecode::_section_t::records)[3 * 1 + 2] = static_cast<uint32_t>(bytecode::record_kind_t::string);
+    _section<uint32_t>(program, bytecode::_section_t::records)[bytecode::_RECORD_WORDS * 1 + 2] = static_cast<uint32_t>(bytecode::record_kind_t::string);
 }
 
 // main's counted run three slots, s3 and s4 outside it though they hold strings.
@@ -1247,17 +1253,27 @@ static void _array_bool_of_two(bytecode::program_t *program)
 
 static void _array_string_past_the_strings(bytecode::program_t *program)
 {
-    _array_bytes(program)[16] = 4; // past the four strings
+    _array_bytes(program)[16] = 6; // past the five strings, words their indexes plus 1 (rule 1, 06-2b)
+}
+
+static void _array_string_naming_the_empty_one(bytecode::program_t *program)
+{
+    _array_bytes(program)[16] = 5; // the empty string's index plus 1, whose one form is 0 (rule 1, 06-2b)
+}
+
+static void _array_naming_the_empty_one(bytecode::program_t *program)
+{
+    _array_bytes(program)[40] = 3; // array 3's second word naming array 2, the empty one, whose one form is 0
 }
 
 static void _array_naming_a_later_array(bytecode::program_t *program)
 {
-    _array_bytes(program)[32] = 4;
+    _array_bytes(program)[32] = 5; // array 4's word (rule 1, 06-2b)
 }
 
 static void _array_naming_another_element_type(bytecode::program_t *program)
 {
-    _array_bytes(program)[32] = 1;
+    _array_bytes(program)[32] = 2; // array 1's word, its element a string (rule 1, 06-2b)
 }
 
 static void _array_bytes_after_the_last_set(bytecode::program_t *program)
@@ -1267,12 +1283,17 @@ static void _array_bytes_after_the_last_set(bytecode::program_t *program)
 
 static void _constant_array_of_another_element_type(bytecode::program_t *program)
 {
-    _section<uint8_t>(program, bytecode::_section_t::memory_bytes)[0] = 1;
+    _section<uint8_t>(program, bytecode::_section_t::memory_bytes)[0] = 2; // array 1's word (rule 1, 06-2b)
+}
+
+static void _constant_array_naming_the_empty_one(bytecode::program_t *program)
+{
+    _section<uint8_t>(program, bytecode::_section_t::memory_bytes)[0] = 3; // array 2's word, the empty one's (rule 1)
 }
 
 static void _array_record_of_two_fields(bytecode::program_t *program)
 {
-    _section<uint32_t>(program, bytecode::_section_t::records)[3 * 5 + 2] = static_cast<uint32_t>(bytecode::record_kind_t::array);
+    _section<uint32_t>(program, bytecode::_section_t::records)[bytecode::_RECORD_WORDS * 5 + 2] = static_cast<uint32_t>(bytecode::record_kind_t::array);
 }
 
 // s1's length made s3's, a holder's.
@@ -1342,9 +1363,90 @@ static const _rule_case_t ARRAY_CASES[] = {
     {"an array's string past the strings", bytecode::rule_t::array_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _array_string_past_the_strings},
     {"an array naming a later array", bytecode::rule_t::array_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _array_naming_a_later_array},
     {"an array naming one of another element type", bytecode::rule_t::array_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _array_naming_another_element_type},
+    {"an array's string naming the empty one", bytecode::rule_t::array_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _array_string_naming_the_empty_one},
+    {"an array naming the empty one", bytecode::rule_t::array_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _array_naming_the_empty_one},
     {"a byte after the last array set", bytecode::rule_t::array_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _array_bytes_after_the_last_set},
     {"a constant's array of another element type", bytecode::rule_t::memory_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _constant_array_of_another_element_type},
+    {"a constant's array naming the empty one", bytecode::rule_t::memory_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _constant_array_naming_the_empty_one},
     {"an array's record of two fields", bytecode::rule_t::record_field, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _array_record_of_two_fields},
+};
+
+// The fixed base's (FIXED_MEMORY, 005/06-2b), each breaking one rule of a fixed array's record or row alone.
+static void _fixed_record_of_two_fields(bytecode::program_t *program)
+{
+    _record_words(program)[bytecode::_RECORD_WORDS * 1 + 2] = static_cast<uint32_t>(bytecode::record_kind_t::fixed); // the point, fixed
+}
+
+static void _length_on_a_struct(bytecode::program_t *program)
+{
+    _record_words(program)[bytecode::_RECORD_WORDS * 1 + 3] = 4;
+}
+
+static void _fixed_load_naming_a_struct(bytecode::program_t *program)
+{
+    _code(program, 0)[11] = static_cast<uint32_t>(type_t::int32) | 1u << 8;
+}
+
+static void _fixed_load_of_another_type(bytecode::program_t *program)
+{
+    _code(program, 0)[11] = static_cast<uint32_t>(type_t::int64) | 0u << 8;
+}
+
+static void _fixed_store_naming_records(bytecode::program_t *program)
+{
+    _code(program, 0)[9] = static_cast<uint32_t>(type_t::int32) | 2u << 8; // the `[3]point`, whose element is no int32
+}
+
+static void _record_fill_of_scalars(bytecode::program_t *program)
+{
+    _code(program, 0)[23] = 0u << 8; // the `[4]int32`, whose element is no record
+}
+
+static void _record_load_into_another_slot(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[32], 1, 0); // s0, a `[4]int32`, as the point's slot
+}
+
+static void _offset_past_the_fixed_array(bytecode::program_t *program)
+{
+    _code(program, 0)[41] = 16; // s0's fifth int32, past its four
+}
+
+static void _reference_inside_an_element(bytecode::program_t *program)
+{
+    _code(program, 0)[43] = 4; // inside s2[0], at its y, a scalar
+}
+
+static void _fill_of_another_type(bytecode::program_t *program)
+{
+    _code(program, 0)[39] = static_cast<uint32_t>(type_t::int64) | 0u << 8;
+}
+
+// The slice's record made the point's, no fixed array (AQ184).
+static void _slice_naming_a_struct(bytecode::program_t *program)
+{
+    _code(program, 0)[53] = 21u | 1u << 8;
+}
+
+// The slice made into s0, a `[4]int32`, no array.
+static void _slice_into_no_array(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[52], 1, 0);
+}
+
+static const _rule_case_t FIXED_CASES[] = {
+    {"a fixed record of two fields", bytecode::rule_t::record_field, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _fixed_record_of_two_fields},
+    {"a length on a struct's record", bytecode::rule_t::record_kind, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _length_on_a_struct},
+    {"a fixed load naming a struct's record", bytecode::rule_t::reference_record, 0, 10, false, _fixed_load_naming_a_struct},
+    {"a fixed load of another element type", bytecode::rule_t::reference_record, 0, 10, false, _fixed_load_of_another_type},
+    {"a fixed store naming an array of records", bytecode::rule_t::reference_record, 0, 8, false, _fixed_store_naming_records},
+    {"a record fill of an array of scalars", bytecode::rule_t::reference_record, 0, 22, false, _record_fill_of_scalars},
+    {"a record load into a slot of another record", bytecode::rule_t::reference_record, 0, 32, false, _record_load_into_another_slot},
+    {"a constant offset past the fixed array", bytecode::rule_t::reference_record, 0, 40, false, _offset_past_the_fixed_array},
+    {"a reference inside an element", bytecode::rule_t::field_offset, 0, 42, false, _reference_inside_an_element},
+    {"a fill of another element type", bytecode::rule_t::reference_record, 0, 38, false, _fill_of_another_type},
+    {"a slice naming a struct's record", bytecode::rule_t::reference_record, 0, 52, false, _slice_naming_a_struct},
+    {"a slice into no array", bytecode::rule_t::reference_record, 0, 52, false, _slice_into_no_array},
 };
 
 static const _rule_case_t STRING_CASES[] = {
@@ -1352,6 +1454,7 @@ static const _rule_case_t STRING_CASES[] = {
     {"a string's bytes not UTF-8", bytecode::rule_t::string_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _string_not_utf8},
     {"a string's capacity past its length", bytecode::rule_t::string_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _string_capacity_past_its_length},
     {"a constant's string past the strings", bytecode::rule_t::memory_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _constant_string_past_the_strings},
+    {"a constant's string naming the empty one", bytecode::rule_t::memory_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _constant_string_naming_the_empty_one},
     {"a string's record with fields", bytecode::rule_t::record_field, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _string_record_with_fields},
     {"counted slots outside the run", bytecode::rule_t::record_counted, 0, bytecode::NO_OFFSET, false, _counted_slots_outside_the_run},
     {"a comparison of no condition", bytecode::rule_t::string_condition, 0, 34, false, _comparison_of_no_condition},
@@ -1689,6 +1792,25 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
     {
         bytecode::program_t program = {};
         PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, STRING_FUNCTIONS, 2, rule_case.debug, &program, &STRING_MEMORY));
+        bytecode::rejection_t rejection = {};
+        bool twin = bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::accepted;
+        bytecode::program_t view = program;
+        rule_case.patch(&view);
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &view, &rejection);
+        bool named = verified == bytecode::verified_t::rejected && rejection.rule == rule_case.rule && rejection.function == rule_case.function && rejection.offset == rule_case.offset;
+        if (!twin || !named)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: twin %s, verified %u, %.*s at function %u, offset %u\n", rule_case.name, twin ? "accepted" : "not accepted", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, twin && named);
+        bytecode::destroy(&program);
+    }
+    // The fixed base's, each breaking one rule of a fixed array's alone (005/06-2b).
+    for (const _rule_case_t &rule_case : FIXED_CASES)
+    {
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, FIXED_FUNCTIONS, 1, rule_case.debug, &program, &FIXED_MEMORY));
         bytecode::rejection_t rejection = {};
         bool twin = bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::accepted;
         bytecode::program_t view = program;
@@ -2510,11 +2632,17 @@ void struct_constant_forms_are_one(test::context_t *context)
     const uint32_t tail_cases[] = {bytecode::RECORD_BASE + 1, bytecode::RECORD_BASE + 0};
     const uint32_t short_cases[] = {bytecode::RECORD_BASE + 4, bytecode::RECORD_BASE + 3}; // a second `small`: a payload is one enum's
     const uint32_t pair_fields[] = {bytecode::RECORD_BASE + 3, static_cast<uint32_t>(type_t::int64)};
-    const hand_record_t records[] = {{{wide_fields, 129}}, {{small_fields, 1}}, {{tail_cases, 2}, bytecode::record_kind_t::enumeration}, {{mid_fields, 64}}, {{small_fields, 1}}, {{short_cases, 2}, bytecode::record_kind_t::enumeration}, {{pair_fields, 2}}};
+    // AQ181: `?wide` (1,032 bytes before its presence, then 7 of padding) and `?mid` (512), each over a payload of its
+    // own.
+    const uint32_t long_payload[] = {bytecode::RECORD_BASE + 7};
+    const uint32_t short_payload[] = {bytecode::RECORD_BASE + 9};
+    const hand_record_t records[] = {{{wide_fields, 129}}, {{small_fields, 1}}, {{tail_cases, 2}, bytecode::record_kind_t::enumeration}, {{mid_fields, 64}}, {{small_fields, 1}}, {{short_cases, 2}, bytecode::record_kind_t::enumeration}, {{pair_fields, 2}},
+                                     {{wide_fields, 129}}, {{long_payload, 1}, bytecode::record_kind_t::optional}, {{mid_fields, 64}}, {{short_payload, 1}, bytecode::record_kind_t::optional}};
     static const uint8_t small_case[1040] = {0, 0, 0, 0, 0, 0, 0, 0, 5}; // tag 0, the small case's 5, then zeros
     static const uint8_t big_case[1040] = {1, 0, 0, 0, 0, 0, 0, 0, 7};   // tag 1, the wide's first int64 7, then zeros
     static const uint8_t mid_bytes[520] = {3};                           // a `mid` (512) or a `pair` (520), inline
     static const uint8_t pair_own[8] = {4};                              // a `pair`'s int64 beside its node
+    static const uint8_t empty[1040] = {};                               // an empty optional's bytes, all zero
     struct variant_t
     {
         const char *name;
@@ -2536,6 +2664,12 @@ void struct_constant_forms_are_one(test::context_t *context)
         {"a short tail as a zero run", 5, small_case, 12, {12, bytecode::MEMORY_CONSTANT_ZERO, 508}, 1, false, false},
         {"a field at most the inline bytes inline", 6, mid_bytes, 520, {}, 0, false, true},
         {"a field at most the inline bytes as a node", 6, pair_own, 8, {0, 0, 3}, 1, true, false},
+        // AQ181: an empty optional's value before its presence, a zero run exactly when past the inline bytes.
+        {"an empty optional's long value as a zero run", 8, empty, 8, {0, bytecode::MEMORY_CONSTANT_ZERO, 1032}, 1, false, true},
+        {"an empty optional's long value inline", 8, empty, 1040, {}, 0, false, false},
+        {"an empty optional's zero run a word short", 8, empty, 16, {0, bytecode::MEMORY_CONSTANT_ZERO, 1024}, 1, false, false},
+        {"an empty optional's short value as a zero run", 10, empty, 8, {0, bytecode::MEMORY_CONSTANT_ZERO, 512}, 1, false, false},
+        {"an empty optional's short value inline", 10, empty, 520, {}, 0, false, true},
     };
     const instruction_t nothing[] = {{.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}};
     const hand_function_t lone = {.name = "lone", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 0, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {nothing, 1}, .name_range = {}, .modes = {}, .slots = {}, .memory_size = 0};
@@ -2543,7 +2677,7 @@ void struct_constant_forms_are_one(test::context_t *context)
     {
         const hand_constant_t with_node[] = {{3, {mid_bytes, 512}, {}}, {variant.record, {variant.bytes, variant.own}, {variant.reference, 3 * variant.references}}};
         const hand_constant_t *constants = variant.node ? with_node : with_node + 1;
-        const hand_memory_t memory = {.records = {records, 7}, .constants = {constants, variant.node ? 2u : 1u}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {}};
+        const hand_memory_t memory = {.records = {records, 11}, .constants = {constants, variant.node ? 2u : 1u}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {}};
         bytecode::program_t program = {};
         PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &lone, 1, false, &program, &memory));
         bytecode::rejection_t rejection = {};
@@ -3411,9 +3545,11 @@ void struct_constant_nodes_are_held(test::context_t *context)
         {"a node of a record of the same size", {0, 2, 0}, 1, 8, false, false},
         // A zero run of no bytes before a node at the same offset, the cover exact: only the run's size refuses it.
         {"a zero run of no bytes beside a node", {0, bytecode::MEMORY_CONSTANT_ZERO, 0, 0, 0, 0}, 2, 8, false, false},
-        // AQ180: a zero run stands only as an enum's union tail, where no field is. Over the `wide` field, the walk
-        // would read a record's every leaf from three words; over the int64, a scalar is read inside it.
-        {"a zero run over a record field", {0, bytecode::MEMORY_CONSTANT_ZERO, 1032}, 1, 8, false, false},
+        // A zero run stands as an enum's union tail (AQ180) and, since R35's lowering (c), as a record field past the
+        // inline bytes that is all zero, covering it exactly: its one form, since a node is never all zero. A word
+        // short of the field, or over the int64, a scalar read inside it, it is refused.
+        {"a zero run over a record field", {0, bytecode::MEMORY_CONSTANT_ZERO, 1032}, 1, 8, true, false},
+        {"a zero run over a record field a word short", {0, bytecode::MEMORY_CONSTANT_ZERO, 1024}, 1, 16, false, false},
         {"a zero run over a scalar field", {0, 0, 0, 1032, bytecode::MEMORY_CONSTANT_ZERO, 8}, 2, 0, false, false},
         // AQ67's one form: a field past the inline bytes is a node, never its bytes inline.
         {"a field past the inline bytes held inline", {}, 0, 1040, false, false},
@@ -3439,6 +3575,27 @@ void struct_constant_nodes_are_held(test::context_t *context)
         {
             core::string_view_t name = bytecode::rule_name(rejection.rule);
             printf("struct constant nodes, %s: verified %u, %.*s\n", variant.name, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        bytecode::destroy(&program);
+    }
+    // A node is never all zero (R35's lowering, (c)): a `holder` naming an all-zero `wide` is refused, its field's one
+    // form being a zero run, which the same holder with a run in its place is.
+    static const uint8_t ZEROS[1032] = {};
+    static const uint32_t NAMED[] = {0, 0, 0};
+    static const uint32_t RUN[] = {0, bytecode::MEMORY_CONSTANT_ZERO, 1032};
+    for (uint32_t trial = 0; trial < 2; trial++)
+    {
+        const hand_constant_t constants[] = {{0, {ZEROS, 1032}, {}}, {1, {holder_bytes, 8}, {trial == 0 ? NAMED : RUN, 3}}};
+        const hand_memory_t memory = {.records = {records, 3}, .constants = {constants, 2}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {}};
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &lone, 1, false, &program, &memory));
+        bytecode::rejection_t rejection = {};
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
+        bool held = trial == 0 ? verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::memory_constant : verified == bytecode::verified_t::accepted;
+        if (!held)
+        {
+            printf("struct constant nodes, %s: verified %u\n", trial == 0 ? "a node all zero named" : "its zero run instead", static_cast<uint32_t>(verified));
         }
         PYCO_SCRIPT_CHECK(context, held);
         bytecode::destroy(&program);

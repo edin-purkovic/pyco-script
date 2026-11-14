@@ -141,10 +141,11 @@ void the_table_traps_as_the_evaluator_does(test::context_t *context)
         {
             // Only a step, a call, `trap` and `trap_message`, a string's rows and an array's raise a trap no evaluator
             // computes: the limits', `assert`'s and `must`'s, a string's `out_of_memory` and 10's two (005/05), and an
-            // array's bounds, `array_empty` and `empty_separator` (06), each only theirs.
+            // array's bounds, `array_empty` and `empty_separator` (06), and a fixed array's bounds (06 R2), each only
+            // theirs.
             bool control = opcode == bytecode::opcode_t::step || opcode == bytecode::opcode_t::call || opcode == bytecode::opcode_t::trap || opcode == bytecode::opcode_t::trap_message;
             uint32_t strings = bytecode::TRAP_OUT_OF_MEMORY | bytecode::TRAP_INDEX_OUT_OF_BOUNDS | bytecode::TRAP_STRING_BOUNDARY | bytecode::TRAP_ARRAY_EMPTY | bytecode::TRAP_EMPTY_SEPARATOR;
-            bool array = info.format >= format_t::array_measure && info.format <= format_t::array_split;
+            bool array = info.format >= format_t::array_measure && info.format <= format_t::fixed_slice;
             bool string = (info.operands == bytecode::type_class_t::address || array) && (info.traps & ~strings) == 0;
             PYCO_SCRIPT_CHECK(context, control || string || info.traps == 0);
             continue;
@@ -272,7 +273,8 @@ void the_pages_hold_their_rows(test::context_t *context)
                         info.format == format_t::memory_case || info.format == format_t::string_pair || info.format == format_t::string_join || info.format == format_t::string_compare ||
                         info.format == format_t::string_measure || info.format == format_t::string_at || info.format == format_t::string_slice ||
                         info.format == format_t::string_call || info.format == format_t::trap_message || info.format == format_t::array_record_at || info.format == format_t::array_record_put ||
-                        info.format == format_t::array_record_push || info.format == format_t::array_record_pop || info.format == format_t::array_split);
+                        info.format == format_t::array_record_push || info.format == format_t::array_record_pop || info.format == format_t::array_split || info.format == format_t::fixed_record_at ||
+                        info.format == format_t::fixed_record_put || info.format == format_t::fixed_fill || info.format == format_t::fixed_record_fill);
     }
     PYCO_SCRIPT_CHECK(context, held);
     PYCO_SCRIPT_CHECK(context, counts[0] == bytecode::page_count(bytecode::page_t::primary) && counts[1] == bytecode::page_count(bytecode::page_t::extended));

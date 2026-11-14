@@ -440,6 +440,23 @@ PYCO_SCRIPT_OPCODE(array_store_record, array_record_put, extended, none, address
 PYCO_SCRIPT_OPCODE(array_push_record, array_record_push, extended, none, address, TRAP_OUT_OF_MEMORY, none, none, none, "a's array gains a copy of b's slot as its last element")
 PYCO_SCRIPT_OPCODE(array_pop_record, array_record_pop, extended, none, address, TRAP_ARRAY_EMPTY | TRAP_OUT_OF_MEMORY, none, none, none, "a's slot = b's array's last element, removed, trapping when it is empty")
 PYCO_SCRIPT_OPCODE(array_split, array_split, extended, none, address, TRAP_EMPTY_SEPARATOR | TRAP_OUT_OF_MEMORY, none, none, none, "a's []string = b's string's pieces between the occurrences of c's, trapping when c's is empty")
+// Fixed arrays (005/06 R2, R35). Each fixed reference is a reference to a fixed array's record, a slot's or a field's
+// (`address_of`, `address_field`), its elements in place, no header and no count. An index is a register of any
+// integer type, its canonical bits read as a uint64 against the record's length, so every integer type is compared in
+// full and a negative one is outside. A scalar row names its element's type, a record row its element's record; no row
+// puts an element's address in a register. A constant index is codegen's offset into the array's place instead, a
+// field load, store or reference, which the verifier holds inside it. `fixed_fill` and `fixed_fill_record` write every
+// element whole, as R35's repeated value is built: a record's old counts released, the element's retained once a place.
+PYCO_SCRIPT_OPCODE(fixed_load, fixed_at, primary, scalar, address, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, "a = the element at index c of b's fixed array, of the type in the second word, trapping outside it")
+PYCO_SCRIPT_OPCODE(fixed_store, fixed_put, primary, none, scalar, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, "the element at index c of b's fixed array, of the type in the second word, = a, trapping outside it")
+PYCO_SCRIPT_OPCODE(fixed_load_record, fixed_record_at, extended, none, address, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, "a's slot = a copy of the element at index c of b's fixed array, trapping outside it")
+PYCO_SCRIPT_OPCODE(fixed_store_record, fixed_record_put, extended, none, address, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, "the element at index c of b's fixed array = a copy of a's slot, trapping outside it")
+PYCO_SCRIPT_OPCODE(fixed_fill, fixed_fill, extended, none, scalar, 0, none, none, none, "every element of a's fixed array = b, of the type in the second word")
+PYCO_SCRIPT_OPCODE(fixed_fill_record, fixed_record_fill, extended, none, address, 0, none, none, none, "every element of a's fixed array = a copy of b's slot")
+// A fixed array's slice (09: a new `[]T` of the elements kept, copied, since it can't share a frame's memory; AQ184):
+// its bounds' bits read as uint64s, the first c's and the end the second word's low byte's register, `..=`'s end and a
+// negative index made so by codegen, so `first <= end <= length` is the whole test, outside it `index_out_of_bounds`.
+PYCO_SCRIPT_OPCODE(fixed_slice, fixed_slice, primary, none, address, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none, none, none, "a's array = a copy of b's fixed array's elements from index c to the second word's end, trapping outside it")
 // A trap carrying a message (R28): `assert`'s and `must`'s, `a` the trap and `b` the string its failing path made.
 PYCO_SCRIPT_OPCODE(trap_message, trap_message, extended, none, address, TRAP_ASSERTION_FAILED | TRAP_NONE_UNWRAPPED | TRAP_FAILURE_UNWRAPPED, none, none, none, "raise the trap in a, b's string its message")
 

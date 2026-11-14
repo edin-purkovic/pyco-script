@@ -535,7 +535,7 @@ static bool _mutate_enumeration(const bytecode::program_t *program, uint8_t *blo
             _set_word(block, fields + 4 * field, row.fields.data[(field + 1) % row.fields.count], change);
             return true;
         default: // the last case left out
-            _set_word(block, records + 12 * enumeration + 4, row.fields.count - 1, change);
+            _set_word(block, records + 4 * bytecode::_RECORD_WORDS * enumeration + 4, row.fields.count - 1, change); // its field count
             return true;
         }
     }

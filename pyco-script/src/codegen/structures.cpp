@@ -83,12 +83,15 @@ namespace pyco_script
                 uint32_t added = 0;
                 bool string = row.kind == ir::structure_kind_t::string;
                 bool array = row.kind == ir::structure_kind_t::array;
+                bool fixed = row.kind == ir::structure_kind_t::fixed;
                 bytecode::record_kind_t kind = enumeration ? bytecode::record_kind_t::enumeration
                                                : optional  ? bytecode::record_kind_t::optional
                                                : string    ? bytecode::record_kind_t::string
                                                : array     ? bytecode::record_kind_t::array
                                                            : bytecode::record_kind_t::structure;
-                bytecode::built_t built = bytecode::add_record(state->builder, kind, {.data = state->record_words.data, .count = state->record_words.count}, &added);
+                // A fixed array's record (005/06 R2): its element's type word and its length.
+                bytecode::built_t built = fixed ? bytecode::add_fixed_record(state->builder, state->record_words.data[0], row.length, &added)
+                                                : bytecode::add_record(state->builder, kind, {.data = state->record_words.data, .count = state->record_words.count}, &added);
                 if (built != bytecode::built_t::kept)
                 {
                     state->records_past = built == bytecode::built_t::limited;
@@ -117,6 +120,13 @@ namespace pyco_script
                     // One word, a level deeper than its element, as lay_out_records places an array (005/06 R1); its
                     // one field, its element, no place in it.
                     state->structure_layouts.data[top] = {.size = 8, .alignment = 8, .depth = state->record_layouts.data[0].depth + 1};
+                    state->field_offsets.data[row.first_field] = 0;
+                }
+                else if (fixed)
+                {
+                    // Its elements from 0, as lay_out_records places a fixed array (005/06 R2); its one field, its
+                    // element, at 0.
+                    state->structure_layouts.data[top] = bytecode::lay_out_fixed(state->record_layouts.data[0], row.length);
                     state->field_offsets.data[row.first_field] = 0;
                 }
                 else if (optional)
@@ -279,6 +289,24 @@ namespace pyco_script
 
         static bool _array_of(_function_state_t *state, uint32_t array, uint32_t *index);
 
+        // A string's or an array's word in a constant's bytes from its IR leaf (rule 1 of R35's ruling, 06-2b): 0 for
+        // the empty one, as its run's word is, else its index among the block's strings or arrays plus 1, so a
+        // constant's zero bits are the empty string and the empty array and "all zero" is one fact (AQ67's one form).
+        static bool _word_of(_function_state_t *state, bool string, uint64_t leaf, uint32_t *word)
+        {
+            *word = 0;
+            if (leaf == 0)
+            {
+                return true;
+            }
+            const ir::program_t *ir = state->ir;
+            uint32_t index = 0;
+            bool kept = string ? bytecode::add_string(state->builder, {.data = reinterpret_cast<const char *>(ir->string_bytes.data) + ir->strings.data[leaf - 1].first, .length = ir->strings.data[leaf - 1].length}, &index)
+                               : _array_of(state, static_cast<uint32_t>(leaf - 1), &index);
+            *word = index + 1;
+            return kept;
+        }
+
         // A record of IR type `type`'s bytes, its leaves from `leaf` on, written into `out` at `base` (its bytes zero
         // there), each leaf at its field's offset, little-endian, its padding left zero: a stack of (struct, its
         // offset, its next field), so nesting takes no recursion but an array's, made first, a level an array. An
@@ -299,15 +327,7 @@ namespace pyco_script
                 {
                     uint32_t word = 0;
                     uint32_t at = top[1];
-                    if (structure.kind == ir::structure_kind_t::string)
-                    {
-                        const ir::string_constant_t &text = ir->strings.data[ir->leaves.data[leaf++]];
-                        kept = bytecode::add_string(state->builder, {.data = reinterpret_cast<const char *>(ir->string_bytes.data) + text.first, .length = text.length}, &word);
-                    }
-                    else
-                    {
-                        kept = _array_of(state, static_cast<uint32_t>(ir->leaves.data[leaf++]), &word);
-                    }
+                    kept = _word_of(state, structure.kind == ir::structure_kind_t::string, ir->leaves.data[leaf++], &word);
                     for (uint64_t byte = 0; byte < sizeof(uint64_t) && kept; byte++)
                     {
                         out->data[at + byte] = static_cast<uint8_t>(uint64_t{word} >> (8 * byte));
@@ -315,15 +335,18 @@ namespace pyco_script
                     stack.count -= 3;
                     continue;
                 }
-                if (top[2] >= structure.field_count)
+                // A fixed array's fields are its elements, each its one field's type at its multiple of the element's
+                // size (005/06 R2), its leaves theirs in order.
+                bool fixed = structure.kind == ir::structure_kind_t::fixed;
+                if (top[2] >= (fixed ? structure.length : structure.field_count))
                 {
                     stack.count -= 3;
                     continue;
                 }
                 uint32_t ordinal = top[2]++;
-                uint32_t field = structure.first_field + ordinal;
+                uint32_t field = structure.first_field + (fixed ? 0 : ordinal);
                 ir::type_t field_type = ir->fields.data[field];
-                uint64_t at = top[1] + state->field_offsets.data[field];
+                uint64_t at = top[1] + (fixed ? uint64_t{ordinal} * _field_layout(state, field_type).size : state->field_offsets.data[field]);
                 if (structure.kind == ir::structure_kind_t::enumeration && ordinal > 0)
                 {
                     uint32_t tag = 0;
@@ -481,15 +504,7 @@ namespace pyco_script
                     uint32_t word = 0;
                     uint64_t leaf = ir->leaves.data[_own_leaf(walk, expanded)];
                     expanded++;
-                    if (structure.kind == ir::structure_kind_t::string)
-                    {
-                        const ir::string_constant_t &text = ir->strings.data[leaf];
-                        kept = bytecode::add_string(state->builder, {.data = reinterpret_cast<const char *>(ir->string_bytes.data) + text.first, .length = text.length}, &word);
-                    }
-                    else
-                    {
-                        kept = _array_of(state, static_cast<uint32_t>(leaf), &word);
-                    }
+                    kept = _word_of(state, structure.kind == ir::structure_kind_t::string, leaf, &word);
                     for (uint64_t byte = 0; byte < sizeof(uint64_t) && kept; byte++)
                     {
                         kept = _put_byte(&walk, top[1] + byte, static_cast<uint8_t>(uint64_t{word} >> (8 * byte)));
@@ -497,7 +512,8 @@ namespace pyco_script
                     stack.count -= 4;
                     continue;
                 }
-                if (top[2] >= structure.field_count)
+                bool fixed = structure.kind == ir::structure_kind_t::fixed;
+                if (top[2] >= (fixed ? structure.length : structure.field_count))
                 {
                     // An enum's union past its case's payload: zeros, a run of their own when past the inline bytes.
                     uint64_t layout_end = top[1] + structure.bytes;
@@ -508,10 +524,11 @@ namespace pyco_script
                     stack.count -= 4;
                     continue;
                 }
+                // A fixed array's elements as _record_bytes walks them (005/06 R2).
                 uint32_t ordinal = static_cast<uint32_t>(top[2]++);
-                uint32_t field = structure.first_field + ordinal;
+                uint32_t field = structure.first_field + (fixed ? 0 : ordinal);
                 ir::type_t field_type = ir->fields.data[field];
-                uint64_t at = top[1] + state->field_offsets.data[field];
+                uint64_t at = top[1] + (fixed ? uint64_t{ordinal} * _field_layout(state, field_type).size : state->field_offsets.data[field]);
                 bool held_here = walk.next < walk.held_count && walk.held[walk.next].leaf == expanded && ir::same(walk.held[walk.next].type, field_type);
                 if (structure.kind == ir::structure_kind_t::enumeration && ordinal > 0)
                 {
@@ -534,25 +551,9 @@ namespace pyco_script
                 {
                     top[3] = top[1] + structure.bytes; // no payload until its case's is walked
                 }
-                if (held_here)
-                {
-                    // A field held apart: its node made first, the walk stepping over it. The IR's zero references are
-                    // other cases' payloads alone (`_zero_leaves`), left out above, so a field the walk enters is never
-                    // one (AQ180 (b)); the block's zero run is the union's tail, below.
-                    uint32_t held_node = walk.held[walk.next].constant;
-                    PYCO_SCRIPT_ASSERT(held_node != ir::CONSTANT_ZERO, "an IR zero reference only for another case's payload");
-                    uint32_t leaves = ir::leaf_count(ir, field_type);
-                    uint32_t record = 0;
-                    uint32_t block_node = 0;
-                    uint64_t bytes = ir->structures.data[_structure_index(field_type)].bytes;
-                    kept = _record_of(state, field_type, &record) && _constant_of(state, held_node, &block_node) && _add_reference(&walk, at, block_node, record, bytes);
-                    walk.referenced += leaves;
-                    walk.next++;
-                    expanded += leaves;
-                    continue;
-                }
                 // An empty optional's value is all zero (04 R5): its leaves left out, its presence after them read
-                // first.
+                // first. Its bytes before the presence, past CONSTANT_INLINE_BYTES, are a zero run covering them
+                // exactly, the IR's zero reference's (AQ181); at most that, own zero bytes.
                 if (structure.kind == ir::structure_kind_t::optional && ordinal == 0 && ir->leaves.data[_own_leaf(walk, expanded + ir::leaf_count(ir, field_type))] == 0)
                 {
                     uint32_t leaves = ir::leaf_count(ir, field_type);
@@ -562,6 +563,38 @@ namespace pyco_script
                         walk.next++;
                     }
                     expanded += leaves;
+                    uint64_t value_bytes = state->field_offsets.data[structure.first_field + ir::OPTIONAL_PRESENCE];
+                    if (value_bytes > ir::CONSTANT_INLINE_BYTES)
+                    {
+                        kept = _add_reference(&walk, at, bytecode::MEMORY_CONSTANT_ZERO, static_cast<uint32_t>(value_bytes), value_bytes);
+                    }
+                    continue;
+                }
+                if (held_here)
+                {
+                    // A field held apart: its node made first, the walk stepping over it; or, all zero past
+                    // CONSTANT_INLINE_BYTES, a zero run covering it exactly, a node never all zero (R35's lowering,
+                    // (c)). Other cases' payloads and empty optionals' zero references are left out above (AQ180 (b),
+                    // AQ181).
+                    uint32_t held_node = walk.held[walk.next].constant;
+                    uint32_t leaves = ir::leaf_count(ir, field_type);
+                    uint32_t record = 0;
+                    uint32_t block_node = 0;
+                    uint64_t bytes = ir->structures.data[_structure_index(field_type)].bytes;
+                    kept = held_node == ir::CONSTANT_ZERO ? _add_reference(&walk, at, bytecode::MEMORY_CONSTANT_ZERO, static_cast<uint32_t>(bytes), bytes)
+                                                          : _record_of(state, field_type, &record) && _constant_of(state, held_node, &block_node) && _add_reference(&walk, at, block_node, record, bytes);
+                    walk.referenced += leaves;
+                    walk.next++;
+                    expanded += leaves;
+                    continue;
+                }
+                if (ir::is_structure(field_type) && ir::leaf_count(ir, field_type) == 0 && ir->structures.data[_structure_index(field_type)].bytes > ir::CONSTANT_INLINE_BYTES)
+                {
+                    // A field of no leaves past CONSTANT_INLINE_BYTES, zeros the IR holds nothing for (AQ190: a
+                    // reference to it shared its leaf with the next field's): a zero run covering it exactly, as an
+                    // all-zero field's is (R35's lowering, (c)).
+                    uint64_t bytes = ir->structures.data[_structure_index(field_type)].bytes;
+                    kept = _add_reference(&walk, at, bytecode::MEMORY_CONSTANT_ZERO, static_cast<uint32_t>(bytes), bytes);
                     continue;
                 }
                 if (ir::is_structure(field_type))

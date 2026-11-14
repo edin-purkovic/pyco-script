@@ -127,7 +127,8 @@ namespace pyco_script
                                                        "counted constants", "array locals", "array literals", "array pushes", "array stores",
                                                        "array reads", "array pops", "array slices", "array loops", "array comparisons", "splits",
                                                        "holder locals", "holder literals", "field array methods", "field array stores",
-                                                       "arrays into optionals", "typed slice bounds", "range steps", "wide structs", "wide enums", "wide optionals", "wide arrays"};
+                                                       "arrays into optionals", "typed slice bounds", "range steps", "wide structs", "wide enums", "wide optionals", "wide arrays",
+                                                       "fixed locals", "fixed comparisons", "fixed fields", "fixed fills", "fixed slices"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -255,6 +256,21 @@ namespace pyco_script
             _WIDE_NAMES,
         };
 
+        // The fixed family's names (005/06-2b): its element, its holder, its length constant, its filled holder, its
+        // zero holder, its listing function, an alias of three elements and a distinct type over that alias.
+        enum _fixed_name_t : uint32_t
+        {
+            _FIXED_ELEMENT,
+            _FIXED_HOLDER,
+            _FIXED_LENGTH,
+            _FIXED_FILLED,
+            _FIXED_ZERO,
+            _FIXED_LISTED,
+            _FIXED_ROW,
+            _FIXED_DISTINCT,
+            _FIXED_NAMES,
+        };
+
         struct _state_t
         {
             test::random_t *random;
@@ -295,6 +311,7 @@ namespace pyco_script
             uint32_t holder_number;   // the root's holder, with FEATURE_ARRAYS, or 0
             uint32_t holder_fields[3]; // its fields' numbers: its `[]int`, its `[][]int`, and its `?[]int` or 0
             uint32_t wide[_WIDE_NAMES]; // the root's wide family (005/06 R36), with FEATURE_STRUCTS, each name's number or 0
+            uint32_t fixed[_FIXED_NAMES]; // the root's fixed family (005/06-2b), with FEATURE_ARRAYS and FEATURE_STRUCTS
             uint64_t unbudgeted;        // the wide family's bytes, its declarations' and its statements', outside the budget
             bool kept;                // false once an allocator refused
         };
@@ -3045,6 +3062,64 @@ namespace pyco_script
             state->unbudgeted += state->out.bytes.count - before;
         }
 
+        // The fixed family (005/06-2b), with FEATURE_ARRAYS and FEATURE_STRUCTS: `f_T` two ints of drawn defaults (16
+        // bytes); `f_W` holding `[F_N]f_T` and an int, its length `F_N` a constant from 2 to 5 declared after it (R34);
+        // `f_G` holding `[512]f_T` (8 KB, a repeated value past CONSTANT_INLINE_BYTES of a default not zero, filled in
+        // place) and an int; `f_Z` holding `[512]int` (4 KB, all zero, its constant's zero run) and an int; and `f_L`,
+        // a function giving a listed `[4]int` of its two arguments; `f_R` an alias of `[3]f_T` and `f_D` a distinct
+        // type over it (005/06-2b-b). Only `_fixed_statement` writes them.
+        static void _write_fixed(_state_t *state)
+        {
+            for (uint32_t name = 0; name < _FIXED_NAMES; name++)
+            {
+                state->fixed[name] = 0;
+            }
+            if (!_has(state, FEATURE_STRUCTS) || !_has(state, FEATURE_ARRAYS))
+            {
+                return;
+            }
+            uint32_t *fixed = state->fixed;
+            uint64_t before = state->out.bytes.count;
+            for (uint32_t name = 0; name < _FIXED_NAMES; name++)
+            {
+                fixed[name] = _name(state);
+            }
+            _write_name(state, "f_", fixed[_FIXED_ELEMENT]);
+            _write(state, " :: struct { k int = ");
+            _write_leaf_value(state);
+            _write(state, ", h int = ");
+            _write_leaf_value(state);
+            _write(state, " }\n\n");
+            _write_name(state, "f_", fixed[_FIXED_HOLDER]);
+            _write_name(state, " :: struct { cells [F_", fixed[_FIXED_LENGTH]);
+            _write_name(state, "]f_", fixed[_FIXED_ELEMENT]);
+            _write(state, ", n int = ");
+            _write_leaf_value(state);
+            _write(state, " }\n\n");
+            _write_name(state, "F_", fixed[_FIXED_LENGTH]);
+            _write(state, " :: ");
+            _write_unsigned(state, 2 + _below(state, 4));
+            _write(state, "\n\n");
+            _write_name(state, "f_", fixed[_FIXED_FILLED]);
+            _write_name(state, " :: struct { big [512]f_", fixed[_FIXED_ELEMENT]);
+            _write(state, ", n int = ");
+            _write_leaf_value(state);
+            _write(state, " }\n\n");
+            _write_name(state, "f_", fixed[_FIXED_ZERO]);
+            _write(state, " :: struct { zeros [512]int, n int = ");
+            _write_leaf_value(state);
+            _write(state, " }\n\n");
+            _write_name(state, "f_", fixed[_FIXED_LISTED]);
+            _write(state, " :: function(a int, b int) [4]int {\n    return [a, b, b, a]\n}\n\n");
+            _write_name(state, "f_", fixed[_FIXED_ROW]);
+            _write_name(state, " :: [3]f_", fixed[_FIXED_ELEMENT]);
+            _write(state, "\n\n");
+            _write_name(state, "f_", fixed[_FIXED_DISTINCT]);
+            _write_name(state, " :: distinct f_", fixed[_FIXED_ROW]);
+            _write(state, "\n\n");
+            state->unbudgeted += state->out.bytes.count - before; // as the wide family's, not the budget's
+        }
+
         // `v_N.a_F` for the holder local `variable` and its field `field`.
         static void _write_holder_field(_state_t *state, const _variable_t &variable, uint32_t field)
         {
@@ -4693,6 +4768,247 @@ namespace pyco_script
             return number;
         }
 
+        // Whether the fixed family may be written where the generator is: in the root's file, outside a twin.
+        static bool _fixed_here(const _state_t *state)
+        {
+            return state->fixed[_FIXED_ELEMENT] != 0 && state->module == 0 && state->twin == _twin_mode_t::none;
+        }
+
+        // `[(<int expression>) & mask]`: an index made at run time, inside an array of `mask + 1` elements.
+        static void _fixed_index(_state_t *state, uint32_t mask)
+        {
+            _write(state, "[(");
+            _expression(state, ir::TYPE_INT32, 0);
+            _write(state, ") & ");
+            _write_unsigned(state, mask);
+            _write(state, "]");
+        }
+
+        // `v_S = v_S ^ (` to fold a read into the sink.
+        static void _fold_into(_state_t *state, uint32_t sink)
+        {
+            _write_indent(state);
+            _write_name(state, "v_", sink);
+            _write_name(state, " = v_", sink);
+            _write(state, " ^ (");
+        }
+
+        // A fixed statement (005/06-2b): a block of its own whose locals no other production sees, its reads folded
+        // into an assignable `int` local by `^`, so a run that reads an element wrong returns another value. One of:
+        // - a `[4]int` written at run-time indexes, an element read back, measured, looped, and as text where strings
+        //   are;
+        // - a listed `[4]int` from `f_L`, copied, the copy's element written, the two compared;
+        // - an `f_W`, an element of its field written whole and one read through, its field's length its constant's;
+        // - an `f_G`, filled, an element written and one read, compared with a copy, and an `f_Z`, a zero run, read;
+        // - an `f_R{}` (an alias's literal, AQ186), an element written, sliced from a run-time first bound (AQ184),
+        //   converted to `f_D` and back, its loop over records through the conversion (AQ185, R39), `==` of two `f_D`s,
+        //   and where strings are, a `[3]string` with a string made at run time sliced and looped.
+        // False when there is no `int` local to fold into.
+        static bool _fixed_statement(_state_t *state)
+        {
+            _variable_t sink = {};
+            if (!_pick_variable(state, ir::TYPE_INT32, true, &sink))
+            {
+                return false;
+            }
+            const uint32_t *fixed = state->fixed;
+            uint32_t form = _below(state, 5);
+            _write(state, "{\n");
+            state->indent++;
+            if (form == 0)
+            {
+                uint32_t array = _wide_local(state);
+                _write(state, "[4]int{}\n");
+                _write_indent(state);
+                _write_name(state, "v_", array);
+                _fixed_index(state, 3);
+                _write(state, " = ");
+                _expression(state, ir::TYPE_INT32, 0);
+                _write(state, "\n");
+                _write_indent(state);
+                uint32_t each = _name(state);
+                _write_name(state, "for v_", each);
+                _write_name(state, " in v_", array);
+                _write(state, " {\n");
+                state->indent++;
+                _fold_into(state, sink.number);
+                _write_name(state, "v_", each);
+                _write(state, ")\n");
+                state->indent--;
+                _write_indent(state);
+                _write(state, "}\n");
+                _fold_into(state, sink.number);
+                _write_name(state, "v_", array);
+                _fixed_index(state, 3);
+                _write_name(state, " ^ v_", array);
+                _write(state, ".length()");
+                if (_strings_here(state))
+                {
+                    _write_name(state, " ^ (\"{v_", array);
+                    _write(state, "}\").length()");
+                }
+                _write(state, ")\n");
+                _count(state, construct_t::fixed_local);
+            }
+            else if (form == 1)
+            {
+                uint32_t first = _wide_local(state);
+                _write_name(state, "f_", fixed[_FIXED_LISTED]);
+                _write(state, "(");
+                _expression(state, ir::TYPE_INT32, 0);
+                _write(state, ", ");
+                _expression(state, ir::TYPE_INT32, 0);
+                _write(state, ")\n");
+                uint32_t copy = _wide_local(state);
+                _write_name(state, "v_", first);
+                _write(state, "\n");
+                _write_indent(state);
+                _write_name(state, "v_", copy);
+                _fixed_index(state, 3);
+                _write(state, " = ");
+                _expression(state, ir::TYPE_INT32, 0);
+                _write(state, "\n");
+                _fold_into(state, sink.number);
+                _write_name(state, "if v_", first);
+                _write_name(state, " == v_", copy);
+                _write_name(state, " then v_", first);
+                _write_name(state, "[1] else v_", copy);
+                _write_name(state, "[2] ^ v_", first);
+                _write(state, "[3])\n");
+                _count(state, construct_t::fixed_comparison);
+            }
+            else if (form == 2)
+            {
+                uint32_t holder = _wide_local(state);
+                _write_name(state, "f_", fixed[_FIXED_HOLDER]);
+                _write(state, "{}\n");
+                _write_indent(state);
+                _write_name(state, "v_", holder);
+                _write(state, ".cells");
+                _fixed_index(state, 1); // F_N is 2 at least
+                _write_name(state, " = f_", fixed[_FIXED_ELEMENT]);
+                _write(state, " { .k = ");
+                _expression(state, ir::TYPE_INT32, 0);
+                _write(state, " }\n");
+                _fold_into(state, sink.number);
+                _write_name(state, "v_", holder);
+                _write(state, ".cells");
+                _fixed_index(state, 1);
+                _write_name(state, ".k ^ v_", holder);
+                _write_name(state, ".cells.length() ^ v_", holder);
+                _write(state, ".n)\n");
+                _count(state, construct_t::fixed_field);
+            }
+            else if (form == 4)
+            {
+                uint32_t row = _wide_local(state);
+                _write_name(state, "f_", fixed[_FIXED_ROW]);
+                _write(state, "{}\n");
+                _write_indent(state);
+                _write_name(state, "v_", row);
+                _fixed_index(state, 1);
+                _write_name(state, " = f_", fixed[_FIXED_ELEMENT]);
+                _write(state, " { .k = ");
+                _expression(state, ir::TYPE_INT32, 0);
+                _write(state, " }\n");
+                uint32_t sliced = _wide_local(state);
+                _write_name(state, "v_", row);
+                _write(state, "[(");
+                _expression(state, ir::TYPE_INT32, 0);
+                _write(state, ") & 1 ..< 3]\n");
+                uint32_t named = _wide_local(state);
+                _write_name(state, "f_", fixed[_FIXED_DISTINCT]);
+                _write_name(state, "(v_", row);
+                _write(state, ")\n");
+                _write_indent(state);
+                uint32_t each = _name(state);
+                _write_name(state, "for v_", each);
+                _write_name(state, " in f_", fixed[_FIXED_ROW]);
+                _write_name(state, "(v_", named);
+                _write(state, ") {\n");
+                state->indent++;
+                _fold_into(state, sink.number);
+                _write_name(state, "v_", each);
+                _write_name(state, ".k ^ v_", each);
+                _write(state, ".h)\n");
+                state->indent--;
+                _write_indent(state);
+                _write(state, "}\n");
+                if (_strings_here(state))
+                {
+                    uint32_t texts = _wide_local(state);
+                    _write(state, "[3]string{}\n");
+                    _write_indent(state);
+                    _write_name(state, "v_", texts);
+                    _fixed_index(state, 1);
+                    _write(state, " = \"{");
+                    _expression(state, ir::TYPE_INT32, 0);
+                    _write(state, "}\"\n");
+                    _write_indent(state);
+                    uint32_t text = _name(state);
+                    _write_name(state, "for v_", text);
+                    _write_name(state, " in v_", texts);
+                    _write(state, "[0 ..= (");
+                    _expression(state, ir::TYPE_INT32, 0);
+                    _write(state, ") & 1] {\n");
+                    state->indent++;
+                    _fold_into(state, sink.number);
+                    _write_name(state, "v_", text);
+                    _write(state, ".length())\n");
+                    state->indent--;
+                    _write_indent(state);
+                    _write(state, "}\n");
+                }
+                _fold_into(state, sink.number);
+                _write_name(state, "v_", sliced);
+                _write_name(state, ".length() ^ v_", sliced);
+                _write_name(state, "[0].k ^ (if v_", named);
+                _write_name(state, " == f_", fixed[_FIXED_DISTINCT]);
+                _write_name(state, "(v_", row);
+                _write(state, ") then 1 else 2))\n");
+                _count(state, construct_t::fixed_slice);
+            }
+            else
+            {
+                uint32_t filled = _wide_local(state);
+                _write_name(state, "f_", fixed[_FIXED_FILLED]);
+                _write(state, "{}\n");
+                uint32_t copy = _wide_local(state);
+                _write_name(state, "v_", filled);
+                _write(state, "\n");
+                _write_indent(state);
+                _write_name(state, "v_", filled);
+                _write(state, ".big");
+                _fixed_index(state, 511);
+                _write_name(state, " = f_", fixed[_FIXED_ELEMENT]);
+                _write(state, " { .h = ");
+                _expression(state, ir::TYPE_INT32, 0);
+                _write(state, " }\n");
+                uint32_t zeros = _wide_local(state);
+                _write_name(state, "f_", fixed[_FIXED_ZERO]);
+                _write(state, "{}\n");
+                _fold_into(state, sink.number);
+                _write_name(state, "v_", filled);
+                _write(state, ".big");
+                _fixed_index(state, 511);
+                _write_name(state, ".h ^ v_", copy);
+                _write(state, ".big");
+                _fixed_index(state, 511);
+                _write_name(state, ".k ^ v_", zeros);
+                _write(state, ".zeros");
+                _fixed_index(state, 511);
+                _write_name(state, " ^ v_", zeros);
+                _write_name(state, ".n ^ (if v_", filled);
+                _write_name(state, " == v_", copy);
+                _write(state, " then 1 else 2))\n");
+                _count(state, construct_t::fixed_fill);
+            }
+            state->indent--;
+            _write_indent(state);
+            _write(state, "}\n");
+            return true;
+        }
+
         // A wide statement (005/06 R36): a block of its own whose locals no other production sees, its reads folded
         // into an assignable `int` local by `^`, so a run that copies a node wrong returns another value. One of:
         // - a `w_W` declared, copied, a leaf of the copy written, the two compared, and a leaf read;
@@ -4859,7 +5175,9 @@ namespace pyco_script
             bool arrays = !strings && _arrays_here(state) && _below(state, 6) == 0;
             // A wide statement one time in twelve, where the wide family is (005/06 R36).
             bool wide = !strings && !arrays && _wide_here(state) && _below(state, 12) == 0;
-            uint32_t pick = strings || arrays || wide ? 0 : _below(state, 20);
+            // A fixed statement likewise, where the fixed family is (005/06-2b).
+            bool fixed = !strings && !arrays && !wide && _fixed_here(state) && _below(state, 12) == 0;
+            uint32_t pick = strings || arrays || wide || fixed ? 0 : _below(state, 20);
             bool deep = depth >= state->options.statement_depth || _spent(state);
             if (strings)
             {
@@ -4872,7 +5190,10 @@ namespace pyco_script
             else if (wide && _wide_statement(state))
             {
             }
-            else if (wide)
+            else if (fixed && _fixed_statement(state))
+            {
+            }
+            else if (wide || fixed)
             {
                 _declaration(state, depth);
             }
@@ -5717,6 +6038,7 @@ namespace pyco_script
             _write_structures(state);
             _write_holder(state);
             _write_wide(state);
+            _write_fixed(state);
             _write_enumerations(state);
             if (_has(state, FEATURE_OPTIONALS))
             {

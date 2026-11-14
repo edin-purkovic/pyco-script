@@ -6,6 +6,7 @@
 // a branch whose two edges go to one block, built by hand, since the IR allows it and no M3 source makes one.
 
 #include "programs.h"
+#include "../semantic/fixed_matrix.h"
 
 #include <stdio.h>
 
@@ -838,4 +839,124 @@ void results_run_alike_on_bytecode(test::context_t *context)
     {
         PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
     }
+}
+
+void fixed_arrays_run_alike_on_bytecode(test::context_t *context)
+{
+    // plans/005-data 06-2b on bytecode three ways at O0 and optimized: a fixed array in place in its slot or its
+    // holder's (R2), its elements read and written by `fixed_load` and `fixed_store` and their record rows, an index's
+    // trap, `length()`, a loop over it, `==`, a copy, a parameter and a result, strings in it counted, a struct's field
+    // of one, and a read through an element, which copies the element out (06-2b's boundary: a write or a reference
+    // through one is 06-3's).
+    struct program_row_t
+    {
+        const char *name;
+        const char *text;
+    };
+    static const program_row_t PROGRAMS[] = {
+        {"09's example", "main :: function() ([4]int, int, []int) {\n    grid := [4]int{}\n    grid[2] = 7\n    numbers := [10, 20, 30, 40]\n    return grid, grid.length(), numbers[1 ..= 2]\n}\n"},
+        {"a run-time index, a compound store and a loop",
+         "main :: function() (int, [5]int) {\n    cells := [5]int{}\n    for index in 0 ..< 5 {\n        cells[index] = index * index\n        cells[index] += 1\n    }\n    total := 0\n    for value in cells {\n        total += value\n    }\n    return total, cells\n}\n"},
+        {"an index outside it traps", "main :: function() int {\n    cells := [3]int{}\n    at := 3\n    return cells[at]\n}\n"},
+        {"a negative index traps", "main :: function() int {\n    cells := [3]int{}\n    at := -1\n    cells[at] = 2\n    return cells[0]\n}\n"},
+        {"a listed literal, equality and a copy",
+         "listed :: function() [3]int {\n    return [1, 2, 3]\n}\n\nmain :: function() (bool, bool, [3]int) {\n    a := [3]int{}\n    b := listed()\n    c := b\n    c[0] = 9\n    a[0] = 1\n    a[1] = 2\n    a[2] = 3\n    return a == b, b == c, c\n}\n"},
+        {"a parameter and a result", "sum :: function(values [4]int) int {\n    total := 0\n    for value in values {\n        total += value\n    }\n    return total\n}\n\nmake :: function(first int) [4]int {\n    made := [4]int{}\n    made[0] = first\n    made[3] = first * 2\n    return made\n}\n\nmain :: function() int {\n    return sum(make(5))\n}\n"},
+        {"structs as elements, copied out", "point :: struct { x int = 1, y int = 2 }\n\nmain :: function() (int, point, int) {\n    cells := [4]point{}\n    cells[1] = point { .x = 5 }\n    copy := cells[1]\n    at := 3\n    return copy.x + cells[at].y, cells[2], cells[1].x\n}\n"},
+        {"strings as elements, counted", "main :: function() ([3]string, string, int) {\n    names := [3]string{}\n    names[1] = \"ab\"\n    names[1] += \"c\"\n    other := names\n    other[0] = \"z\"\n    return names, other[0] + names[1], names[2].length()\n}\n"},
+        {"a struct's field of one", "holder :: struct { cells [4]int, n int = 2 }\n\nmain :: function() (holder, int) {\n    h := holder{}\n    h.cells[1] = 5\n    h.cells[h.n] += 3\n    return h, h.cells[1] + h.cells[2]\n}\n"},
+        {"a fixed array of fixed arrays", "row :: function() [3]int {\n    return [1, 2, 3]\n}\n\nmain :: function() ([2][3]int, int) {\n    grid := [2][3]int{}\n    grid[1] = row()\n    return grid, grid[1][2] + grid[0][0]\n}\n"},
+        {"of length 0", "main :: function() (int, [0]int, bool) {\n    empty := [0]int{}\n    other := [0]int{}\n    return empty.length(), empty, empty == other\n}\n"},
+        {"of arrays", "main :: function() ([2][]int, int) {\n    lists := [2][]int{}\n    lists[0] = [1, 2]\n    copy := lists\n    copy[0] = [3]\n    return lists, copy[0][0] + lists[0].length()\n}\n"},
+        // R35's lowering: a repeated element past the inline bytes filled in place, a scalar's and a record's, in a
+        // local and in a struct's default, and an all-zero one past them a zero run of its constant.
+        {"a repeated record filled", "tile :: struct { kind int = 1, height int = 2 }\n\nmain :: function() (int, int) {\n    grid := [4096]tile{}\n    at := 4095\n    return grid[at].height, grid[7].kind\n}\n"},
+        {"a repeated scalar filled", "color :: enum { red = 3, green }\n\nmain :: function() (int, int) {\n    grid := [2048]color{}\n    grid[5] = color.green\n    return int(grid[100]), int(grid[5])\n}\n"},
+        {"a struct holding one filled", "tile :: struct { kind int = 1 }\n\nworld :: struct { cells [4096]tile, n int = 3 }\n\nmain :: function() (int, bool) {\n    w := world{}\n    other := w\n    other.n = 4\n    return w.n + w.cells[4000].kind, w == other\n}\n"},
+        {"a zero one past the inline bytes", "world :: struct { cells [4096]int, n int = 3, name string = \"w\" }\n\nmain :: function() (int, string, bool) {\n    w := world{}\n    w.cells[9] = 5\n    return w.n + w.cells[9] + w.cells[10], w.name, w == world{}\n}\n"},
+        // Floats are no plain record's, so `==` walks the elements, the last one telling them apart.
+        {"floats compared element by element", "main :: function() (bool, bool) {\n    a := [3]float{}\n    b := a\n    b[2] = 1.5\n    c := a\n    return a == b, a == c\n}\n"},
+        {"a listed literal of values made at run time", "make :: function(first int) [3]int {\n    return [first, first + 1, first * 2]\n}\n\nmain :: function() ([3]int, int) {\n    made := make(5)\n    return made, made[2]\n}\n"},
+        {"its text form", "point :: struct { x int = 1 }\n\nmain :: function() (string, string, string) {\n    grid := [3]int{}\n    grid[1] = 4\n    cells := [2]point{}\n    empty := [0]int{}\n    return \"{grid}\", \"{cells}\", \"{empty}\"\n}\n"},
+        {"strings filled", "named :: struct { name string = \"ab\", count int = 1 }\n\nmain :: function() (string, int) {\n    all := [2048]named{}\n    all[3] = named { .name = \"c\" }\n    return all[2000].name + all[3].name, all[3].count\n}\n"},
+        // AQ186: a fixed array through an alias, its literal `row{}` and a field of its type; AQ185: a loop's value
+        // over a fixed array of a scalar type that is no `int`, declared by its element.
+        {"an alias's literal", "row :: [4]int\n\nmain :: function() (int, row) {\n    second := row{}\n    second[3] = 9\n    return second.length(), second\n}\n"},
+        {"a field of an aliased fixed type", "row :: [4]int\n\nholder :: struct { cells row, n int = 2 }\n\nmain :: function() (int, holder) {\n    h := holder{}\n    h.cells[1] = 5\n    return h.cells.length() + h.cells[1], h\n}\n"},
+        {"loops over strings and structs", "point :: struct { x int = 1 }\n\nmain :: function() (string, int) {\n    names := [3]string{}\n    names[1] = \"b\"\n    joined := \"a\"\n    for name in names {\n        joined += name\n    }\n    spots := [2]point{}\n    total := 0\n    for index, spot in spots {\n        total += spot.x + index + name_length(joined)\n    }\n    return joined, total\n}\n\nname_length :: function(text string) int {\n    return text.length()\n}\n"},
+        {"loops over floats and bytes", "main :: function() (float, int) {\n    values := [3]float{}\n    values[1] = 1.5\n    small := [3]uint8{}\n    small[2] = 200\n    total := 0.0\n    for value in values {\n        total += value\n    }\n    count := 0\n    for each in small {\n        count += int(each)\n    }\n    return total, count\n}\n"},
+        // AQ184: a fixed array's slices of every element kind, and each way one traps.
+        {"fixed slices", "point :: struct { x int = 1 }\n\nmain :: function() ([]int, []string, []point, int) {\n    grid := [4]int{}\n    grid[2] = 7\n    names := [3]string{}\n    letter := \"b\"\n    letter += \"x\"\n    names[1] = letter\n    letter = \"\"\n    spots := [2]point{}\n    first := uint8(1)\n    kept := names[first ..= 2]\n    names[1] = \"c\"\n    return grid[1 ..< 3], kept, spots[0 ..< 1], kept[0].length()\n}\n"},
+        {"a fixed slice past its end traps", "main :: function() int {\n    grid := [4]int{}\n    at := 5\n    return grid[1 ..< at].length()\n}\n"},
+        {"a fixed slice ending before its first traps", "main :: function() int {\n    grid := [4]int{}\n    at := 3\n    return grid[at ..< 2].length()\n}\n"},
+        // AQ190: a field of no leaves past the inline bytes beside another, first and second, nested, beside strings,
+        // of an empty struct's elements, in a constant and a constant array; and one under the inline bytes.
+        {"a field of no leaves past the inline bytes", "holder :: struct { cells [2000][0]int, n int = 4 }\n\nmain :: function() (int, int, holder) {\n    first := holder{}\n    return first.cells.length(), first.n, first\n}\n"},
+        {"a field of no leaves second", "holder :: struct { n int = 4, cells [2][1000][0]int }\n\nH :: holder{}\n\nmain :: function() (int, int) {\n    return H.cells.length(), H.n\n}\n"},
+        {"fields of no leaves beside strings", "empty :: struct {}\n\nholder :: struct { name string = \"a\", cells [2000][0]string, n int = 4, blanks [3000]empty, last string = \"b\" }\n\nALL :: [holder{}, holder { .n = 5 }]\n\nmain :: function() (int, string, holder) {\n    at := 1\n    return ALL[at].n + ALL[0].cells.length() + ALL[0].blanks.length(), ALL[at].name + ALL[at].last, ALL[0]\n}\n"},
+        {"a field of no leaves under the inline bytes", "holder :: struct { cells [100][0]int, n int = 4 }\n\nmain :: function() (int, holder) {\n    first := holder{}\n    return first.n, first\n}\n"},
+        // A program array's elements' bytes, each fixed element at its own offset in its field.
+        {"fixed fields in a constant array", "cell :: struct { v [2]int = [1, 2] }\n\nCELLS :: [cell{}, cell { .v = [3, 4] }]\n\nmain :: function() (int, int, []cell) {\n    at := 1\n    return CELLS[0].v[1], CELLS[at].v[0], CELLS\n}\n"},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
+    }
+}
+
+void fixed_matrix_runs_alike_on_bytecode(test::context_t *context)
+{
+    // 09's forms over a fixed array (005/06-2b-b, the matrix of fixed_matrix.h), each run on bytecode three ways at O0
+    // and optimized, alike; the IR suite holds each one's value.
+    using namespace fixed_matrix;
+    uint32_t ran = 0;
+    uint32_t wrong = 0;
+    for (uint32_t form = 0; form < FORM_COUNT; form++)
+    {
+        for (uint32_t element = 0; element < ELEMENT_COUNT; element++)
+        {
+            for (uint32_t written = 0; written < WRITTEN_COUNT; written++)
+            {
+                if (!applies(static_cast<form_t>(form), static_cast<written_t>(written)))
+                {
+                    continue;
+                }
+                char text[4096];
+                PYCO_SCRIPT_REQUIRE(context, program(static_cast<form_t>(form), static_cast<element_t>(element), static_cast<written_t>(written), text, sizeof(text)));
+                char name[160];
+                snprintf(name, sizeof(name), "fixed matrix: %s over [3]%s %s", form_name(static_cast<form_t>(form)), element_name(static_cast<element_t>(element)), written_name(static_cast<written_t>(written)));
+                wrong += runs_alike(context, text, name) ? 0 : 1;
+                ran++;
+            }
+        }
+    }
+    printf("pyco-script-codegen-tests: the fixed matrix: %u programs run alike, %u wrong\n", ran, wrong);
+    PYCO_SCRIPT_CHECK_EQUAL(context, wrong, 0u);
+}
+
+void constant_indexes_fold_to_offsets(test::context_t *context)
+{
+    // 06-2b: a fixed array's constant index inside it is no index row: `store_through` and `load_through` at the
+    // element's offset through the array's reference, the verifier holding the offset inside the array; a run-time one
+    // keeps `fixed_load`, which traps when it runs.
+    const char *const TEXT = "pick :: function(at int) int {\n    grid := [4]int{}\n    grid[2] = 7\n    return grid[2] + grid[at]\n}\n\nmain :: function() int {\n    return pick(3)\n}\n";
+    const char *const EXPECTED = "record 0: fixed 4 of int32\n"
+                                 "function 0 pick (int32) -> (int32), frame 3, memory 16\n"
+                                 "  slot 0: memory, record 0 at 0\n"
+                                 "     0  address_of r1, [frame + 0]\n"
+                                 "     2  zero r1, record 0\n"
+                                 "     4  load_immediate r2, int32 7\n"
+                                 "     6  address_of r1, [frame + 0]\n"
+                                 "     8  store_through int32 [r1 + 8], r2\n"
+                                 "    10  address_of r1, [frame + 0]\n"
+                                 "    12  load_through r1, int32 [r1 + 8]\n"
+                                 "    14  address_of r2, [frame + 0]\n"
+                                 "    16  fixed_load r0, r2[r0], int32, record 0\n"
+                                 "    18  add_int32 r0, r1, r0\n"
+                                 "    19  return_values r0, 1\n"
+                                 "function 1 main () -> (int32), frame 1\n"
+                                 "     0  load_immediate r0, int32 3\n"
+                                 "     2  call 0 pick, r0, 1 in, 1 out\n"
+                                 "     4  return_values r0, 1\n";
+    PYCO_SCRIPT_CHECK(context, disassembles_as(context, TEXT, false, EXPECTED, "constant indexes folded"));
 }

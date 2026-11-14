@@ -663,14 +663,12 @@ struct _unsupported_t
 static const _unsupported_t UNSUPPORTED[] = {
     {"pair[T] :: struct { first T }", "generics", "pair[T] :: struct { first T }"},
     {"shape :: interface { area :: function() int }", "interfaces", "shape :: interface { area :: function() int }"},
-    {"grid :: [4]int", "arrays", "[4]int"},
     {"point :: struct { x int }\n\npoint.wait :: async function() {\n}", "coroutines", "point.wait :: async function() {\n}"},
     {"pair :: struct { x int }\n\npair[T].swap :: function() {\n}", "generics", "[T]"},
     {"shape :: interface { area :: function() int }\n\nshape.name :: function() int {\n    return 1\n}", "interfaces", "shape :: interface { area :: function() int }"},
     {"X :: [\"a\": 1]", "maps", "[\"a\": 1]"},
     {"area :: function(side vec3) {\n}", "vectors", "vec3"},
     {"area :: function(side [int: int]) {\n}", "maps", "[int: int]"},
-    {"area :: function(side [4]int) {\n}", "arrays", "[4]int"},
     {"area :: function(side span[int]) {\n}", "spans", "span[int]"},
     {"area :: function(each function(int) int) {\n}", "function_values", "function(int) int"},
     {"identity :: function[T](value T) T {\n    return value\n}", "generics", "[T]"},
@@ -680,9 +678,6 @@ static const _unsupported_t UNSUPPORTED[] = {
     {"X :: helper\nhelper :: function() int {\n    return 1\n}", "function_values", "helper"},
     {"X :: min", "function_values", "min"},
     {"X :: bit_cast(1.0)", "generics", "bit_cast(1.0)"},
-    {"LIMIT :: 3\nX :: LIMIT[0]", "arrays", "[0]"},
-    {"LIMIT :: 3\nX :: LIMIT[0 ..< 1]", "arrays", "[0 ..< 1]"},
-    {"point :: struct { x int = 5[1 ..= 2] }", "arrays", "[1 ..= 2]"},
     // A type that holds an array of itself (06 R25, AQ170), directly or through another record, a struct's or an
     // enum's, at its first field in program order on the cycle.
     {"node :: struct { value int, children []node }", "recursive_arrays", "[]node"},
@@ -1012,21 +1007,34 @@ static bool _refusal_sweep(test::context_t *context, const char *text, const sem
         core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = fail_at};
         _checked_t checked = {};
         _check_files(context->allocator, core::allocator_of(&tracking), &source, 1, &checked, options);
+        // The check's allocations end here: the dump draws on the model's allocator (a struct constant's stack), so
+        // refusing nothing past them keeps a refusal the dump meets from reading as the checker's.
+        bool reached = fail_at <= core::allocation_count(&tracking);
+        tracking.fail_at = 0;
+        bool dumped = true;
         if (checked.checked)
         {
             core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
-            clean = semantic::dump(&checked.model, &checked.program, &checked.registry, &checked.interner, &out) && core::equal(core::view(&out), core::view(&expected));
+            dumped = semantic::dump(&checked.model, &checked.program, &checked.registry, &checked.interner, &out) && core::equal(core::view(&out), core::view(&expected));
             core::destroy(&out);
         }
-        bool reached = fail_at <= core::allocation_count(&tracking);
-        clean = clean && checked.checked != reached;
+        clean = dumped && checked.checked != reached;
         _destroy(&checked);
         clean = clean && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
+        if (!clean)
+        {
+            printf("the refusal sweep at allocation %llu: %s, %s, %s; %llu live, %llu errors\n", static_cast<unsigned long long>(fail_at), checked.checked ? "checked" : "refused", reached ? "reached" : "not reached",
+                   dumped ? "its dump the same" : "its dump different", static_cast<unsigned long long>(core::live_count(&tracking)), static_cast<unsigned long long>(core::error_count(&tracking)));
+        }
         core::destroy(&tracking);
         if (!reached)
         {
             break;
         }
+    }
+    if (!clean || fail_at <= 10 || fail_at >= 4000)
+    {
+        printf("the refusal sweep: the reference %s, stopped at allocation %llu of the sweep, %s\n", reference.checked ? "checked" : "not checked", static_cast<unsigned long long>(fail_at), clean ? "clean" : "not clean");
     }
     core::destroy(&expected);
     _destroy(&reference);
@@ -1049,5 +1057,13 @@ void checker_refusal_is_reported(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, _refusal_sweep(context,
                                               "A :: B + C * D\nB :: C + int8(1)\nC :: int8(2) * D\nD :: int8(3)\nE :: 1.5 * F\nF :: G / 2.0\nG :: float64(9.0)\n"
                                               "main :: function() int {\n    return int(A + B) + int(E + F + G)\n}\n",
+                                              {.required_entry = core::text("main")}));
+    // Lengths resolved through a struct's default and aliases of a fixed array, each read before it is declared, on
+    // R34's walk of type and value nodes: a refusal inside it stops every walk above it, an alias's included, so
+    // nothing goes on to read a definition the walk did not finish (06-2b).
+    PYCO_SCRIPT_CHECK(context, _refusal_sweep(context,
+                                              "holder :: struct { cells [N]int, size int = 4 }\nN :: other{}.size\nother :: struct { size int = M }\nM :: 3\n"
+                                              "first :: second\nsecond :: grid\ngrid :: [N]int\n"
+                                              "main :: function() int {\n    h := holder{}\n    g := first{}\n    return h.cells.length() + g.length()\n}\n",
                                               {.required_entry = core::text("main")}));
 }

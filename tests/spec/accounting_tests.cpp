@@ -26,7 +26,8 @@ void reach_tables_are_disjoint(test::context_t *context)
     // and `this` (E0608 to E0611, E0613, E0614) and E1708; 005/02-2 two, E1601 and E1602; 005/03-1 ten, 07's (E0701 to
     // E0706, E0708, E0710, W0701) and E9919; 005/03-2 two, E0709 and E0711; 005/04-1 seven, 08's E0801 to E0807;
     // 005/04-2 five, E0712 (R15) and 08's E0808 to E0811; 005/05-1 three, 10's E1001 and E1006 and E9920 (R17, R18);
-    // 005/05-1b one, E1802 (R24); 005/05-2 three, 10's E1002 and E1003 and E9921 (R7, R26).
+    // 005/05-1b one, E1802 (R24); 005/05-2 three, 10's E1002 and E1003 and E9921 (R7, R26); 005/06-1 six, 06-2 one,
+    // and 06-2b three, the fixed arrays' E0901, E0902 and E0913 (R2, R8, R34).
     uint32_t lexer = 0;
     uint32_t parser = 0;
     uint32_t checker = 0;
@@ -45,7 +46,7 @@ void reach_tables_are_disjoint(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, disjoint);
     PYCO_SCRIPT_CHECK_EQUAL(context, lexer, 20u);
     PYCO_SCRIPT_CHECK_EQUAL(context, parser, 34u);
-    PYCO_SCRIPT_CHECK_EQUAL(context, checker, 134u); // 005/06-1: E0903, E0907, E0910, E0911, E0912, E1005; 06-2: E0908
+    PYCO_SCRIPT_CHECK_EQUAL(context, checker, 138u); // 005/06-1: E0903, E0907, E0910, E0911, E0912, E1005; 06-2: E0908; 06-2b: E0901, E0902, E0913; 06-2b-b: E0914
     PYCO_SCRIPT_CHECK(context, spec::phase_of(code_t::e0101) == spec::phase_t::lexer && spec::phase_of(code_t::e0106) == spec::phase_t::parser);
     PYCO_SCRIPT_CHECK(context, spec::phase_of(code_t::e0210) == spec::phase_t::checker && spec::reached(code_t::e0210) && spec::reached(code_t::e2006));
     PYCO_SCRIPT_CHECK(context, spec::reached(code_t::e0201) && spec::reached(code_t::e1713) && spec::reached(code_t::e0416) && spec::reached(code_t::e9902));
@@ -387,7 +388,7 @@ void errors_are_accounted_for(test::context_t *context)
                                   "\n"
                                   "```pyco\nmain :: function() int {\n    return missing   # expect error E0202 at \"missing\"\n}\n```\n"
                                   "\n"
-                                  "```pyco\nmain :: function() int {\n    items := [4]int\n    return 0\n}\n```\n";
+                                  "```pyco\nmain :: function() int {\n    items := [\"a\": 1]\n    return 0\n}\n```\n";
     spec::specification_t specification = {};
     PYCO_SCRIPT_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
     PYCO_SCRIPT_REQUIRE(context, specification.problems.count == 0 && specification.examples.count == 3);
@@ -435,8 +436,8 @@ void errors_are_accounted_for(test::context_t *context)
     PYCO_SCRIPT_REQUIRE(context, semantic::intern_results(&compiled.model.types, {.data = parts, .count = 2}, &made));
     PYCO_SCRIPT_CHECK(context, !errors_accounted_for(&compiled.model));
     spec::destroy(&compiled);
-    // An error reported, and `unsupported` (a fixed array's type as a value, 005/06-2's fixed arrays), each with the
-    // error type in the model.
+    // An error reported, and `unsupported` (a map's literal, M4's maps; a fixed array's type as a value until 06-2b),
+    // each with the error type in the model.
     for (uint32_t example = 1; example < 3; example++)
     {
         compiled = {.allocator = context->allocator};

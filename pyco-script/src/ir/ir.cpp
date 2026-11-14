@@ -166,7 +166,9 @@ namespace pyco_script
             const operation_info_t &info = operation_info(opcode);
             return info.traps != 0 || info.form == form_t::step || info.form == form_t::call || info.form == form_t::store || info.form == form_t::copy || info.form == form_t::copy_constant || info.form == form_t::zero || info.form == form_t::make_case || info.form == form_t::unpack_case || info.form == form_t::append || info.form == form_t::join || info.form == form_t::slice || info.form == form_t::move || info.form == form_t::text || info.form == form_t::find || info.form == form_t::trim ||
                    info.form == form_t::array_store || info.form == form_t::array_push || info.form == form_t::array_pop || info.form == form_t::array_slice || info.form == form_t::array_record_load ||
-                   info.form == form_t::array_record_store || info.form == form_t::array_record_push || info.form == form_t::array_record_pop || info.form == form_t::array_split;
+                   info.form == form_t::array_record_store || info.form == form_t::array_record_push || info.form == form_t::array_record_pop || info.form == form_t::array_split || info.form == form_t::fixed_store ||
+                   info.form == form_t::fixed_record_load || info.form == form_t::fixed_record_store || info.form == form_t::fixed_fill || info.form == form_t::fixed_record_fill ||
+                   info.form == form_t::fixed_slice;
         }
 
         // A specifier's fields, each at a place of its own: its width's 16 bits, its precision's 16 above them, then
@@ -384,6 +386,17 @@ namespace pyco_script
         type_t array_element(const program_t *program, type_t type)
         {
             PYCO_SCRIPT_ASSERT(is_array(program, type), "an array's structure");
+            return field_type(program, type, 0);
+        }
+
+        bool is_fixed(const program_t *program, type_t type)
+        {
+            return is_structure(type) && type._value - TYPE_COUNT < program->structures.count && structure(program, type).kind == structure_kind_t::fixed;
+        }
+
+        type_t fixed_element(const program_t *program, type_t type)
+        {
+            PYCO_SCRIPT_ASSERT(is_fixed(program, type), "a fixed array's structure");
             return field_type(program, type, 0);
         }
 

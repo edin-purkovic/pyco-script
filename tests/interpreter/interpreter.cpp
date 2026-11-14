@@ -257,6 +257,18 @@ namespace pyco_script
             }
         }
 
+        // A struct constant's own leaves, its type's less its references', which the oracle reads within, asserted
+        // (AQ183): it reads the program's leaves by their first, which the IR verifier holds a run of its own.
+        static uint64_t _own_leaves(const ir::program_t *program, const ir::structure_constant_t &node)
+        {
+            uint64_t own = ir::leaf_count(program, node.type);
+            for (uint32_t index = 0; index < node.reference_count; index++)
+            {
+                own -= ir::leaf_count(program, program->constant_references.data[node.first_reference + index].type);
+            }
+            return own;
+        }
+
         // A constant's counted leaves, indexes among the program's strings and arrays, made their leaves. A struct
         // constant's leaves written whole at `to` (005/06 R36): a node's own leaves in order, each field held apart
         // copied from its node, or zeroed, on an explicit stack, since nodes nest as deep as structs do. False when the
@@ -286,10 +298,13 @@ namespace pyco_script
                     held = &program->constant_references.data[node.first_reference + top.reference];
                     until = held->leaf;
                 }
+                uint64_t own = _own_leaves(program, node);
+                PYCO_SCRIPT_ASSERT(uint64_t{top.own} + (until - top.at) <= own && uint64_t{node.first_leaf} + own <= program->leaves.count, "a constant's own leaves read within its run of the program's (AQ183)");
                 memmove(top.to + top.at, program->leaves.data + node.first_leaf + top.own, sizeof(uint64_t) * (until - top.at));
                 open.data[open.count - 1].own += until - top.at;
                 if (!held)
                 {
+                    PYCO_SCRIPT_ASSERT(open.data[open.count - 1].own == own, "a constant's own leaves read whole (AQ183)");
                     open.count--;
                     continue;
                 }
@@ -314,7 +329,8 @@ namespace pyco_script
             {
                 uint64_t *leaf = &leaves[counted.data[index] >> 1];
                 const core::array_t<uint64_t> &pool = (counted.data[index] & 1) != 0 ? machine->array_pool : machine->pool;
-                *leaf = *leaf < pool.count ? pool.data[*leaf] : 0;
+                // Leaf 0 the empty string or array, as a run's word is; any other its index plus 1 (rule 1, 06-2b).
+                *leaf = *leaf != 0 && *leaf - 1 < pool.count ? pool.data[*leaf - 1] : 0;
             }
         }
 
@@ -385,6 +401,18 @@ namespace pyco_script
                         kept = core::push(&machine->string_leaves, 2 * top.leaf + (row.kind == ir::structure_kind_t::array ? 1 : 0));
                         continue;
                     }
+                    // A fixed array's elements, each its one field's, last first (005/06 R2). The oracle's list walks
+                    // the length, once a type: the library's never does.
+                    if (row.kind == ir::structure_kind_t::fixed)
+                    {
+                        ir::type_t element = program->fields.data[row.first_field];
+                        uint32_t stride = ir::is_structure(element) ? ir::leaf_count(program, element) : 1;
+                        for (uint32_t at = row.length; at > 0 && kept && ir::holds_strings(program, element); at--)
+                        {
+                            kept = core::push(&open, {.type = element, .leaf = top.leaf + (at - 1) * stride});
+                        }
+                        continue;
+                    }
                     // Its fields pushed last first, so they are listed in leaf order.
                     for (uint32_t field = row.field_count; field > 0 && kept; field--)
                     {
@@ -425,6 +453,7 @@ namespace pyco_script
                 {
                     _array_t *array = _array(leaf);
                     array->count = _PROGRAMS;
+                    PYCO_SCRIPT_ASSERT(uint64_t{constant.first_leaf} + uint64_t{constant.length} * array->stride <= program->leaves.count, "an array's leaves within the program's (AQ183)");
                     memcpy(_elements(array), program->leaves.data + constant.first_leaf, sizeof(uint64_t) * uint64_t{constant.length} * array->stride);
                     for (uint32_t element = 0; element < constant.length && ir::is_structure(constant.element); element++)
                     {
@@ -527,14 +556,18 @@ namespace pyco_script
                     *equal = result != 0;
                     continue;
                 }
-                if (top.next == row.field_count)
+                // A fixed array's elements in order, as its fields (005/06 R2): its one field's type, each at its index
+                // times the element's leaves.
+                bool fixed = row.kind == ir::structure_kind_t::fixed;
+                if (top.next == (fixed ? row.length : row.field_count))
                 {
                     open.count--;
                     continue;
                 }
                 uint32_t field = top.next++;
-                ir::type_t field_type = program->fields.data[row.first_field + field];
-                uint32_t at = top.leaf + program->field_leaves.data[row.first_field + field];
+                ir::type_t field_type = program->fields.data[row.first_field + (fixed ? 0 : field)];
+                uint32_t stride = ir::is_structure(field_type) ? ir::leaf_count(program, field_type) : 1;
+                uint32_t at = top.leaf + (fixed ? field * stride : program->field_leaves.data[row.first_field + field]);
                 if (ir::is_structure(field_type))
                 {
                     kept = core::push(&open, {.type = field_type, .next = 0, .leaf = at});
@@ -823,10 +856,118 @@ namespace pyco_script
         }
 
         // `trim()` (005/05-2): the source's bytes between core's trim range, a new string, the destination's released
-        // after, since the source may be it. False when the allocator refused.
+        // after, since the source may be it. False when the allocator refused. A fixed array's operation (005/06 R2):
+        // its index compared in full against the length (R8), outside it `index_out_of_bounds`, then the element at the
+        // index's leaves inline in the slot, a record's copied whole with its counts. Nothing is made, so nothing is
+        // refused.
+        static void _fixed_operation(_machine_t *machine, _frame_t *frame, const ir::instruction_t &row, outcome_t *outcome)
+        {
+            const ir::program_t *program = machine->program;
+            const ir::function_t &function = program->functions.data[frame->function];
+            const ir::value_t *operands = function.operands.data + row.first_operand;
+            ir::form_t form = ir::operation_info(row.opcode).form;
+            uint32_t fixed_access = form == ir::form_t::fixed_record_load ? 1 : 0;
+            ir::type_t fixed = _access_type(machine, *frame, row, fixed_access);
+            ir::type_t element = ir::fixed_element(program, fixed);
+            uint32_t stride = ir::is_structure(element) ? ir::leaf_count(program, element) : 1;
+            if (form == ir::form_t::fixed_fill || form == ir::form_t::fixed_record_fill)
+            {
+                // Every element written whole, a record's counts retained before the old ones are released (R35).
+                uint64_t *first = machine->leaves.data + _leaf(machine, *frame, row, 0);
+                uint64_t *from = form == ir::form_t::fixed_record_fill ? machine->leaves.data + _leaf(machine, *frame, row, 1) : nullptr;
+                for (uint64_t place = 0; place < ir::structure(program, fixed).length; place++)
+                {
+                    uint64_t *to = first + place * stride;
+                    if (from == nullptr)
+                    {
+                        *to = _read(machine, *frame, operands[0]);
+                        continue;
+                    }
+                    _retain_all(machine, element, from);
+                    _release_all(machine, element, to);
+                    memmove(to, from, sizeof(uint64_t) * stride);
+                }
+                return;
+            }
+            // An index's canonical bits as a uint64, so a negative one of a signed type is past every length.
+            uint64_t index = _read(machine, *frame, operands[0]);
+            if (index >= ir::structure(program, fixed).length)
+            {
+                _trapped(outcome, ir::trap_t::index_out_of_bounds, row.range, frame->function);
+                return;
+            }
+            uint64_t *at = machine->leaves.data + _leaf(machine, *frame, row, fixed_access) + index * stride;
+            switch (form)
+            {
+            case ir::form_t::fixed_load:
+                machine->values.data[frame->base + row.first_result] = *at;
+                return;
+            case ir::form_t::fixed_store:
+                *at = _read(machine, *frame, operands[1]);
+                return;
+            case ir::form_t::fixed_record_load:
+            {
+                uint64_t *to = machine->leaves.data + _leaf(machine, *frame, row, 0);
+                _retain_all(machine, element, at);
+                _release_all(machine, element, to);
+                memmove(to, at, sizeof(uint64_t) * stride);
+                return;
+            }
+            default: // fixed_record_store
+            {
+                uint64_t *from = machine->leaves.data + _leaf(machine, *frame, row, 1);
+                _retain_all(machine, element, from);
+                _release_all(machine, element, at);
+                memmove(at, from, sizeof(uint64_t) * stride);
+                return;
+            }
+            }
+        }
+
         // An array's operation (005/06): its trap decided first, an index's bounds or an empty pop (R16), then its
         // array made its own where it writes it (R5), then its work, a record's element copied whole with its counts.
         // False when the allocator refused.
+        // A fixed array's slice (09, AQ184): its bounds' bits as uint64s, `first <= end <= length` or
+        // `index_out_of_bounds`, then a new array of a copy of the elements kept, each retained; empty, the zero leaf;
+        // the destination's released after. False when the allocator refused.
+        static bool _fixed_slice(_machine_t *machine, _frame_t *frame, const ir::instruction_t &row, outcome_t *outcome)
+        {
+            const ir::program_t *program = machine->program;
+            const ir::function_t &function = program->functions.data[frame->function];
+            const ir::value_t *operands = function.operands.data + row.first_operand;
+            ir::type_t fixed = _access_type(machine, *frame, row, 1);
+            ir::type_t element = ir::fixed_element(program, fixed);
+            uint64_t first = _read(machine, *frame, operands[0]);
+            uint64_t end = _read(machine, *frame, operands[1]);
+            if (first > end || end > ir::structure(program, fixed).length)
+            {
+                _trapped(outcome, ir::trap_t::index_out_of_bounds, row.range, frame->function);
+                return true;
+            }
+            uint64_t made = 0;
+            if (end > first)
+            {
+                uint32_t length = static_cast<uint32_t>(end - first);
+                made = _new_array(machine, element, length, length);
+                if (made == 0)
+                {
+                    return false;
+                }
+                uint32_t stride = _array(made)->stride;
+                const uint64_t *from = machine->leaves.data + _leaf(machine, *frame, row, 1) + first * stride;
+                uint64_t *to = _elements(_array(made));
+                memcpy(to, from, sizeof(uint64_t) * uint64_t{length} * stride);
+                for (uint32_t index = 0; index < length && ir::is_structure(element); index++)
+                {
+                    _retain_all(machine, element, to + uint64_t{index} * stride);
+                }
+            }
+            uint64_t *destination = machine->leaves.data + _leaf(machine, *frame, row, 0);
+            _release_array(machine, *destination);
+            *destination = made;
+            return true;
+        }
+
         static bool _array_operation(_machine_t *machine, _frame_t *frame, const ir::instruction_t &row, outcome_t *outcome)
         {
             const ir::program_t *program = machine->program;
@@ -1209,6 +1350,27 @@ namespace pyco_script
                     written = (element == 0 || _text_write(writer, core::text(", "))) && _text_value(writer, child, element * array->stride, 0, false, false, nullptr);
                 }
                 writer->leaves = saved;
+                written = written && _text_write(writer, core::text("]"));
+                break;
+            }
+            case ir::text_kind_t::fixed:
+            {
+                // `[a, b]` as an array's, its elements' leaves in place after one another; of length 0 its type,
+                // `[0]int{}` (005/06 R12).
+                uint32_t length = ir::structure(program, type->type).length;
+                if (length == 0)
+                {
+                    written = _text_name(writer, type->name_first, type->name_length) && _text_write(writer, core::text("{}"));
+                    break;
+                }
+                uint32_t child = ir::text_child(program, *type, 0).text_type;
+                ir::type_t element = ir::fixed_element(program, type->type);
+                uint32_t stride = ir::is_structure(element) ? ir::leaf_count(program, element) : 1;
+                written = _text_write(writer, core::text("["));
+                for (uint32_t which = 0; which < length && written; which++)
+                {
+                    written = (which == 0 || _text_write(writer, core::text(", "))) && _text_value(writer, child, at + which * stride, 0, false, false, nullptr);
+                }
                 written = written && _text_write(writer, core::text("]"));
                 break;
             }
@@ -1727,6 +1889,17 @@ namespace pyco_script
                 case ir::form_t::array_record_pop:
                 case ir::form_t::array_split:
                     ran = _array_operation(&machine, frame, row, outcome) ? ran : ran_t::refused;
+                    break;
+                case ir::form_t::fixed_load:
+                case ir::form_t::fixed_store:
+                case ir::form_t::fixed_record_load:
+                case ir::form_t::fixed_record_store:
+                case ir::form_t::fixed_fill:
+                case ir::form_t::fixed_record_fill:
+                    _fixed_operation(&machine, frame, row, outcome);
+                    break;
+                case ir::form_t::fixed_slice:
+                    ran = _fixed_slice(&machine, frame, row, outcome) ? ran : ran_t::refused;
                     break;
                 case ir::form_t::measure:
                     machine.values.data[frame->base + row.first_result] = _length(machine.leaves.data[_leaf(&machine, *frame, row, 0)]);

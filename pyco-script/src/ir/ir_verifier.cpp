@@ -85,7 +85,8 @@ namespace pyco_script
         // Whether a field of `type` starts at `leaf` of it with type `want`, by the fields' leaves (005/06 R36): each
         // level the field whose leaves hold `leaf`, found by halving the fields' first leaves, which are in order, so a
         // node of n references over a struct of n fields costs n log n, not n squared (AQ180 (d)); a field of no leaves
-        // starts where the next does, so the last starting at or before `leaf` is the one that can hold it.
+        // starts where the next does, so the last starting at or before `leaf` is the one that can hold it, and one of
+        // no leaves holds no leaf, so it is never found (AQ190).
         static bool _field_at_leaf(const program_t *program, type_t type, uint32_t leaf, type_t want)
         {
             while (!(leaf == 0 && same(type, want)))
@@ -125,7 +126,9 @@ namespace pyco_script
         }
 
         // A struct constant's node as R36 holds it: its references in leaf order and apart, each inside it, a field of
-        // its type starting there, and an earlier node of that type or zeros; its own leaves the rest.
+        // its type starting there, and an earlier node of that type or zeros; its own leaves the rest. A field of no
+        // leaves is never one (AQ190): `_field_at_leaf` finds none, so the builder holds none apart and codegen writes
+        // its zeros from its type.
         static bool _node_holds(const program_t *program, uint32_t constant)
         {
             const structure_constant_t &node = program->constants.data[constant];
@@ -555,6 +558,68 @@ namespace pyco_script
             return false;
         }
 
+        // A fixed array's operation (005/06 R2): its fixed access a fixed array's, its index any integer type, its
+        // element a scalar for a load's result or a store's value, or for a record's the slot its other access names,
+        // of the element's record. Its writes: a store's the fixed array, a record load's its element slot.
+        static bool _check_fixed_types(_verifier_t *verifier, uint32_t instruction)
+        {
+            const function_t *function = verifier->function;
+            const program_t *program = verifier->program;
+            const instruction_t &row = function->instructions.data[instruction];
+            form_t form = operation_info(row.opcode).form;
+            const value_t *operands = function->operands.data + row.first_operand;
+            type_t result = row.result_count > 0 ? function->values.data[row.first_result].type : TYPE_NONE;
+            // The fixed array's access: the second of a record's load and of a slice, else the first.
+            uint32_t fixed_access = form == form_t::fixed_record_load || form == form_t::fixed_slice ? 1 : 0;
+            type_t fixed = _access_type(verifier, row, fixed_access);
+            if (!is_fixed(program, fixed))
+            {
+                return _fail(verifier, row.block, instruction, "a fixed array's operation reaches no fixed array");
+            }
+            type_t element = fixed_element(program, fixed);
+            // A fill has no index; every other form's first operand is one.
+            bool filled = form == form_t::fixed_fill || form == form_t::fixed_record_fill;
+            bool held = filled || is_integer(_type(function, operands[0]));
+            switch (form)
+            {
+            case form_t::fixed_load:
+                held = held && is_scalar(element) && same(result, element);
+                break;
+            case form_t::fixed_store:
+                held = held && is_scalar(element) && same(_type(function, operands[1]), element);
+                break;
+            case form_t::fixed_fill:
+                held = held && is_scalar(element) && same(_type(function, operands[0]), element);
+                break;
+            case form_t::fixed_record_fill:
+                held = held && is_structure(element) && same(_access_type(verifier, row, 1), element);
+                break;
+            case form_t::fixed_slice:
+            {
+                // A `[]T` of the element made; its bounds of one 64-bit integer type, as the builder widens them.
+                type_t made = _access_type(verifier, row, 0);
+                type_t bound = _type(function, operands[0]);
+                held = held && is_array(program, made) && same(array_element(program, made), element) && bit_width(bound) == 64 && same(_type(function, operands[1]), bound);
+                break;
+            }
+            default: // fixed_record_load, fixed_record_store
+                held = held && is_structure(element) && same(_access_type(verifier, row, 1 - fixed_access), element);
+                break;
+            }
+            if (!held)
+            {
+                return _fail(verifier, row.block, instruction, "a fixed array's operation's element, index, value or other slot is not of the types its form holds");
+            }
+            // The access it writes: a store's fixed array, a record load's element slot, a slice's `[]T`, each its
+            // first.
+            bool tag = false;
+            if (form != form_t::fixed_load && (_enters_optional(verifier, row, 0) || _enters_enumeration(verifier, row, 0, &tag)))
+            {
+                return _fail(verifier, row.block, instruction, "a fixed array's operation writes into an optional or an enum, which only their whole writes do");
+            }
+            return true;
+        }
+
         // An array's operation (005/06): its array's access an array's, its element's slot of the element's type, an
         // index of an integer type, a scalar value or result of the element's type, a slice's bounds int32s and its
         // immediate 0 or 1, split's []string and two strings; and the access it writes, the array grown or written in
@@ -726,6 +791,31 @@ namespace pyco_script
                 break;
             case form_t::array_split:
                 access_count = 3;
+                break;
+            case form_t::fixed_load:
+                operand_count = 1;
+                result_count = 1;
+                access_count = 1;
+                break;
+            case form_t::fixed_store:
+                operand_count = 2;
+                access_count = 1;
+                break;
+            case form_t::fixed_record_load:
+            case form_t::fixed_record_store:
+                operand_count = 1;
+                access_count = 2;
+                break;
+            case form_t::fixed_fill:
+                operand_count = 1;
+                access_count = 1;
+                break;
+            case form_t::fixed_record_fill:
+                access_count = 2;
+                break;
+            case form_t::fixed_slice:
+                operand_count = 2;
+                access_count = 2;
                 break;
             case form_t::unary:
             case form_t::conversion:
@@ -1165,6 +1255,14 @@ namespace pyco_script
             case form_t::array_record_pop:
             case form_t::array_split:
                 return _check_array_types(verifier, instruction);
+            case form_t::fixed_load:
+            case form_t::fixed_store:
+            case form_t::fixed_record_load:
+            case form_t::fixed_record_store:
+            case form_t::fixed_fill:
+            case form_t::fixed_record_fill:
+            case form_t::fixed_slice:
+                return _check_fixed_types(verifier, instruction);
             case form_t::copy_constant:
                 if (row.immediate >= verifier->program->constants.count || !same(verifier->program->constants.data[row.immediate].type, _access_type(verifier, row, 0)))
                 {
@@ -1561,7 +1659,8 @@ namespace pyco_script
                         // The accesses read, from `reads`, and those written whole after them, from `whole`.
                         uint32_t first_whole = held.access_count;
                         if (form == form_t::copy || form == form_t::copy_constant || form == form_t::zero || form == form_t::make_case || form == form_t::unpack_case || form == form_t::join || form == form_t::slice || form == form_t::move ||
-                            form == form_t::find || form == form_t::trim || form == form_t::array_slice || form == form_t::array_split || form == form_t::array_record_load || form == form_t::array_record_pop)
+                            form == form_t::find || form == form_t::trim || form == form_t::array_slice || form == form_t::array_split || form == form_t::array_record_load || form == form_t::array_record_pop ||
+                            form == form_t::fixed_record_load || form == form_t::fixed_slice)
                         {
                             first_whole = 0; // the destination; a copy's source, its second, is read
                         }
@@ -1726,6 +1825,18 @@ namespace pyco_script
 
         // ---- verifying ----------------------------------------------------------------------------------------------
 
+        // A struct constant's own leaves: its type's, less those its references hold apart.
+        static uint64_t _own_leaves(const program_t *program, uint32_t constant)
+        {
+            const structure_constant_t &node = program->constants.data[constant];
+            uint64_t own = leaf_count(program, node.type);
+            for (uint32_t index = 0; index < node.reference_count; index++)
+            {
+                own -= leaf_count(program, program->constant_references.data[node.first_reference + index].type);
+            }
+            return own;
+        }
+
         verified_t verify_constants(const program_t *program, core::string_builder_t *message)
         {
             for (uint32_t constant = 0; constant < program->constants.count; constant++)
@@ -1737,6 +1848,56 @@ namespace pyco_script
                     PYCO_SCRIPT_UNUSED(written);
                     return verified_t::violated;
                 }
+            }
+            // The program's leaves partitioned exactly: each struct constant's own, and each array's, its length times
+            // its element's, a run of them each, the constants' and the arrays' each in the order made, the runs
+            // together every leaf. So no constant reads past its own into another's (a `world` of two leaves where its
+            // type has 4,097 passed before, the run reading the leaves after them), and no leaf is no one's.
+            uint64_t next = 0;
+            uint32_t constant = 0;
+            uint32_t array = 0;
+            while (constant < program->constants.count || array < program->arrays.count)
+            {
+                // At one first leaf, a run of no leaves first: an array of empty structs, made inside the constant that
+                // names it, both starting where it does.
+                bool constants_first = array == program->arrays.count;
+                if (!constants_first && constant < program->constants.count)
+                {
+                    uint32_t at_constant = program->constants.data[constant].first_leaf;
+                    uint32_t at_array = program->arrays.data[array].first_leaf;
+                    constants_first = at_constant < at_array || (at_constant == at_array && _own_leaves(program, constant) == 0);
+                }
+                uint64_t first = 0;
+                uint64_t count = 0;
+                if (constants_first)
+                {
+                    first = program->constants.data[constant].first_leaf;
+                    count = _own_leaves(program, constant);
+                    constant++;
+                }
+                else
+                {
+                    const array_constant_t &row = program->arrays.data[array];
+                    first = row.first_leaf;
+                    count = uint64_t{row.length} * (is_structure(row.element) ? leaf_count(program, row.element) : 1);
+                    array++;
+                }
+                if (first != next)
+                {
+                    bool written = core::append(message, constants_first ? core::text("struct constant ") : core::text("array ")) && core::append_unsigned(message, constants_first ? constant - 1 : array - 1) &&
+                                   core::append(message, core::text("'s leaves start at ")) && core::append_unsigned(message, first) && core::append(message, core::text(", not at ")) &&
+                                   core::append_unsigned(message, next) && core::append(message, core::text(", where the run before it ends: the leaves are not each a run of their own in order"));
+                    PYCO_SCRIPT_UNUSED(written);
+                    return verified_t::violated;
+                }
+                next = first + count;
+            }
+            if (next != program->leaves.count)
+            {
+                bool written = core::append(message, core::text("the constants' and arrays' leaves end at ")) && core::append_unsigned(message, next) && core::append(message, core::text(", not at the program's ")) &&
+                               core::append_unsigned(message, program->leaves.count);
+                PYCO_SCRIPT_UNUSED(written);
+                return verified_t::violated;
             }
             return verified_t::held;
         }

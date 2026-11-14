@@ -79,8 +79,15 @@ namespace pyco_script
         {
             const type_table_t *table = &model->types;
             bool written = true;
-            for (type_kind_t kind = kind_of(table, type); written && (kind == type_kind_t::optional || kind == type_kind_t::array); kind = kind_of(table, type))
+            for (type_kind_t kind = kind_of(table, type); written && (kind == type_kind_t::optional || kind == type_kind_t::array || kind == type_kind_t::fixed); kind = kind_of(table, type))
             {
+                if (kind == type_kind_t::fixed)
+                {
+                    // `[N]` (005/06 R12).
+                    written = core::append(out, core::text("[")) && core::append_unsigned(out, fixed_length(table, type)) && core::append(out, core::text("]"));
+                    type = fixed_element(table, type);
+                    continue;
+                }
                 written = core::append(out, core::text(kind == type_kind_t::optional ? "?" : "[]"));
                 type = kind == type_kind_t::optional ? optional_value(table, type) : array_element(table, type);
             }
@@ -256,9 +263,12 @@ namespace pyco_script
                     continue;
                 }
                 case type_kind_t::array:
+                case type_kind_t::fixed:
                 {
-                    // `[1, 2, 3]`, its strings quoted; the empty one written with its type, `[]int{}` (10, R12).
-                    uint32_t length = array_length(model, value);
+                    // `[1, 2, 3]`, its strings quoted; the empty one written with its type, `[]int{}` or `[0]int{}`
+                    // (10, R12). A fixed array's length is its type's, its repeated form one member for all (005/06
+                    // R35).
+                    uint32_t length = kind_of(&model->types, type) == type_kind_t::fixed ? fixed_length(&model->types, type) : array_length(model, value);
                     if (length == 0)
                     {
                         return append_written_type(writer->out, model, writer->program, type) && _write(writer, core::text("{}"));
@@ -332,8 +342,8 @@ namespace pyco_script
                     held = member(model, top.value, 1 + index);
                     break;
                 case _open_form_t::array:
-                    child = array_element(&model->types, top.type);
-                    held = member(model, top.value, index);
+                    child = is_fixed(&model->types, top.type) ? fixed_element(&model->types, top.type) : array_element(&model->types, top.type);
+                    held = member(model, top.value, array_length(model, top.value) == 1 ? 0 : index);
                     break;
                 }
                 // `top` may move as the stack grows: nothing reads it past here.

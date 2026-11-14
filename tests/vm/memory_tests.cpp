@@ -146,7 +146,53 @@ void array_programs_run_as_the_evaluator_runs_them(test::context_t *context)
     // plans/005-data 06: the bytecode suite's array program, every array row, a copy on write of the program's array
     // and of a slice, a record element's copy out, in, push and pop, split, `==`, a nested constant's element and an
     // array's text form, full and empty (R12): (4, 2, 7, 7, 0, 2, false, 3, 18), the evaluator's and the VM's alike,
-    // with and without debug info, every array and string released by the case's end.
+    // with and without debug info, every array and string released by the case's end. The fixed program (005/06-2b):
+    // each fixed row, a constant index's offset, a reference into an element and a slice, run alike and returning (7,
+    // 5, 7, 5, 7, 2); and the counted one, a fill with a run's array, each copy retained, so a push after it copies on
+    // write: (1, 2).
+    {
+        struct fixed_program_t
+        {
+            const hand_function_t *functions;
+            const hand_memory_t *memory;
+            const char *name;
+            const char *with_debug;
+            uint64_t expected[6];
+            uint32_t count;
+        };
+        const fixed_program_t fixed_programs[] = {
+            {FIXED_FUNCTIONS, &FIXED_MEMORY, "the fixed program", "the fixed program with debug info", {7, 5, 7, 5, 7, 2}, 6},
+            {FIXED_COUNTED_FUNCTIONS, &FIXED_COUNTED_MEMORY, "the counted fixed program", "the counted fixed program with debug info", {1, 2}, 2},
+        };
+        const evaluator::limits_t fixed_limits = {.recursion_limit = 64, .step_budget = 1000};
+        for (const fixed_program_t &fixed : fixed_programs)
+        {
+            for (uint32_t debug = 0; debug < 2; debug++)
+            {
+                bytecode::verified_program_t program = {};
+                PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, fixed.functions, 1, debug == 1, &program, fixed.memory));
+                PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {}, fixed_limits, debug == 1 ? fixed.with_debug : fixed.name));
+                evaluator::outcome_t outcome = {.allocator = context->allocator};
+                evaluator::ran_t ran = evaluator::run(bytecode::program(&program), 0, {}, fixed_limits, &outcome, evaluator::mode_t::checking);
+                bool returned = ran == evaluator::ran_t::ran && outcome.trap == bytecode::trap_t::none && outcome.results.count == fixed.count;
+                for (uint32_t index = 0; index < fixed.count && returned; index++)
+                {
+                    returned = outcome.results.data[index] == fixed.expected[index];
+                }
+                if (!returned)
+                {
+                    printf("%s: ran %u, trap %u, %u results, broken %u\n", fixed.name, static_cast<uint32_t>(ran), static_cast<uint32_t>(outcome.trap), outcome.results.count, static_cast<uint32_t>(outcome.broken));
+                    for (uint32_t index = 0; index < outcome.results.count; index++)
+                    {
+                        printf("  result %u: %llu\n", index, static_cast<unsigned long long>(outcome.results.data[index]));
+                    }
+                }
+                PYCO_SCRIPT_CHECK(context, returned);
+                evaluator::destroy(&outcome);
+                bytecode::destroy(&program);
+            }
+        }
+    }
     const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 1000};
     for (uint32_t debug = 0; debug < 2; debug++)
     {

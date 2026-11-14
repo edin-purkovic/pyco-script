@@ -222,6 +222,23 @@ namespace pyco_script
                                 // record as array_record_push's
             array_split,        // extended: a a mutable reference, a []string's slot; b and c references read, strings, c
                                 // the second word's low byte; the string's record above it
+            // Fixed arrays (005/06 R2, R35): each fixed reference a fixed array record's, which the verifier holds;
+            // an index as an array's. Each as its array row is, but the fills.
+            // Each names the fixed array's record above the second word's low byte, whose length bounds an index and
+            // whose one field is the element's type.
+            fixed_at,         // a written, of the element's type; b a reference read; c an index; the low byte the type
+            fixed_put,        // a read, of the element's type; b a mutable reference read; c an index; the low byte the type
+            fixed_record_at,  // extended: a a mutable reference, the element's slot; b a reference read; the second word's
+                              // low byte `c`, the index
+            fixed_record_put, // extended: a a reference read, the element's slot; b a mutable reference read; `c` as
+                              // fixed_record_at's
+            fixed_fill,        // extended: a a mutable reference read, the fixed array; b read, of the element's type; the
+                               // type in the second word's low byte
+            fixed_record_fill, // extended: a a mutable reference read, the fixed array; b a reference read, the element's
+                              // slot
+            fixed_slice,       // a a mutable reference, the `[]T` made; b a reference read, the fixed array; c the first
+                               // index; the second word's low byte the end's register; each index's bits a uint64
+                               // (005/06-2b-b, AQ184: codegen gives `..=`'s end and an index's sign in them)
         };
 
         enum class page_t : uint8_t
@@ -351,6 +368,12 @@ namespace pyco_script
         constexpr uint8_t slice_last(const instruction_t &instruction)
         {
             return static_cast<uint8_t>(instruction.word >> 8);
+        }
+
+        // A fixed array's slice's end register (005/06-2b-b): the second word's low byte, its record above it.
+        constexpr uint8_t fixed_slice_end(const instruction_t &instruction)
+        {
+            return static_cast<uint8_t>(instruction.word);
         }
 
         constexpr bool slice_inclusive(const instruction_t &instruction)
@@ -538,6 +561,20 @@ namespace pyco_script
                 return {.a = true, .b = true, .c = false, .words = 2, .second = 0xFFFFFF00u, .second_is_c = false, .second_is_d = false};
             case format_t::array_split:
                 return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = true, .second_is_d = false};
+            case format_t::fixed_at:
+            case format_t::fixed_put:
+                // The element's type, and the fixed array's record above it.
+                return {.a = true, .b = true, .c = true, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
+            case format_t::fixed_record_at:
+            case format_t::fixed_record_put:
+                return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = true, .second_is_d = false};
+            case format_t::fixed_fill:
+                return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
+            case format_t::fixed_record_fill:
+                return {.a = true, .b = true, .c = false, .words = 2, .second = 0xFFFFFF00u, .second_is_c = false, .second_is_d = false};
+            case format_t::fixed_slice:
+                // The end's register, and the fixed array's record above it.
+                return {.a = true, .b = true, .c = true, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
             }
             return {};
         }
@@ -612,23 +649,30 @@ namespace pyco_script
         // `value`'s layout at offset 0 and its presence byte at `presence_offset` when it is not null; one level deeper
         // than its value.
         layout_t lay_out_optional(layout_t value, uint64_t *presence_offset);
+        // A fixed array of `length` `element`s (005/06 R2), 20's C array: its length times its element's size, which
+        // the element's alignment already rounds, at that alignment, one level deeper than its element; of length 0,
+        // one byte of alignment 1, as an empty struct is. In 64 bits, so a size past a limit is seen whole.
+        layout_t lay_out_fixed(layout_t element, uint32_t length);
 
         // ---- records and slots (plans/005-data 01 R6, R17) ---------------------------------------------------------
 
         // A record is a struct's field types, each a scalar `type_t` below TYPE_COUNT or RECORD_BASE plus an earlier
-        // record's index, so the records come in containment order and none holds itself (R6). It holds no offsets:
-        // the loader lays each out with `lay_out_records`, which places each field as `lay_out` does, by the one
-        // definition of a field's place, into the verified program's own table. An enum with payloads' record
-        // (plans/005-data 03 R9, C6) is of its own kind: its fields are its cases' payloads, each RECORD_BASE plus an
-        // earlier struct record, the case's own and no other's, laid out by `lay_out_enumeration` after its tag, each
-        // payload's offset the union's. An optional's record (plans/005-data 04 R5) is of its own too: its one field is
-        // its `some` payload, RECORD_BASE plus an earlier struct record, its value and no other record's payload, at
-        // offset 0, laid out by `lay_out_optional`, its presence byte after it. `make_case` names that payload, its
-        // case OPTIONAL_SOME. A string's record (plans/005-data 05 R1, R4) has no fields: it is one word, aligned to 8,
-        // that points at a string's count, length and capacity, then its bytes, or is 0 for "". A dynamic array's
-        // record (plans/005-data 06 R1 (c)) has one field, its element's type, a scalar or RECORD_BASE plus an earlier
-        // record: it is one word, aligned to 8, that points at an array's header (array_header_t), or is 0 for an empty
-        // array, one level deeper than its element. A record that holds a string or an array anywhere in it is
+        // record's index, so the records come in containment order and none holds itself (R6). It holds no offsets: the
+        // loader lays each out with `lay_out_records`, which places each field as `lay_out` does, by the one definition
+        // of a field's place, into the verified program's own table. An enum with payloads' record (plans/005-data 03
+        // R9, C6) is of its own kind: its fields are its cases' payloads, each RECORD_BASE plus an earlier struct
+        // record, the case's own and no other's, laid out by `lay_out_enumeration` after its tag, each payload's offset
+        // the union's. An optional's record (plans/005-data 04 R5) is of its own too: its one field is its `some`
+        // payload, RECORD_BASE plus an earlier struct record, its value and no other record's payload, at offset 0,
+        // laid out by `lay_out_optional`, its presence byte after it. `make_case` names that payload, its case
+        // OPTIONAL_SOME. A string's record (plans/005-data 05 R1, R4) has no fields: it is one word, aligned to 8, that
+        // points at a string's count, length and capacity, then its bytes, or is 0 for "". A dynamic array's record
+        // (plans/005-data 06 R1 (c)) has one field, its element's type, a scalar or RECORD_BASE plus an earlier record:
+        // it is one word, aligned to 8, that points at an array's header (array_header_t), or is 0 for an empty array,
+        // one level deeper than its element. A fixed array's record (005/06 R2) has one field, its element's type, a
+        // scalar or RECORD_BASE plus an earlier record, and its length, the record's fourth word in the block (0 for
+        // every other kind): its elements in place, laid out by `lay_out_fixed`, the record one level deeper than its
+        // element, never walked by its length to be checked. A record that holds a string or an array anywhere in it is
         // counted: every whole write of it retains what it writes before it releases what it overwrites, and no scalar
         // load or store reaches a string's or an array's word.
         constexpr uint32_t RECORD_BASE = 16;
@@ -647,9 +691,10 @@ namespace pyco_script
             optional,
             string,
             array,
+            fixed,
         };
 
-        constexpr uint32_t RECORD_KIND_COUNT = 5;
+        constexpr uint32_t RECORD_KIND_COUNT = 6;
 
         // A string's header (plans/005-data 05 R1), where its word points: then its bytes, valid UTF-8. A count of
         // STRING_PROGRAMS is the program's, in its block, which no copy changes; any other is the run's, from the
@@ -696,6 +741,7 @@ namespace pyco_script
         {
             core::view_t<const uint32_t> fields;
             record_kind_t kind;
+            uint32_t length; // a fixed array's, 0 for every other kind (005/06 R2)
         };
 
         // A function's slot (R3, R17): a struct its frame's memory holds, at its byte offset there, or a struct
@@ -779,9 +825,10 @@ namespace pyco_script
             result,
             distinct,
             array,
+            fixed, // 005/06 R12: its operand the fixed array's record, whose length is its elements'
         };
 
-        constexpr uint32_t TEXT_KIND_COUNT = 10;
+        constexpr uint32_t TEXT_KIND_COUNT = 11;
 
         struct text_form_t
         {
@@ -1086,6 +1133,9 @@ namespace pyco_script
         // Adds a record of `kind` and `fields`, each a scalar type or RECORD_BASE plus an earlier record's index (an
         // enum's each a payload's struct record), and gives its index. Limited past RECORDS_MAXIMUM.
         [[nodiscard]] built_t add_record(builder_t *builder, record_kind_t kind, core::view_t<const uint32_t> fields, uint32_t *index);
+        // Adds a fixed array's record (005/06 R2): `element` a scalar type or RECORD_BASE plus an earlier record's
+        // index, and `length` its elements. Limited past RECORDS_MAXIMUM.
+        [[nodiscard]] built_t add_fixed_record(builder_t *builder, uint32_t element, uint32_t length, uint32_t *index);
         // Declares a slot of the open function, in the order the function's slots are numbered.
         [[nodiscard]] bool add_slot(builder_t *builder, const slot_t &slot);
         // A struct constant of `record`, a node (06 R36): its own bytes and its references, three words each, as
@@ -1242,6 +1292,16 @@ namespace pyco_script
             walked,
         };
 
+        // A fixed array record's shape, as the run reads it at every element (005/06-2b-b, AQ187, as R27 (A) gave a
+        // call its record): its length, its element's type word and its element's size; for any other record, an
+        // element of UINT32_MAX.
+        struct fixed_shape_t
+        {
+            uint32_t length;
+            uint32_t element;
+            uint32_t stride;
+        };
+
         struct verified_program_t
         {
             program_t _program;
@@ -1263,6 +1323,8 @@ namespace pyco_script
             // A byte a record, not a list of its strings' places, which nesting could make exponential in its fields:
             // the VM walks a counted record's fields, as `==` does, in time its size bounds.
             counting_t *_counting;
+            // Each record's fixed array shape (AQ187).
+            fixed_shape_t *_fixed_shapes;
             // The program's arrays as the run reads them (plans/005-data 06 R1): each one's header, count
             // ARRAY_PROGRAMS, and its elements, its strings' and arrays' words addresses, in one allocation of
             // `_array_bytes` bytes; `_array_headers` each array's, or null for an empty one, whose word is 0.
@@ -1302,6 +1364,14 @@ namespace pyco_script
         {
             PYCO_SCRIPT_ASSERT(record < verified->_record_count, "a record of the program");
             return verified->_layouts[record];
+        }
+
+        // A fixed array record's shape from the verified program's own table, inline, since every element row asks
+        // (AQ187).
+        inline fixed_shape_t fixed_shape(const verified_program_t *verified, uint32_t record)
+        {
+            PYCO_SCRIPT_ASSERT(record < verified->_record_count && verified->_fixed_shapes[record].element != UINT32_MAX, "a fixed array record of the program");
+            return verified->_fixed_shapes[record];
         }
 
         // A struct constant and a string of the block, as `memory_constant` and `string` give them, inline for the run

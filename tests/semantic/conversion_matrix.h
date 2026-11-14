@@ -13,7 +13,7 @@ namespace conversion_matrix
 {
     // A target's or a typed operand's kind: the five numeric types the rules tell apart (signed and unsigned
     // integers, and the two floats), `bool`, an enum without and with payloads, a struct, `string`, an optional, a
-    // result and a dynamic array.
+    // result, a dynamic array and a fixed array, `[1]int` (06-2b), so the literal operand `[1]` is of its length.
     enum class kind_t : uint8_t
     {
         int8,
@@ -29,6 +29,7 @@ namespace conversion_matrix
         optional,
         result,
         array,
+        fixed,
         count,
     };
 
@@ -68,20 +69,20 @@ namespace conversion_matrix
 
     inline const char *type_text(kind_t kind)
     {
-        static const char *const TEXTS[KIND_COUNT] = {"int8", "int", "uint64", "float", "float64", "bool", "color", "shape", "point", "string", "?int", "int or problem", "[]int"};
+        static const char *const TEXTS[KIND_COUNT] = {"int8", "int", "uint64", "float", "float64", "bool", "color", "shape", "point", "string", "?int", "int or problem", "[]int", "[1]int"};
         return TEXTS[static_cast<uint32_t>(kind)];
     }
 
     inline const char *kind_name(kind_t kind)
     {
-        static const char *const NAMES[KIND_COUNT] = {"int8", "int32", "uint64", "float32", "float64", "bool", "color", "shape", "point", "string", "optional", "result", "array"};
+        static const char *const NAMES[KIND_COUNT] = {"int8", "int32", "uint64", "float32", "float64", "bool", "color", "shape", "point", "string", "optional", "result", "array", "fixed"};
         return NAMES[static_cast<uint32_t>(kind)];
     }
 
-    // A kind has a name of its own unless it is written with `?`, `or` or `[]`.
+    // A kind has a name of its own unless it is written with `?`, `or`, `[]` or `[N]`.
     inline bool named(kind_t kind)
     {
-        return kind != kind_t::optional && kind != kind_t::result && kind != kind_t::array;
+        return kind != kind_t::optional && kind != kind_t::result && kind != kind_t::array && kind != kind_t::fixed;
     }
 
     inline bool is_integer(kind_t kind)
@@ -114,7 +115,7 @@ namespace conversion_matrix
     // A typed operand's declaration, a value made at run time where it can be: `v := int8(1)`.
     inline const char *typed_value(kind_t kind)
     {
-        static const char *const VALUES[KIND_COUNT] = {"int8(1)", "1", "uint64(1)", "float(1.5)", "float64(1.5)", "true", "color.green", "shape.dot", "point { .x = 1 }", "\"s\"", "maybe()", "outcome()", "[1]"};
+        static const char *const VALUES[KIND_COUNT] = {"int8(1)", "1", "uint64(1)", "float(1.5)", "float64(1.5)", "true", "color.green", "shape.dot", "point { .x = 1 }", "\"s\"", "maybe()", "outcome()", "[1]", "[1]int{}"};
         return VALUES[static_cast<uint32_t>(kind)];
     }
 
@@ -153,7 +154,8 @@ namespace conversion_matrix
                 // optional's type (08's E0801).
                 return k == kind_t::optional ? nullptr : "E0801";
             case operand_t::literal:
-                return k == kind_t::array ? nullptr : "E0310";
+                // `[1]` takes an array's base and a fixed array's of its one element (09, 06-2b).
+                return k == kind_t::array || k == kind_t::fixed ? nullptr : "E0310";
             case operand_t::typed:
                 break;
             }

@@ -80,6 +80,7 @@ namespace pyco_script
             optional,        // `?T` (08): its one operand, its value's type, so two spellings are one type (005/04 R1)
             result,          // `T or E` (08): its success, a `results` type for several values, then its error (005/04 R1)
             array,           // `[]T` (09): its one operand, its element's type, structural, as an optional is (005/06 R1)
+            fixed,           // `[N]T` (09): its element's type, then its length, structural (005/06 R2)
         };
 
         // The built-in types have fixed handles, in type_kind_t's order, so a handle's kind is its value for them.
@@ -171,8 +172,16 @@ namespace pyco_script
         constexpr uint64_t RESULT_FAILED = 1; // and `failed`
         // `[]T` of `element`, interned: one type however it is spelled (005/06 R1).
         [[nodiscard]] bool intern_array(type_table_t *table, type_t element, type_t *array);
+        // `[]element`, when the checker interned it (a fixed array's slice's, 09); false otherwise.
+        bool find_array(const type_table_t *table, type_t element, type_t *array);
         bool is_array(const type_table_t *table, type_t type);
         type_t array_element(const type_table_t *table, type_t array);
+        // `[N]T` of `element` and `length`, interned: one type however it is spelled, a length of 0 to 2^31 - 1
+        // (005/06 R2).
+        [[nodiscard]] bool intern_fixed(type_table_t *table, type_t element, uint32_t length, type_t *fixed);
+        bool is_fixed(const type_table_t *table, type_t type);
+        type_t fixed_element(const type_table_t *table, type_t fixed);
+        uint32_t fixed_length(const type_table_t *table, type_t fixed);
         type_t result_success(const type_table_t *table, type_t result);
         type_t result_error(const type_table_t *table, type_t result);
         // The type a value is below the checker (005/02 R6, 005/03 R1): its representation, and an enum's

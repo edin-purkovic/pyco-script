@@ -232,6 +232,9 @@ namespace pyco_script
             uint32_t next_import;                     // collection's place in the program's imports
             core::array_t<uint32_t> file_modules;     // each file's module
             core::array_t<_declared_t> declared;      // per symbol
+            // Per symbol, its type node's (005/06 R34): a field's type, an alias's target, a distinct type's base, a
+            // node of the constants' walk beside the value nodes, named by its symbol with _TYPE_NODE set.
+            core::array_t<_declared_t> type_declared;
             core::array_t<symbol_t> dependencies;
             core::array_t<_resolution_frame_t> frames;
             core::array_t<symbol_t> components; // Tarjan's stack
@@ -260,11 +263,24 @@ namespace pyco_script
             core::array_t<uint64_t> method_items;           // each method definition, its file and its node, in path and source order
             core::hash_map_t<uint32_t, uint32_t> last_method; // a type's symbol to its last method's, for E0604's nearest member
             core::hash_map_t<uint32_t, uint32_t> earlier_method; // a method's symbol to its type's method before it
+            core::hash_map_t<uint32_t, uint32_t> zero_values;    // a type to its zero value, once (AQ181)
             core::array_t<symbol_t> definitions_path;            // the aliases and distinct types being resolved, outermost first
             symbol_t gathered_enumeration;                       // the enum whose case's value the constants' walk is gathering
             // Each record's layout by its symbol, once containment has laid them out, so a written optional type is
             // held to E9918 and E9915 (005/04 R17); empty before.
             core::array_t<bytecode::layout_t> layouts;
+            // Containment by the types' shapes (005/06 R34), before any length is evaluated: a mark on each alias and
+            // distinct type a shape walk has followed, the walk's number, so an alias cycle ends; and each record's
+            // depth by its shape, plus 1 once found (0 before, and for a record in error), UINT32_MAX past E9918's,
+            // which the layouts are held to once the types are laid out.
+            core::array_t<uint32_t> shape_marks;
+            uint32_t shape_walks;
+            core::array_t<uint32_t> shape_depths;
+            // A field's shape walk's roads through an alias or a distinct type (AQ189): for each, two to a symbol (by
+            // value, then elsewhere), the walk's number and the most levels above it the walk has followed it at, so
+            // a deeper road is followed again and a cycle or a diamond of names ends.
+            core::array_t<uint32_t> shape_road_walks;
+            core::array_t<uint32_t> shape_road_added;
         };
 
         // Where an expression is checked: its file, with its tree and side arrays, whether a constant expression is
@@ -355,15 +371,29 @@ namespace pyco_script
         // E1601 for a definition that depends on itself, at the cycle's first in path and source order, E1602 for a
         // `distinct` before something that is not a type. The error type for any of them.
         type_t _definition_type(_checker_t *checker, symbol_t definition);
+        // An alias's or a distinct type's type, through the constants' walk first (R34), so a length its type holds
+        // names a constant resolved before it and a cycle through one is E0210.
+        type_t _definition_type_walked(_checker_t *checker, symbol_t definition);
+        // A field's type, a struct's or a payload's, through the walk (R34).
+        type_t _field_type_walked(_checker_t *checker, symbol_t field);
+        // A type node of the walk (R34): a symbol's, with this bit set; the value nodes are the symbols themselves.
+        constexpr uint32_t _TYPE_NODE = 1u << 31;
+        // The type node's resolution, run by the walk once its dependencies are resolved.
+        void _resolve_node_type(_checker_t *checker, symbol_t symbol);
+        uint32_t _field_type_node(_checker_t *checker, const _context_t &context, uint32_t field);
+        uint32_t _right_of(_checker_t *checker, const symbol_row_t &row);
         // An enum's type, its underlying type resolved the first time it is asked (005/03 R1): E0710 for one that is no
         // integer type, which leaves the enum `int`'s; E1601 for an underlying type that names the enum.
         type_t _enumeration_type(_checker_t *checker, symbol_t enumeration);
         // `?T` of `value`, interned (005/04 R1); the error type for an error's optional.
         type_t _optional_type(_checker_t *checker, type_t value);
         type_t _array_type(_checker_t *checker, type_t element); // `[]element` interned, or TYPE_ERROR (refused, or an error element)
-        // A written optional or result type held to E9918 and E9915 once containment has laid the records out (005/04
-        // R17), reported at `range`: TYPE_ERROR then, else the type itself. Before containment, a field's is the
-        // struct's.
+        // `[N]T` written at `node` (09, 005/06 R2, R34): its element's type, then its length checked as a constant, of
+        // any integer type and 0 or more (E0913), interned; TYPE_ERROR when either is in error or refused.
+        type_t _fixed_type(_checker_t *checker, const _context_t &context, uint32_t node);
+        // A written optional, result or fixed array type held to E9918 and E9915 once containment has laid the records
+        // out (005/04 R17, 06 R2), reported at `range`: TYPE_ERROR then, else the type itself. Before containment, a
+        // field's is the struct's.
         type_t _held_optional(_checker_t *checker, type_t optional, source::range_t range);
         symbol_t _add_symbol(_checker_t *checker, const symbol_row_t &row);
         symbol_row_t &_row(_checker_t *checker, symbol_t symbol);
@@ -423,6 +453,11 @@ namespace pyco_script
         symbol_t _structure_of(const _checker_t *checker, type_t type);
         // E0604 at `range` for `name`, which `type` does not have, with a note naming its nearest member, if any.
         void _no_member(_checker_t *checker, uint32_t file, type_t type, core::string_view_t name, source::range_t range);
+        // R39: for a distinct type over an array or a fixed array, which keeps none of its base's elements or methods,
+        // the note on the diagnostic just reported that writes the conversion, `base(written)` where the type is
+        // defined over a name, else an alias of its written base; false for any other type. A distinct string keeps
+        // its base's operations (`is_string` reads the representation), so it never comes here.
+        bool _distinct_conversion_note(_checker_t *checker, type_t type, core::string_view_t written);
         // A field's default's node, or 0 when it has none.
         uint32_t _default_node(const _checker_t *checker, symbol_t field);
 

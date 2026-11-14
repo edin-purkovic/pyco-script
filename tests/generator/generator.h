@@ -296,6 +296,12 @@ namespace pyco_script
             wide_enum,            // an enum with a case past it given a small case after a large one, `==` by bytes (R36)
             wide_optional,        // an optional of the wide struct, full and empty (R36)
             wide_array,           // an array of the wide struct: a literal, a `::` constant twice, a struct's default (R36)
+            fixed_local,          // a `[4]int` written and read at run-time indexes, looped, measured, as text (06 R2)
+            fixed_comparison,     // a listed `[4]int` from a function, copied, an element written, `==` (06 R2, R10)
+            fixed_field,          // a struct holding `[F_N]f_T`, its length a constant declared after it (06 R34)
+            fixed_fill,           // `[512]f_T` of a default not zero, filled in place, and a zero one a zero run (R35)
+            fixed_slice,          // an alias's `[3]f_T{}` sliced at a run-time bound, a distinct type over it converted
+                                  // both ways and compared, a loop over records, strings sliced (AQ184-AQ186, R39)
             count,
         };
 

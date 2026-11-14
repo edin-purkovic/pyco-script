@@ -216,6 +216,12 @@ static void every_example_agrees_with_its_tags(test::context_t *context)
     {
         spec::judgement_t judgement = {};
         kept = spec::judge(context->allocator, &specification, &manifest, example, &judgement);
+        if (!kept)
+        {
+            // The judge refused, so the count stops short: the example it stopped at, named.
+            const spec::fence_t &fence = specification.fences.data[specification.examples.data[example].fence];
+            fail_at(context, specification.documents.data[fence.document].path, fence.line, core::text("the judge refused the example (the allocator or a library refusal), so the examples after it went unjudged"));
+        }
         spec::verdict_t verdict = judgement.verdict;
         passed += verdict == spec::verdict_t::passed;
         pending_checker += verdict == spec::verdict_t::pending && judgement.comparison.waits_for == spec::phase_t::checker;

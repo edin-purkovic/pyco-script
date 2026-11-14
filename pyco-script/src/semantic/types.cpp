@@ -43,6 +43,26 @@ namespace pyco_script
         }
 
         // The row of `kind` with these operands: the one already there, or a new one.
+        // The type of `kind` and `operands` interned already, or 0.
+        static uint32_t _found(const type_table_t *table, type_kind_t kind, core::view_t<const uint32_t> operands)
+        {
+            const uint32_t *last = core::find(&table->_by_hash, _row_hash(kind, operands));
+            for (uint32_t candidate = last ? *last : 0; candidate != 0; candidate = core::at(&table->_same_hash, candidate))
+            {
+                const type_row_t &row = core::at(&table->rows, candidate);
+                bool equal = row.kind == kind && row.count == operands.count;
+                for (uint32_t index = 0; index < operands.count && equal; index++)
+                {
+                    equal = core::at(&table->operands, row.first + index) == operands.data[index];
+                }
+                if (equal)
+                {
+                    return candidate;
+                }
+            }
+            return 0;
+        }
+
         static bool _intern(type_table_t *table, type_kind_t kind, core::view_t<const uint32_t> operands, type_t *type)
         {
             uint64_t hash = _row_hash(kind, operands);
@@ -175,6 +195,19 @@ namespace pyco_script
             return _intern(table, type_kind_t::array, {.data = operands, .count = 1}, array);
         }
 
+        bool find_array(const type_table_t *table, type_t element, type_t *array)
+        {
+            const uint32_t operands[] = {element._value};
+            *array = {_found(table, type_kind_t::array, {.data = operands, .count = 1})};
+            return array->_value != 0;
+        }
+
+        bool intern_fixed(type_table_t *table, type_t element, uint32_t length, type_t *fixed)
+        {
+            const uint32_t operands[] = {element._value, length};
+            return _intern(table, type_kind_t::fixed, {.data = operands, .count = 2}, fixed);
+        }
+
         type_kind_t kind_of(const type_table_t *table, type_t type)
         {
             return core::at(&table->rows, type._value).kind;
@@ -267,6 +300,23 @@ namespace pyco_script
         {
             PYCO_SCRIPT_ASSERT(is_array(table, array), "an array");
             return {_operand(table, array, 0)};
+        }
+
+        bool is_fixed(const type_table_t *table, type_t type)
+        {
+            return type._value >= BUILT_IN_TYPE_COUNT && kind_of(table, type) == type_kind_t::fixed;
+        }
+
+        type_t fixed_element(const type_table_t *table, type_t fixed)
+        {
+            PYCO_SCRIPT_ASSERT(is_fixed(table, fixed), "a fixed array");
+            return {_operand(table, fixed, 0)};
+        }
+
+        uint32_t fixed_length(const type_table_t *table, type_t fixed)
+        {
+            PYCO_SCRIPT_ASSERT(is_fixed(table, fixed), "a fixed array");
+            return _operand(table, fixed, 1);
         }
 
         bool is_result(const type_table_t *table, type_t type)
@@ -413,6 +463,7 @@ namespace pyco_script
             case type_kind_t::optional:
             case type_kind_t::result:
             case type_kind_t::array:
+            case type_kind_t::fixed:
                 return 0;
             }
             return 0;
@@ -463,6 +514,7 @@ namespace pyco_script
             case type_kind_t::optional:
             case type_kind_t::result:
             case type_kind_t::array:
+            case type_kind_t::fixed:
                 return {};
             }
             return {};
@@ -513,6 +565,10 @@ namespace pyco_script
             if (kind == type_kind_t::array)
             {
                 return core::append(out, core::text("[]")) && append_type_name(out, table, array_element(table, type));
+            }
+            if (kind == type_kind_t::fixed)
+            {
+                return core::append(out, core::text("[")) && core::append_unsigned(out, fixed_length(table, type)) && core::append(out, core::text("]")) && append_type_name(out, table, fixed_element(table, type));
             }
             if (kind == type_kind_t::result)
             {

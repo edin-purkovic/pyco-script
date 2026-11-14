@@ -75,6 +75,7 @@ void exclusivity_holds_for_field_paths(pyco_script::test::context_t *context);
 void fields_are_written_not_read(pyco_script::test::context_t *context);
 void public_faces_hold_exported_structs(pyco_script::test::context_t *context);
 void struct_limits_are_reported(pyco_script::test::context_t *context);
+void zero_and_default_values_are_shared(pyco_script::test::context_t *context);
 // method_tests.cpp: methods (plans/005-data 02, R1-R3, R8, R13): definitions and their names, `this`, receivers and
 // members, a receiver's exclusivity, a method's warnings.
 void method_definitions_are_checked(pyco_script::test::context_t *context);
@@ -114,6 +115,10 @@ void array_literals_take_one_element_type(pyco_script::test::context_t *context)
 void array_elements_and_slices_are_checked(pyco_script::test::context_t *context);
 void array_methods_and_loops_are_checked(pyco_script::test::context_t *context);
 void arrays_are_fields_of_structs(pyco_script::test::context_t *context);
+void fixed_arrays_are_checked(pyco_script::test::context_t *context);
+void fixed_lengths_resolve_across_modules_and_chains(pyco_script::test::context_t *context);
+void alias_roads_count_at_their_depth(pyco_script::test::context_t *context);
+void values_without_elements_are_e0914(pyco_script::test::context_t *context);
 // conversion_tests.cpp: every conversion by its target's kind and its operand's (AQ176).
 void conversions_cover_every_pair(pyco_script::test::context_t *context);
 // scale_tests.cpp: long inputs, each a cost paid once per item of a program (003-05-2's AL1-AL2 and their sweep).
@@ -133,6 +138,7 @@ void imports_on_one_line_scale_linearly(pyco_script::test::context_t *context);
 void a_rename_of_many_uses_scales_linearly(pyco_script::test::context_t *context);
 void rendering_scales_linearly(pyco_script::test::context_t *context);
 void struct_fields_scale_linearly(pyco_script::test::context_t *context);
+void lengths_through_structs_scale_linearly(pyco_script::test::context_t *context);
 void struct_chains_scale_linearly(pyco_script::test::context_t *context);
 void fallback_chains_scale_linearly(pyco_script::test::context_t *context);
 void optional_cycles_scale_linearly(pyco_script::test::context_t *context);

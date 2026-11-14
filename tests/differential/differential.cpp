@@ -276,14 +276,18 @@ namespace pyco_script
                     }
                     continue;
                 }
-                if (fields[depth - 1] >= types.count)
+                // A fixed array as the IR holds it (005/06 R2): its elements' leaves in order, each its one field's
+                // type at its multiple of the element's size.
+                bool fixed = row.kind == bytecode::record_kind_t::fixed;
+                if (fields[depth - 1] >= (fixed ? row.length : types.count))
                 {
                     depth--;
                     continue;
                 }
                 uint32_t field = fields[depth - 1]++;
-                uint64_t at = bases[depth - 1] + bytecode::field_offset(program, held, field);
-                uint32_t type = types.data[field];
+                uint32_t type = types.data[fixed ? 0 : field];
+                uint64_t stride = type < bytecode::TYPE_COUNT ? bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size : bytecode::record_layout(program, type - bytecode::RECORD_BASE).size;
+                uint64_t at = bases[depth - 1] + (fixed ? uint64_t{field} * stride : bytecode::field_offset(program, held, field));
                 if (row.kind == bytecode::record_kind_t::enumeration)
                 {
                     // An enum as the IR holds it (005/03 R9): its tag, then every case's payload, its tag's case from

@@ -77,7 +77,7 @@ what the fix does, and which kind it is.
 | E0207 | A name, other than a constant's, that is not in snake_case | machine (manual on a collision): rename; none for a module path's, since renaming a path renames a file | [Names](02-declarations-and-scopes.md#names) |
 | E0208 | A name containing `__` | manual: rename | [Names](02-declarations-and-scopes.md#names) |
 | E0209 | A constant whose expression is not a constant expression | | [Constants](02-declarations-and-scopes.md#constants) |
-| E0210 | A constant or a field's default that depends on itself, through constants, field defaults or both: once per cycle, at its first member in program order, labels on every other member | | [Constants](02-declarations-and-scopes.md#constants), [Struct definitions](06-structs-and-methods.md#struct-definitions) |
+| E0210 | A constant or a field's default that depends on itself, through constants, field defaults, a fixed array's length or any of them: once per cycle, at its first member in program order, labels on every other member | | [Constants](02-declarations-and-scopes.md#constants), [Struct definitions](06-structs-and-methods.md#struct-definitions), [Types and literals](09-arrays-and-maps.md#types-and-literals) |
 | E0211 | A typed constant written `NAME :: T = value` | as E0205's: machine `NAME :: T(value)` or `NAME :: value`, manual otherwise | [Constants](02-declarations-and-scopes.md#constants) |
 | E0212 | A function or a type defined inside a function body | | [Constants](02-declarations-and-scopes.md#constants) |
 | E0213 | A `:=` declaration or a statement at the module level | manual: a constant, for a declaration whose value is constant | [The module level](02-declarations-and-scopes.md#the-module-level) |
@@ -171,7 +171,7 @@ what the fix does, and which kind it is.
 | E0601 | Two fields of one struct with the same name | | [Struct definitions](06-structs-and-methods.md#struct-definitions) |
 | E0602 | Retired in 001/03: a field default that is not a constant expression. Since compile-time calls, every expression a default can hold is constant or is one of E1801, E1803 and E0613 | | [Struct definitions](06-structs-and-methods.md#struct-definitions) |
 | E0603 | A struct or enum that contains itself by value, directly or through an optional or a fixed array: once per cycle, at its first field in program order, labels at the other structs' fields in it | | [Struct definitions](06-structs-and-methods.md#struct-definitions) |
-| E0604 | A field or method the type does not have; the note names the nearest one | manual: the nearest name | [Fields](06-structs-and-methods.md#fields) |
+| E0604 | A field or method the type does not have; the note names the nearest one, or for a distinct type over an array or a fixed array the conversion to its base | manual: the nearest name | [Fields](06-structs-and-methods.md#fields) |
 | E0605 | A field named twice in a literal | | [Struct literals](06-structs-and-methods.md#struct-literals) |
 | E0606 | A literal value without its field's `.name =` | machine where the field is clear: add the names | [Struct literals](06-structs-and-methods.md#struct-literals) |
 | E0607 | A type used where a value is expected; for `T.name()`, a function of a type, which this version has not, the note says a plain function does that | machine: append `{}`, except for `T.name()`, where `T{}.name()` would call a method on a default value | [Default values](06-structs-and-methods.md#default-values) |
@@ -221,18 +221,20 @@ what the fix does, and which kind it is.
 
 | Code | Meaning | Fix | Defined in |
 |---|---|---|---|
-| E0901 | A constant index outside a fixed array's length | | [Indexing and slicing](09-arrays-and-maps.md#indexing-and-slicing) |
+| E0901 | A constant index or slice bound outside a fixed array's length | | [Indexing and slicing](09-arrays-and-maps.md#indexing-and-slicing) |
 | E0902 | An array literal of another length where a fixed array is expected | | [Types and literals](09-arrays-and-maps.md#types-and-literals) |
 | E0903 | An array literal whose elements have different types | | [Types and literals](09-arrays-and-maps.md#types-and-literals) |
 | E0904 | A key type that is not hashable, such as a float; the note says why | | [Operations](09-arrays-and-maps.md#operations) |
 | E0905 | A compound assignment to a map element | machine: `m[k] = (m[k] ?? V{}) + value` and kin | [Indexing and slicing](09-arrays-and-maps.md#indexing-and-slicing) |
 | E0906 | A constant key written twice in a map literal | | [Types and literals](09-arrays-and-maps.md#types-and-literals) |
-| E0907 | A `for` over something that can't be iterated | | [Iteration](09-arrays-and-maps.md#iteration) |
+| E0907 | A `for` over something that can't be iterated; for a distinct type over an array or a fixed array, the note writes the conversion to its base | | [Iteration](09-arrays-and-maps.md#iteration) |
 | E0908 | A `by` step that is a constant zero | | [Iteration](09-arrays-and-maps.md#iteration) |
 | E0909 | A reference loop over something that is not a variable, or a field or element of one | | [Iteration](09-arrays-and-maps.md#iteration) |
 | E0910 | An index that is not an integer | | [Indexing and slicing](09-arrays-and-maps.md#indexing-and-slicing) |
 | E0911 | `len()`, `size()`, `count` or `length` without parentheses | machine: `length()` | [Operations](09-arrays-and-maps.md#operations) |
 | E0912 | An empty array literal `[]` | machine where the context gives the type: `[]T{}` | [Types and literals](09-arrays-and-maps.md#types-and-literals) |
+| E0913 | A fixed array's length that is no integer, or below 0 | | [Types and literals](09-arrays-and-maps.md#types-and-literals) |
+| E0914 | An index or a slice of a value of no array, fixed array, string or map type; for a distinct type over an array or a fixed array, the note writes the conversion to its base, or through an alias of a written base | | [Indexing and slicing](09-arrays-and-maps.md#indexing-and-slicing) |
 
 ## 10 Strings
 

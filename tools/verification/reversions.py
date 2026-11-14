@@ -53,8 +53,9 @@
 # Rows that can never be caught are retired, each with its reason. A row runs nothing unless its edit applied and its
 # build passed. Every suite run is under lldb with a time limit, in a session of its own, any process of its binary
 # left behind killed by path; every line is timestamped into one progress log, whose last line is RUN ENDED.
-# - the generator's column runs each row whose edit is in the IR's passes, codegen or the VM under the generator's fuzz
-#   (`generated_programs_run_alike`, its 500 programs) on `sanitize`, 3 workers, as the fuzz column runs.
+# - the generator's column runs each row whose edit is in the IR's builder or passes, codegen or the VM under the
+#   generator's fuzz (`generated_programs_run_alike`, its 500 programs) on `sanitize`, 3 workers, as the fuzz column
+#   runs.
 # The table runs its own workers as `worker:<k>/<n>`, `fuzz:<k>/<n>` and `generator:<k>/<n>`, passing them its
 # `rows:`, `suites:` and `select:`.
 import atexit, builtins, json, os, random, re, shutil, signal, subprocess, sys, time
@@ -70,6 +71,12 @@ import processes  # noqa: E402
 # as the table does (AQ90: `held:` was left out, so a worker's HELD was its WORKERS and none was ever held).
 def passed_on(arguments):
     return [argument for argument in arguments if argument.startswith(("carry:", "from:", "record:", "held:"))] + (["alone"] if "alone" in arguments else [])
+
+# Whether a row on `preset` whose edit is in `path` runs in the generator's column (10 R11): the IR's builder (06-2b,
+# by the auditor's ruling at 06-2a: the generator's oracle is its own, so a builder's fault is not common to it; ND6
+# was caught there by hand), its passes, codegen and the VM, on debug.
+def in_generator_column(path, preset):
+    return preset == "debug" and (path in ("pyco-script/src/ir/builder.cpp", "pyco-script/src/ir/passes.cpp", "pyco-script/src/vm/vm.cpp") or path.startswith("pyco-script/src/codegen/"))
 
 # Whether a row's result is a catch: carry.py's, so its self-test holds it, but never for a row NOT RUN, whatever its
 # harness error's text holds (AQ92: a TimeoutExpired's message, or a FAIL line it quotes). Outside the judging code: a
@@ -126,6 +133,14 @@ def worker_self_test():
         failures.append(f"passed on: {passed_on(table)}")
     if caught("NOT RUN: the harness failed in this row: PermissionError: FAIL x TIMED OUT") or not caught("FAIL x pyco-script-ir-tests: 1 failed"):
         failures.append("a row NOT RUN must never be a catch, and a FAIL must be one")
+    # 06-2b: the generator's column takes the IR's builder's rows, its passes', codegen's and the VM's, on debug alone.
+    column = {("pyco-script/src/ir/builder.cpp", "debug"): True, ("pyco-script/src/ir/passes.cpp", "debug"): True,
+              ("pyco-script/src/codegen/structures.cpp", "debug"): True, ("pyco-script/src/vm/vm.cpp", "debug"): True,
+              ("pyco-script/src/ir/ir_verifier.cpp", "debug"): False, ("pyco-script/src/ir/ir.cpp", "debug"): False,
+              ("pyco-script/src/semantic/constants.cpp", "debug"): False, ("pyco-script/src/ir/builder.cpp", "sanitize"): False}
+    for (path, preset), wanted in column.items():
+        if in_generator_column(path, preset) != wanted:
+            failures.append(f"the generator's column {'must' if wanted else 'must not'} take a row of {path} on {preset}")
     directory = tempfile.mkdtemp(prefix="reversions_self_test_")
     try:
         if held_waits(0, 1, directory) or not held_waits(1, 1, directory) or not held_waits(2, 1, directory):
@@ -984,10 +999,9 @@ def worker(k, n):
 def fuzz(iterations=FUZZ_ITERATIONS):
     return suite("spec", f"--iterations={iterations}", "bytecode_survives_mutated_programs", preset="sanitize", fuzzing=True)
 
-# The generator's column (10 R11): the rows whose edit is in the IR's passes, codegen or the VM.
+# The generator's column (10 R11): the rows whose edit is in the IR's builder or passes, codegen or the VM.
 def generator_row(entry):
-    path = entry["path"]
-    return entry["preset"] == "debug" and (path == "pyco-script/src/ir/passes.cpp" or path.startswith("pyco-script/src/codegen/") or path == "pyco-script/src/vm/vm.cpp")
+    return in_generator_column(entry["path"], entry["preset"])
 
 # The generator's fuzz on `sanitize` in this worker's tree, under the table's seed and the default per-case limit.
 def generated():

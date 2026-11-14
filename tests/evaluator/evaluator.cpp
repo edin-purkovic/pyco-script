@@ -291,8 +291,16 @@ namespace pyco_script
             case format_t::array_record_push:
             case format_t::array_record_pop:
             case format_t::array_split:
+            case format_t::fixed_at:
+            case format_t::fixed_put:
+            case format_t::fixed_record_at:
+            case format_t::fixed_record_put:
+            case format_t::fixed_fill:
+            case format_t::fixed_record_fill:
+            case format_t::fixed_slice:
             {
-                // Each register a string's or an array's row names, its slice's bounds among them (005/05, 06).
+                // Each register a string's, an array's or a fixed array's row names, its slice's bounds among them
+                // (005/05, 06).
                 bytecode::registers_t named = {};
                 bytecode::registers_of(instruction, &named);
                 bool inside = true;
@@ -343,6 +351,12 @@ namespace pyco_script
                    format == format_t::string_slice || format == format_t::string_call || format == format_t::trap_message;
         }
 
+        static bool _is_fixed_row(format_t format)
+        {
+            return format == format_t::fixed_at || format == format_t::fixed_put || format == format_t::fixed_record_at || format == format_t::fixed_record_put || format == format_t::fixed_fill || format == format_t::fixed_record_fill ||
+                   format == format_t::fixed_slice;
+        }
+
         static bool _is_array_row(format_t format)
         {
             return format == format_t::array_measure || format == format_t::array_at || format == format_t::array_put || format == format_t::array_push || format == format_t::array_pop || format == format_t::array_slice ||
@@ -353,7 +367,7 @@ namespace pyco_script
         {
             return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
                    format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field ||
-                   format == format_t::memory_case || _is_string_row(format) || _is_array_row(format);
+                   format == format_t::memory_case || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format);
         }
 
         // Every register an instruction reads written on every path to it, so since its frame began, and its set within
@@ -515,7 +529,8 @@ namespace pyco_script
                 bool string = row.kind == bytecode::record_kind_t::string;
                 bool array = row.kind == bytecode::record_kind_t::array;
                 if (!_assumed(machine, assumption_t::memory, !enumeration || (types.count > 0 && types.count <= bytecode::CASES_MAXIMUM)) || !_assumed(machine, assumption_t::memory, !optional || types.count == 1) ||
-                    !_assumed(machine, assumption_t::memory, !string || types.count == 0) || !_assumed(machine, assumption_t::memory, !array || types.count == 1))
+                    !_assumed(machine, assumption_t::memory, !string || types.count == 0) || !_assumed(machine, assumption_t::memory, !array || types.count == 1) ||
+                    !_assumed(machine, assumption_t::memory, row.kind != bytecode::record_kind_t::fixed || types.count == 1) || !_assumed(machine, assumption_t::memory, row.kind == bytecode::record_kind_t::fixed || row.length == 0))
                 {
                     return true;
                 }
@@ -561,6 +576,28 @@ namespace pyco_script
         static uint64_t _record_size(const _machine_t *machine, uint32_t record)
         {
             return machine->layouts.data[record].size;
+        }
+
+        static uint64_t _stride_of(const _machine_t *machine, uint32_t element);
+
+        // A record's fields as the walks take them: a fixed array's are its length's elements, each its element's type
+        // at its multiple of the element's size (005/06 R2); any other's its own, at their offsets.
+        static uint32_t _field_count(const _machine_t *machine, uint32_t record)
+        {
+            bytecode::record_t row = bytecode::record(machine->program, record);
+            return row.kind == bytecode::record_kind_t::fixed ? row.length : row.fields.count;
+        }
+
+        static uint64_t _field_place(const _machine_t *machine, uint32_t record, uint32_t field, uint32_t *type)
+        {
+            bytecode::record_t row = bytecode::record(machine->program, record);
+            if (row.kind == bytecode::record_kind_t::fixed)
+            {
+                *type = row.fields.data[0];
+                return uint64_t{field} * _stride_of(machine, *type);
+            }
+            *type = row.fields.data[field];
+            return machine->offsets.data[machine->field_first.data[record] + field];
         }
 
         static bool _is_enumeration(const _machine_t *machine, uint32_t record)
@@ -611,7 +648,24 @@ namespace pyco_script
                         return type == static_cast<uint32_t>(bytecode::type_t::boolean) || type == static_cast<uint32_t>(bytecode::type_t::uint8);
                     }
                 }
-                core::view_t<const uint32_t> types = bytecode::record(machine->program, record).fields;
+                bytecode::record_t row = bytecode::record(machine->program, record);
+                core::view_t<const uint32_t> types = row.fields;
+                if (row.kind == bytecode::record_kind_t::fixed)
+                {
+                    // A fixed array's element the offset falls in, by its element's size (005/06 R2).
+                    uint64_t stride = _stride_of(machine, types.data[0]);
+                    if (offset >= stride * row.length)
+                    {
+                        return false;
+                    }
+                    if (types.data[0] < bytecode::TYPE_COUNT)
+                    {
+                        return offset % stride == 0 && types.data[0] == type;
+                    }
+                    record = types.data[0] - bytecode::RECORD_BASE;
+                    offset %= stride;
+                    continue;
+                }
                 bool descended = false;
                 for (uint32_t field = 0; field < types.count; field++)
                 {
@@ -1057,14 +1111,12 @@ namespace pyco_script
                     bool string = row.kind == bytecode::record_kind_t::string;
                     if (counting == _counting_t::translate)
                     {
-                        // The program's strings and arrays are their tables' first entries; an empty array the zero
-                        // word.
-                        if (!string && !_assumed(machine, assumption_t::memory, word < bytecode::array_count(machine->program)))
+                        // The program's strings and arrays are their tables' first entries, so a constant's word, 0 for
+                        // the empty one and else its index plus 1 (rule 1, 06-2b), is the run's word as it stands.
+                        if (!string && !_assumed(machine, assumption_t::memory, word == 0 || word - 1 < bytecode::array_count(machine->program)))
                         {
                             return false;
                         }
-                        word = string || bytecode::array_constant(machine->program, static_cast<uint32_t>(word)).length > 0 ? word + 1 : 0;
-                        memcpy(bytes + base, &word, sizeof(word));
                         continue;
                     }
                     if (string)
@@ -1104,13 +1156,8 @@ namespace pyco_script
                 }
                 if (row.kind == bytecode::record_kind_t::optional)
                 {
-                    // An empty optional's value is zero and holds no string; its zero word, translated, would be the
-                    // program's first string (AQ152).
-                    if (bytes[base + _presence_of(machine, held)] == 0)
-                    {
-                        walk_count -= 2;
-                        continue;
-                    }
+                    // An empty optional's value is zero, its words the empty ones, which every counting leaves alone
+                    // (rule 1, 06-2b: AQ152's skip no longer needed), so it is walked as a full one.
                     top = uint64_t(row.fields.data[0] - bytecode::RECORD_BASE) << 32;
                     continue;
                 }
@@ -1125,18 +1172,19 @@ namespace pyco_script
                     walk[walk_count - 1] = base + machine->offsets.data[machine->field_first.data[held] + tag];
                     continue;
                 }
-                if (field == row.fields.count)
+                if (field == _field_count(machine, held))
                 {
                     walk_count -= 2;
                     continue;
                 }
                 top++;
-                uint32_t type = row.fields.data[field];
+                uint32_t type = 0;
+                uint64_t place = _field_place(machine, held, field, &type);
                 if (type >= bytecode::RECORD_BASE && machine->counted.data[type - bytecode::RECORD_BASE] != 0)
                 {
                     PYCO_SCRIPT_ASSERT(walk_count + 2 <= 2 * bytecode::RECORD_DEPTH_MAXIMUM, "a record's nesting within RECORD_DEPTH_MAXIMUM");
                     walk[walk_count++] = uint64_t(type - bytecode::RECORD_BASE) << 32;
-                    walk[walk_count++] = base + machine->offsets.data[machine->field_first.data[held] + field];
+                    walk[walk_count++] = base + place;
                 }
             }
             return true;
@@ -1432,14 +1480,15 @@ namespace pyco_script
                     }
                     continue;
                 }
-                if (field >= types.count)
+                if (field >= _field_count(machine, held))
                 {
                     machine->walk_count -= 2;
                     continue;
                 }
                 top++;
-                uint64_t at = base == _ZEROS ? _ZEROS : base + machine->offsets.data[machine->field_first.data[held] + field];
-                uint32_t type = types.data[field];
+                uint32_t type = 0;
+                uint64_t place = _field_place(machine, held, field, &type);
+                uint64_t at = base == _ZEROS ? _ZEROS : base + place;
                 if (_is_enumeration(machine, held))
                 {
                     uint32_t tag = base == _ZEROS ? 0 : static_cast<uint32_t>(_field_bits(bytes + base, static_cast<uint32_t>(bytecode::type_t::uint32)));
@@ -1555,16 +1604,19 @@ namespace pyco_script
                 bytecode::record_kind_t kind = bytecode::record(machine->program, held).kind;
                 if (kind == bytecode::record_kind_t::string || kind == bytecode::record_kind_t::array)
                 {
-                    // A string's word its index among the program's strings (005/05 W5), an array's among the
-                    // program's arrays (005/06 R1).
+                    // A string's word 0 for "" and else its index among the program's strings plus 1 (005/05 W5),
+                    // an array's likewise among the program's arrays (005/06 R1), the empty one 0 alone (rule 1,
+                    // 06-2b).
                     uint64_t word = 0;
                     memcpy(&word, bytes + base, sizeof(word));
                     for (uint64_t padding = covered; padding < base && *canonical; padding++)
                     {
                         *canonical = bytes[padding] == 0;
                     }
-                    uint32_t count = kind == bytecode::record_kind_t::string ? bytecode::string_count(machine->program) : bytecode::array_count(machine->program);
-                    if (!*canonical || word >= count)
+                    bool string = kind == bytecode::record_kind_t::string;
+                    uint32_t count = string ? bytecode::string_count(machine->program) : bytecode::array_count(machine->program);
+                    bool named = word == 0 || (word - 1 < count && (string ? bytecode::string(machine->program, static_cast<uint32_t>(word - 1))->length : bytecode::array_constant(machine->program, static_cast<uint32_t>(word - 1)).length) > 0);
+                    if (!*canonical || !named)
                     {
                         *canonical = false;
                         return true;
@@ -1605,7 +1657,7 @@ namespace pyco_script
                     _push_walk(machine, uint64_t(types.data[0] - bytecode::RECORD_BASE) << 32, base);
                     continue;
                 }
-                if (field >= types.count)
+                if (field >= _field_count(machine, held))
                 {
                     machine->walk_count -= 2;
                     continue;
@@ -1630,8 +1682,8 @@ namespace pyco_script
                     continue;
                 }
                 top++;
-                uint64_t at = base + machine->offsets.data[machine->field_first.data[held] + field];
-                uint32_t type = types.data[field];
+                uint32_t type = 0;
+                uint64_t at = base + _field_place(machine, held, field, &type);
                 if (type < bytecode::TYPE_COUNT)
                 {
                     for (uint64_t padding = covered; padding < at && *canonical; padding++)
@@ -1737,7 +1789,7 @@ namespace pyco_script
                     *equal = _length_of(texts[0]) == _length_of(texts[1]) && (_length_of(texts[0]) == 0 || memcmp(_bytes_of(texts[0]), _bytes_of(texts[1]), _length_of(texts[0])) == 0);
                     continue;
                 }
-                if (field == types.count)
+                if (field == _field_count(machine, held))
                 {
                     walk_count -= 2;
                     continue;
@@ -1767,8 +1819,8 @@ namespace pyco_script
                     continue;
                 }
                 top++;
-                uint64_t at = base + machine->offsets.data[machine->field_first.data[held] + field];
-                uint32_t type = types.data[field];
+                uint32_t type = 0;
+                uint64_t at = base + _field_place(machine, held, field, &type);
                 if (type < bytecode::TYPE_COUNT)
                 {
                     *equal = _scalars_equal(left + at, right + at, type);
@@ -2179,6 +2231,205 @@ namespace pyco_script
                 return true;
             }
             }
+        }
+
+        // A fixed array's row (005/06 R2, R35): its fixed record the one the row names, of the element type a scalar
+        // row names, a record row's of a record element; each reference live, to a slot of its record, the array's that
+        // record and a record row's element slot of its element's record; written but where `fixed_load_record` writes
+        // its element whole, mutable where it is written through; a value within its type, an index within an integer
+        // type (R1's 9, the memory assumption). Then the row's work as the VM does it, the index's trap before any
+        // copy, each copy retaining what it writes before it releases what it overwrites. False when the allocator
+        // refused.
+        static bool _fixed_row(_machine_t *machine, outcome_t *outcome, const _frame_t *frame, uint64_t *registers, uint8_t *shadows, const instruction_t &instruction, uint32_t at)
+        {
+            format_t format = bytecode::opcode_info(instruction.opcode).format;
+            uint32_t fixed = bytecode::record_of(instruction);
+            if (!_assumed(machine, assumption_t::operands, fixed < machine->layouts.count) || !_assumed(machine, assumption_t::memory, bytecode::record(machine->program, fixed).kind == bytecode::record_kind_t::fixed))
+            {
+                return true;
+            }
+            bytecode::record_t row = bytecode::record(machine->program, fixed);
+            uint32_t element = row.fields.data[0];
+            bool scalar = format == format_t::fixed_at || format == format_t::fixed_put || format == format_t::fixed_fill;
+            if (!_assumed(machine, assumption_t::operands, scalar ? element < bytecode::TYPE_COUNT && bytecode::element_type_of(instruction) == element : element >= bytecode::RECORD_BASE))
+            {
+                return true;
+            }
+            struct named_t
+            {
+                uint8_t reg;
+                bool array;   // the fixed array's, else the element's slot
+                bool through; // written through, so mutable
+                bool whole;   // written whole, so it need not be written before
+            };
+            named_t named[2] = {};
+            uint32_t count = 0;
+            bool indexed = format != format_t::fixed_fill && format != format_t::fixed_record_fill;
+            switch (format)
+            {
+            case format_t::fixed_at:
+                named[count++] = {instruction.b, true, false, false};
+                break;
+            case format_t::fixed_put:
+                named[count++] = {instruction.b, true, true, false};
+                break;
+            case format_t::fixed_record_at:
+                named[count++] = {instruction.a, false, true, true};
+                named[count++] = {instruction.b, true, false, false};
+                break;
+            case format_t::fixed_record_put:
+                named[count++] = {instruction.b, true, true, false};
+                named[count++] = {instruction.a, false, false, false};
+                break;
+            case format_t::fixed_fill:
+                named[count++] = {instruction.a, true, true, false};
+                break;
+            default: // fixed_fill
+                named[count++] = {instruction.a, true, true, false};
+                named[count++] = {instruction.b, false, false, false};
+                break;
+            }
+            _referred_t referred[2] = {};
+            uint8_t *array_bytes = nullptr;
+            uint8_t *element_bytes = nullptr;
+            uint8_t *element_written = nullptr;
+            for (uint32_t which = 0; which < count; which++)
+            {
+                uint8_t shadow = shadows[named[which].reg];
+                bool live = (named[which].through ? shadow == _MUTABLE : _is_reference(shadow)) && _resolve(machine, registers[named[which].reg], &referred[which]);
+                bool written = live && (*referred[which].written != 0 || (named[which].whole && !referred[which].field));
+                bool fits = live && referred[which].record == (named[which].array ? fixed : element - bytecode::RECORD_BASE);
+                if (!_assumed(machine, assumption_t::memory, live && fits && written))
+                {
+                    return true;
+                }
+                (named[which].array ? array_bytes : element_bytes) = referred[which].bytes;
+                element_written = named[which].array ? element_written : referred[which].written;
+            }
+            uint8_t value_register = format == format_t::fixed_fill ? instruction.b : instruction.a;
+            if ((format == format_t::fixed_put || format == format_t::fixed_fill) &&
+                !_assumed(machine, assumption_t::types, _is_set(shadows[value_register]) && bytecode::set_within(_set_of(shadows[value_register]), static_cast<bytecode::type_t>(element))))
+            {
+                return true;
+            }
+            if (indexed && !_assumed(machine, assumption_t::types, _is_set(shadows[instruction.c]) && bytecode::set_in_class(bytecode::type_class_t::integer, _set_of(shadows[instruction.c]))))
+            {
+                return true;
+            }
+            uint64_t index = indexed ? registers[instruction.c] : 0;
+            if (indexed && index >= row.length)
+            {
+                _trapped(machine, outcome, bytecode::trap_t::index_out_of_bounds, frame->function, at, false);
+                return true;
+            }
+            uint64_t stride = _stride_of(machine, element);
+            switch (format)
+            {
+            case format_t::fixed_at:
+                PYCO_SCRIPT_UNUSED(_write(machine, registers, shadows, instruction, _field_bits(array_bytes + index * stride, element)));
+                return true;
+            case format_t::fixed_put:
+            {
+                uint64_t bits = registers[instruction.a];
+                memcpy(array_bytes + index * stride, &bits, stride);
+                return true;
+            }
+            case format_t::fixed_fill:
+            {
+                uint64_t bits = registers[instruction.b];
+                for (uint64_t place = 0; place < row.length; place++)
+                {
+                    memcpy(array_bytes + place * stride, &bits, stride);
+                }
+                return true;
+            }
+            default:
+                break;
+            }
+            // A record row: from the element at the index to the element's slot, the other way, or the slot to every
+            // element.
+            uint32_t record = element - bytecode::RECORD_BASE;
+            uint64_t first = format == format_t::fixed_record_fill ? 0 : index;
+            uint64_t past = format == format_t::fixed_record_fill ? row.length : index + 1;
+            for (uint64_t place = first; place < past; place++)
+            {
+                uint8_t *in_array = array_bytes + place * stride;
+                uint8_t *from = format == format_t::fixed_record_at ? in_array : element_bytes;
+                uint8_t *to = format == format_t::fixed_record_at ? element_bytes : in_array;
+                if (!_count(machine, record, from, _counting_t::retain) || !_count(machine, record, to, _counting_t::release))
+                {
+                    return true;
+                }
+                memmove(to, from, stride);
+            }
+            if (format == format_t::fixed_record_at)
+            {
+                *element_written = 1;
+            }
+            return true;
+        }
+
+        // A fixed array's slice (09, AQ184): `a` a mutable reference to an array of the fixed array's element, written
+        // whole; `b` a reference to the fixed array the row names, written; its bounds integers, their bits read as
+        // uint64s; `first <= end <= length` or `index_out_of_bounds`; then a new array of a copy of the elements kept,
+        // each retained, `a`'s old array released after. False when refused.
+        static bool _fixed_slice_row(_machine_t *machine, outcome_t *outcome, const _frame_t *frame, uint64_t *registers, uint8_t *shadows, const instruction_t &instruction, uint32_t at)
+        {
+            uint32_t fixed = bytecode::record_of(instruction);
+            if (!_assumed(machine, assumption_t::operands, fixed < machine->layouts.count) || !_assumed(machine, assumption_t::memory, bytecode::record(machine->program, fixed).kind == bytecode::record_kind_t::fixed))
+            {
+                return true;
+            }
+            bytecode::record_t row = bytecode::record(machine->program, fixed);
+            uint32_t element = row.fields.data[0];
+            _referred_t made_place = {};
+            _referred_t fixed_place = {};
+            bool made_live = shadows[instruction.a] == _MUTABLE && _resolve(machine, registers[instruction.a], &made_place);
+            bytecode::record_t made_row = made_live ? bytecode::record(machine->program, made_place.record) : bytecode::record_t{};
+            bool made_fits = made_live && made_row.kind == bytecode::record_kind_t::array && made_row.fields.data[0] == element && (*made_place.written != 0 || !made_place.field);
+            bool fixed_fits = _is_reference(shadows[instruction.b]) && _resolve(machine, registers[instruction.b], &fixed_place) && fixed_place.record == fixed && *fixed_place.written != 0;
+            if (!_assumed(machine, assumption_t::memory, made_fits && fixed_fits))
+            {
+                return true;
+            }
+            uint8_t end_register = bytecode::fixed_slice_end(instruction);
+            if (!_assumed(machine, assumption_t::types, _slice_bound_held(shadows[instruction.c]) && _slice_bound_held(shadows[end_register])))
+            {
+                return true;
+            }
+            uint64_t first = registers[instruction.c];
+            uint64_t end = registers[end_register];
+            if (first > end || end > row.length)
+            {
+                _trapped(machine, outcome, bytecode::trap_t::index_out_of_bounds, frame->function, at, false);
+                return true;
+            }
+            uint64_t made = 0;
+            if (end > first)
+            {
+                uint32_t length = static_cast<uint32_t>(end - first);
+                made = _new_array(machine, element, length, length);
+                if (made == 0)
+                {
+                    return false;
+                }
+                uint64_t stride = _stride_of(machine, element);
+                uint8_t *to = _elements_of(machine, &machine->arrays.data[made - 1]);
+                memcpy(to, fixed_place.bytes + first * stride, static_cast<size_t>(length * stride));
+                for (uint32_t index = 0; index < length && element >= bytecode::RECORD_BASE; index++)
+                {
+                    if (!_count(machine, element - bytecode::RECORD_BASE, to + index * stride, _counting_t::retain))
+                    {
+                        return true;
+                    }
+                }
+            }
+            uint64_t old = 0;
+            memcpy(&old, made_place.bytes, sizeof(old));
+            memcpy(made_place.bytes, &made, sizeof(made));
+            *made_place.written = 1;
+            PYCO_SCRIPT_UNUSED(_release_array(machine, old)); // a broken assumption is the machine's, kept there
+            return true;
         }
 
         static bool _string_row(_machine_t *machine, outcome_t *outcome, const _frame_t *frame, uint64_t *registers, uint8_t *shadows, const instruction_t &instruction, uint32_t at)
@@ -2603,6 +2854,9 @@ namespace pyco_script
             case bytecode::text_kind_t::array:
                 fits = fits && record.kind == bytecode::record_kind_t::array && form.child_count == 1;
                 break;
+            case bytecode::text_kind_t::fixed:
+                fits = fits && record.kind == bytecode::record_kind_t::fixed && form.child_count == 1;
+                break;
             default:
                 fits = false;
                 break;
@@ -2611,6 +2865,28 @@ namespace pyco_script
             {
                 writer->broken = true;
                 return false;
+            }
+            if (form.kind == bytecode::text_kind_t::fixed)
+            {
+                // `[a, b]` as an array's, its elements in place; of length 0 its type, `[0]int{}` (005/06 R12).
+                bytecode::text_child_t child = {};
+                uint32_t type = 0;
+                if (!_text_child_at(writer, form, 0, &child) || !_text_type(writer, child.form, &type) || !_assumed(machine, assumption_t::memory, child.form < index && type == record.fields.data[0]))
+                {
+                    writer->broken = true;
+                    return false;
+                }
+                if (record.length == 0)
+                {
+                    return _text_write_name(writer, form.name_first, form.name_length) && _text_write(writer, core::text("{}"));
+                }
+                uint64_t stride = _stride_of(machine, record.fields.data[0]);
+                bool written = _text_write(writer, core::text("["));
+                for (uint32_t which = 0; which < record.length && written; which++)
+                {
+                    written = (which == 0 || _text_write(writer, core::text(", "))) && _text_value(writer, child.form, at + which * stride, 0, false, false, nullptr, depth + 1);
+                }
+                return written && _text_write(writer, core::text("]"));
             }
             if (form.kind == bytecode::text_kind_t::array)
             {
@@ -3677,6 +3953,21 @@ namespace pyco_script
                     {
                         within = within || _is_optional(&machine, record);
                         bytecode::record_t row = bytecode::record(program, record);
+                        if (row.kind == bytecode::record_kind_t::fixed)
+                        {
+                            // An element of a fixed array, by its element's size: a constant index's (005/06-2b).
+                            uint32_t element = row.fields.data[0];
+                            uint64_t stride = _stride_of(&machine, element);
+                            if (element < bytecode::RECORD_BASE || offset >= stride * row.length)
+                            {
+                                break;
+                            }
+                            uint64_t start = offset - offset % stride;
+                            found = start == offset ? element - bytecode::RECORD_BASE : UINT32_MAX;
+                            record = element - bytecode::RECORD_BASE;
+                            offset -= start;
+                            continue;
+                        }
                         uint32_t field = UINT32_MAX;
                         for (uint32_t index = 0; index < row.fields.count; index++)
                         {
@@ -3760,6 +4051,17 @@ namespace pyco_script
                 case format_t::array_record_pop:
                 case format_t::array_split:
                     ran = _array_row(&machine, outcome, frame, registers, shadows, instruction, at) ? ran : ran_t::refused;
+                    break;
+                case format_t::fixed_at:
+                case format_t::fixed_put:
+                case format_t::fixed_record_at:
+                case format_t::fixed_record_put:
+                case format_t::fixed_fill:
+                case format_t::fixed_record_fill:
+                    ran = _fixed_row(&machine, outcome, frame, registers, shadows, instruction, at) ? ran : ran_t::refused;
+                    break;
+                case format_t::fixed_slice:
+                    ran = _fixed_slice_row(&machine, outcome, frame, registers, shadows, instruction, at) ? ran : ran_t::refused;
                     break;
                 case format_t::extended:
                     PYCO_SCRIPT_UNUSED(_assumed(&machine, assumption_t::decoding, false)); // decoding gives the row, never `extended`

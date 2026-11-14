@@ -37,6 +37,7 @@ namespace
 
     struct _held_t
     {
+        uint32_t members;   // the checker's model's, its values' members (R37)
         uint32_t leaves;    // the IR's
         uint32_t constants; // the IR's
         uint32_t block;     // the block's bytes
@@ -47,7 +48,7 @@ namespace
     {
         built_program_t built = {};
         build_text(context->allocator, text, &built);
-        _held_t held = {.leaves = built.ir.leaves.count, .constants = built.ir.constants.count, .block = 0, .generated = false};
+        _held_t held = {.members = built.model.members.count, .leaves = built.ir.leaves.count, .constants = built.ir.constants.count, .block = 0, .generated = false};
         bytecode::verified_program_t program = {};
         core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
         held.generated = built.built && generate_bytecode(context, &built, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = 0}, &program, &message) == codegen::generated_t::generated;
@@ -81,7 +82,9 @@ void nested_defaults_are_held_by_their_nodes(test::context_t *context)
     {
         PYCO_SCRIPT_CHECK(context, held[index].leaves == held[0].leaves);
         PYCO_SCRIPT_CHECK(context, held[index].constants <= held[0].constants + (LEVELS[index] - LEVELS[0]));
-        PYCO_SCRIPT_CHECK(context, held[index].block <= held[0].block + 64 * (LEVELS[index] - LEVELS[0]));
+        // A level's record (four words), its two fields, its node (five words) and the node's two references (three
+        // words each): 17 words.
+        PYCO_SCRIPT_CHECK(context, held[index].block <= held[0].block + 17 * 4 * (LEVELS[index] - LEVELS[0]));
     }
     core::destroy(&text.bytes);
 }
@@ -142,6 +145,170 @@ void nested_constants_run_alike(test::context_t *context)
     PYCO_SCRIPT_REQUIRE(context, made);
     PYCO_SCRIPT_CHECK(context, runs_alike(context, plain.bytes.data, "a whole write over a plain enum's larger case"));
     core::destroy(&plain.bytes);
+}
+
+namespace
+{
+    // `s1 :: struct { a int = 1, b int = 2 }`, `s_k` two of `s_(k-1)`, then `holders` holder types, `holder_j ::
+    // struct { maybe ?s_k, n int = j }`, and `main` summing each `holder_j{}`'s `n` and whether its `maybe` is `none`.
+    void _holders_text(core::string_builder_t *text, uint32_t levels, uint32_t holders)
+    {
+        char line[200];
+        bool made = core::append(text, core::text("s1 :: struct { a int = 1, b int = 2 }\n\n"));
+        for (uint32_t level = 2; level <= levels && made; level++)
+        {
+            snprintf(line, sizeof(line), "s%u :: struct { a s%u, b s%u }\n\n", level, level - 1, level - 1);
+            made = core::append(text, core::text(line));
+        }
+        for (uint32_t holder = 1; holder <= holders && made; holder++)
+        {
+            snprintf(line, sizeof(line), "holder%u :: struct { maybe ?s%u, n int = %u }\n\n", holder, levels, holder);
+            made = core::append(text, core::text(line));
+        }
+        made = made && core::append(text, core::text("main :: function() int {\n    total := 0\n"));
+        for (uint32_t holder = 1; holder <= holders && made; holder++)
+        {
+            snprintf(line, sizeof(line), "    h%u := holder%u{}\n    total += h%u.n + (if h%u.maybe == none then 1 else 0)\n", holder, holder, holder, holder);
+            made = core::append(text, core::text(line));
+        }
+        made = made && core::append(text, core::text("    return total\n}\n")) && core::append_byte(text, '\0');
+        PYCO_SCRIPT_ASSERT(made, "the holders' program text");
+    }
+} // namespace
+
+void empty_optionals_are_zero_runs(test::context_t *context)
+{
+    // AQ181: an empty optional of a struct past the inline bytes, in a constant that is not zero, is a zero reference
+    // in the IR and a zero run in the block, never its payload's zeros: over k the IR's struct constants stay as they
+    // are and the block grows by a few words a level (at 06-2a-b, 16,385 struct constants and a block of 16,778,208
+    // bytes at k 22); over n holders the block grows by one holder's few words each. Each runs alike.
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    const uint32_t LEVELS[] = {10, 14, 18, 22};
+    _held_t held[PYCO_SCRIPT_COUNT_OF(LEVELS)] = {};
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(LEVELS); index++)
+    {
+        core::clear(&text.bytes);
+        _holders_text(&text, LEVELS[index], 1);
+        held[index] = _held(context, text.bytes.data);
+        PYCO_SCRIPT_CHECK(context, held[index].generated);
+        printf("an empty optional at %u levels: %u leaves, %u struct constants, a block of %u bytes\n", LEVELS[index], held[index].leaves, held[index].constants, held[index].block);
+    }
+    for (uint32_t index = 1; index < PYCO_SCRIPT_COUNT_OF(LEVELS); index++)
+    {
+        PYCO_SCRIPT_CHECK(context, held[index].constants == held[0].constants && held[index].leaves == held[0].leaves);
+        PYCO_SCRIPT_CHECK(context, held[index].block <= held[0].block + 64 * (LEVELS[index] - LEVELS[0]));
+    }
+    const uint32_t HOLDERS[] = {1, 4, 16};
+    _held_t many[PYCO_SCRIPT_COUNT_OF(HOLDERS)] = {};
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(HOLDERS); index++)
+    {
+        core::clear(&text.bytes);
+        _holders_text(&text, 18, HOLDERS[index]);
+        many[index] = _held(context, text.bytes.data);
+        PYCO_SCRIPT_CHECK(context, many[index].generated);
+        printf("%u holders of an empty optional at 18 levels: a block of %u bytes\n", HOLDERS[index], many[index].block);
+    }
+    // Each holder past the first adds its node, its optional's and its code: at most 512 bytes.
+    PYCO_SCRIPT_CHECK(context, many[2].block <= many[0].block + 512 * (HOLDERS[2] - HOLDERS[0]));
+    core::clear(&text.bytes);
+    _holders_text(&text, 11, 2);
+    PYCO_SCRIPT_CHECK(context, runs_alike(context, text.bytes.data, "holders of an empty optional past the inline bytes"));
+    PYCO_SCRIPT_CHECK(context, runs_alike(context, "s1 :: struct { a int = 1, b int = 2 }\n\ns2 :: struct { a s1, b s1 }\n\ns3 :: struct { a s2, b s2 }\n\ns4 :: struct { a s3, b s3 }\n\n"
+                                                   "s5 :: struct { a s4, b s4 }\n\ns6 :: struct { a s5, b s5 }\n\ns7 :: struct { a s6, b s6 }\n\ns8 :: struct { a s7, b s7 }\n\n"
+                                                   "s9 :: struct { a s8, b s8 }\n\nholder :: struct { maybe ?s9, n int = 4 }\n\n"
+                                                   "main :: function() (int, bool) {\n    h := holder{}\n    h.maybe = s9{}\n    full := (h.maybe ?? s9{}).b.a.a.a.a.a.a.a.b\n"
+                                                   "    h = holder{}\n    return full + h.n, h.maybe == none\n}\n",
+                                          "an empty optional's run written over a full one"));
+    core::destroy(&text.bytes);
+}
+
+namespace
+{
+    // R37's first product: `t` of `fields` int fields, each 1 by default, and `count` literals `t { .f0 = i }` in
+    // `main`, each a constant of its own.
+    void _literals_text(core::string_builder_t *text, uint32_t count, uint32_t fields)
+    {
+        char line[96];
+        bool made = core::append(text, core::text("t :: struct {"));
+        for (uint32_t field = 0; field < fields && made; field++)
+        {
+            snprintf(line, sizeof(line), "%s f%u int = 1", field == 0 ? "" : ",", field);
+            made = core::append(text, core::text(line));
+        }
+        made = made && core::append(text, core::text(" }\n\nmain :: function() int {\n    total := 0\n"));
+        for (uint32_t index = 0; index < count && made; index++)
+        {
+            snprintf(line, sizeof(line), "    x%u := t { .f0 = %u }\n    total = (total + x%u.f0) & 65535\n", index, index + 2, index);
+            made = core::append(text, core::text(line));
+        }
+        made = made && core::append(text, core::text("    return total\n}\n")) && core::append_byte(text, '\0');
+        PYCO_SCRIPT_ASSERT(made, "the literals' program text");
+    }
+
+    // R37's second: `A` a constant array of `elements` ints, and `count` constants of its slices, `S_i :: A[0 ..<
+    // elements - i]`, folded where a constant is required, each a constant array of its own, read in `main`.
+    void _slices_text(core::string_builder_t *text, uint32_t count, uint32_t elements)
+    {
+        char line[96];
+        bool made = core::append(text, core::text("A :: ["));
+        for (uint32_t element = 0; element < elements && made; element++)
+        {
+            snprintf(line, sizeof(line), "%s%u", element == 0 ? "" : ", ", element + 1);
+            made = core::append(text, core::text(line));
+        }
+        made = made && core::append(text, core::text("]\n\n"));
+        for (uint32_t index = 0; index < count && made; index++)
+        {
+            snprintf(line, sizeof(line), "S%u :: A[0 ..< %u]\n\n", index, elements - index);
+            made = core::append(text, core::text(line));
+        }
+        made = made && core::append(text, core::text("main :: function() int {\n    total := 0\n"));
+        for (uint32_t index = 0; index < count && made; index++)
+        {
+            snprintf(line, sizeof(line), "    s%u := S%u\n    total = (total + s%u[0]) & 65535\n", index, index, index);
+            made = core::append(text, core::text(line));
+        }
+        made = made && core::append(text, core::text("    return total\n}\n")) && core::append_byte(text, '\0');
+        PYCO_SCRIPT_ASSERT(made, "the slices' program text");
+    }
+} // namespace
+
+void literals_and_slices_cost_their_product(test::context_t *context)
+{
+    // R37: a struct literal's fold holds a member for each field of its type, and a constant array's slice its kept
+    // elements, each what its run writes; neither shares across literals or slices, by ruling. So n literals of an
+    // F-field type cost n·F in the model's members, the IR's leaves and the block's bytes, and n slices of an
+    // L-element array n·L in the members and the bytes: doubling either size at most doubles each, and no more.
+    struct shape_t
+    {
+        const char *name;
+        void (*write)(core::string_builder_t *, uint32_t, uint32_t);
+        bool leaves; // whether the IR's struct constants' leaves are a measure (a slice's elements are an array's)
+    };
+    static const shape_t SHAPES[] = {{"literals", _literals_text, true}, {"slices", _slices_text, false}};
+    // (n, F): the base, n doubled, F doubled.
+    static const uint32_t SIZES[3][2] = {{16, 64}, {32, 64}, {16, 128}};
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    for (const shape_t &shape : SHAPES)
+    {
+        _held_t held[3] = {};
+        for (uint32_t index = 0; index < 3; index++)
+        {
+            core::clear(&text.bytes);
+            shape.write(&text, SIZES[index][0], SIZES[index][1]);
+            held[index] = _held(context, text.bytes.data);
+            PYCO_SCRIPT_CHECK(context, held[index].generated);
+            printf("%s, n %u of %u: %u model members, %u IR leaves, a block of %u bytes\n", shape.name, SIZES[index][0], SIZES[index][1], held[index].members, held[index].leaves, held[index].block);
+        }
+        for (uint32_t index = 1; index < 3; index++)
+        {
+            // At most twice the base's, and a tenth more for what each program holds besides.
+            PYCO_SCRIPT_CHECK(context, 10 * uint64_t{held[index].members} <= 22 * uint64_t{held[0].members});
+            PYCO_SCRIPT_CHECK(context, 10 * uint64_t{held[index].block} <= 22 * uint64_t{held[0].block});
+            PYCO_SCRIPT_CHECK(context, !shape.leaves || 10 * uint64_t{held[index].leaves} <= 22 * uint64_t{held[0].leaves});
+        }
+    }
+    core::destroy(&text.bytes);
 }
 
 void the_deepest_nodes_copy_whole(test::context_t *context)
@@ -251,6 +418,41 @@ void an_empty_wide_array_is_a_program_array(test::context_t *context)
     core::destroy(&text.bytes);
 }
 
+void empty_strings_and_arrays_are_zero_words(test::context_t *context)
+{
+    // Rule 1 (06-2b): in a constant's bytes and a program array's elements an empty string's or array's word is 0 and
+    // any other one's its index plus 1, every translation leaving 0 as 0. Empty ones beside ones that are not, in a
+    // holder within the inline bytes, in one past them (its fields in a node), and as elements of constant arrays,
+    // copied, written and compared, on every engine.
+    struct program_row_t
+    {
+        const char *name;
+        const char *body;
+    };
+    static const program_row_t PROGRAMS[] = {
+        {"a holder within the inline bytes",
+         "holder :: struct { a string = \"\", b string = \"xy\", c []int = []int{}, d []int = [1, 2], e int = 3 }\n\n"
+         "main :: function() (int, int, int, bool, bool) {\n    h := holder{}\n    k := h\n    k.a += \"z\"\n    k.c = [4]\n"
+         "    return h.a.length() + h.b.length(), h.c.length() + k.c.length(), k.a.length() + h.d.length() + h.e, h == holder{}, k == holder{}\n}\n"},
+        {"a holder past the inline bytes",
+         "holder :: struct { pad big, a string = \"\", b string = \"xy\", c []int = []int{}, d []int = [1, 2] }\n\n"
+         "main :: function() (int, int, int64, bool) {\n    h := holder{}\n    k := h\n    k.a += \"z\"\n"
+         "    return h.a.length() + h.b.length() + k.a.length(), h.c.length() + h.d.length(), h.pad.x.ag, h == holder{}\n}\n"},
+        {"constant arrays of them",
+         "NAMES :: [\"\", \"ab\", \"\"]\n\nLISTS :: [[]int{}, [1, 2], []int{}]\n\n"
+         "main :: function() (int, int, int, bool) {\n    n := NAMES\n    l := LISTS\n"
+         "    return n[0].length() + n[1].length() + n[2].length(), l[0].length() + l[1].length() + l[2].length(), n.length() + l.length(), n[0] == n[2]\n}\n"},
+    };
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
+    {
+        core::clear(&text.bytes);
+        PYCO_SCRIPT_REQUIRE(context, core::append(&text, core::text(_BIG)) && core::append(&text, core::text(PROGRAMS[index].body)) && core::append_byte(&text, '\0'));
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, text.bytes.data, PROGRAMS[index].name));
+    }
+    core::destroy(&text.bytes);
+}
+
 void wide_arrays_run_alike(test::context_t *context)
 {
     // Each kind R36 builds by code, on the interpreter, the evaluator and the VM, at O0 and optimized: a literal in a
@@ -269,6 +471,9 @@ void wide_arrays_run_alike(test::context_t *context)
          "bag :: enum { empty, full(items []big) }\n\nmain :: function() int {\n    b := bag.full([big{}, big{}])\n    return match b {\n        .empty => 0\n        .full(items) => items.length()\n    }\n}\n"},
         {"an optional's payload holding one", "keeper :: struct { maybe ?[]big = [big{}, big{}] }\n\nmain :: function() int {\n    k := keeper{}\n    return (k.maybe ?? []big{}).length()\n}\n"},
         {"an outer array's element", "NESTED :: [[big{}], [big{}, big{}]]\n\nmain :: function() (int64, int) {\n    n := NESTED\n    return n[1][1].c, n.length()\n}\n"},
+        // A fixed array of an element holding one (06-2b, R35): the element built once, its array the run's, and every
+        // place filled from it, each retaining it.
+        {"a fixed array filled with an element holding one", "holder :: struct { items []big = [big{}], n int = 1 }\n\nmain :: function() (int, int64) {\n    cells := [100]holder{}\n    return cells[50].items.length() + cells[99].n, cells[7].items[0].b\n}\n"},
     };
     core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
@@ -278,4 +483,94 @@ void wide_arrays_run_alike(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, runs_alike(context, text.bytes.data, PROGRAMS[index].name));
     }
     core::destroy(&text.bytes);
+}
+
+namespace
+{
+    // One shape's compile at a length (06-2b): its tracked peak through the IR and codegen, its processor time, its
+    // block's bytes and a verify of the block alone, its processor time.
+    struct _by_length_t
+    {
+        size_t peak;
+        uint64_t compile;
+        uint64_t verify;
+        uint32_t block;
+        bool generated;
+    };
+
+    _by_length_t _compile_by_length(test::context_t *context, const char *text)
+    {
+        _by_length_t made = {};
+        core::tracking_allocator_t tracking = {.parent = context->allocator};
+        const allocator_t *allocator = core::allocator_of(&tracking);
+        uint64_t started = test::process_nanoseconds();
+        built_program_t built = {};
+        build_text(allocator, text, &built);
+        bytecode::verified_program_t program = {};
+        core::string_builder_t message = {.bytes = {.allocator = allocator}};
+        diagnostics::list_t list = {.allocator = allocator};
+        made.generated = built.built && codegen::generate(allocator, &built.ir, &built.registry, &list, &program, &message, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = 0}) == codegen::generated_t::generated;
+        made.compile = test::process_nanoseconds() - started;
+        made.peak = tracking._peak_bytes;
+        if (made.generated)
+        {
+            made.block = bytecode::program(&program)->size;
+            bytecode::rejection_t rejection = {};
+            started = test::process_nanoseconds();
+            made.generated = bytecode::verify(allocator, bytecode::program(&program), &rejection) == bytecode::verified_t::accepted;
+            made.verify = test::process_nanoseconds() - started;
+        }
+        if (!made.generated)
+        {
+            printf("not generated: %.*s\n", static_cast<int>(message.bytes.count), message.bytes.data);
+        }
+        bytecode::destroy(&program);
+        diagnostics::destroy(&list);
+        core::destroy(&message.bytes);
+        destroy(&built);
+        PYCO_SCRIPT_CHECK(context, core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0);
+        core::destroy(&tracking);
+        return made;
+    }
+} // namespace
+
+void fixed_arrays_cost_nothing_by_their_length(test::context_t *context)
+{
+    // R35's lowering's condition: nothing at compile or verify time walks a fixed array by its length, which the source
+    // writes in a few digits. Each shape compiled at a length of 2^10 and of 2^28 bytes: its compile's tracked peak and
+    // processor time, the block's bytes and the verify's processor time flat, the block a few bytes apart (the length's
+    // constant). The shapes: a zero local, a repeated record of a non-zero default (filled), a struct holding one, an
+    // optional's and an enum's payload of one, and an array of arrays. Nothing is run: a run's work is the bytes it
+    // writes (R28).
+    static const char *const SHAPES[] = {
+        "main :: function() int {\n    x := [N]uint8{}\n    return x.length()\n}\n",
+        "tile :: struct { kind uint8 = 1 }\n\nmain :: function() uint8 {\n    x := [N]tile{}\n    return x[3].kind\n}\n",
+        "tile :: struct { kind uint8 = 1 }\n\nworld :: struct { cells [N]tile, n int = 3 }\n\nmain :: function() int {\n    w := world{}\n    return w.n\n}\n",
+        "tile :: struct { kind uint8 = 1 }\n\nholder :: struct { maybe ?[N]tile = [N]tile{}, n int = 2 }\n\nshape :: enum { dot, full(cells [N]tile) }\n\nmain :: function() int {\n    h := holder{}\n    s := shape.full([N]tile{})\n    n := match s {\n        .dot => 0\n        .full(cells) => int(cells[1].kind)\n    }\n    return h.n + n\n}\n",
+        "tile :: struct { kind uint8 = 1 }\n\nmain :: function() uint8 {\n    x := [N][16]tile{}\n    return x[2][3].kind\n}\n",
+    };
+    const char *const NAMES[] = {"a zero local", "a repeated record filled", "a struct holding one", "an optional's and an enum's payload", "an array of arrays"};
+    for (uint32_t shape = 0; shape < PYCO_SCRIPT_COUNT_OF(SHAPES); shape++)
+    {
+        _by_length_t measured[2] = {};
+        for (uint32_t size = 0; size < 2; size++)
+        {
+            uint32_t length = (size == 0 ? 1u << 10 : 1u << 28) / (shape == 4 ? 16u : 1u);
+            // Each `N` the length.
+            core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+            bool written = true;
+            for (const char *at = SHAPES[shape]; *at != '\0' && written; at++)
+            {
+                written = *at == 'N' ? core::append_unsigned(&text, length) : core::append_byte(&text, *at);
+            }
+            PYCO_SCRIPT_REQUIRE(context, written && core::append_byte(&text, '\0'));
+            measured[size] = _compile_by_length(context, text.bytes.data);
+            core::destroy(&text.bytes);
+        }
+        printf("%s: peak %zu then %zu bytes, compile %.3f then %.3f ms, block %u then %u bytes, verify %.3f then %.3f ms\n", NAMES[shape], measured[0].peak, measured[1].peak, measured[0].compile / 1e6, measured[1].compile / 1e6, measured[0].block,
+               measured[1].block, measured[0].verify / 1e6, measured[1].verify / 1e6);
+        bool flat = measured[0].generated && measured[1].generated && measured[1].peak <= measured[0].peak + 65536 && measured[1].block <= measured[0].block + 64 &&
+                    measured[1].compile <= 4 * measured[0].compile + 20000000 && measured[1].verify <= 4 * measured[0].verify + 20000000;
+        PYCO_SCRIPT_CHECK(context, flat);
+    }
 }

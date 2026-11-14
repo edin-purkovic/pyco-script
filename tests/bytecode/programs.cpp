@@ -31,7 +31,9 @@ bool build_unverified(const allocator_t *allocator, const hand_function_t *funct
     for (uint32_t index = 0; memory && index < memory->records.count && kept; index++)
     {
         uint32_t at = 0;
-        kept = bytecode::add_record(&builder, memory->records.data[index].kind, memory->records.data[index].fields, &at) == bytecode::built_t::kept && at == index;
+        const hand_record_t &record = memory->records.data[index];
+        bytecode::built_t built = record.kind == bytecode::record_kind_t::fixed ? bytecode::add_fixed_record(&builder, record.fields.data[0], record.length, &at) : bytecode::add_record(&builder, record.kind, record.fields, &at);
+        kept = built == bytecode::built_t::kept && at == index;
     }
     for (uint32_t index = 0; memory && index < memory->strings.count && kept; index++)
     {
@@ -420,8 +422,9 @@ namespace
     const uint8_t EMPTY_OPTIONAL_BYTES[16] = {};
     const uint8_t HOLDER_OF_BYTES[24] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0};
     const hand_array_t ARRAY_STRING_ARRAYS[] = {{bytecode::RECORD_BASE + 2, 1, {EMPTY_OPTIONAL_BYTES, 16}}, {bytecode::RECORD_BASE + 4, 1, {HOLDER_OF_BYTES, 24}}};
-    const uint8_t ARRAY_FIRST_WORD[] = {0, 0, 0, 0, 0, 0, 0, 0};
-    const uint8_t ARRAY_SECOND_WORD[] = {1, 0, 0, 0, 0, 0, 0, 0};
+    // A constant's array word: 0 the empty one, else its index plus 1 (rule 1, 06-2b).
+    const uint8_t ARRAY_FIRST_WORD[] = {1, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t ARRAY_SECOND_WORD[] = {2, 0, 0, 0, 0, 0, 0, 0};
     const hand_constant_t ARRAY_STRING_CONSTANTS[] = {{3, {ARRAY_FIRST_WORD, 8}}, {5, {ARRAY_SECOND_WORD, 8}}};
     const type_t ARRAY_STRING_PARAMETERS[] = {type_t::address, type_t::address};
     const bytecode::parameter_mode_t ARRAY_STRING_MODES[] = {bytecode::parameter_mode_t::value, bytecode::parameter_mode_t::value};
@@ -469,9 +472,11 @@ namespace
 
     const uint32_t NAMED_FIELDS[] = {bytecode::RECORD_BASE + 0, static_cast<uint32_t>(type_t::int32)};
     const hand_record_t STRING_RECORDS[] = {{{nullptr, 0}, bytecode::record_kind_t::string}, {{NAMED_FIELDS, 2}}};
-    const core::string_view_t STRING_TEXTS[] = {core::text("h\xc3\xa9llo"), core::text("ab")};
-    const uint8_t FIRST_STRING_BYTES[] = {0, 0, 0, 0, 0, 0, 0, 0};
-    const uint8_t NAMED_BYTES[] = {1, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0};
+    // The empty string last, named by no word (rule 1, 06-2b: a word names a string that is not empty).
+    const core::string_view_t STRING_TEXTS[] = {core::text("h\xc3\xa9llo"), core::text("ab"), core::text("")};
+    // A constant's string word: 0 for "", else its index plus 1 (rule 1, 06-2b).
+    const uint8_t FIRST_STRING_BYTES[] = {1, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t NAMED_BYTES[] = {2, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0};
     const hand_constant_t STRING_CONSTANTS[] = {{0, {FIRST_STRING_BYTES, 8}}, {1, {NAMED_BYTES, 16}}};
 
     const type_t STRING_RESULTS[] = {type_t::int32, type_t::uint8, type_t::int32, type_t::int32, type_t::boolean, type_t::int32, type_t::int32};
@@ -515,7 +520,7 @@ namespace
     };
 } // namespace
 
-const hand_memory_t STRING_MEMORY = {{STRING_RECORDS, 2}, {STRING_CONSTANTS, 2}, {STRING_TEXTS, 2}};
+const hand_memory_t STRING_MEMORY = {{STRING_RECORDS, 2}, {STRING_CONSTANTS, 2}, {STRING_TEXTS, 3}};
 const hand_function_t STRING_FUNCTIONS[2] = {
     {.name = "main", .parameters = {}, .results = {STRING_RESULTS, 7}, .write_back_count = 0, .frame_size = 17, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
      .code = {STRING_CODE, PYCO_SCRIPT_COUNT_OF(STRING_CODE)}, .name_range = {}, .modes = {}, .slots = {STRING_SLOTS, 5}, .memory_size = 48, .counted_first = 0, .counted_count = 5},
@@ -558,21 +563,24 @@ namespace
                                            {{ARRAY_ELEMENT, 1}, bytecode::record_kind_t::array},
                                            {{ARRAY_HOLDER_FIELDS, 2}},
                                            {{HOLDER_ELEMENT, 1}, bytecode::record_kind_t::array}};
-    const core::string_view_t ARRAY_TEXTS[] = {core::text("h\xc3\xa9llo"), core::text("ab"), core::text("a,b"), core::text(",")};
+    // The empty string last, named by no word (rule 1, 06-2b).
+    const core::string_view_t ARRAY_TEXTS[] = {core::text("h\xc3\xa9llo"), core::text("ab"), core::text("a,b"), core::text(","), core::text("")};
     const uint8_t INT32_BYTES[] = {1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0};
-    const uint8_t STRING_WORDS[] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
-    const uint8_t ARRAY_WORDS[] = {0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0};
+    // A constant's or a program array's element's word: 0 the empty one (array 2), else its index plus 1 (rule 1,
+    // 06-2b).
+    const uint8_t STRING_WORDS[] = {1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t ARRAY_WORDS[] = {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     const uint8_t BOOL_BYTES[] = {1, 0};
     const hand_array_t ARRAY_ARRAYS[] = {{static_cast<uint32_t>(type_t::int32), 3, {INT32_BYTES, 12}},
                                          {bytecode::RECORD_BASE + 0, 2, {STRING_WORDS, 16}},
                                          {static_cast<uint32_t>(type_t::int32), 0, {nullptr, 0}},
                                          {bytecode::RECORD_BASE + 1, 2, {ARRAY_WORDS, 16}},
                                          {static_cast<uint32_t>(type_t::boolean), 2, {BOOL_BYTES, 2}}};
-    const uint8_t HOLDER_BYTES[] = {0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0};
-    const uint8_t ARRAY_0_WORD[] = {0, 0, 0, 0, 0, 0, 0, 0};
-    const uint8_t STRING_2_WORD[] = {2, 0, 0, 0, 0, 0, 0, 0};
-    const uint8_t STRING_3_WORD[] = {3, 0, 0, 0, 0, 0, 0, 0};
-    const uint8_t ARRAY_3_WORD[] = {3, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t HOLDER_BYTES[] = {1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t ARRAY_0_WORD[] = {1, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t STRING_2_WORD[] = {3, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t STRING_3_WORD[] = {4, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t ARRAY_3_WORD[] = {4, 0, 0, 0, 0, 0, 0, 0};
     const hand_constant_t ARRAY_CONSTANTS[] = {{5, {HOLDER_BYTES, 16}}, {1, {ARRAY_0_WORD, 8}}, {0, {STRING_2_WORD, 8}}, {0, {STRING_3_WORD, 8}}, {4, {ARRAY_3_WORD, 8}}};
     constexpr uint8_t ARRAY_INT32 = static_cast<uint8_t>(type_t::int32);
     constexpr uint8_t ARRAY_INT64 = static_cast<uint8_t>(type_t::int64);
@@ -659,7 +667,7 @@ namespace
     };
 } // namespace
 
-const hand_memory_t ARRAY_MEMORY = {{ARRAY_RECORDS, 7}, {ARRAY_CONSTANTS, 5}, {ARRAY_TEXTS, 4}, {ARRAY_FORMS, 2}, {ARRAY_FORMATS, 1}, {ARRAY_ARRAYS, 5}};
+const hand_memory_t ARRAY_MEMORY = {{ARRAY_RECORDS, 7}, {ARRAY_CONSTANTS, 5}, {ARRAY_TEXTS, 5}, {ARRAY_FORMS, 2}, {ARRAY_FORMATS, 1}, {ARRAY_ARRAYS, 5}};
 const hand_function_t ARRAY_BOUNDS_FUNCTIONS[1] = {
     {.name = "main", .parameters = {}, .results = {BOUNDS_RESULTS, 1}, .write_back_count = 0, .frame_size = 4, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
      .code = {BOUNDS_CODE, PYCO_SCRIPT_COUNT_OF(BOUNDS_CODE)}, .name_range = {}, .modes = {}, .slots = {BOUNDS_SLOTS, 2}, .memory_size = 16, .counted_first = 0, .counted_count = 2},
@@ -667,6 +675,117 @@ const hand_function_t ARRAY_BOUNDS_FUNCTIONS[1] = {
 const hand_function_t ARRAY_FUNCTIONS[1] = {
     {.name = "main", .parameters = {}, .results = {ARRAY_RESULTS, 9}, .write_back_count = 0, .frame_size = 32, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
      .code = {ARRAY_CODE, PYCO_SCRIPT_COUNT_OF(ARRAY_CODE)}, .name_range = {}, .modes = {}, .slots = {ARRAY_SLOTS, 8}, .memory_size = 72, .counted_first = 0, .counted_count = 8},
+};
+
+// ---- a fixed program (005/06-2b) ------------------------------------------------------------------------------------
+
+// s0 a `[4]int32` at 0, s1 a `point` at 16, s2 a `[3]point` at 24, s3 a `[]int32` at 48, counted. `main`: s0 zeroed, 7
+// stored at s0[2] and loaded back (r3 7) at 8 and 10; s1 zeroed and its y 7, then s2 zeroed and filled with s1 at 22;
+// s1's x 5, stored at s2[2] at 28; s2[0] loaded into s1 at 32; s2[2].x by its offset 16 (r8 5) at 34, s1.y (r9 7) at
+// 36; s0 filled with 5 at 38 and s0[3] by its offset 12 (r10 5) at 40; a reference to s2[1] at 42 and its y (r12 7) at
+// 44; s3 = s0[1 ..< 3] at 52 (AQ184) and its length (r22 2) at 54; returned (7, 5, 7, 5, 7, 2).
+namespace
+{
+    using bytecode::instruction_t;
+    using bytecode::opcode_t;
+    using bytecode::slot_kind_t;
+    using bytecode::type_t;
+
+    constexpr uint32_t FIXED_INT32 = static_cast<uint32_t>(type_t::int32);
+    const uint32_t FIXED_INT32_ELEMENT[] = {FIXED_INT32};
+    const uint32_t FIXED_POINT_FIELDS[] = {FIXED_INT32, FIXED_INT32};
+    const uint32_t FIXED_POINT_ELEMENT[] = {bytecode::RECORD_BASE + 1};
+    const hand_record_t FIXED_RECORDS[] = {{{FIXED_INT32_ELEMENT, 1}, bytecode::record_kind_t::fixed, 4},
+                                           {{FIXED_POINT_FIELDS, 2}},
+                                           {{FIXED_POINT_ELEMENT, 1}, bytecode::record_kind_t::fixed, 3},
+                                           {{FIXED_INT32_ELEMENT, 1}, bytecode::record_kind_t::array}};
+    constexpr uint32_t FIXED_INT64 = static_cast<uint32_t>(type_t::int64);
+    const type_t FIXED_RESULTS[] = {type_t::int32, type_t::int32, type_t::int32, type_t::int32, type_t::int32, type_t::int32};
+    const bytecode::slot_t FIXED_SLOTS[] = {{slot_kind_t::memory, 0, 0}, {slot_kind_t::memory, 1, 16}, {slot_kind_t::memory, 2, 24}, {slot_kind_t::memory, 3, 48}};
+    const instruction_t FIXED_CODE[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::load_immediate, .a = 1, .b = FIXED_INT32, .c = 0, .d = 0, .word = 2},
+        {.opcode = opcode_t::load_immediate, .a = 2, .b = FIXED_INT32, .c = 0, .d = 0, .word = 7},
+        {.opcode = opcode_t::fixed_store, .a = 2, .b = 0, .c = 1, .d = 0, .word = FIXED_INT32 | 0u << 8},
+        {.opcode = opcode_t::fixed_load, .a = 3, .b = 0, .c = 1, .d = 0, .word = FIXED_INT32 | 0u << 8},
+        {.opcode = opcode_t::address_of, .a = 4, .b = 0, .c = 0, .d = 0, .word = 16},
+        {.opcode = opcode_t::zero, .a = 4, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::store_through, .a = 2, .b = 4, .c = FIXED_INT32, .d = 0, .word = 4},
+        {.opcode = opcode_t::address_of, .a = 5, .b = 0, .c = 0, .d = 0, .word = 24},
+        {.opcode = opcode_t::zero, .a = 5, .b = 0, .c = 0, .d = 0, .word = 2u << 8},
+        {.opcode = opcode_t::fixed_fill_record, .a = 5, .b = 4, .c = 0, .d = 0, .word = 2u << 8},
+        {.opcode = opcode_t::load_immediate, .a = 6, .b = FIXED_INT32, .c = 0, .d = 0, .word = 5},
+        {.opcode = opcode_t::store_through, .a = 6, .b = 4, .c = FIXED_INT32, .d = 0, .word = 0},
+        {.opcode = opcode_t::fixed_store_record, .a = 4, .b = 5, .c = 1, .d = 0, .word = 2u << 8},
+        {.opcode = opcode_t::load_immediate, .a = 7, .b = FIXED_INT32, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::fixed_load_record, .a = 4, .b = 5, .c = 7, .d = 0, .word = 2u << 8},
+        {.opcode = opcode_t::load_through, .a = 8, .b = 5, .c = FIXED_INT32, .d = 0, .word = 16},
+        {.opcode = opcode_t::load_through, .a = 9, .b = 4, .c = FIXED_INT32, .d = 0, .word = 4},
+        {.opcode = opcode_t::fixed_fill, .a = 0, .b = 6, .c = 0, .d = 0, .word = FIXED_INT32 | 0u << 8},
+        {.opcode = opcode_t::load_through, .a = 10, .b = 0, .c = FIXED_INT32, .d = 0, .word = 12},
+        {.opcode = opcode_t::address_field, .a = 11, .b = 5, .c = 0, .d = 0, .word = 8},
+        {.opcode = opcode_t::load_through, .a = 12, .b = 11, .c = FIXED_INT32, .d = 0, .word = 4},
+        {.opcode = opcode_t::address_of, .a = 19, .b = 0, .c = 0, .d = 0, .word = 48},
+        {.opcode = opcode_t::load_immediate, .a = 20, .b = FIXED_INT64, .c = 0, .d = 0, .word = 1},
+        {.opcode = opcode_t::load_immediate, .a = 21, .b = FIXED_INT64, .c = 0, .d = 0, .word = 3},
+        {.opcode = opcode_t::fixed_slice, .a = 19, .b = 0, .c = 20, .d = 0, .word = 21u | 0u << 8},
+        {.opcode = opcode_t::array_length, .a = 22, .b = 19, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 13, .b = 3, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 14, .b = 8, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 15, .b = 9, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 16, .b = 10, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 17, .b = 12, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 18, .b = 22, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 13, .b = 6, .c = 0, .d = 0, .word = 0},
+    };
+} // namespace
+
+const hand_memory_t FIXED_MEMORY = {{FIXED_RECORDS, 4}, {}, {}, {}, {}, {}};
+const hand_function_t FIXED_FUNCTIONS[1] = {
+    {.name = "main", .parameters = {}, .results = {FIXED_RESULTS, 6}, .write_back_count = 0, .frame_size = 23, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {FIXED_CODE, PYCO_SCRIPT_COUNT_OF(FIXED_CODE)}, .name_range = {}, .modes = {}, .slots = {FIXED_SLOTS, 4}, .memory_size = 56, .counted_first = 3, .counted_count = 1},
+};
+
+// A fixed array filled with a counted element (005/06-2b): records 0 []int32 and 1 [3][]int32; s0 a []int32 at 0, s1
+// the fixed array at 8, both counted. `main`: s0 zeroed and 7 pushed (the run's array, its count 1); s1 zeroed and
+// filled with s0, each copy retained (its count 4); 8 pushed onto s0, a copy on write, so s1[2], reached by its
+// offset, keeps one element: returned (1, 2). The compiler fills only with a constant, whose arrays and strings no
+// count moves, so only a hand program reaches the fill's retain.
+namespace
+{
+    using bytecode::instruction_t;
+    using bytecode::opcode_t;
+    using bytecode::slot_kind_t;
+    using bytecode::type_t;
+
+    constexpr uint32_t COUNTED_INT32 = static_cast<uint32_t>(type_t::int32);
+    const uint32_t COUNTED_INT32_ELEMENT[] = {COUNTED_INT32};
+    const uint32_t COUNTED_ARRAY_ELEMENT[] = {bytecode::RECORD_BASE + 0};
+    const hand_record_t COUNTED_RECORDS[] = {{{COUNTED_INT32_ELEMENT, 1}, bytecode::record_kind_t::array}, {{COUNTED_ARRAY_ELEMENT, 1}, bytecode::record_kind_t::fixed, 3}};
+    const type_t COUNTED_RESULTS[] = {type_t::int32, type_t::int32};
+    const bytecode::slot_t COUNTED_SLOTS[] = {{slot_kind_t::memory, 0, 0}, {slot_kind_t::memory, 1, 8}};
+    const instruction_t COUNTED_CODE[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::load_immediate, .a = 2, .b = COUNTED_INT32, .c = 0, .d = 0, .word = 7},
+        {.opcode = opcode_t::array_push, .a = 0, .b = 2, .c = COUNTED_INT32, .d = 0, .word = 0},
+        {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 8},
+        {.opcode = opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::fixed_fill_record, .a = 1, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::load_immediate, .a = 3, .b = COUNTED_INT32, .c = 0, .d = 0, .word = 8},
+        {.opcode = opcode_t::array_push, .a = 0, .b = 3, .c = COUNTED_INT32, .d = 0, .word = 0},
+        {.opcode = opcode_t::address_field, .a = 4, .b = 1, .c = 0, .d = 0, .word = 16},
+        {.opcode = opcode_t::array_length, .a = 5, .b = 4, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::array_length, .a = 6, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 5, .b = 2, .c = 0, .d = 0, .word = 0},
+    };
+} // namespace
+
+const hand_memory_t FIXED_COUNTED_MEMORY = {{COUNTED_RECORDS, 2}, {}, {}, {}, {}, {}};
+const hand_function_t FIXED_COUNTED_FUNCTIONS[1] = {
+    {.name = "main", .parameters = {}, .results = {COUNTED_RESULTS, 2}, .write_back_count = 0, .frame_size = 7, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {COUNTED_CODE, PYCO_SCRIPT_COUNT_OF(COUNTED_CODE)}, .name_range = {}, .modes = {}, .slots = {COUNTED_SLOTS, 2}, .memory_size = 32, .counted_first = 0, .counted_count = 2},
 };
 
 // ---- a text program (plans/005-data 05 R25, R27) -------------------------------------------------------------------
@@ -711,11 +830,12 @@ namespace
                                           {{TEXT_INT_FIELDS, 1}},
                                           {{TEXT_OPTIONAL_FIELDS, 1}, bytecode::record_kind_t::optional}};
     const core::string_view_t TEXT_STRINGS[] = {core::text("a\"b"), {.data = TEXT_EXPECTED, .length = sizeof(TEXT_EXPECTED) - 1}, core::text(" \tab c\n")};
-    const uint8_t TEXT_POINT_BYTES[] = {7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    // String words: 0 for "", else the string's index plus 1 (rule 1, 06-2b).
+    const uint8_t TEXT_POINT_BYTES[] = {7, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
     const uint8_t TEXT_SHAPE_BYTES[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x04, 0x40};
     const uint8_t TEXT_SOME_BYTES[] = {5, 0, 0, 0, 1, 0, 0, 0};
-    const uint8_t TEXT_EXPECTED_BYTES[] = {1, 0, 0, 0, 0, 0, 0, 0};
-    const uint8_t TEXT_BLANKS_BYTES[] = {2, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t TEXT_EXPECTED_BYTES[] = {2, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t TEXT_BLANKS_BYTES[] = {3, 0, 0, 0, 0, 0, 0, 0};
     const hand_constant_t TEXT_CONSTANTS[] = {{1, {TEXT_POINT_BYTES, 16}}, {4, {TEXT_SHAPE_BYTES, 16}}, {6, {TEXT_SOME_BYTES, 8}}, {0, {TEXT_EXPECTED_BYTES, 8}}, {0, {TEXT_BLANKS_BYTES, 8}}};
 
     const bytecode::text_child_input_t TEXT_POINT_CHILDREN[] = {{core::text("x"), 0, 0}, {core::text("name"), 1, 0}};

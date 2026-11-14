@@ -38,6 +38,7 @@ struct hand_record_t
 {
     pyco_script::core::view_t<const uint32_t> fields;
     pyco_script::bytecode::record_kind_t kind = pyco_script::bytecode::record_kind_t::structure; // an enum's for its cases' payloads (005/03 C6), an optional's for its payload (005/04 R5)
+    uint32_t length = 0; // a fixed array's, its one field its element (005/06 R2)
 };
 
 struct hand_constant_t
@@ -115,6 +116,13 @@ extern const hand_function_t STRING_FUNCTIONS[2];
 // returns (4, 2, 7, 7, 0, 2, false, 3, 18).
 extern const hand_memory_t ARRAY_MEMORY;
 extern const hand_function_t ARRAY_FUNCTIONS[1];
+// The fixed program of programs.cpp (005/06-2b, R2, R35): `[4]int32` (record 0), `point` of two int32s (record 1) and
+// `[3]point` (record 2), and `main`, which runs each fixed row, a constant index as an offset (`load_through`) and a
+// reference to an element (`address_field`), and returns (7, 5, 7, 5, 7).
+extern const hand_memory_t FIXED_MEMORY;
+extern const hand_function_t FIXED_FUNCTIONS[1];
+extern const hand_memory_t FIXED_COUNTED_MEMORY;
+extern const hand_function_t FIXED_COUNTED_FUNCTIONS[1];
 // A shared array stored out of bounds (R16), of ARRAY_MEMORY: `main` traps with index_out_of_bounds.
 extern const hand_function_t ARRAY_BOUNDS_FUNCTIONS[1];
 // The text program of programs.cpp (plans/005-data 05 R25, R27): a struct holding a string, an enum with payloads, an

@@ -293,3 +293,73 @@ void struct_limits_are_reported(test::context_t *context)
         core::destroy(&chain.bytes);
     }
 }
+
+void zero_and_default_values_are_shared(test::context_t *context)
+{
+    // AQ179's class at the checker's layer (AQ181): a type's default and its zero value are each one model value, its
+    // members its fields' values, shared, so the model and the compile's tracked peak grow by a few values a level of
+    // nesting, never doubling. `s1 :: struct { a int = 1, b int = 2 }`, `s_k` two of `s_(k-1)`, and three shapes:
+    // `s_k{}` (a default whose leaves are not zero), `holder{}` of `holder :: struct { maybe ?s_k, n int = 1 }` (an
+    // empty optional's zero payload inside a constant), and `?s_k{}` alone. At 06-2a-b the last two made 2^k values:
+    // 8,388,640 of the model's constants and 1.5 GB at k 22.
+    const uint32_t LEVELS[] = {8, 12, 16, 18};
+    const char *const SHAPES[3] = {"s_k{}", "holder{}", "?s_k{}"};
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    for (uint32_t shape = 0; shape < 3; shape++)
+    {
+        uint32_t constants[PYCO_SCRIPT_COUNT_OF(LEVELS)] = {};
+        size_t peaks[PYCO_SCRIPT_COUNT_OF(LEVELS)] = {};
+        for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(LEVELS); index++)
+        {
+            uint32_t k = LEVELS[index];
+            core::clear(&text.bytes);
+            char line[160];
+            bool made = core::append(&text, core::text("s1 :: struct { a int = 1, b int = 2 }\n\n"));
+            for (uint32_t level = 2; level <= k && made; level++)
+            {
+                snprintf(line, sizeof(line), "s%u :: struct { a s%u, b s%u }\n\n", level, level - 1, level - 1);
+                made = core::append(&text, core::text(line));
+            }
+            if (shape == 0)
+            {
+                // A leaf's path: `.b` down to `s1`, then its `a`.
+                made = made && core::append(&text, core::text("main :: function() int {\n    x := s"));
+                snprintf(line, sizeof(line), "%u{}\n    return x", k);
+                made = made && core::append(&text, core::text(line));
+                for (uint32_t level = 1; level < k && made; level++)
+                {
+                    made = core::append(&text, core::text(".b"));
+                }
+                snprintf(line, sizeof(line), ".a\n}\n");
+            }
+            else if (shape == 1)
+            {
+                snprintf(line, sizeof(line), "holder :: struct { maybe ?s%u, n int = 1 }\n\nmain :: function() int {\n    h := holder{}\n    return h.n\n}\n", k);
+            }
+            else
+            {
+                snprintf(line, sizeof(line), "main :: function() bool {\n    o := ?s%u{}\n    return o == none\n}\n", k);
+            }
+            made = made && core::append(&text, core::text(line)) && core::append_byte(&text, '\0');
+            PYCO_SCRIPT_REQUIRE(context, made);
+            core::tracking_allocator_t tracking = {.parent = context->allocator};
+            const allocator_t *allocator = core::allocator_of(&tracking);
+            const program_file_t files[] = {{"main.pyco", text.bytes.data}};
+            compiled_program_t compiled = {};
+            compile_program(allocator, allocator, files, 1, "main", &compiled);
+            PYCO_SCRIPT_CHECK(context, compiled.checked && !diagnostics::has_errors(&compiled.diagnostics));
+            constants[index] = compiled.model.constants.count;
+            peaks[index] = core::peak_bytes(&tracking);
+            destroy_program(&compiled);
+            core::destroy(&tracking);
+            printf("%s at %u levels: %u model constants, a tracked peak of %zu bytes\n", SHAPES[shape], k, constants[index], peaks[index]);
+        }
+        for (uint32_t index = 1; index < PYCO_SCRIPT_COUNT_OF(LEVELS); index++)
+        {
+            uint32_t levels = LEVELS[index] - LEVELS[0];
+            PYCO_SCRIPT_CHECK(context, constants[index] <= constants[0] + 8 * levels);
+            PYCO_SCRIPT_CHECK(context, peaks[index] <= peaks[0] + 4096 * levels);
+        }
+    }
+    core::destroy(&text.bytes);
+}

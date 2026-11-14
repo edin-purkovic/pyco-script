@@ -76,6 +76,12 @@ seconds added to frames, a local position passed where a world position belongs.
   parameter (E0506). A distinct type is a type of its own, never one of its base's family.
 - **Methods** may be defined on a distinct type, as on any type a script declares. A distinct struct has the base's
   fields but none of its methods.
+- **A distinct array or fixed array** keeps its base's operators, `==` and `!=`, but none of its elements or methods:
+  an index, a slice, a `for` and a method take a conversion to the base first, `row(cells)[1]`, which costs nothing
+  (E0914, E0907, E0604, each with that conversion in its note). A distinct type defined over a written type,
+  `distinct [3]int`, converts back through an alias of that type, as `reading` does through `maybe_float` below. A
+  distinct string keeps its base's operations: its slices, its methods, `for` and its text form, a slice and `+`
+  giving the distinct type.
 - `position :: distinct vec3` keeps the vector operators, swizzles and constructors. Its components and swizzles have
   the base's types: of a `color :: distinct vec4`, `tint.rgb` is a `vec3` and `tint.r` a `float`.
 - The right side of `distinct` must be a type (E1602).

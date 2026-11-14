@@ -18,6 +18,11 @@ storage until one side changes it. Any type can be an element, and any hashable 
   `[2.5, 1]` are each a `[]float`); elements of different types are an error (E0903). An empty `[]` has no element to
   give it a type and is an error (E0912) whose fix writes `[]T{}`, with `T` from the context where there is one.
 - **A map literal** `["ana": 3, "bo": 5]` lists keys and values. A constant key written twice is an error (E0906).
+- **A fixed array's length** is a constant of any integer type, an untyped one taking `int`; one below 0, or one
+  that is no integer (a distinct type's among them, [16](16-type-definitions.md)), is an error (E0913). `[0]T` is
+  allowed: it holds nothing and is one byte, as an empty struct is ([20](20-the-host.md#host-layouts)). A length may
+  name any constant, defined before or after it, a struct's default among what that constant reads; one that depends
+  on itself through a length is a cycle of constants (E0210).
 - **The empty containers** are default values ([06](06-structs-and-methods.md#default-values)): `[]int{}`,
   `[4]float{}` (four zeros), `[string: int]{}`.
 - Literals of constants are constant expressions: `PRIMES :: [2, 3, 5, 7]`.
@@ -51,6 +56,23 @@ main :: function() int {
 
 ```pyco
 main :: function() int {
+    grid := [-1]int{}   # expect error E0913 at "-1"
+    return 0
+}
+```
+
+```pyco
+holder :: struct { cells [N]int, size int = 4 }   # expect error E0210 at "cells"
+
+N :: holder{}.size
+
+main :: function() int {
+    return 0
+}
+```
+
+```pyco
+main :: function() int {
     counts := ["a": 1, "a": 2]   # expect error E0906 at '"a"' (2)
     return 0
 }
@@ -68,7 +90,12 @@ main :: function() int {
   ([04](04-statements.md)): of one integer type, any of them, an untyped constant taking the other's and two untyped
   ones `int`; bounds of two types are an error (E0301), and one that is no integer is too (E0409). Each bound is
   compared in full in its own type, so `items[0 ..= -1]` is empty and a `uint64` past the array traps. A range outside
-  the array traps with `index_out_of_bounds`.
+  the array traps with `index_out_of_bounds`; over a fixed array, a constant slice bound with which every run would
+  trap is an error (E0901), so over four elements `grid[4 ..< 4]` is empty and `grid[2 ..< 5]` is E0901.
+- **An index or a slice of anything else**, a value of no array, fixed array, string or map type, is an error
+  (E0914). A distinct type over an array or a fixed array keeps none of its base's elements
+  ([16](16-type-definitions.md#distinct-types)), so it is indexed through a conversion to its base, `row(cells)[1]`,
+  which the error's note writes.
 - **`scores[key]`** reads a map's value as a `?V`: `none` when the key is missing, never a trap. **`scores[key] =
   value`** inserts the key, or replaces its value. Because the read is an optional, a compound assignment to a map
   element (`scores["ana"] += 1`) is an error (E0905) whose fix writes `scores["ana"] = (scores["ana"] ?? 0) + 1`.
@@ -128,6 +155,16 @@ main :: function() int {
 main :: function() int {
     numbers := [1, 2, 3]
     return numbers[1.5]   # expect error E0910 at "1.5"
+}
+```
+
+```pyco
+row :: [3]int
+cells :: distinct row
+
+main :: function() int {
+    grid := cells{}
+    return grid[1] + row(grid)[2]   # expect error E0914 at "grid[1]"
 }
 ```
 

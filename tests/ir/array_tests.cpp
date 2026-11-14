@@ -3,6 +3,7 @@
 // case's tracking allocator, so a count left over fails it (R3).
 
 #include "programs.h"
+#include "../semantic/fixed_matrix.h"
 
 #include <stdio.h>
 
@@ -33,6 +34,17 @@ void arrays_run_as_values(test::context_t *context)
          "point :: struct { x int, y int }\n\nmain :: function() (int, int, int, int) {\n    first := point { .x = 1 }\n    second := first\n    second.x = 5\n    numbers := [1, 2, 3]\n    alias := numbers\n    alias[0] = 9\n"
          "    return first.x, second.x, numbers[0], alias[0]\n}\n",
          "returned 1, 5, 1, 9"},
+        // AQ184: a fixed array's slices, a new `[]T` of a copy, by bounds of every integer type, widened to 64 bits:
+        // `..=`'s end one past its last, `0 ..= -1` empty, an unsigned all-ones last outside, a negative first outside.
+        {"a fixed array's slices (AQ184)",
+         "main :: function() ([]int, []int, []int, []int) {\n    grid := [4]int{}\n    grid[0] = 10\n    grid[1] = 20\n    grid[2] = 30\n    grid[3] = 40\n    first := uint8(1)\n    last := int64(-1)\n"
+         "    return grid[first ..< 3], grid[0 ..= last], grid[int16(2) ..= int16(3)], grid[3 ..< 4]\n}\n",
+         "returned [20, 30], []int{}, [30, 40], [40]"},
+        {"a fixed array's slice past its end", "main :: function() int {\n    grid := [4]int{}\n    at := 5\n    return grid[1 ..< at].length()\n}\n", "trapped with index_out_of_bounds at 4:12"},
+        {"a fixed array's slice ending before its first", "main :: function() int {\n    grid := [4]int{}\n    at := 3\n    return grid[at ..< 2].length()\n}\n", "trapped with index_out_of_bounds at 4:12"},
+        {"a fixed array's slice to an unsigned all-ones last", "main :: function() int {\n    grid := [4]int{}\n    last := uint64(18446744073709551615)\n    return grid[uint64(0) ..= last].length()\n}\n",
+         "trapped with index_out_of_bounds at 4:12"},
+        {"a fixed array's slice from a negative first", "main :: function() int {\n    grid := [4]int{}\n    first := -1\n    return grid[first ..< 2].length()\n}\n", "trapped with index_out_of_bounds at 4:12"},
         // R24: a slice's bounds of any one integer type, compared in full.
         {"slices by bounds of every integer type (R24)",
          "main :: function() ([]int, []int, []int, string) {\n    numbers := [10, 20, 30, 40]\n    first := uint8(1)\n    last := int64(-1)\n    text := \"abcd\"\n"
@@ -121,4 +133,39 @@ void arrays_run_as_values(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, same);
     core::destroy(&out.bytes);
     destroy(&built);
+}
+
+void fixed_arrays_run_to_their_values(test::context_t *context)
+{
+    // 09's forms over a fixed array (005/06-2b-b, the matrix of fixed_matrix.h): each by its element's kind and by how
+    // its type is written, run by the interpreter and again optimized to the value 09 gives, never faulted.
+    using namespace fixed_matrix;
+    uint32_t ran = 0;
+    uint32_t wrong = 0;
+    for (uint32_t form = 0; form < FORM_COUNT; form++)
+    {
+        for (uint32_t element = 0; element < ELEMENT_COUNT; element++)
+        {
+            for (uint32_t written = 0; written < WRITTEN_COUNT; written++)
+            {
+                if (!applies(static_cast<form_t>(form), static_cast<written_t>(written)))
+                {
+                    continue;
+                }
+                char text[4096];
+                PYCO_SCRIPT_REQUIRE(context, program(static_cast<form_t>(form), static_cast<element_t>(element), static_cast<written_t>(written), text, sizeof(text)));
+                const char *value = expected(static_cast<form_t>(form));
+                if (value == nullptr)
+                {
+                    continue;
+                }
+                char name[160];
+                snprintf(name, sizeof(name), "fixed matrix: %s over [3]%s %s", form_name(static_cast<form_t>(form)), element_name(static_cast<element_t>(element)), written_name(static_cast<written_t>(written)));
+                wrong += runs_as(context, text, value, name) ? 0 : 1;
+                ran++;
+            }
+        }
+    }
+    printf("pyco-script-ir-tests: the fixed matrix: %u programs run, %u wrong\n", ran, wrong);
+    PYCO_SCRIPT_CHECK_EQUAL(context, wrong, 0u);
 }

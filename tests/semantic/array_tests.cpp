@@ -147,3 +147,170 @@ void arrays_are_fields_of_structs(test::context_t *context)
         core::destroy(&chain.bytes);
     }
 }
+
+void fixed_arrays_are_checked(test::context_t *context)
+{
+    // 09 and 005/06 R2, R8: `[N]T` where a type goes, its length a constant of any integer type (E0913 for one below 0
+    // or no integer, 18's error for one no constant, E9915 for a type of 2^31 bytes); a literal of exactly its length
+    // (E0902) or `[N]T{}`; `length()` its type's; a constant index outside it E0901, and a constant slice bound
+    // E0901 exactly where every run would trap (R8 made exact), so `[0 ..= -1]` and `[4 ..< 4]` are empty; its type
+    // where a value goes E0607 (moved from the unsupported lists at 06-2b), and its resizing methods none.
+    const program_case_t PROGRAMS[] = {
+        _one("09's example", "main :: function() ([4]int, int) {\n    grid := [4]int{}\n    grid[2] = 7\n    return grid, grid.length()\n}\n", ""),
+        _one("a named type and a parameter", "grid :: [4]int\n\narea :: function(side grid) int {\n    return side[0] + side.length()\n}\n\nmain :: function() int {\n    return area([1, 2, 3, 4])\n}\n", ""),
+        _one("a length of another integer type", "N :: uint8(4)\n\nmain :: function() int {\n    grid := [N]int{}\n    return grid.length()\n}\n", ""),
+        _one("a length of 0", "main :: function() int {\n    empty := [0]int{}\n    return empty.length()\n}\n", ""),
+        _one("a constant's element", "CELLS :: [4]int{}\nTHIRD :: CELLS[2]\n\nmain :: function() int {\n    return THIRD\n}\n", ""),
+        _one("a literal of another length", "main :: function() [4]int {\n    return [1, 2, 3]\n}\n", "E0902 main.pyco:2 `[1, 2, 3]`\n"),
+        _one("a length below 0", "grid :: [-1]int\n\nmain :: function() int {\n    return 0\n}\n", "E0913 main.pyco:1 `-1`\n"),
+        _one("a length that is no integer", "grid :: [2.5]int\n\nflags :: [true]int\n\nmain :: function() int {\n    return 0\n}\n", "E0913 main.pyco:1 `2.5`\nE0913 main.pyco:3 `true`\n"),
+        _one("a distinct type's length", "count :: distinct int\n\nN :: count(4)\n\ngrid :: [N]int\n\nlevel :: enum { low, high }\n\nbad :: [level.high]int\n\nmain :: function() int {\n    return 0\n}\n", "E0913 main.pyco:5 `N`\nE0913 main.pyco:9 `level.high`\n"),
+        _one("a length that is no constant", "main :: function() int {\n    n := 4\n    grid := [n]int{}\n    return grid.length()\n}\n", "E0209 main.pyco:3 `n`\n"),
+        _one("a type of 2^31 bytes", "main :: function() int {\n    grid := [2147483648]uint8{}\n    return grid.length()\n}\n", "E9915 main.pyco:2 `[2147483648]uint8`\n"),
+        _one("constant indexes outside", "main :: function() int {\n    grid := [4]int{}\n    return grid[4] + grid[-1] + grid[uint64(9)]\n}\n", "E0901 main.pyco:3 `4`\nE0901 main.pyco:3 `-1`\nE0901 main.pyco:3 `uint64(9)`\n"),
+        _one("slices empty, not outside", "main :: function() ([]int, []int, []int) {\n    grid := [4]int{}\n    n := 2\n    return grid[0 ..= -1], grid[4 ..< 4], grid[n ..< 4]\n}\n", ""),
+        _one("slices outside", "main :: function() int {\n    grid := [4]int{}\n    n := 2\n    a := grid[2 ..< 5]\n    b := grid[-1 ..< 2]\n    c := grid[3 ..< 2]\n    d := grid[0 ..= 4]\n    e := grid[5 ..< n]\n    f := grid[n ..= -2]\n    return a.length() + b.length() + c.length() + d.length() + e.length() + f.length()\n}\n", "E0901 main.pyco:4 `5`\nE0901 main.pyco:5 `-1`\nE0901 main.pyco:6 `3 ..< 2`\nE0901 main.pyco:7 `4`\nE0901 main.pyco:8 `5`\nE0901 main.pyco:9 `-2`\n"),
+        // R34: a length resolves on demand, whatever order its declarations stand in, through a struct's fields too;
+        // a cycle through it E0210.
+        _one("a length naming a later constant", "holder :: struct { cells [N]int }\n\nN :: 4\n\nmain :: function() int {\n    return holder{}.cells.length()\n}\n", ""),
+        _one("a length through a later struct's default", "holder :: struct { cells [N]int }\n\nN :: other{}.size\n\nother :: struct { size int = 4 }\n\nmain :: function() int {\n    return holder{}.cells.length()\n}\n", ""),
+        _one("a length through an earlier struct's default", "other :: struct { size int = 4 }\n\nN :: other{}.size\n\nholder :: struct { cells [N]int }\n\nmain :: function() int {\n    return holder{}.cells.length()\n}\n", ""),
+        _one("a cycle through a length", "holder :: struct { cells [N]int, size int = 4 }\n\nN :: holder{}.size\n\nmain :: function() int {\n    return 0\n}\n", "E0210 main.pyco:1 `cells`\n  label main.pyco:3 `N` in the cycle\n"),
+        _one("a cycle through a length, reversed", "N :: holder{}.size\n\nholder :: struct { cells [N]int, size int = 4 }\n\nmain :: function() int {\n    return 0\n}\n", "E0210 main.pyco:1 `N`\n  label main.pyco:3 `cells` in the cycle\n"),
+        // A literal naming every field, so no default it takes reaches the field's type: its own dependency on the
+        // fields' types alone does.
+        _one("a length through a literal naming every field", "holder :: struct { cells [N]int }\n\nN :: other { .size = 3, .cells = [1, 2] }.size\n\nother :: struct { size int = 4, cells [M]int }\n\nM :: 2\n\nmain :: function() int {\n    return holder{}.cells.length()\n}\n", ""),
+        _one("a cycle through a literal naming every field", "holder :: struct { cells [N]int, size int = 4 }\n\nN :: holder { .cells = [1, 2], .size = 2 }.size\n\nmain :: function() int {\n    return 0\n}\n", "E0210 main.pyco:1 `cells`\n  label main.pyco:3 `N` in the cycle\n"),
+        _one("a cycle through a literal naming every field, reversed", "N :: holder { .cells = [1, 2], .size = 2 }.size\n\nholder :: struct { cells [N]int, size int = 4 }\n\nmain :: function() int {\n    return 0\n}\n", "E0210 main.pyco:1 `N`\n  label main.pyco:3 `cells` in the cycle\n"),
+        // AQ186: an array's `T{}` named by an alias or a distinct type is its default (it reached no arm, an error
+        // unreported); with a value it has no field.
+        _one("an alias's and a distinct type's literal", "row :: [4]int\n\nlist :: []int\n\nbase :: [3]int\n\ntrio :: distinct base\n\nmain :: function() int {\n    a := row{}\n    b := list{}\n    c := trio{}\n    return a.length() + b.length() + base(c).length()\n}\n", ""),
+        _one("an alias's literal with a value", "row :: [4]int\n\nmain :: function() int {\n    a := row { .x = 1 }\n    return a.length()\n}\n", "E0604 main.pyco:4 `x`\n"),
+        _one("a length in a signature", "area :: function(side [N]int) int {\n    return side.length()\n}\n\nN :: 3\n\nmain :: function() int {\n    return area([1, 2, 3])\n}\n", ""),
+        _one("a length naming an earlier constant", "N :: 4\n\nholder :: struct { cells [N]int }\n\nmain :: function() int {\n    return holder{}.cells.length()\n}\n", ""),
+        // An E0603 cycle, an E0210 cycle through a length and an E1601 alias cycle side by side, each once, and in the
+        // reverse order (R34: the errors a program gets do not depend on the walk's order).
+        _one("three cycles side by side", "a :: struct { b b }\n\nb :: struct { a a }\n\nholder :: struct { cells [N]int, size int = 4 }\n\nN :: holder{}.size\n\nfirst_type :: second_type\n\nsecond_type :: first_type\n\nmain :: function() int {\n    return 0\n}\n",
+             "E0603 main.pyco:1 `b`\n  label main.pyco:3 `a` in the cycle\nE0210 main.pyco:5 `cells`\n  label main.pyco:7 `N` in the cycle\nE1601 main.pyco:9 `first_type`\n  label main.pyco:11 `second_type` in the cycle\n"),
+        _one("three cycles side by side, reversed", "second_type :: first_type\n\nfirst_type :: second_type\n\nN :: holder{}.size\n\nholder :: struct { cells [N]int, size int = 4 }\n\nb :: struct { a a }\n\na :: struct { b b }\n\nmain :: function() int {\n    return 0\n}\n",
+             "E1601 main.pyco:1 `second_type`\n  label main.pyco:3 `first_type` in the cycle\nE0210 main.pyco:5 `N`\n  label main.pyco:7 `cells` in the cycle\nE0603 main.pyco:9 `a`\n  label main.pyco:11 `b` in the cycle\n"),
+        // Every kind that holds by value, through an alias and a distinct type, laid out at the depth its shape gives
+        // (the assert that holds the two equal runs on each).
+        _one("every kind by value through an alias and a distinct type", "leaf :: struct { x int = 1 }\n\nkept :: [2]leaf\n\nwrapped :: distinct ?leaf\n\nshape :: enum { dot, held(inside leaf) }\n\nholder :: struct { a ?leaf, b [3]leaf, c leaf or shape, d shape, e kept, f wrapped, g []kept }\n\nmain :: function() int {\n    return holder{}.b[1].x\n}\n", ""),
+        _one("its type where a value goes", "show :: function(value int) {\n}\n\nmain :: function() int {\n    items := [3]int\n    total := uint64(1) + [4]int\n    show([4]int)\n    return 0\n}\n", "E0607 main.pyco:5 `[3]int`\nE0607 main.pyco:6 `[4]int`\nE0607 main.pyco:7 `[4]int`\n"),
+        _one("a resizing method", "main :: function() int {\n    grid := [4]int{}\n    grid.push(1)\n    return grid.pop()\n}\n", "E0604 main.pyco:3 `push`\nE0604 main.pyco:4 `pop`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void fixed_lengths_resolve_across_modules_and_chains(test::context_t *context)
+{
+    // 06 R34: a length naming an imported constant, and a constant reading an imported struct's field through its
+    // default; and aliases of a fixed array of structs a thousand deep by names, which the walk and the shape walk take
+    // on their explicit stacks (the shape walk's stack case): names add no depth, so the holder is `a0`'s.
+    const program_case_t PROGRAMS[] = {
+        {.name = "an imported constant and an imported struct's field",
+         .files = {{"main.pyco", "import shapes\n\nholder :: struct { cells [shapes.SIDE]int, more [N]int }\n\nN :: shapes.point{}.size\n\nmain :: function() int {\n    h := holder{}\n    return h.cells.length() + h.more.length()\n}\n"},
+                   {"shapes.pyco", "export SIDE :: 3\n\nexport point :: struct { size int = 2 }\n"}},
+         .count = 2,
+         .listing = ""},
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+    core::string_builder_t chain = {.bytes = {.allocator = context->allocator}};
+    bool written = core::append(&chain, core::text("tile :: struct { x int = 1 }\n\na0 :: [1]tile\n"));
+    constexpr uint32_t DEEP = 1000;
+    for (uint32_t index = 1; index <= DEEP && written; index++)
+    {
+        written = core::append(&chain, core::text("a")) && core::append_unsigned(&chain, index) && core::append(&chain, core::text(" :: a")) && core::append_unsigned(&chain, index - 1) && core::append(&chain, core::text("\n"));
+    }
+    written = written && core::append(&chain, core::text("\nholder :: struct { h a")) && core::append_unsigned(&chain, DEEP) && core::append(&chain, core::text(" }\n\nmain :: function() int {\n    return holder{}.h[0].x\n}\n")) && core::append_byte(&chain, '\0');
+    PYCO_SCRIPT_REQUIRE(context, written);
+    const program_case_t DEEP_CASE[] = {_one("aliases of a fixed array a thousand deep by names", chain.bytes.data, "")};
+    run_programs(context, DEEP_CASE, 1, "main", __FILE__, __LINE__);
+    core::destroy(&chain.bytes);
+}
+
+void alias_roads_count_at_their_depth(test::context_t *context)
+{
+    // AQ189: R34's shape walk follows an alias or a distinct type again by a road deeper than any it has followed it
+    // by, by value and elsewhere apart (once a walk, an alias reached at two depths counted at whichever came first,
+    // so `?p or p` tripped the depth assert, and E9918 took the shallower road); a diamond of names stays linear.
+    const program_case_t PROGRAMS[] = {
+        _one("an alias reached at two depths", "problem :: enum { bad(code int), worse }\n\np :: problem\n\nholder :: struct { r ?p or p, n int }\n\nmain :: function() int {\n    made := holder{}\n    return made.n\n}\n", ""),
+        _one("an alias reached at two depths, mirrored", "problem :: enum { bad(code int), worse }\n\np :: problem\n\nholder :: struct { r p or ?p, n int }\n\nmain :: function() int {\n    made := holder{}\n    return made.n\n}\n", ""),
+        _one("an alias reached by value and elsewhere in one type", "node :: struct { r q or []q, n int }\n\nq :: node\n\nmain :: function() int {\n    return 0\n}\n", "E0603 main.pyco:1 `q or []q`\n"),
+        _one("an alias reached elsewhere and by value in one type", "node :: struct { r []q or q, n int }\n\nq :: node\n\nmain :: function() int {\n    return 0\n}\n", "E0603 main.pyco:1 `[]q or q`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+    // Generated: a chain of structs `s<k>` k deep, `p` an alias of the last, and `holder` reaching it by a result's
+    // two sides, `?p` four levels down and `p` two: holder is k + 5 deep, E9918 past 64. Then diamonds of aliases,
+    // each level naming the next twice, at one depth (20 levels, 2^20 roads) and at two (14 levels, `?t or t`).
+    for (uint32_t trial = 0; trial < 4; trial++)
+    {
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        bool written = true;
+        const char *listing = "";
+        const char *name = "";
+        if (trial < 2)
+        {
+            uint32_t last = trial == 0 ? 59 : 60;
+            written = core::append(&text, core::text("holder :: struct { r ?p or p }\n\np :: s")) && core::append_unsigned(&text, last) && core::append(&text, core::text("\n\ns1 :: struct { v int }\n"));
+            for (uint32_t level = 2; level <= last && written; level++)
+            {
+                written = core::append_byte(&text, 's') && core::append_unsigned(&text, level) && core::append(&text, core::text(" :: struct { v s")) && core::append_unsigned(&text, level - 1) && core::append(&text, core::text(" }\n"));
+            }
+            listing = trial == 0 ? "" : "E9918 main.pyco:1 `holder`\n";
+            name = trial == 0 ? "64 deep by the deeper road through an alias" : "65 deep by the deeper road through an alias";
+        }
+        else
+        {
+            uint32_t levels = trial == 2 ? 20 : 14;
+            const char *named = trial == 2 ? " or t" : " or ?t"; // the second side's
+            written = core::append(&text, core::text("holder :: struct { v t0 }\n"));
+            for (uint32_t level = 0; level < levels && written; level++)
+            {
+                written = core::append_byte(&text, 't') && core::append_unsigned(&text, level) && core::append(&text, core::text(" :: t")) && core::append_unsigned(&text, level + 1) && core::append(&text, core::text(named)) &&
+                          core::append_unsigned(&text, level + 1) && core::append_byte(&text, '\n');
+            }
+            written = written && core::append_byte(&text, 't') && core::append_unsigned(&text, levels) && core::append(&text, core::text(" :: int\n"));
+            name = trial == 2 ? "a diamond of aliases at one depth" : "a diamond of aliases at two depths";
+        }
+        written = written && core::append(&text, core::text("\nmain :: function() holder {\n    return holder{}\n}\n")) && core::append_byte(&text, '\0');
+        PYCO_SCRIPT_REQUIRE(context, written);
+        const program_file_t files[] = {{"main.pyco", text.bytes.data}};
+        compiled_program_t compiled = {};
+        compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+        PYCO_SCRIPT_CHECK(context, lists_as(context, &compiled, listing, name));
+        destroy_program(&compiled);
+        core::destroy(&text.bytes);
+    }
+}
+
+void values_without_elements_are_e0914(test::context_t *context)
+{
+    // R39: an index or a slice of a value of no array, fixed array, string or map type is E0914, in every place an
+    // element stands: a value, a target, a compound assignment, `++`, a reference argument, a chain, a constant (M3's
+    // fallback ended each `unsupported (arrays)`). A distinct type over an array or a fixed array keeps none of its
+    // base's elements or methods: E0914, E0907 and E0604 each with the conversion in a note, to its base by name or
+    // through an alias of a written base; its `==` is the base's. A distinct string keeps its base's operations, as
+    // committed since 005/05-1: a slice and `+` give the distinct type.
+    const program_case_t PROGRAMS[] = {
+        _one("a scalar's index", "f :: function() int {\n    count := 1\n    return count[missing]\n}\n", "E0914 main.pyco:3 `count[missing]`\nE0202 main.pyco:3 `missing`\n"),
+        _one("a scalar's slice", "f :: function() int {\n    count := 1\n    return count[1 ..= missing]\n}\n", "E0914 main.pyco:3 `count[1 ..= missing]`\nE0202 main.pyco:3 `missing`\n"),
+        _one("a literal's slice", "f :: function() int {\n    return (5)[1 ..= 2]\n}\n", "E0914 main.pyco:2 `(5)[1 ..= 2]`\n"),
+        _one("a call's slice", "helper :: function() int {\n    return 5\n}\n\nf :: function() int {\n    return helper()[1 ..= 2]\n}\n", "E0914 main.pyco:6 `helper()[1 ..= 2]`\n"),
+        _one("a call's slice dropped", "helper :: function() int {\n    return 5\n}\n\nf :: function() {\n    helper()[0 ..< 1]\n}\n", "E0914 main.pyco:6 `helper()[0 ..< 1]`\n"),
+        _one("a conversion's and a built-in's slice", "f :: function() int {\n    count := 1\n    return int(count)[0 ..< 1] + abs(count)[0 ..< 1]\n}\n", "E0914 main.pyco:3 `int(count)[0 ..< 1]`\nE0914 main.pyco:3 `abs(count)[0 ..< 1]`\n"),
+        _one("a method's and a field's slice", "point :: struct { x int }\n\npoint.get :: function() int {\n    return this.x\n}\n\nf :: function() int {\n    spot := point{}\n    return spot.get()[0 ..< 1] + spot.x[0 ..< 1]\n}\n", "E0914 main.pyco:9 `spot.get()[0 ..< 1]`\nE0914 main.pyco:9 `spot.x[0 ..< 1]`\n"),
+        _one("targets", "f :: function() int {\n    count := 1\n    count[1 ..= 2] = 3\n    count[0 ..< 1] += 1\n    count[0 ..< 1]++\n    return count\n}\n", "E0914 main.pyco:3 `count[1 ..= 2]`\nE0914 main.pyco:4 `count[0 ..< 1]`\nE0914 main.pyco:5 `count[0 ..< 1]`\n"),
+        _one("a reference argument", "grow :: function(&mutable value int) {\n    value += 1\n}\n\nf :: function() {\n    count := 1\n    grow(&mutable count[0 ..< 1])\n}\n", "E0914 main.pyco:7 `count[0 ..< 1]`\n"),
+        _one("a chain", "f :: function() int {\n    count := 1\n    return count[0 ..< 1][0] + count[0][0 ..< 1]\n}\n", "E0914 main.pyco:3 `count[0 ..< 1]`\nE0914 main.pyco:3 `count[0]`\n"),
+        _one("constants", "LIMIT :: 3\n\nX :: LIMIT[0]\n\nY :: LIMIT[0 ..< 1]\n\npoint :: struct { x int = 5[1 ..= 2] }\n", "E0914 main.pyco:3 `LIMIT[0]`\nE0914 main.pyco:5 `LIMIT[0 ..< 1]`\nE0914 main.pyco:7 `5[1 ..= 2]`\n"),
+        _one("a distinct type over a named fixed array", "row :: [3]int\n\ncells :: distinct row\n\nf :: function() int {\n    grid := cells{}\n    total := 0\n    for value in grid {\n        total += value\n    }\n    return grid[1] + grid.length() + total\n}\n", "E0907 main.pyco:8 `grid`\n  note `cells` keeps none of its base's elements or methods, only its operators: convert it to its base first, `row(grid)`\nE0914 main.pyco:11 `grid[1]`\n  note `cells` keeps none of its base's elements or methods, only its operators: convert it to its base first, `row(grid)`\nE0604 main.pyco:11 `length`\n  note `cells` keeps none of its base's elements or methods, only its operators: convert it to its base first, `row`\n"),
+        _one("a distinct type over a written fixed array", "cells :: distinct [3]int\n\nf :: function() int {\n    grid := cells{}\n    return grid[0 ..< 1].length()\n}\n", "E0914 main.pyco:5 `grid[0 ..< 1]`\n  note `cells` keeps none of its base's elements or methods, only its operators: convert it through an alias of `[3]int`, written as `base :: [3]int`\n"),
+        _one("a distinct array and string", "names :: distinct []string\n\nlabel :: distinct string\n\nf :: function() (int, int, bool) {\n    all := names{}\n    text := label{}\n    other := text\n    return all[0].length(), text[0 ..< 1].length(), text < other || all == names{}\n}\n", "E0914 main.pyco:9 `all[0]`\n  note `names` keeps none of its base's elements or methods, only its operators: convert it through an alias of `[]string`, written as `base :: []string`\n"),
+        _one("a distinct string's slice and join as committed", "label :: distinct string\n\nsliced :: function(text label) label {\n    return text[0 ..< 1]\n}\n\njoined :: function(text label) label {\n    return text + text\n}\n\nmeasured :: function(text label) int {\n    count := 0\n    for each in text {\n        count += 1\n    }\n    return count + text.length()\n}\n", "W0203 main.pyco:3 `sliced`\nW0203 main.pyco:7 `joined`\nW0203 main.pyco:11 `measured`\nW0201 main.pyco:13 `each`\n"),
+        _one("a distinct fixed array through its conversion", "row :: [3]int\n\ncells :: distinct row\n\nf :: function() (int, bool) {\n    grid := cells{}\n    other := grid\n    total := 0\n    for value in row(grid) {\n        total += value\n    }\n    return row(grid)[1] + row(grid).length() + row(grid)[0 ..< 2].length() + total, grid == other && !(grid != other)\n}\n", "W0203 main.pyco:1 `row`\nW0203 main.pyco:3 `cells`\nW0203 main.pyco:5 `f`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), nullptr, __FILE__, __LINE__);
+}

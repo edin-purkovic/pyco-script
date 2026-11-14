@@ -74,6 +74,27 @@ a scan is slower in every run, and a run that load slowed decides nothing. On ma
 performance cores (`QOS_CLASS_USER_INTERACTIVE`), since under load the system moves a process between performance and
 efficiency cores (003-06-2's false failure: 25.2 times, where 15 is usual on `sanitize`).
 
+**The checker's value builders** (AQ179, AQ181, R37): a compile's memory and time follow the source, never a type's
+nesting. A cost that doubles with a level of nesting, or that no size written in the source bounds, is a finding; a
+product of two sizes the source writes is not (R37). Every place the checker makes a record's or an array's value
+member by member is listed here with how it is bounded, and **a new one names its line here, with the case that holds
+it,** in the snapshot that adds it:
+- `_zero_value` (constants.cpp), an empty optional's payload or a result's `ok` of zeros: shares, memoised per type
+  (`zero_values`); `zero_and_default_values_are_shared` (semantic) holds the model's constants and the tracked peak
+  linear in k for `?s_k{}` and `holder{}`.
+- `_default_value` of a struct: shares, made once on the struct's row; the same case's `s_k{}` shape, and
+  `nested_defaults_are_held_by_their_nodes` (codegen) for the IR and the block.
+- `_default_value` of an enum's first case, `_none_value`, `_ok_value`, a case without a payload's value, an `ok` or a
+  `some` wrapping, an enum case with a payload `e.c(x)`, `[]T{}`, `checked_*`'s and `?.`'s folds: bounded by their
+  source, a few members each, their members shared.
+- An array literal's fold: bounded by its source, its elements written, each shared
+  (`constants_holding_wide_arrays_are_built_once`).
+- A struct literal's fold: a product, n literals of an F-field type cost n·F (F at most 65,535, E9914), what each run
+  writes; `literals_and_slices_cost_their_product` (codegen) holds it to the product in the model's members, the IR's
+  leaves and the block's bytes.
+- A constant array's slice: a product, n slices of an L-element array cost n·L; the same case.
+- A field read in a constant expression, a conversion to a distinct record (R22): no value made.
+
 **Randomized cases** (the hash map's and the pool's against their reference models, the byte hash's avalanche, and the
 float cases against the test's own big-integer reference) run on fixed seeds plus the run's own: `--seed=N`, or a fresh
 one from the clock. A case says its seed when it first takes it, before its first input, as

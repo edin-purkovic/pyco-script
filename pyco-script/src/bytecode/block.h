@@ -16,9 +16,11 @@ namespace pyco_script
         // kind (plans/005-data 03 R9); 5 from 005/05-1: strings and each function's counted slots (plans/005-data 05
         // R1, R19); 6 from 005/05-2: the text forms and formats (plans/005-data 05 R25, R27); 7 from 005/06-1: the
         // program's arrays (plans/005-data 06 R1); 8 from 005/06-2a: a struct constant's nodes and their references
-        // (plans/005-data 06 R36).
-        constexpr uint32_t _VERSION = 8;
+        // (plans/005-data 06 R36); 9 from 005/06-2b: a record's fourth word, a fixed array's length (06 R2).
+        constexpr uint32_t _VERSION = 9;
         constexpr uint32_t _HAS_DEBUG = 1u << 0;
+        // A record's words in the `records` section.
+        constexpr uint32_t _RECORD_WORDS = 4;
 
         enum class _section_t : uint32_t
         {
@@ -33,7 +35,8 @@ namespace pyco_script
             debug,
             modes,
             paths,
-            records,          // three words a record: its first field in record_fields, its field count and its kind
+            records,          // four words a record: its first field in record_fields, its field count, its kind and its
+                              // length, a fixed array's and 0 for any other (06 R2)
             record_fields,    // a word a field: its type, a scalar or RECORD_BASE plus a record's index
             slots,            // slot_t's three words a slot, each function's from its record's slots_first
             memory_constants, // five words a struct constant, a node (06 R36): its record, its first byte in memory_bytes,

@@ -75,7 +75,7 @@ namespace pyco_script
         static bool _record_rooted(const type_table_t *types, type_t type)
         {
             type_t root = _distinct_root(types, type);
-            return is_optional(types, root) || is_result(types, root) || is_string(types, root) || is_array(types, root) || is_structure(types, root) || (is_enumeration(types, root) && has_payloads(types, root));
+            return is_optional(types, root) || is_result(types, root) || is_string(types, root) || is_array(types, root) || is_fixed(types, root) || is_structure(types, root) || (is_enumeration(types, root) && has_payloads(types, root));
         }
 
         bool _constant_to_distinct(_checker_t *checker, const _context_t &context, uint32_t node, type_t target, _operand_t *operand)
@@ -1770,11 +1770,24 @@ namespace pyco_script
                                       : core::equal(text, core::text("push"))  ? resolution_t::array_push
                                       : core::equal(text, core::text("pop"))   ? resolution_t::array_pop
                                                                                : resolution_t::none;
+            // A fixed array never changes length (09): of the methods it has `length()`, `contains`, `index_of`,
+            // `sort`, `reversed` and `swap`, and no other.
+            bool fixed = is_fixed(types, value.type);
+            static const char *const RESIZING[] = {"push", "pop", "last", "insert", "remove", "clear", "reserve"};
+            bool resizing = false;
+            for (const char *other : RESIZING)
+            {
+                resizing = resizing || core::equal(text, core::text(other));
+            }
+            if (fixed && resizing)
+            {
+                resolution = resolution_t::none;
+            }
             static const char *const LATER[] = {"last", "insert", "remove", "clear", "reserve", "contains", "index_of", "sort", "reversed", "swap"};
             bool later = false;
             for (const char *other : LATER)
             {
-                later = later || core::equal(text, core::text(other));
+                later = later || (core::equal(text, core::text(other)) && !(fixed && resizing));
             }
             bool function_value = core::equal(text, core::text("sort_by"));
             bool coroutine = core::equal(text, core::text("race"));
@@ -1807,10 +1820,11 @@ namespace pyco_script
                 diagnostics::report(checker->diagnostics, code_t::e0505, call);
                 return ERROR_OPERAND;
             }
-            type_t element = array_element(types, value.type);
+            type_t element = fixed ? fixed_element(types, value.type) : array_element(types, value.type);
             if (resolution == resolution_t::array_length)
             {
-                value_t folded = value.value._value != 0 ? _typed_value(checker, TYPE_INT32, array_length(checker->model, value.value)) : value_t{0};
+                // A fixed array's is its type's, folded whatever its value (005/06 R2).
+                value_t folded = fixed ? _typed_value(checker, TYPE_INT32, fixed_length(types, value.type)) : value.value._value != 0 ? _typed_value(checker, TYPE_INT32, array_length(checker->model, value.value)) : value_t{0};
                 return {.type = TYPE_INT32, .value = folded};
             }
             // `push` and `pop` change their receiver: a `&mutable` argument, assignable and written; `push` does not
@@ -1878,10 +1892,70 @@ namespace pyco_script
         // integer type, E0301, E0409), compared in full, a new `[]T` of the same type. Where a constant is required a
         // constant's element or slice folds, one out of range E1802 at it naming `index_out_of_bounds` (R8, R11);
         // anywhere else it runs, trapping as 09 says.
+        // A constant array's element `index` (005/06 R35): a fixed array's repeated form holds one member for all.
+        static value_t _element_member(const _checker_t *checker, value_t value, uint32_t index)
+        {
+            return member(checker->model, value, array_length(checker->model, value) == 1 ? 0 : index);
+        }
+
+        // A constant index outside a fixed array's length, E0901 at it wherever it stands (005/06 R8): below 0, or at
+        // the length or past it, compared in full in its own type.
+        static bool _outside_fixed(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t at, uint64_t length)
+        {
+            const type_table_t *types = &checker->model->types;
+            if (at.value._value == 0)
+            {
+                return false;
+            }
+            type_t type = operand_representation(types, at.type);
+            const constant_t &bits = _constant(checker, at.value);
+            bool negative = is_signed(types, type) && static_cast<int64_t>(bits.bits) < 0;
+            if (negative || bits.bits >= length)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0901, _range(context, node));
+                return true;
+            }
+            return false;
+        }
+
+        // A fixed array's slice whose constant bounds trap on every run, E0901 (005/06 R8, made exact by R36): R20's
+        // range `0 <= first <= end <= length`, `end` the last bound plus 1 for `..=`, each bound in full (R24). A
+        // constant first bound below 0 or past the length, or a constant end below 0 or past it, traps whatever the
+        // other bound, each at its bound; two constant bounds, the first past the end, at the slice. So `fixed[0 ..=
+        // -1]` and `fixed[4 ..< 4]` over four elements are empty, as of a `[]T`.
+        static bool _outside_fixed_slice(_checker_t *checker, const _context_t &context, uint32_t suffix, type_t bound_type, const _operand_t (&bounds)[2], uint64_t length)
+        {
+            const type_table_t *types = &checker->model->types;
+            uint32_t first_node = syntax::child(context.tree, suffix, 0);
+            uint32_t last_node = syntax::child(context.tree, suffix, 1);
+            bool inclusive = (_node(context, suffix).flags & syntax::NODE_INCLUSIVE) != 0;
+            int64_t most = static_cast<int64_t>(length);
+            int64_t first = bounds[0].value._value != 0 ? _slice_bound(types, bound_type, _constant(checker, bounds[0].value).bits) : 0;
+            int64_t end = bounds[1].value._value != 0 ? _slice_bound(types, bound_type, _constant(checker, bounds[1].value).bits) + (inclusive ? 1 : 0) : most;
+            bool outside = false;
+            if (first < 0 || first > most)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0901, _range(context, first_node));
+                outside = true;
+            }
+            if (end < 0 || end > most)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0901, _range(context, last_node));
+                outside = true;
+            }
+            if (!outside && bounds[0].value._value != 0 && bounds[1].value._value != 0 && first > end)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0901, _span(_range(context, first_node), _range(context, last_node)));
+                outside = true;
+            }
+            return outside;
+        }
+
         PYCO_SCRIPT_NOINLINE static _operand_t _array_access(_checker_t *checker, const _context_t &context, uint32_t suffix, _operand_t value, source::range_t indexed)
         {
             const type_table_t *types = &checker->model->types;
-            type_t element = array_element(types, value.type);
+            bool fixed = is_fixed(types, value.type);
+            type_t element = fixed ? fixed_element(types, value.type) : array_element(types, value.type);
             if (_kind(context, suffix) == syntax::node_kind_t::bracket)
             {
                 uint32_t count = syntax::child_count(context.tree, suffix);
@@ -1905,19 +1979,23 @@ namespace pyco_script
                     diagnostics::report(checker->diagnostics, code_t::e0910, _range(context, position));
                     return ERROR_OPERAND;
                 }
+                if (fixed && _outside_fixed(checker, context, position, at, fixed_length(types, value.type)))
+                {
+                    return ERROR_OPERAND;
+                }
                 if (!context.requires_constant || value.value._value == 0 || at.value._value == 0)
                 {
                     return {.type = element, .value = {0}};
                 }
                 const constant_t &bits = _constant(checker, at.value);
                 bool negative = is_signed(types, operand_representation(types, at.type)) && static_cast<int64_t>(bits.bits) < 0;
-                uint64_t length = array_length(checker->model, value.value);
+                uint64_t length = fixed ? fixed_length(types, value.type) : array_length(checker->model, value.value);
                 if (negative || bits.bits >= length)
                 {
                     diagnostics::report(checker->diagnostics, code_t::e1802, indexed, core::text("index_out_of_bounds"));
                     return ERROR_OPERAND;
                 }
-                return {.type = element, .value = member(checker->model, value.value, static_cast<uint32_t>(bits.bits))};
+                return {.type = element, .value = _element_member(checker, value.value, static_cast<uint32_t>(bits.bits))};
             }
             uint32_t first_node = syntax::child(context.tree, suffix, 0);
             uint32_t last_node = syntax::child(context.tree, suffix, 1);
@@ -1927,11 +2005,18 @@ namespace pyco_script
             {
                 return ERROR_OPERAND;
             }
+            // A slice of a fixed array is a new `[]T` of its elements, copied, since it can't share a frame's memory
+            // (09).
+            type_t sliced = fixed ? _array_type(checker, element) : value.type;
+            if (fixed && (_outside_fixed_slice(checker, context, suffix, bound_type, bounds, fixed_length(types, value.type)) || same(sliced, TYPE_ERROR)))
+            {
+                return ERROR_OPERAND;
+            }
             if (!context.requires_constant || value.value._value == 0 || bounds[0].value._value == 0 || bounds[1].value._value == 0)
             {
-                return {.type = value.type, .value = {0}};
+                return {.type = sliced, .value = {0}};
             }
-            uint64_t length = array_length(checker->model, value.value);
+            uint64_t length = fixed ? fixed_length(types, value.type) : array_length(checker->model, value.value);
             int64_t first = _slice_bound(types, bound_type, _constant(checker, bounds[0].value).bits);
             // The end in 64 bits before `..=`'s one is added (AQ146), each bound in full whatever its type (R24).
             int64_t end = _slice_bound(types, bound_type, _constant(checker, bounds[1].value).bits) + ((_node(context, suffix).flags & syntax::NODE_INCLUSIVE) != 0 ? 1 : 0);
@@ -1944,15 +2029,15 @@ namespace pyco_script
             bool held = true;
             for (int64_t at = first; at < end && held; at++)
             {
-                held = core::push(&kept, member(checker->model, value.value, static_cast<uint32_t>(at)));
+                held = core::push(&kept, _element_member(checker, value.value, static_cast<uint32_t>(at)));
             }
-            value_t folded = held ? _array_value(checker, value.type, {.data = kept.data, .count = kept.count}) : value_t{0};
+            value_t folded = held ? _array_value(checker, sliced, {.data = kept.data, .count = kept.count}) : value_t{0};
             if (!held)
             {
                 _refused(checker);
             }
             core::destroy(&kept);
-            return folded._value != 0 ? _operand_t{.type = value.type, .value = folded} : ERROR_OPERAND;
+            return folded._value != 0 ? _operand_t{.type = sliced, .value = folded} : ERROR_OPERAND;
         }
 
         // Whether `offset`, at most the text's length, falls inside a character: on a continuation byte (R20).
@@ -2171,7 +2256,7 @@ namespace pyco_script
                         index += called ? 1 : 0; // its arguments
                         break;
                     }
-                    if (is_array(&checker->model->types, value.type))
+                    if (is_array(&checker->model->types, value.type) || is_fixed(&checker->model->types, value.type))
                     {
                         value = _array_method(checker, context, node, index, called, name, value);
                         index += called ? 1 : 0; // its arguments
@@ -2212,15 +2297,21 @@ namespace pyco_script
                         value = _string_slice(checker, context, suffix, value, _through(context, node, index));
                         break;
                     }
-                    if (is_array(&checker->model->types, value.type))
+                    if (is_array(&checker->model->types, value.type) || is_fixed(&checker->model->types, value.type))
                     {
                         // The array's type at its suffix, which the IR builder reads (005/06-1).
                         _record(context, suffix, value.type, {0});
                         value = _array_access(checker, context, suffix, value, _through(context, node, index));
                         break;
                     }
-                    // An element or a slice (09): M4's arrays.
-                    _unsupported(checker, feature_t::arrays, context.file, _range(context, suffix));
+                    // An element or a slice of a value with none (09, R39): E0914, a distinct type's over an array or a
+                    // fixed array or a string with the conversion in its note. A map's types are unsupported before
+                    // here.
+                    if (!same(value.type, TYPE_ERROR))
+                    {
+                        diagnostics::report(checker->diagnostics, code_t::e0914, _through(context, node, index));
+                        PYCO_SCRIPT_UNUSED(_distinct_conversion_note(checker, value.type, _text(checker, _through(context, node, index - 1))));
+                    }
                     _suffix_parts(checker, context, node, index);
                     return ERROR_OPERAND;
                 case syntax::node_kind_t::error:

@@ -258,6 +258,7 @@ namespace pyco_script
             case type_kind_t::optional:
             case type_kind_t::result:
             case type_kind_t::array:
+            case type_kind_t::fixed:
                 break;
             }
             PYCO_SCRIPT_ASSERT(false, "folding is of scalar types, a distinct type's on its representation");

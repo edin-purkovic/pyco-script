@@ -160,7 +160,7 @@ namespace pyco_script
                    format == format_t::memory_compare || format == format_t::memory_field || format == format_t::memory_case || format == format_t::string_pair || format == format_t::string_join ||
                    format == format_t::string_compare || format == format_t::string_measure || format == format_t::string_at || format == format_t::string_slice || format == format_t::string_call ||
                    format == format_t::trap_message || format == format_t::array_record_at || format == format_t::array_record_put || format == format_t::array_record_push ||
-                   format == format_t::array_record_pop || format == format_t::array_split;
+                   format == format_t::array_record_pop || format == format_t::array_split || format == format_t::fixed_record_at || format == format_t::fixed_record_put || format == format_t::fixed_fill || format == format_t::fixed_record_fill;
         }
 
         static constexpr _pages_t _layout()
@@ -406,6 +406,7 @@ namespace pyco_script
                 registers->reads[registers->read_count++] = instruction.b;
                 break;
             case format_t::array_at:
+            case format_t::fixed_at:
                 registers->writes[registers->write_count++] = instruction.a;
                 registers->reads[registers->read_count++] = instruction.b;
                 registers->reads[registers->read_count++] = instruction.c;
@@ -414,6 +415,9 @@ namespace pyco_script
             case format_t::array_record_at:
             case format_t::array_record_put:
             case format_t::array_split:
+            case format_t::fixed_put:
+            case format_t::fixed_record_at:
+            case format_t::fixed_record_put:
                 registers->reads[registers->read_count++] = instruction.a;
                 registers->reads[registers->read_count++] = instruction.b;
                 registers->reads[registers->read_count++] = instruction.c;
@@ -421,6 +425,8 @@ namespace pyco_script
             case format_t::array_push:
             case format_t::array_record_push:
             case format_t::array_record_pop:
+            case format_t::fixed_fill:
+            case format_t::fixed_record_fill:
                 registers->reads[registers->read_count++] = instruction.a;
                 registers->reads[registers->read_count++] = instruction.b;
                 break;
@@ -433,6 +439,12 @@ namespace pyco_script
                 registers->reads[registers->read_count++] = instruction.b;
                 registers->reads[registers->read_count++] = slice_first(instruction);
                 registers->reads[registers->read_count++] = slice_last(instruction);
+                break;
+            case format_t::fixed_slice:
+                registers->reads[registers->read_count++] = instruction.a;
+                registers->reads[registers->read_count++] = instruction.b;
+                registers->reads[registers->read_count++] = instruction.c;
+                registers->reads[registers->read_count++] = fixed_slice_end(instruction);
                 break;
             }
         }

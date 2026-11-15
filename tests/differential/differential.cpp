@@ -332,6 +332,80 @@ namespace pyco_script
             return _fill_zero(arguments, bytecode::function(program, entry).parameters.count);
         }
 
+        static uint64_t _work_bytes = WORK_BYTES_MOST;
+
+        void set_work_bytes(uint64_t bytes)
+        {
+            _work_bytes = bytes;
+        }
+
+        uint64_t work_bytes()
+        {
+            return _work_bytes;
+        }
+
+        static uint64_t _unpaid_bytes = UNPAID_BYTES_MOST;
+
+        void set_unpaid_bytes(uint64_t bytes)
+        {
+            _unpaid_bytes = bytes;
+        }
+
+        uint64_t unpaid_bytes()
+        {
+            return _unpaid_bytes;
+        }
+
+        input_work_t input_work()
+        {
+            return {.evaluator = {.limit = _work_bytes, .made = 0, .refused = false},
+                    .vm = {.limit = _work_bytes, .made = 0, .refused = false},
+                    .interpreter = {.limit = _work_bytes * WORK_INTERPRETER_TIMES, .made = 0, .refused = false},
+                    .evaluator_unpaid = {.limit = _unpaid_bytes, .made = 0, .refused = false},
+                    .interpreter_unpaid = {.limit = _unpaid_bytes * WORK_INTERPRETER_TIMES, .made = 0, .refused = false}};
+        }
+
+        // Whether `work` takes `size` more bytes: added, or refused past its limit, which it then remembers. The
+        // count never passes the limit, so a later allocation that fits what is left is still made: a later run that
+        // makes no more than its machine's own tables still runs and compares.
+        static bool _takes(work_t *work, size_t size)
+        {
+            if (work->limit != 0 && size > work->limit - (work->made < work->limit ? work->made : work->limit))
+            {
+                work->refused = true;
+                return false;
+            }
+            work->made += size;
+            return true;
+        }
+
+        static void *_work_allocate(void *user_data, size_t size, size_t alignment)
+        {
+            work_allocator_t *allocator = static_cast<work_allocator_t *>(user_data);
+            return _takes(allocator->work, size) ? core::allocate(allocator->parent, size, alignment) : nullptr;
+        }
+
+        static void *_work_reallocate(void *user_data, void *pointer, size_t old_size, size_t new_size, size_t alignment)
+        {
+            work_allocator_t *allocator = static_cast<work_allocator_t *>(user_data);
+            return _takes(allocator->work, new_size) ? core::reallocate(allocator->parent, pointer, old_size, new_size, alignment) : nullptr;
+        }
+
+        static void _work_free(void *user_data, void *pointer, size_t size, size_t alignment)
+        {
+            core::free(static_cast<work_allocator_t *>(user_data)->parent, pointer, size, alignment);
+        }
+
+        const allocator_t *working(work_allocator_t *allocator)
+        {
+            if (allocator->work == nullptr)
+            {
+                return allocator->parent;
+            }
+            allocator->view = {.allocate = _work_allocate, .reallocate = _work_reallocate, .free = _work_free, .user_data = allocator};
+            return &allocator->view;
+        }
+
         evaluator::ran_t run_evaluator(core::tracking_allocator_t *run, const bytecode::program_t *program, uint32_t entry, core::view_t<const uint64_t> arguments, const evaluator::limits_t &limits, evaluator::outcome_t *outcome,
                                        evaluator::mode_t mode)
         {
@@ -340,7 +414,7 @@ namespace pyco_script
         }
 
         compared_t vm_alike(const allocator_t *allocator, const bytecode::verified_program_t *program, uint32_t entry, core::view_t<const uint64_t> arguments, const evaluator::limits_t &limits, const evaluator::outcome_t *expected,
-                            size_t expected_peak, core::string_builder_t *difference)
+                            size_t expected_peak, core::string_builder_t *difference, input_work_t *work)
         {
             // Each struct parameter or result of the entry an area of the caller's, zeroed, its address the argument
             // (01-3, R10): the struct parameters' in order, then the results', as the entry's slots number them.
@@ -411,7 +485,9 @@ namespace pyco_script
                 }
                 // N16: the run's strings from a tracker of its own, capped, so an input holds no more than
                 // RUN_BYTES_MOST and leaves none.
-                core::tracking_allocator_t run = {.parent = allocator, .limit_bytes = RUN_BYTES_MOST};
+                // AQ200: and through the input's VM side, when it has one.
+                work_allocator_t vm_work = {.parent = allocator, .work = work == nullptr ? nullptr : &work->vm, .view = {}};
+                core::tracking_allocator_t run = {.parent = working(&vm_work), .limit_bytes = RUN_BYTES_MOST};
                 vm::ran_t ran = vm::run(&context, program, entry, {.data = passed.data, .count = passed.count}, results.data, core::allocator_of(&run));
                 if (ran == vm::ran_t::trapped && context.trap == bytecode::trap_t::out_of_memory && core::past_limit(&run) > 0)
                 {
@@ -423,6 +499,16 @@ namespace pyco_script
                         PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the VM's run passed the cap at ")) && core::append_unsigned(difference, core::peak_bytes(&run)) &&
                                            core::append(difference, core::text(" bytes live, the evaluator's peak ")) && core::append_unsigned(difference, expected_peak) &&
                                            core::append(difference, mode == 1 ? core::text(" (moving the stacks at every call)") : core::text("")));
+                    }
+                }
+                else if (ran == vm::ran_t::trapped && context.trap == bytecode::trap_t::out_of_memory && core::refused_count(&run) > 0 && work != nullptr && work->vm.refused)
+                {
+                    // The input's VM side spent (AQ200); one its evaluator side can't explain is a difference.
+                    compared = work->evaluator.made >= work->vm.limit / 4 ? compared_t::work_capped : compared_t::different;
+                    if (compared == compared_t::different)
+                    {
+                        PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the VM's side made ")) && core::append_unsigned(difference, work->vm.made) && core::append(difference, core::text(" bytes, the evaluator's ")) &&
+                                           core::append_unsigned(difference, work->evaluator.made) && core::append(difference, mode == 1 ? core::text(" (moving the stacks at every call)") : core::text("")));
                     }
                 }
                 else if (ran == vm::ran_t::trapped && context.trap == bytecode::trap_t::out_of_memory && (core::refused_count(&run) > 0 || core::refused_count(&stacks) > 0))
@@ -612,12 +698,13 @@ namespace pyco_script
         }
 
         compared_t run_alike(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, uint32_t entry, const interpreter::limits_t &limits, const interpreter::outcome_t *expected,
-                             bytecode::verified_program_t *program, core::string_builder_t *difference)
+                             bytecode::verified_program_t *program, core::string_builder_t *difference, input_work_t *work)
         {
             compared_t compared = generates_alike(allocator, ir, registry, program, difference);
             if (compared == compared_t::alike)
             {
-                core::tracking_allocator_t evaluated = {.parent = allocator, .limit_bytes = RUN_BYTES_MOST};
+                work_allocator_t evaluator_work = {.parent = allocator, .work = work == nullptr ? nullptr : &work->evaluator, .view = {}};
+                core::tracking_allocator_t evaluated = {.parent = working(&evaluator_work), .limit_bytes = RUN_BYTES_MOST};
                 evaluator::outcome_t outcome = {.allocator = allocator};
                 // A verified program, so the evaluator trusts it (09 R8): an assumption broken is the verifier's gap.
                 // The entry takes no declared argument; a struct parameter or result is an address its caller gives.
@@ -628,10 +715,17 @@ namespace pyco_script
                     core::destroy(&evaluated);
                     return compared_t::refused;
                 }
-                evaluator::ran_t ran = run_evaluator(&evaluated, bytecode::program(program), entry, {.data = arguments.data, .count = arguments.count}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, evaluator::mode_t::trusting);
-                if (ran == evaluator::ran_t::refused)
+                evaluator::limits_t evaluating = {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget, .unpaid = work == nullptr ? nullptr : &work->evaluator_unpaid.made,
+                                                  .unpaid_limit = work == nullptr ? 0 : work->evaluator_unpaid.limit};
+                evaluator::ran_t ran = run_evaluator(&evaluated, bytecode::program(program), entry, {.data = arguments.data, .count = arguments.count}, evaluating, &outcome, evaluator::mode_t::trusting);
+                if (ran == evaluator::ran_t::unpaid)
                 {
-                    compared = core::past_limit(&evaluated) > 0 ? compared_t::capped : compared_t::refused;
+                    work->evaluator_unpaid.refused = true;
+                    compared = compared_t::unpaid;
+                }
+                else if (ran == evaluator::ran_t::refused)
+                {
+                    compared = core::past_limit(&evaluated) > 0 ? compared_t::capped : work != nullptr && work->evaluator.refused ? compared_t::work_capped : compared_t::refused;
                 }
                 else if (ran != evaluator::ran_t::ran)
                 {
@@ -645,7 +739,7 @@ namespace pyco_script
                 }
                 else
                 {
-                    compared = vm_alike(allocator, program, entry, {.data = arguments.data, .count = arguments.count}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, core::peak_bytes(&evaluated), difference);
+                    compared = vm_alike(allocator, program, entry, {.data = arguments.data, .count = arguments.count}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, core::peak_bytes(&evaluated), difference, work);
                 }
                 core::destroy(&arguments);
                 evaluator::destroy(&outcome);

@@ -23,6 +23,15 @@ namespace pyco_script
         {
             uint32_t recursion_limit;
             uint64_t step_budget;
+            // The allocator the run's capped tracker takes its blocks from, or null for the outcome's: a fuzz gives
+            // the interpreter's side of an input's work here (differential's WORK_BYTES_MOST, AQ200), so a run it
+            // refuses ends `refused`, which the fuzz reads from that side.
+            const allocator_t *run_parent;
+            // AQ201: an input's count of the bytes its forms walk or move that no step and no counted allocation pays
+            // for (`unpaid_of`, a leaf 8 bytes), and its limit: each such form adds its bytes before its work, and past
+            // the limit the run ends `unpaid`. Null for no count over runs; the run's own is the outcome's.
+            uint64_t *unpaid;
+            uint64_t unpaid_limit;
         };
 
         // How an entry ended: its results' bits, the write-backs included, or the trap it raised and where. A struct
@@ -44,6 +53,8 @@ namespace pyco_script
             // A `trap_message`'s message (005/05 R28), its bytes copied out at the trap.
             core::string_builder_t message;
             bool has_message;
+            uint64_t unpaid_bytes;       // AQ201: the bytes this run's forms counted as unpaid work, each times its weight
+            uint64_t unpaid_by_class[3]; // and each class's own bytes, unweighted (unpaid_class_t)
         };
 
         enum class ran_t : uint32_t
@@ -52,6 +63,7 @@ namespace pyco_script
             refused, // the allocator refused
             unbuilt, // a function it reached was not built, which no compiled program has
             capped,  // the run would have held more than RUN_BYTES_MOST: no comparison stands on it (AQ198)
+            unpaid,  // AQ201: a form's unpaid work would have passed the input's limit, so the run ended before it
         };
 
         // What one run may hold (AQ198), the run's machine on a tracker of its own inside `run`, so no caller runs the
@@ -59,11 +71,48 @@ namespace pyco_script
         // times 9. The interpreter holds 8 bytes a leaf where they hold an `int8` or a `bool` in one, and grows an
         // array by the same doubling, so 8 for the width and 1 for the headers and the machine's own tables: a run the
         // interpreter's cap ends would have ended at theirs.
+        // The same reasoning sets the interpreter's side of a fuzz input's work at 9 times the others' (differential's
+        // WORK_INTERPRETER_TIMES, AQ200), so a run that side refuses would have been refused on theirs.
         constexpr size_t RUN_BYTES_MOST = size_t{9} * (size_t{64} << 20);
 
         // Runs the function at `function` of `program` with `arguments`' bits, one per scalar parameter; a struct
         // parameter of the entry starts as its type's zero.
         ran_t run(const ir::program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, const limits_t &limits, outcome_t *outcome);
+
+        // AQ201's closed table, the IR's: what pays for each form's work, as the evaluator's `unpaid_of` says for a
+        // row. `constant`; `step`; `allocation`; or counted: `leaves` its access's leaves (copy, move, zero,
+        // copy_constant, cases, a record element), `compare` a walk's leaves at every depth and each string pair's
+        // shorter length, `search` a string search's text and pattern (or its pattern, or its text for `trim`),
+        // `method` 09's method's own (insert and remove the leaves moved, clear and a fixed array's reversal and
+        // search its leaves, last and swap their elements'), `fill` a fixed array's leaves, `frame` a function's
+        // slots' leaves at a call and at a return. Each leaf is 8 bytes.
+        enum class unpaid_t : uint8_t
+        {
+            unlisted = 0,
+            constant,
+            step,
+            allocation,
+            leaves,
+            compare,
+            search,
+            method,
+            fill,
+            frame,
+        };
+
+        unpaid_t unpaid_of(ir::form_t form);
+
+        // AQ201's classes, as the evaluator's (evaluator::unpaid_class_t), with the interpreter's own weights from its
+        // figures on the source target: `copied` 1, `walked` (a leaf's compare through `core::evaluate`), `searched`
+        // (`core::find_bytes`).
+        enum class unpaid_class_t : uint8_t
+        {
+            copied = 0,
+            walked,
+            searched,
+        };
+
+        constexpr uint64_t UNPAID_WEIGHTS[3] = {1, 64, 64};
         void destroy(outcome_t *outcome);
         // Whether two runs of one program ended alike, as V5 compares O0's and the optimized: the same trap at the same
         // range in the same function, or the same results of the same types, after as many steps and at the same depth

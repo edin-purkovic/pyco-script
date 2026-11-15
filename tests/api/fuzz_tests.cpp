@@ -60,6 +60,41 @@ namespace
     // arena's buffer.
     constexpr size_t _RUN_BYTES_MOST = size_t{64} << 20;
     constexpr size_t _ARENA_BYTES = size_t{1} << 20;
+    // AQ200's bound on what one call makes over its course, the differential's WORK_BYTES_MOST, counted as it counts
+    // (every allocate's size and every reallocate's new size, frees not subtracted): past it the tracker's parent
+    // refuses, the call ends with `out_of_memory`, and the census counts it apart.
+    constexpr uint64_t _WORK_BYTES_MOST = uint64_t{1} << 30;
+
+    struct _work_t
+    {
+        const allocator_t *parent;
+        uint64_t made;
+        bool refused;
+    };
+
+    bool _takes(_work_t *work, size_t size)
+    {
+        work->refused = work->refused || size > _WORK_BYTES_MOST - work->made;
+        work->made += work->refused ? 0 : size;
+        return !work->refused;
+    }
+
+    void *_work_allocate(void *user_data, size_t size, size_t alignment)
+    {
+        _work_t *work = static_cast<_work_t *>(user_data);
+        return _takes(work, size) ? core::allocate(work->parent, size, alignment) : nullptr;
+    }
+
+    void *_work_reallocate(void *user_data, void *pointer, size_t old_size, size_t new_size, size_t alignment)
+    {
+        _work_t *work = static_cast<_work_t *>(user_data);
+        return _takes(work, new_size) ? core::reallocate(work->parent, pointer, old_size, new_size, alignment) : nullptr;
+    }
+
+    void _work_free(void *user_data, void *pointer, size_t size, size_t alignment)
+    {
+        core::free(static_cast<_work_t *>(user_data)->parent, pointer, size, alignment);
+    }
 
     // A program and what the model knows of it: whether it is _KNOWN's, and each function found in it, by kind.
     struct _program_slot_t
@@ -103,6 +138,7 @@ namespace
         uint32_t interrupted;
         uint32_t limits;
         uint32_t into_mutants; // the calls whose handle names a mutant's function (AQ41)
+        uint32_t work_capped;  // the calls the work bound ended (AQ200)
     };
 
     value_t _value_of(value_type_t type, uint64_t bits)
@@ -437,7 +473,9 @@ void api_operations_fuzzed(test::context_t *context)
             value_t results[3] = {};
             // N16: each call's strings from a capped run allocator, a tracker the call leaves empty or the header's
             // arena, by turns, the arena reset once the call has ended.
-            core::tracking_allocator_t run = {.parent = context->allocator, .limit_bytes = _RUN_BYTES_MOST};
+            _work_t work = {.parent = context->allocator, .made = 0, .refused = false};
+            const allocator_t working = {.allocate = _work_allocate, .reallocate = _work_reallocate, .free = _work_free, .user_data = &work};
+            core::tracking_allocator_t run = {.parent = &working, .limit_bytes = _RUN_BYTES_MOST};
             reset(&arena);
             const allocator_t *run_allocator = iteration % 2 == 0 ? core::allocator_of(&run) : allocator_of(&arena);
             call_status_t status = call(machine->context, handle, arguments, argument_count, results, result_count, run_allocator);
@@ -448,6 +486,7 @@ void api_operations_fuzzed(test::context_t *context)
                 sound = false;
             }
             core::destroy(&run);
+            census.work_capped += work.refused ? 1 : 0;
             // The handle's program, the known one or a mutant a lookup found the function in, which the call is
             // judged by (AQ41).
             bool known = programs[program_slot].known;
@@ -483,8 +522,8 @@ void api_operations_fuzzed(test::context_t *context)
         destroy(compilers[index]);
     }
     core::free(context->allocator, arena_bytes, _ARENA_BYTES, 8);
-    printf("pyco-script-api-tests: the API fuzz, seed %llu: %u compilers, compiles %u compiled %u failed %u unsupported, %u programs destroyed, finds %u found %u not, %u contexts, %u limits, calls %u returned %u trapped (%u budget_exhausted) %u mismatched, %u of the calls into mutants\n",
-           static_cast<unsigned long long>(seed), census.compilers, census.compiles[0], census.compiles[1], census.compiles[2], census.programs_destroyed, census.found, census.not_found, census.contexts, census.limits, census.calls[0], census.calls[1], census.interrupted, census.calls[2], census.into_mutants);
+    printf("pyco-script-api-tests: the API fuzz, seed %llu: %u compilers, compiles %u compiled %u failed %u unsupported, %u programs destroyed, finds %u found %u not, %u contexts, %u limits, calls %u returned %u trapped (%u budget_exhausted) %u mismatched, %u of the calls into mutants, %u ended by the work bound\n",
+           static_cast<unsigned long long>(seed), census.compilers, census.compiles[0], census.compiles[1], census.compiles[2], census.programs_destroyed, census.found, census.not_found, census.contexts, census.limits, census.calls[0], census.calls[1], census.interrupted, census.calls[2], census.into_mutants, census.work_capped);
     PYCO_SCRIPT_CHECK(context, sound && census.calls[0] > 0 && census.calls[2] > 0);
 }
 

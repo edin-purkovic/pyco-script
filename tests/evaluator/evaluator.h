@@ -25,6 +25,12 @@ namespace pyco_script
         {
             uint32_t recursion_limit;
             uint64_t step_budget;
+            // AQ201: an input's count of the bytes its rows walk or move that no step and no counted allocation pays
+            // for (`unpaid_of`), and its limit: each such row adds its bytes here before its work, at the row's upper
+            // bound, and past the limit the run ends `unpaid`. Null for no count over runs; the run's own count is
+            // the outcome's `unpaid_bytes` either way.
+            uint64_t *unpaid;
+            uint64_t unpaid_limit;
         };
 
         // R1's twelve: what the VM assumes of a program the verifier accepted, each in R1's order.
@@ -84,6 +90,8 @@ namespace pyco_script
             // A `trap_message`'s message (plans/005-data 05 R28): its string's bytes, copied at the trap.
             core::array_t<uint8_t> message;
             bool has_message;
+            uint64_t unpaid_bytes; // AQ201: the bytes this run's rows counted as unpaid work, each times its class's weight
+            uint64_t unpaid_by_class[3]; // and each class's own bytes, unweighted (unpaid_class_t)
         };
 
         enum class mode_t : uint8_t
@@ -98,7 +106,55 @@ namespace pyco_script
             refused,   // the allocator refused
             malformed, // checking mode: an assumption of R1's broke, `outcome->broken`, which the verifier refuses
             gap,       // trusting mode: an assumption broke on a program the verifier accepted, the verifier's gap
+            unpaid,    // AQ201: a row's unpaid work would have passed the input's limit, so the run ended before it
         };
+
+        // AQ201's closed table: what pays for each row's work. `constant` work needs nothing; `step` is a step the row
+        // charges (R33's pairs, `sort`'s charge), counted besides wherever a pair holds more than a scalar;
+        // `allocation` is one AQ200 counts, of at least the bytes walked; every other kind is counted, before the
+        // row's work, by its formula: `record` the record's size (`copy`, `move_record`, `zero`, `copy_constant`),
+        // `compare` the records' sizes at every depth and each string pair's shorter length, `payload` the case's
+        // record's size, `element` one element's stride, `elements` the array's length times its stride, `moved`
+        // the elements after the index times the stride, `text` the string's length (`<` and the rest by the shorter),
+        // `search` the text and the pattern, `pattern` the pattern's length, `frame` the function's memory at a call
+        // and at a return. `method` and `built_in` say their method's or built-in's own entry decides.
+        enum class unpaid_t : uint8_t
+        {
+            unlisted = 0,
+            constant,
+            step,
+            allocation,
+            record,
+            compare,
+            payload,
+            element,
+            elements,
+            moved,
+            text,
+            search,
+            pattern,
+            frame,
+            method,
+            built_in,
+        };
+
+        // AQ201's classes, by the rate the evaluator's own code works a counted byte at, each with its weight: bytes
+        // moved or compared by libc (`copied`, 1); leaves walked one by one through `core::evaluate` or a record's
+        // counts (`walked`); bytes searched by `core::find_bytes` (`searched`). A weight is the least power of two at
+        // which its class's worst shape, run through the block target to UNPAID_BYTES_MOST, costs at most half the
+        // smaller hang bound (tests/spec/cases.h carries the figures).
+        enum class unpaid_class_t : uint8_t
+        {
+            copied = 0,
+            walked,
+            searched,
+        };
+
+        constexpr uint64_t UNPAID_WEIGHTS[3] = {1, 16, 4};
+
+        unpaid_t unpaid_of(bytecode::opcode_t opcode);
+        unpaid_t unpaid_of(bytecode::array_method_t method);
+        unpaid_t unpaid_of(bytecode::built_in_t built_in);
 
         // Runs the function at `function` of `program` with `arguments`' bits, one per parameter, canonical for its
         // parameters' types, holding every step to R1's twelve and the memory assumption in `mode`. An address

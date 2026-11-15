@@ -2472,24 +2472,31 @@ static uint64_t _read_as_the_api_does(const bytecode::program_t *program, const 
 // Whether a mutant that keeps its program valid computes what its unmutated block computes (BF3's oracle), `function`
 // run on both with `arguments`: given twice the original's budget, as a duplicated call may take twice the steps, the
 // mutant ends as the original did, with the same trap or the same results. An original that ran out of its budget
-// says nothing of what it computes, and holds the mutant to nothing (`*held` false). False when the allocator refused.
-static bool _computes_alike(const allocator_t *allocator, const bytecode::program_t *original, const bytecode::program_t *mutant, uint32_t function, core::view_t<const uint64_t> arguments, const evaluator::limits_t &limits, bool *held, bool *alike)
+// says nothing of what it computes, and holds the mutant to nothing (`*held` false). Both runs make their bytes on
+// `work`'s evaluator side, the input's (AQ200). False when the allocator refused.
+static bool _computes_alike(const allocator_t *allocator, const bytecode::program_t *original, const bytecode::program_t *mutant, uint32_t function, core::view_t<const uint64_t> arguments, const evaluator::limits_t &limits, differential::input_work_t *work,
+                            bool *held, bool *alike)
 {
-    // Each run under the cap (N16, AQ161); either one the cap ends says nothing of what it computes.
-    core::tracking_allocator_t first = {.parent = allocator, .limit_bytes = differential::RUN_BYTES_MOST};
-    core::tracking_allocator_t second = {.parent = allocator, .limit_bytes = differential::RUN_BYTES_MOST};
+    // Each run under the cap (N16, AQ161) and the input's work (AQ200); either one they end says nothing of what it
+    // computes.
+    differential::work_allocator_t working = {.parent = allocator, .work = &work->evaluator, .view = {}};
+    core::tracking_allocator_t first = {.parent = differential::working(&working), .limit_bytes = differential::RUN_BYTES_MOST};
+    core::tracking_allocator_t second = {.parent = differential::working(&working), .limit_bytes = differential::RUN_BYTES_MOST};
     evaluator::outcome_t expected = {.allocator = allocator};
     evaluator::outcome_t outcome = {.allocator = allocator};
-    evaluator::ran_t ran = differential::run_evaluator(&first, original, function, arguments, limits, &expected, evaluator::mode_t::trusting);
-    bool capped = ran == evaluator::ran_t::refused && core::past_limit(&first) > 0;
+    evaluator::limits_t counted = limits;
+    counted.unpaid = &work->evaluator_unpaid.made;
+    counted.unpaid_limit = work->evaluator_unpaid.limit;
+    evaluator::ran_t ran = differential::run_evaluator(&first, original, function, arguments, counted, &expected, evaluator::mode_t::trusting);
+    bool capped = (ran == evaluator::ran_t::refused && (core::past_limit(&first) > 0 || work->evaluator.refused)) || ran == evaluator::ran_t::unpaid;
     bool kept = ran == evaluator::ran_t::ran || capped;
     *held = ran == evaluator::ran_t::ran && expected.trap != bytecode::trap_t::budget_exhausted;
     *alike = true;
     if (*held)
     {
-        const evaluator::limits_t doubled = {.recursion_limit = limits.recursion_limit, .step_budget = 2 * limits.step_budget};
+        const evaluator::limits_t doubled = {.recursion_limit = limits.recursion_limit, .step_budget = 2 * limits.step_budget, .unpaid = &work->evaluator_unpaid.made, .unpaid_limit = work->evaluator_unpaid.limit};
         ran = differential::run_evaluator(&second, mutant, function, arguments, doubled, &outcome, evaluator::mode_t::trusting);
-        capped = ran == evaluator::ran_t::refused && core::past_limit(&second) > 0;
+        capped = (ran == evaluator::ran_t::refused && (core::past_limit(&second) > 0 || work->evaluator.refused)) || ran == evaluator::ran_t::unpaid;
         kept = ran == evaluator::ran_t::ran || capped;
         *held = !capped;
         *alike = capped || (kept && outcome.trap == expected.trap && (expected.trap != bytecode::trap_t::none || outcome.results.count == expected.results.count));
@@ -2514,7 +2521,9 @@ struct _tally_t
     uint64_t held;       // the runs of mutants that keep a program valid held to the original's, which ended within its budget
     uint64_t unheld;     // and those whose original ran out of it
     uint32_t traps_read; // the trapping runs whose position and path were read
-    uint64_t capped;     // the runs the cap ended (N16, AQ161), passed over
+    uint64_t capped;      // the runs the cap ended (N16, AQ161), passed over
+    uint64_t work_capped; // the runs the input's work ended (AQ200), passed over
+    uint64_t unpaid;      // the runs the input's unpaid work ended (AQ201), passed over
 };
 
 // An accepted mutant's runs, which the fuzz and the block target share (plans/003 10 R18): each function, its
@@ -2603,6 +2612,9 @@ static const char *_run_accepted(const allocator_t *allocator, const bytecode::v
 {
     const char *what = nullptr;
     const bytecode::program_t *mutant = bytecode::program(verified_program);
+    // The input's work (AQ200): every function's runs, on each side, make their bytes on one count.
+    differential::input_work_t work = differential::input_work();
+    differential::work_allocator_t evaluator_work = {.parent = allocator, .work = &work.evaluator, .view = {}};
     for (uint32_t function = 0; function < bytecode::function_count(mutant) && what == nullptr; function++)
     {
         bytecode::function_t running = bytecode::function(mutant, function);
@@ -2618,14 +2630,24 @@ static const char *_run_accepted(const allocator_t *allocator, const bytecode::v
             what = "an accepted mutant's struct areas were refused";
             break;
         }
-        core::tracking_allocator_t evaluated = {.parent = allocator, .limit_bytes = differential::RUN_BYTES_MOST};
+        core::tracking_allocator_t evaluated = {.parent = differential::working(&evaluator_work), .limit_bytes = differential::RUN_BYTES_MOST};
         evaluator::outcome_t outcome = {.allocator = allocator};
         const evaluator::limits_t limits = {.recursion_limit = 16, .step_budget = step_budget};
-        evaluator::ran_t ran = differential::run_evaluator(&evaluated, mutant, function, {arguments, running.parameters.count}, limits, &outcome, evaluator::mode_t::trusting);
+        // AQ201: the evaluator's run counts its rows' unpaid work on the input's count; the VM, run only after it.
+        const evaluator::limits_t counted = {.recursion_limit = 16, .step_budget = step_budget, .unpaid = &work.evaluator_unpaid.made, .unpaid_limit = work.evaluator_unpaid.limit};
+        evaluator::ran_t ran = differential::run_evaluator(&evaluated, mutant, function, {arguments, running.parameters.count}, counted, &outcome, evaluator::mode_t::trusting);
         tally->runs++;
         if (ran == evaluator::ran_t::refused && core::past_limit(&evaluated) > 0)
         {
             tally->capped++; // the cap's end, passed over (AQ161)
+        }
+        else if (ran == evaluator::ran_t::refused && work.evaluator.refused)
+        {
+            tally->work_capped++; // the input's work spent, passed over (AQ200)
+        }
+        else if (ran == evaluator::ran_t::unpaid)
+        {
+            tally->unpaid++; // the input's unpaid work spent, passed over (AQ201)
         }
         else if (ran == evaluator::ran_t::gap)
         {
@@ -2642,11 +2664,15 @@ static const char *_run_accepted(const allocator_t *allocator, const bytecode::v
             tally->api_reads += _read_as_the_api_does(mutant, &outcome);
             tally->traps_read += outcome.trap != bytecode::trap_t::none ? 1 : 0;
             _budget_runs += outcome.trap == bytecode::trap_t::budget_exhausted ? 1 : 0;
-            differential::compared_t compared = differential::vm_alike(allocator, verified_program, function, {arguments, running.parameters.count}, limits, &outcome, core::peak_bytes(&evaluated), difference);
+            differential::compared_t compared = differential::vm_alike(allocator, verified_program, function, {arguments, running.parameters.count}, limits, &outcome, core::peak_bytes(&evaluated), difference, &work);
             tally->vm_runs++;
             if (compared == differential::compared_t::capped)
             {
                 tally->capped++; // the cap's end, passed over (AQ161)
+            }
+            else if (compared == differential::compared_t::work_capped)
+            {
+                tally->work_capped++; // the input's work spent, passed over (AQ200)
             }
             else if (compared == differential::compared_t::refused)
             {
@@ -2661,7 +2687,7 @@ static const char *_run_accepted(const allocator_t *allocator, const bytecode::v
             {
                 bool compared_to = false;
                 bool alike = false;
-                if (!_computes_alike(allocator, original, mutant, function, {arguments, running.parameters.count}, limits, &compared_to, &alike))
+                if (!_computes_alike(allocator, original, mutant, function, {arguments, running.parameters.count}, limits, &work, &compared_to, &alike))
                 {
                     what = "a run held to the original's was refused";
                 }
@@ -3135,8 +3161,9 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         bytecode::destroy(&verified_program);
         _free_copy(&copy);
     }
-    printf("pyco-script-spec-tests: the bytecode fuzz: %u mutants of %u blocks, %u accepted and run, %llu runs, %llu on the VM, %llu ended by the run's cap and passed over\n", count, blocks.count, accepted, static_cast<unsigned long long>(tally.runs),
-           static_cast<unsigned long long>(tally.vm_runs), static_cast<unsigned long long>(tally.capped));
+    printf("pyco-script-spec-tests: the bytecode fuzz: %u mutants of %u blocks, %u accepted and run, %llu runs, %llu on the VM, %llu ended by the run's cap and passed over, %llu at the work cap, %llu at the unpaid work cap\n", count, blocks.count,
+           accepted, static_cast<unsigned long long>(tally.runs), static_cast<unsigned long long>(tally.vm_runs), static_cast<unsigned long long>(tally.capped), static_cast<unsigned long long>(tally.work_capped),
+           static_cast<unsigned long long>(tally.unpaid));
     printf("pyco-script-spec-tests: the bytecode fuzz: %u mutants that keep their programs valid, each accepted, their runs %llu held to the original's and %llu not, the original out of budget; %u trapping runs' positions and paths read as the API reads them (%llu)\n", kept_valid, static_cast<unsigned long long>(tally.held),
            static_cast<unsigned long long>(tally.unheld), tally.traps_read, static_cast<unsigned long long>(tally.api_reads % 1000));
     PYCO_SCRIPT_CHECK(context, entries_moved > 0);
@@ -3267,6 +3294,9 @@ bool block_verdict(const uint8_t *data, size_t size, bytecode::verified_t *verif
 
 // The block target's inputs a run's cap ended (AQ161), which blocks_fuzzed_by_coverage's last line counts.
 static uint64_t _capped_blocks = 0;
+// And those a run of which the input's work ended (AQ200), and its unpaid work (AQ201).
+static uint64_t _work_capped_blocks = 0;
+static uint64_t _unpaid_blocks = 0;
 
 bool fuzz_block(void *user_data, const uint8_t *data, size_t size)
 {
@@ -3303,6 +3333,8 @@ bool fuzz_block(void *user_data, const uint8_t *data, size_t size)
             _tally_t tally = {};
             what = _run_accepted(context->allocator, &verified_program, nullptr, block_step_budget(size, _block_work), &random, &tally, &difference);
             _capped_blocks += tally.capped > 0 ? 1 : 0;
+            _work_capped_blocks += tally.work_capped > 0 ? 1 : 0;
+            _unpaid_blocks += tally.unpaid > 0 ? 1 : 0;
         }
     }
     if (what != nullptr)
@@ -3331,41 +3363,110 @@ bool fuzz_block(void *user_data, const uint8_t *data, size_t size)
 // or most runs would trap at their first statement. A shape whose functions did not end at their budget fails the
 // calibration, as a shape that made no run fails the source target's (AQ178). `--fuzz-block-work=<n>` measures under
 // another WORK.
+//
+// AQ200's shapes, which make bytes, measured under the input's work (`--fuzz-work-bytes=<n>` for another bound):
+// a wide `text`, AQ200's own, appended to a growing string each step and that whole string `per` times into an
+// emptied one, to the budget; many functions of no loop, each doubling a 65,535-wide `text` 8 times, to 16 MB, and
+// appending it `per` times into an emptied string, to the block's largest size, which make their bytes with no step,
+// the first function's past the bound and the rest refused at once; and, making none, the largest
+// fixed array a frame holds copied and compared each step, to the budget. A shape that makes bytes must end at the
+// input's work, else it measured something else.
+enum class _block_kind_t : uint32_t
+{
+    arithmetic, // a loop of `per` statements, or a loop calling a function of them
+    returns,    // the self-test's plant: functions that return at once
+    wide_text,  // AQ200: a wide text grown and appended whole into an emptied string `per` times a step
+    straight,   // AQ200: `per` wide texts appended into an emptied string, no loop
+    frame,      // AQ200: two fixed arrays of `_frame_bytes`, one copied and the two compared each step
+    unpaid,     // AQ201: `head`, then `body` `per` times a step, to the budget
+};
+
 struct _block_shape_t
 {
     const char *name;
     bool calls;
     uint32_t per;
-    bool loops; // false for the self-test's plant: functions that return at once
+    _block_kind_t kind;
+    const char *head; // an `unpaid` shape's statements before its loop, `x` its result
+    const char *body; // and its loop's body
 };
+
+// AQ201's shapes' two long equal strings, `s` and `t`: a 65,535-wide `text` doubled 8 times, 16 MB, and a copy.
+#define PYCO_SCRIPT_LONG_STRINGS "    s := \"{n:65535}\"\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    t := \"\"\n    t += s\n"
+
+// The frame shape's fixed arrays' bytes in all, two `[N]int`s: 2^30, half the frame memory a function may hold
+// (E9916), unless `--fuzz-frame-bytes=<n>` measures a smaller one first.
+static uint64_t _frame_bytes = uint64_t{1} << 30;
+
+void set_frame_bytes(uint64_t bytes)
+{
+    _frame_bytes = bytes;
+}
 
 static bool _block_shape_text(const _block_shape_t &shape, uint32_t functions, core::string_builder_t *built)
 {
     core::clear(&built->bytes);
-    char line[200];
+    char line[256];
     bool made = true;
     for (uint32_t function = 0; function < functions && made; function++)
     {
-        if (shape.calls)
+        const char *body = "        x = (x * 3 + i) & 1023\n";
+        if (shape.kind == _block_kind_t::wide_text)
+        {
+            snprintf(line, sizeof(line), "f%u :: function(n int) int {\n    s := \"\"\n    t := \"\"\n    i := 0\n    while i < 2147483647 {\n        i += 1\n        s += \"{i:65535}\"\n", function);
+            body = "        t = \"\"\n        t += s\n";
+        }
+        else if (shape.kind == _block_kind_t::straight)
+        {
+            snprintf(line, sizeof(line), "f%u :: function(n int) int {\n    s := \"{n:65535}\"\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    t := \"\"\n", function);
+            body = "    t = \"\"\n    t += s\n";
+        }
+        else if (shape.kind == _block_kind_t::unpaid)
+        {
+            snprintf(line, sizeof(line), "f%u :: function(n int) int {\n    x := 0\n", function);
+            made = core::append(built, core::text(line)) && core::append(built, core::text(shape.head));
+            snprintf(line, sizeof(line), "    i := 0\n    while i < 2147483647 {\n        i += 1\n");
+            body = shape.body;
+        }
+        else if (shape.kind == _block_kind_t::frame)
+        {
+            uint32_t elements = static_cast<uint32_t>(_frame_bytes / 2 / 4);
+            snprintf(line, sizeof(line), "f%u :: function(n int) int {\n    a := [%u]int{}\n    b := [%u]int{}\n    x := 0\n    i := 0\n    while i < 2147483647 {\n        i += 1\n", function, elements, elements);
+            body = "        b = a\n        x += if a == b then 1 else 0\n";
+        }
+        else if (shape.calls)
         {
             snprintf(line, sizeof(line), "g%u :: function(n int) int {\n    x := n & 1023\n", function);
+            body = "    x = (x * 3 + n) & 1023\n";
         }
         else
         {
-            snprintf(line, sizeof(line), shape.loops ? "f%u :: function(n int) int {\n    x := n & 1023\n    i := 0\n    while i < 2147483647 {\n        i += 1\n" : "f%u :: function(n int) int {\n    x := n & 1023\n    i := 0\n", function);
+            snprintf(line, sizeof(line), shape.kind == _block_kind_t::arithmetic ? "f%u :: function(n int) int {\n    x := n & 1023\n    i := 0\n    while i < 2147483647 {\n        i += 1\n" : "f%u :: function(n int) int {\n    x := n & 1023\n    i := 0\n", function);
         }
-        made = core::append(built, core::text(line));
+        made = made && core::append(built, core::text(line));
         for (uint32_t statement = 0; statement < shape.per && made; statement++)
         {
-            made = core::append(built, core::text(shape.calls ? "    x = (x * 3 + n) & 1023\n" : "        x = (x * 3 + i) & 1023\n"));
+            made = core::append(built, core::text(body));
         }
-        if (shape.calls)
+        if (shape.kind == _block_kind_t::wide_text)
+        {
+            snprintf(line, sizeof(line), "    }\n    return t.length()\n}\n\n");
+        }
+        else if (shape.kind == _block_kind_t::straight)
+        {
+            snprintf(line, sizeof(line), "    return t.length()\n}\n\n");
+        }
+        else if (shape.kind == _block_kind_t::frame || shape.kind == _block_kind_t::unpaid)
+        {
+            snprintf(line, sizeof(line), "    }\n    return x\n}\n\n");
+        }
+        else if (shape.calls)
         {
             snprintf(line, sizeof(line), "    return x\n}\n\nh%u :: function(n int) int {\n    total := n & 1023\n    for i in 0 ..< 2147483647 {\n        total = (total + g%u(i)) & 1023\n    }\n    return total\n}\n\n", function, function);
         }
         else
         {
-            snprintf(line, sizeof(line), shape.loops ? "    }\n    return x\n}\n\n" : "    return x\n}\n\n");
+            snprintf(line, sizeof(line), shape.kind == _block_kind_t::arithmetic ? "    }\n    return x\n}\n\n" : "    return x\n}\n\n");
         }
         made = made && core::append(built, core::text(line));
     }
@@ -3373,9 +3474,10 @@ static bool _block_shape_text(const _block_shape_t &shape, uint32_t functions, c
 }
 
 // One shape of `functions` functions compiled and run through the target: false when it was not generated or passed
-// `maximum_size`; else `*passed`, its time, its block's bytes, and the runs its functions ended at their budget.
+// `maximum_size`; else `*passed`, its time, its block's bytes, the runs its functions ended at their budget, and
+// whether the input's work ended a run of it (AQ200).
 static bool _block_shape_cost(test::context_t *context, spec::specification_t *specification, const _block_shape_t &shape, uint32_t functions, uint32_t maximum_size, core::string_builder_t *built, bool *passed, double *nanoseconds,
-                              uint32_t *bytes, uint64_t *budget_runs)
+                              uint32_t *bytes, uint64_t *budget_runs, bool *worked)
 {
     bool fits = false;
     if (_block_shape_text(shape, functions, built))
@@ -3390,6 +3492,7 @@ static bool _block_shape_cost(test::context_t *context, spec::specification_t *s
             if (fits)
             {
                 uint64_t before = _budget_runs;
+                uint64_t worked_before = _work_capped_blocks + _unpaid_blocks;
                 test::thread_clock_t clock = test::this_thread_clock();
                 uint64_t started = test::thread_nanoseconds(clock);
                 *passed = fuzz_block(context, program->block, program->size);
@@ -3397,6 +3500,7 @@ static bool _block_shape_cost(test::context_t *context, spec::specification_t *s
                 test::release_thread_clock(clock);
                 *bytes = program->size;
                 *budget_runs = _budget_runs - before;
+                *worked = _work_capped_blocks + _unpaid_blocks > worked_before;
             }
             spec::destroy(&compiled);
             specification->examples.count--;
@@ -3411,38 +3515,62 @@ void block_cost(test::context_t *context, uint32_t maximum_size)
     spec::specification_t specification = {};
     PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification));
     core::string_builder_t built = {.bytes = {.allocator = context->allocator}};
-    const _block_shape_t shapes[] = {{"loops to the budget", false, 200, true}, {"calls to the budget", true, 200, true}, {"large bodies to the budget", false, 2000, true}};
+    const _block_shape_t shapes[] = {{"loops to the budget", false, 200, _block_kind_t::arithmetic},
+                                     {"calls to the budget", true, 200, _block_kind_t::arithmetic},
+                                     {"large bodies to the budget", false, 2000, _block_kind_t::arithmetic},
+                                     {"a wide text appended whole to the budget (AQ200)", false, 16, _block_kind_t::wide_text},
+                                     {"wide texts appended with no step, to the largest size (AQ200)", false, 200, _block_kind_t::straight},
+                                     {"the largest fixed arrays copied and compared to the budget (AQ200)", false, 1, _block_kind_t::frame},
+                                     {"two long equal strings compared (AQ201)", false, 4, _block_kind_t::unpaid, PYCO_SCRIPT_LONG_STRINGS, "        x += if s == t then 1 else 0\n"},
+                                     {"a long text searched for an absent pattern (AQ201)", false, 4, _block_kind_t::unpaid, PYCO_SCRIPT_LONG_STRINGS, "        x += if s.contains(\"      z\") then 1 else 0\n"},
+                                     {"an insert and a remove at a large array's front (AQ201)", false, 4, _block_kind_t::unpaid, "    f := [1000000]int{}\n    a := f[0 ..< 1000000]\n",
+                                      "        a.insert(0, i)\n        _ = a.remove(0)\n"},
+                                     {"a large fixed array searched for an absent value (AQ201)", false, 4, _block_kind_t::unpaid, "    f := [4000000]int{}\n", "        x += if f.contains(-1) then 1 else 0\n"},
+                                     {"long equal strings' array searched for a longer one (AQ201)", false, 4, _block_kind_t::unpaid, PYCO_SCRIPT_LONG_STRINGS "    u := t\n    u += \"!\"\n    a := [s, s, s, s]\n",
+                                      "        x += if a.contains(u) then 1 else 0\n"},
+                                     {"large fixed arrays' array searched for another (AQ201)", false, 4, _block_kind_t::unpaid, "    g := [100000]int{}\n    a := [g, g, g, g]\n    h := g\n    h[99999] = 1\n",
+                                      "        x += if a.contains(h) then 1 else 0\n"},
+                                     {"long equal strings sorted (AQ201)", false, 1, _block_kind_t::unpaid, PYCO_SCRIPT_LONG_STRINGS "    a := [s, t, s, t, s, t, s, t]\n", "        a.sort()\n"}};
     double most = 0;
     for (const _block_shape_t &shape : shapes)
     {
-        // One function's bytes, then four sizes aimed at an eighth, a quarter, a half and all of the maximum.
+        // One function's bytes, then four sizes aimed at an eighth, a quarter, a half and all of the maximum; the
+        // shapes that make bytes, and the frame's, one size each: one function to its budget, or the largest block.
         bool passed = false;
         double taken = 0;
         uint32_t bytes = 0;
         uint64_t ended = 0;
-        PYCO_SCRIPT_REQUIRE(context, _block_shape_cost(context, &specification, shape, 1, maximum_size, &built, &passed, &taken, &bytes, &ended));
+        bool worked = false;
+        PYCO_SCRIPT_REQUIRE(context, _block_shape_cost(context, &specification, shape, 1, maximum_size, &built, &passed, &taken, &bytes, &ended, &worked));
         const uint32_t one = bytes;
         const uint32_t EIGHTHS[] = {1, 2, 4, 8};
+        bool makes = shape.kind == _block_kind_t::wide_text || shape.kind == _block_kind_t::straight || shape.kind == _block_kind_t::unpaid || shape.kind == _block_kind_t::frame;
         for (uint32_t eighths : EIGHTHS)
         {
-            uint32_t functions = static_cast<uint32_t>(static_cast<uint64_t>(maximum_size) * eighths / 8 * 97 / 100 / one);
+            bool once = shape.kind == _block_kind_t::wide_text || shape.kind == _block_kind_t::frame || shape.kind == _block_kind_t::unpaid;
+            if ((once && eighths != 1) || (shape.kind == _block_kind_t::straight && eighths != 8))
+            {
+                continue;
+            }
+            uint32_t functions = once ? 1 : static_cast<uint32_t>(static_cast<uint64_t>(maximum_size) * eighths / 8 * 97 / 100 / one);
             functions = functions > 0 ? functions : 1;
             bool fits = false;
-            while (functions > 0 && !(fits = _block_shape_cost(context, &specification, shape, functions, maximum_size, &built, &passed, &taken, &bytes, &ended)))
+            while (functions > 0 && !(fits = _block_shape_cost(context, &specification, shape, functions, maximum_size, &built, &passed, &taken, &bytes, &ended, &worked)))
             {
                 functions = functions * 95 / 100;
             }
             PYCO_SCRIPT_CHECK(context, fits && passed);
             // Every loop function, or every calling one, ends at its budget; fewer means a run that trapped or
-            // returned, which times something else.
-            bool reached = ended >= functions;
+            // returned, which times something else. A shape that makes bytes ends at the input's work instead.
+            bool reached = makes ? worked : ended >= functions;
             PYCO_SCRIPT_CHECK(context, reached);
-            printf("pyco-script-spec-tests: the block target's cost: %s, %u functions of %u statements, %u bytes of block, budget %llu steps: %.1f ms%s\n", shape.name, functions, shape.per, bytes,
-                   static_cast<unsigned long long>(block_step_budget(bytes, _block_work)), taken / 1e6, reached ? "" : ", NOT EVERY FUNCTION RAN TO ITS BUDGET");
+            printf("pyco-script-spec-tests: the block target's cost: %s, %u functions of %u statements, %u bytes of block, budget %llu steps, work %llu bytes: %.1f ms%s\n", shape.name, functions, shape.per, bytes,
+                   static_cast<unsigned long long>(block_step_budget(bytes, _block_work)), static_cast<unsigned long long>(differential::work_bytes()), taken / 1e6,
+                   reached ? "" : makes ? ", THE INPUT'S WORK ENDED NO RUN" : ", NOT EVERY FUNCTION RAN TO ITS BUDGET");
             most = taken > most ? taken : most;
         }
     }
-    printf("pyco-script-spec-tests: the block target's cost under WORK %llu at %u bytes: at most %.1f ms\n", static_cast<unsigned long long>(_block_work), maximum_size, most / 1e6);
+    printf("pyco-script-spec-tests: the block target's cost under WORK %llu and a work of %llu bytes at %u bytes: at most %.1f ms\n", static_cast<unsigned long long>(_block_work), static_cast<unsigned long long>(differential::work_bytes()), maximum_size, most / 1e6);
     core::destroy(&built.bytes);
     spec::destroy(&specification);
 }
@@ -3450,20 +3578,31 @@ void block_cost(test::context_t *context, uint32_t maximum_size)
 void a_block_shape_not_run_to_its_budget_is_caught(test::context_t *context)
 {
     // A planted shape whose functions return at once ends no run at its budget, so the calibration would refuse it;
-    // a loop shape of the same functions ends every one there.
+    // a loop shape of the same functions ends every one there; and a shape that makes bytes ends at the input's work
+    // (AQ200), tallied apart from the live cap's.
     spec::specification_t specification = {};
     PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification));
     core::string_builder_t built = {.bytes = {.allocator = context->allocator}};
-    const _block_shape_t planted = {"planted", false, 10, false};
-    const _block_shape_t looping = {"looping", false, 10, true};
+    const _block_shape_t planted = {"planted", false, 10, _block_kind_t::returns};
+    const _block_shape_t looping = {"looping", false, 10, _block_kind_t::arithmetic};
     bool passed = false;
     double taken = 0;
     uint32_t bytes = 0;
     uint64_t ended = 0;
-    PYCO_SCRIPT_CHECK(context, _block_shape_cost(context, &specification, planted, 3, 1u << 20, &built, &passed, &taken, &bytes, &ended) && passed);
-    PYCO_SCRIPT_CHECK(context, ended == 0);
-    PYCO_SCRIPT_CHECK(context, _block_shape_cost(context, &specification, looping, 3, 1u << 20, &built, &passed, &taken, &bytes, &ended) && passed);
-    PYCO_SCRIPT_CHECK(context, ended >= 3);
+    bool worked = false;
+    PYCO_SCRIPT_CHECK(context, _block_shape_cost(context, &specification, planted, 3, 1u << 20, &built, &passed, &taken, &bytes, &ended, &worked) && passed);
+    PYCO_SCRIPT_CHECK(context, ended == 0 && !worked);
+    PYCO_SCRIPT_CHECK(context, _block_shape_cost(context, &specification, looping, 3, 1u << 20, &built, &passed, &taken, &bytes, &ended, &worked) && passed);
+    PYCO_SCRIPT_CHECK(context, ended >= 3 && !worked);
+    // AQ200: AQ200's own shape, one function, passes, its run passed over at the input's work and tallied there.
+    const _block_shape_t wide = {"wide", false, 16, _block_kind_t::wide_text};
+    PYCO_SCRIPT_CHECK(context, _block_shape_cost(context, &specification, wide, 1, 1u << 20, &built, &passed, &taken, &bytes, &ended, &worked) && passed);
+    PYCO_SCRIPT_CHECK(context, worked);
+    // AQ201's: two long equal strings compared each step, passed over at the unpaid work's cap, tallied there.
+    const _block_shape_t compared = {"compared", false, 4, _block_kind_t::unpaid, PYCO_SCRIPT_LONG_STRINGS, "        x += if s == t then 1 else 0\n"};
+    uint64_t unpaid_before = _unpaid_blocks;
+    PYCO_SCRIPT_CHECK(context, _block_shape_cost(context, &specification, compared, 1, 1u << 20, &built, &passed, &taken, &bytes, &ended, &worked) && passed);
+    PYCO_SCRIPT_CHECK(context, worked && _unpaid_blocks > unpaid_before);
     core::destroy(&built.bytes);
     spec::destroy(&specification);
 }
@@ -3551,8 +3690,11 @@ void blocks_fuzzed_by_coverage(test::context_t *context)
                                  .name = "the block target",
                                  .corpus_path = nullptr};
     _capped_blocks = 0;
+    _work_capped_blocks = 0;
+    _unpaid_blocks = 0;
     run_coverage_target(context, "blocks_fuzzed_by_coverage", fuzz_block, options, {seeds.data, seeds.count});
-    printf("pyco-script-spec-tests: the block target: %llu inputs ended by the run's cap and passed over (N16, AQ161)\n", static_cast<unsigned long long>(_capped_blocks));
+    printf("pyco-script-spec-tests: the block target: %llu inputs ended by the run's cap and passed over (N16, AQ161), %llu at the work cap (AQ200), %llu at the unpaid work cap (AQ201)\n",
+           static_cast<unsigned long long>(_capped_blocks), static_cast<unsigned long long>(_work_capped_blocks), static_cast<unsigned long long>(_unpaid_blocks));
     core::destroy(&seeds);
     core::destroy(&spread.bytes);
     for (uint32_t index = 0; index < blocks.count; index++)

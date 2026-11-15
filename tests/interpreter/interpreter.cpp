@@ -72,7 +72,34 @@ namespace pyco_script
             core::array_t<uint64_t> moved; // an edge's arguments, read before any parameter is written
             core::array_t<uint32_t> bindings;
             core::array_t<uint64_t> leaves;
+            // AQ201: the run's own count of unpaid work, the input's over its runs and its limit, and whether a
+            // form's count would have passed it.
+            uint64_t *unpaid_bytes;
+            uint64_t *unpaid_by_class;
+            uint64_t *unpaid;
+            uint64_t unpaid_limit;
+            bool unpaid_spent;
         };
+
+        // AQ201: `bytes` of a form's work that no step and no counted allocation pays for, added before the work;
+        // false when the input's count would pass its limit, the run then ending `unpaid` with nothing of it done.
+        static bool _pay(_machine_t *machine, unpaid_class_t kind, uint64_t bytes)
+        {
+            uint64_t weighted = bytes * UNPAID_WEIGHTS[static_cast<uint32_t>(kind)];
+            if (machine->unpaid != nullptr && weighted > machine->unpaid_limit - (*machine->unpaid < machine->unpaid_limit ? *machine->unpaid : machine->unpaid_limit))
+            {
+                machine->unpaid_spent = true;
+                return false;
+            }
+            machine->unpaid_by_class[static_cast<uint32_t>(kind)] += bytes;
+            bytes = weighted;
+            *machine->unpaid_bytes += bytes;
+            if (machine->unpaid != nullptr)
+            {
+                *machine->unpaid += bytes;
+            }
+            return true;
+        }
 
         // The leaf an instruction's access at `index` reaches.
         static uint32_t _leaf(const _machine_t *machine, const _frame_t &frame, const ir::instruction_t &row, uint32_t index)
@@ -495,7 +522,7 @@ namespace pyco_script
         // of a dynamic array's elements it reaches spends one of `*steps`, the differing pair included, in the VM's
         // order, depth first, and past `budget` it stops, `*exhausted` set (R33); a fixed array's own elements count
         // nothing (R35).
-        static bool _equal_records(const ir::program_t *program, ir::type_t type, const uint64_t *left, const uint64_t *right, const allocator_t *allocator, uint64_t *steps, uint64_t budget, bool *equal, bool *exhausted)
+        static bool _equal_records(_machine_t *machine, ir::type_t type, const uint64_t *left, const uint64_t *right, uint64_t *steps, uint64_t budget, bool *equal, bool *exhausted)
         {
             struct open_t
             {
@@ -503,7 +530,14 @@ namespace pyco_script
                 uint32_t next;
                 uint32_t leaf; // its first, from `left` and `right`
             };
-            core::array_t<open_t> open = {.allocator = allocator};
+            const ir::program_t *program = machine->program;
+            // AQ201: the record's own leaves, before its walk; each string pair's shorter length below, and a nested
+            // array's records at each pair.
+            if (!_pay(machine, unpaid_class_t::walked, sizeof(uint64_t) * uint64_t{ir::leaf_count(program, type)}))
+            {
+                return false;
+            }
+            core::array_t<open_t> open = {.allocator = machine->allocator};
             bool kept = core::push(&open, {.type = type, .next = 0, .leaf = 0});
             *equal = true;
             while (kept && open.count > 0 && *equal)
@@ -512,7 +546,9 @@ namespace pyco_script
                 const ir::structure_t &row = ir::structure(program, top.type);
                 if (row.kind == ir::structure_kind_t::string)
                 {
-                    *equal = _order(left[top.leaf], right[top.leaf]) == 0;
+                    uint32_t lengths[2] = {_length(left[top.leaf]), _length(right[top.leaf])};
+                    kept = _pay(machine, unpaid_class_t::copied, lengths[0] < lengths[1] ? lengths[0] : lengths[1]);
+                    *equal = kept && _order(left[top.leaf], right[top.leaf]) == 0;
                     open.count--;
                     continue;
                 }
@@ -536,7 +572,7 @@ namespace pyco_script
                         const uint64_t *other = _elements(_array(second)) + uint64_t{index} * _array(second)->stride;
                         if (ir::is_structure(element))
                         {
-                            kept = _equal_records(program, element, one, other, allocator, steps, budget, equal, exhausted);
+                            kept = _equal_records(machine, element, one, other, steps, budget, equal, exhausted);
                             continue;
                         }
                         uint64_t bits[2] = {*one, *other};
@@ -946,6 +982,7 @@ namespace pyco_script
         {
             ir::type_t element;
             bool string;
+            _machine_t *machine; // AQ201: a string pair's shorter length counted at each comparison
         };
 
         static bool _sorts_before(const uint64_t &first, const uint64_t &second, void *user_data)
@@ -953,7 +990,8 @@ namespace pyco_script
             const _order_t *order = static_cast<const _order_t *>(user_data);
             if (order->string)
             {
-                return _order(first, second) < 0;
+                uint32_t shorter = _length(first) < _length(second) ? _length(first) : _length(second);
+                return !order->machine->unpaid_spent && _pay(order->machine, unpaid_class_t::copied, shorter) && _order(first, second) < 0;
             }
             if (ir::is_float(order->element))
             {
@@ -981,11 +1019,11 @@ namespace pyco_script
 
         // Whether `element`s at `one` and `other` are equal, a record's walk spending the run's steps (R33). False when
         // refused; `*exhausted` set past the budget.
-        static bool _elements_equal(const _machine_t *machine, ir::type_t element, const uint64_t *one, const uint64_t *other, uint64_t *steps, uint64_t budget, bool *equal, bool *exhausted)
+        static bool _elements_equal(_machine_t *machine, ir::type_t element, const uint64_t *one, const uint64_t *other, uint64_t *steps, uint64_t budget, bool *equal, bool *exhausted)
         {
             if (ir::is_structure(element))
             {
-                return _equal_records(machine->program, element, one, other, machine->allocator, steps, budget, equal, exhausted);
+                return _equal_records(machine, element, one, other, steps, budget, equal, exhausted);
             }
             uint64_t bits[2] = {*one, *other};
             uint64_t result = 0;
@@ -998,6 +1036,133 @@ namespace pyco_script
         // trap first (an index's bounds, `insert`'s up to the length; a negative count; the budget, `sort`'s count
         // charged before it starts, `contains`' and `index_of`'s a step a pair), then a writing one makes its array its
         // own. A record's counts move with it, a copy retaining what it writes. False when the allocator refused.
+        // AQ201: the bytes a form's work moves or walks unpaid, by `unpaid_of`'s formula, read before the form runs,
+        // at its upper bound. A record compare's and a string sort's are counted in their walks instead, piece by
+        // piece, each before its piece, since their bound is the walk itself.
+        static uint64_t _unpaid_bytes(const _machine_t *machine, const _frame_t &frame, const ir::instruction_t &row, unpaid_class_t *kind)
+        {
+            *kind = unpaid_class_t::copied;
+            const ir::program_t *program = machine->program;
+            const ir::function_t &function = program->functions.data[frame.function];
+            const ir::value_t *operands = function.operands.data + row.first_operand;
+            ir::form_t form = ir::operation_info(row.opcode).form;
+            constexpr uint64_t LEAF = sizeof(uint64_t);
+            switch (unpaid_of(form))
+            {
+            case unpaid_t::leaves:
+            {
+                // A case's enum made or its payload unpacked, a constant's type, a record element's, or the access's.
+                ir::type_t type = form == ir::form_t::copy_constant ? program->constants.data[row.immediate].type : _access_type(machine, frame, row, 0);
+                if (form == ir::form_t::array_record_store || form == ir::form_t::array_record_push || form == ir::form_t::fixed_record_store)
+                {
+                    type = _access_type(machine, frame, row, 1);
+                }
+                return LEAF * ir::leaf_count(program, type);
+            }
+            case unpaid_t::fill:
+            {
+                ir::type_t fixed = _access_type(machine, frame, row, 0);
+                ir::type_t element = ir::fixed_element(program, fixed);
+                return LEAF * uint64_t{ir::structure(program, fixed).length} * (ir::is_structure(element) ? ir::leaf_count(program, element) : 1);
+            }
+            case unpaid_t::search:
+            {
+                // `contains` and `find` the text and the pattern, the two-way search's bound; `starts_with` and
+                // `ends_with` the pattern; `trim` the text; an ordering the shorter.
+                uint32_t texts = form == ir::form_t::find ? 1 : 0;
+                uint32_t text = _length(machine->leaves.data[_leaf(machine, frame, row, texts)]);
+                if (form == ir::form_t::trim)
+                {
+                    *kind = unpaid_class_t::searched;
+                    return _length(machine->leaves.data[_leaf(machine, frame, row, 1)]);
+                }
+                uint32_t pattern = _length(machine->leaves.data[_leaf(machine, frame, row, texts + 1)]);
+                if (row.opcode == ir::opcode_t::string_contains || form == ir::form_t::find)
+                {
+                    *kind = unpaid_class_t::searched;
+                    return uint64_t{text} + pattern;
+                }
+                if (row.opcode == ir::opcode_t::string_starts_with || row.opcode == ir::opcode_t::string_ends_with)
+                {
+                    return pattern;
+                }
+                return text < pattern ? text : pattern;
+            }
+            case unpaid_t::method:
+            {
+                ir::opcode_t opcode = row.opcode;
+                bool destination = opcode == ir::opcode_t::array_last || opcode == ir::opcode_t::array_index_of || opcode == ir::opcode_t::array_reversed || (opcode == ir::opcode_t::array_remove && row.access_count == 2);
+                ir::type_t type = _access_type(machine, frame, row, destination ? 1 : 0);
+                bool fixed = ir::is_fixed(program, type);
+                ir::type_t element = fixed ? ir::fixed_element(program, type) : ir::array_element(program, type);
+                uint64_t stride = LEAF * (ir::is_structure(element) ? ir::leaf_count(program, element) : 1);
+                uint64_t word = fixed ? 0 : machine->leaves.data[_leaf(machine, frame, row, destination ? 1 : 0)];
+                uint64_t length = fixed ? ir::structure(program, type).length : _array_length(word);
+                uint64_t index = row.operand_count > 0 ? _read(machine, frame, operands[0]) : 0;
+                switch (opcode)
+                {
+                case ir::opcode_t::array_insert:
+                    return index <= length ? (length - index) * stride : 0;
+                case ir::opcode_t::array_remove:
+                    return index < length ? (length - index - 1) * stride + (ir::is_structure(element) ? stride : 0) : 0;
+                case ir::opcode_t::array_clear:
+                    *kind = unpaid_class_t::walked; // its elements' releases
+                    return word != 0 && _array(word)->count == 1 && _array(word)->owner == nullptr ? length * stride : 0;
+                case ir::opcode_t::array_last:
+                    return stride;
+                case ir::opcode_t::array_swap:
+                    return 2 * stride;
+                case ir::opcode_t::array_reversed:
+                    return fixed ? length * stride : 0; // a dynamic array's is an allocation
+                case ir::opcode_t::array_contains:
+                case ir::opcode_t::array_index_of:
+                    *kind = unpaid_class_t::walked;
+                    return fixed && !ir::is_structure(element) ? length * stride : 0; // records counted in their walk
+                default: // sort's steps, a string pair's bytes in its comparisons; reserve an allocation
+                    return 0;
+                }
+            }
+            case unpaid_t::frame:
+            {
+                // The slots a call's callee makes, or a returning function releases.
+                const ir::function_t &which = form == ir::form_t::call ? program->functions.data[row.immediate] : function;
+                uint64_t leaves = 0;
+                for (uint32_t slot = 1; slot < which.slots.count; slot++)
+                {
+                    ir::slot_kind_t slot_kind = which.slots.data[slot].kind;
+                    leaves += slot_kind == ir::slot_kind_t::local || slot_kind == ir::slot_kind_t::temporary ? ir::leaf_count(program, which.slots.data[slot].type) : 0;
+                }
+                return LEAF * leaves;
+            }
+            case unpaid_t::compare:
+                // A string search or ordering by its lengths; a record's walk counted as it goes.
+                if (row.opcode == ir::opcode_t::equal_structures || row.opcode == ir::opcode_t::not_equal_structures)
+                {
+                    return 0;
+                }
+                {
+                    uint32_t text = _length(machine->leaves.data[_leaf(machine, frame, row, 0)]);
+                    uint32_t pattern = _length(machine->leaves.data[_leaf(machine, frame, row, 1)]);
+                    if (row.opcode == ir::opcode_t::string_contains)
+                    {
+                        *kind = unpaid_class_t::searched;
+                        return uint64_t{text} + pattern;
+                    }
+                    if (row.opcode == ir::opcode_t::string_starts_with || row.opcode == ir::opcode_t::string_ends_with)
+                    {
+                        return pattern;
+                    }
+                    return text < pattern ? text : pattern;
+                }
+            case unpaid_t::unlisted:
+            case unpaid_t::constant:
+            case unpaid_t::step:
+            case unpaid_t::allocation:
+                return 0;
+            }
+            return 0;
+        }
+
         static bool _array_call(_machine_t *machine, _frame_t *frame, const ir::instruction_t &row, outcome_t *outcome, uint64_t budget)
         {
             const ir::program_t *program = machine->program;
@@ -1253,8 +1418,8 @@ namespace pyco_script
             }
             case ir::opcode_t::array_sort:
             {
-                _order_t order = {.element = element, .string = ir::is_string(program, element)};
-                return core::stable_sort<uint64_t>({.data = elements, .count = length}, _sorts_before, &order, machine->allocator);
+                _order_t order = {.element = element, .string = ir::is_string(program, element), .machine = machine};
+                return core::stable_sort<uint64_t>({.data = elements, .count = length}, _sorts_before, &order, machine->allocator) && !machine->unpaid_spent;
             }
             default: // array_reserve: its room made above
                 return true;
@@ -1850,12 +2015,82 @@ namespace pyco_script
             return true;
         }
 
+        unpaid_t unpaid_of(ir::form_t form)
+        {
+            switch (form)
+            {
+            case ir::form_t::unary:
+            case ir::form_t::binary:
+            case ir::form_t::ternary:
+            case ir::form_t::shift:
+            case ir::form_t::comparison:
+            case ir::form_t::overflow:
+            case ir::form_t::fits:
+            case ir::form_t::conversion:
+            case ir::form_t::jump:
+            case ir::form_t::branch:
+            case ir::form_t::switch_branch:
+            case ir::form_t::trap:
+            case ir::form_t::trap_message: // once a run, at its end
+            case ir::form_t::load:
+            case ir::form_t::store:
+            case ir::form_t::measure:
+            case ir::form_t::byte:
+            case ir::form_t::decode:
+            case ir::form_t::array_measure:
+            case ir::form_t::array_load:
+            case ir::form_t::array_store:
+            case ir::form_t::array_push:
+            case ir::form_t::array_pop:
+            case ir::form_t::array_slice:
+            case ir::form_t::fixed_load:
+            case ir::form_t::fixed_store:
+                return unpaid_t::constant;
+            case ir::form_t::step:
+                return unpaid_t::step;
+            case ir::form_t::append:
+            case ir::form_t::join:
+            case ir::form_t::slice:
+            case ir::form_t::text:
+            case ir::form_t::array_split:
+            case ir::form_t::fixed_slice:
+                return unpaid_t::allocation;
+            case ir::form_t::call:
+            case ir::form_t::return_values:
+                return unpaid_t::frame;
+            case ir::form_t::copy:
+            case ir::form_t::copy_constant:
+            case ir::form_t::zero:
+            case ir::form_t::move:
+            case ir::form_t::make_case:
+            case ir::form_t::unpack_case:
+            case ir::form_t::array_record_load:
+            case ir::form_t::array_record_store:
+            case ir::form_t::array_record_push:
+            case ir::form_t::array_record_pop:
+            case ir::form_t::fixed_record_load:
+            case ir::form_t::fixed_record_store:
+                return unpaid_t::leaves;
+            case ir::form_t::compare:
+                return unpaid_t::compare;
+            case ir::form_t::find:
+            case ir::form_t::trim:
+                return unpaid_t::search;
+            case ir::form_t::array_call:
+                return unpaid_t::method;
+            case ir::form_t::fixed_fill:
+            case ir::form_t::fixed_record_fill:
+                return unpaid_t::fill;
+            }
+            return unpaid_t::unlisted;
+        }
+
         ran_t run(const ir::program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, const limits_t &limits, outcome_t *outcome)
         {
             // The outcome on the caller's allocator, which outlives the run; the run's machine on a tracker capped at
             // RUN_BYTES_MOST (AQ198), every block of it given back before the run returns.
             const allocator_t *outlives = outcome->allocator;
-            core::tracking_allocator_t capped_run = {.parent = outlives, .limit_bytes = RUN_BYTES_MOST};
+            core::tracking_allocator_t capped_run = {.parent = limits.run_parent == nullptr ? outlives : limits.run_parent, .limit_bytes = RUN_BYTES_MOST};
             const allocator_t *allocator = core::allocator_of(&capped_run);
             outcome->trap = ir::trap_t::none;
             outcome->range = {};
@@ -1868,6 +2103,8 @@ namespace pyco_script
             outcome->has_message = false;
             outcome->steps = 0;
             outcome->deepest = 0;
+            outcome->unpaid_bytes = 0;
+            memset(outcome->unpaid_by_class, 0, sizeof(outcome->unpaid_by_class));
             _machine_t machine = {.program = program,
                                   .allocator = allocator,
                                   .pool = {.allocator = allocator},
@@ -1879,7 +2116,12 @@ namespace pyco_script
                                   .values = {.allocator = allocator},
                                   .moved = {.allocator = allocator},
                                   .bindings = {.allocator = allocator},
-                                  .leaves = {.allocator = allocator}};
+                                  .leaves = {.allocator = allocator},
+                                  .unpaid_bytes = &outcome->unpaid_bytes,
+                                  .unpaid_by_class = outcome->unpaid_by_class,
+                                  .unpaid = limits.unpaid,
+                                  .unpaid_limit = limits.unpaid_limit,
+                                  .unpaid_spent = false};
             ran_t ran = _prepare_strings(&machine) ? ran_t::ran : ran_t::refused;
             const ir::function_t &entry = program->functions.data[function];
             // The entry's struct parameters and results are the host's: leaves of their own, below every frame's, a
@@ -1924,6 +2166,14 @@ namespace pyco_script
                 const ir::instruction_t &row = running.instructions.data[at];
                 const ir::operation_info_t &info = ir::operation_info(row.opcode);
                 const ir::value_t *operands = running.operands.data + row.first_operand;
+                // AQ201: the form's unpaid work counted before it runs.
+                unpaid_class_t unpaid_class = unpaid_class_t::copied;
+                uint64_t unpaid = _unpaid_bytes(&machine, *frame, row, &unpaid_class);
+                if (!_pay(&machine, unpaid_class, unpaid))
+                {
+                    ran = ran_t::refused;
+                    break;
+                }
                 switch (info.form)
                 {
                 case ir::form_t::step:
@@ -2186,8 +2436,7 @@ namespace pyco_script
                     }
                     bool equal = true;
                     bool exhausted = false;
-                    if (!_equal_records(program, _access_type(&machine, *frame, row, 0), machine.leaves.data + left, machine.leaves.data + right, allocator, &outcome->steps, limits.step_budget, &equal,
-                                        &exhausted))
+                    if (!_equal_records(&machine, _access_type(&machine, *frame, row, 0), machine.leaves.data + left, machine.leaves.data + right, &outcome->steps, limits.step_budget, &equal, &exhausted))
                     {
                         ran = ran_t::refused;
                         break;
@@ -2350,6 +2599,7 @@ namespace pyco_script
             core::destroy(&places);
             PYCO_SCRIPT_ASSERT(core::live_count(&capped_run) == 0, "the run's machine given back whole");
             ran = ran == ran_t::refused && core::past_limit(&capped_run) > 0 ? ran_t::capped : ran;
+            ran = ran == ran_t::refused && machine.unpaid_spent ? ran_t::unpaid : ran; // AQ201
             core::destroy(&capped_run);
             return ran;
         }

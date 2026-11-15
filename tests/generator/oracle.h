@@ -9,6 +9,7 @@
 #include "generator/generator.h"
 
 #include "../ir/programs.h"
+#include "differential/differential.h"
 
 // Which check a program failed; `none` when it passed.
 enum class oracle_check_t : uint32_t
@@ -55,6 +56,9 @@ struct oracle_report_t
     double bound_most[3];                         // the most of its bound a frame, a code and a block took (AQ136)
     uint32_t runs;                                // runs held to each other, the ladder's included
     bool capped;                                  // an interpreter run its cap ended (AQ198), passed over as refused
+    pyco_script::differential::input_work_t work; // the program's work, every run of it on one count a side (AQ200)
+    bool work_capped;                             // a run that work ended, passed over as refused
+    bool unpaid;                                  // a run its unpaid work ended (AQ201), passed over as refused
     pyco_script::core::array_t<uint64_t> results; // the O0 run's, when it returned
     uint32_t twin_types[pyco_script::ir::TYPE_COUNT];
     uint32_t twin_outcomes[TWIN_OUTCOMES];

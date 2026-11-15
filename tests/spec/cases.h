@@ -86,6 +86,8 @@ uint64_t source_step_budget(size_t bytes, uint64_t work);
 void set_source_work(uint64_t work);
 uint64_t source_work();
 uint32_t source_runs_made();
+uint32_t source_runs_work_capped(); // the runs the input's work passed over (AQ200), so far
+uint32_t source_runs_unpaid();      // and its unpaid work (AQ201)
 // coverage_runs.cpp: one text through the source target, its processor time and whether it reached a run; the cost
 // calibration's measure, and its self-test's.
 bool source_text_cost(pyco_script::test::context_t *context, pyco_script::fuzzer::target_t target, const char *text, uint32_t length, double *nanoseconds, bool *ran);
@@ -98,6 +100,19 @@ constexpr uint64_t BLOCK_MOST_STEPS = 2000;
 constexpr uint64_t BLOCK_FLOOR_STEPS = 16;
 constexpr uint64_t BLOCK_WORK = 15000000;
 uint64_t block_step_budget(size_t bytes, uint64_t work);
+// AQ200's bound on the bytes each side of an input allocates (differential::WORK_BYTES_MOST, 2^28): the calibration's,
+// alone on `fuzz` (2026-11-14, 23:47 to 23:50), the largest power of two at which AQ200's shapes cost at most half
+// each target's bound, one constant for both, so the smaller. The block target: the wide text 108.4 ms at 2^30 and
+// 29.6 ms at 2^28, the no-step texts 265.0 and 183.7 ms. The source target, 2 to 32 KB: the wide text 875.6 to
+// 1,259.7 ms at 2^30 and 244.9 to 569.2 ms at 2^28; the `[]int8` grown and copied 1,091.3 to 1,228.9 ms and 307.2 to
+// 488.9 ms. So 2^28; 2^29 was not tried. A run grown honestly to the live cap by doubling makes about 2^27.
+// AQ201's bound on each oracle's unpaid work (differential::UNPAID_BYTES_MOST, 2^28) and its classes' weights
+// (evaluator::UNPAID_WEIGHTS, interpreter::UNPAID_WEIGHTS), the calibration's alone on `fuzz` (2026-11-15, 00:18 to
+// 00:30). Unweighted at 2^28: the block target's memcmp-like shapes 6 to 11 ms, a long text searched 2,985 ms, a large
+// fixed array searched 6,333 ms, large fixed arrays' array searched 10,591 ms; the source target's memcmp-like 59 to
+// 446 ms, the text searched about 27,000 ms, the fixed array searched about 28,000 ms, the fixed arrays' array 38,090
+// ms. So the evaluator's weights copied 1, walked 16, searched 4, and the interpreter's 1, 64, 64. Weighted: the block
+// target's most 714.9 ms (the text searched), the source target's 815.4 ms (the fixed arrays' array, 32 KB).
 void set_block_work(uint64_t work);
 uint64_t block_work();
 size_t mutate_source(void *user_data, pyco_script::test::random_t *random, uint8_t *data, size_t size, size_t capacity);
@@ -115,6 +130,8 @@ void bytecode_survives_mutated_programs(pyco_script::test::context_t *context);
 bool fuzz_block(void *user_data, const uint8_t *data, size_t size);
 // --fuzz-block-cost: blocks that run to their budget, at sizes up to the target's `maximum_size`, timed (AQ178).
 void block_cost(pyco_script::test::context_t *context, uint32_t maximum_size);
+// Its frame shape's arrays' bytes in all (AQ200), the largest a frame holds unless set.
+void set_frame_bytes(uint64_t bytes);
 // AQ178 for blocks: the block cost's measure tells a shape whose functions return at once from one whose functions run
 // to their budget; and the block target's budget falls with its size as the source target's does (AQ177).
 void a_block_shape_not_run_to_its_budget_is_caught(pyco_script::test::context_t *context);
@@ -140,7 +157,13 @@ size_t mutate_block(void *user_data, pyco_script::test::random_t *random, uint8_
 //                             load it most, printed, never asserted, and not the hang bound's source
 //                             (blocks_fuzzed_by_coverage)
 //   --fuzz-block-cost         no run: the target's processor time on blocks that run to their budget, of sizes up to
-//                             its maximum, printed, never asserted (blocks_fuzzed_by_coverage, AQ178)
+//                             its maximum, printed, never asserted (blocks_fuzzed_by_coverage, AQ178), and on AQ200's
+//                             shapes, which make bytes until the input's work ends them, and its frame shape
+//   --fuzz-block-work=<n>,    another WORK for the block target's, or the source target's, step budget (AQ177)
+//   --fuzz-source-work=<n>
+//   --fuzz-work-bytes=<n>     another bound on each side's bytes over an input (differential's WORK_BYTES_MOST, AQ200)
+//   --fuzz-unpaid-bytes=<n>   another bound on each oracle's unpaid work over an input (UNPAID_BYTES_MOST, AQ201)
+//   --fuzz-frame-bytes=<n>    the block cost's frame shape at <n> bytes of fixed arrays, not the largest (AQ200)
 //   --fuzz-source-cost        no run: the target's processor time on main.pyco texts of its maximum size built to each
 //                             of the compiler's limits, printed, never asserted, and not the hang bound's source
 //                             (sources_fuzzed_by_coverage)

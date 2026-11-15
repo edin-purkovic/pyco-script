@@ -133,7 +133,35 @@ namespace pyco_script
             uint64_t *steps;
             uint64_t step_budget;
             bool exhausted;
+            // AQ201: the run's own count of unpaid work, the input's count over its runs and its limit, and whether a
+            // row's count would have passed it.
+            uint64_t *unpaid_bytes;
+            uint64_t *unpaid_by_class;
+            uint64_t *unpaid;
+            uint64_t unpaid_limit;
+            bool unpaid_spent;
         };
+
+        // AQ201: `bytes` of a row's work that no step and no counted allocation pays for, of `kind`, added before the
+        // work is done, at the row's upper bound, times its class's weight; false when the input's count would pass
+        // its limit, the run then ending `unpaid` with nothing of the row done.
+        static bool _pay(_machine_t *machine, unpaid_class_t kind, uint64_t bytes)
+        {
+            uint64_t weighted = bytes * UNPAID_WEIGHTS[static_cast<uint32_t>(kind)];
+            if (machine->unpaid != nullptr && weighted > machine->unpaid_limit - (*machine->unpaid < machine->unpaid_limit ? *machine->unpaid : machine->unpaid_limit))
+            {
+                machine->unpaid_spent = true;
+                return false;
+            }
+            machine->unpaid_by_class[static_cast<uint32_t>(kind)] += bytes;
+            bytes = weighted;
+            *machine->unpaid_bytes += bytes;
+            if (machine->unpaid != nullptr)
+            {
+                *machine->unpaid += bytes;
+            }
+            return true;
+        }
 
         // Whether an assumption holds; when it does not, it is the run's broken one, and the run stops.
         static bool _assumed(_machine_t *machine, assumption_t assumption, bool holds)
@@ -1817,6 +1845,12 @@ namespace pyco_script
         static bool _equal(_machine_t *machine, uint32_t record, const uint8_t *left, const uint8_t *right, bool *equal)
         {
             *equal = true;
+            // AQ201: the record's own bytes, before its walk; each string pair's below, and a nested array's records
+            // at each pair.
+            if (!_pay(machine, unpaid_class_t::walked, _record_size(machine, record)))
+            {
+                return false;
+            }
             uint64_t walk[2 * bytecode::RECORD_DEPTH_MAXIMUM];
             uint32_t walk_count = 0;
             walk[walk_count++] = uint64_t(record) << 32;
@@ -1848,6 +1882,11 @@ namespace pyco_script
                     if (!_text_of(machine, words[0], &texts[0]) || !_text_of(machine, words[1], &texts[1]))
                     {
                         return true;
+                    }
+                    uint32_t shorter = _length_of(texts[0]) < _length_of(texts[1]) ? _length_of(texts[0]) : _length_of(texts[1]);
+                    if (!_pay(machine, unpaid_class_t::copied, shorter))
+                    {
+                        return false;
                     }
                     *equal = _length_of(texts[0]) == _length_of(texts[1]) && (_length_of(texts[0]) == 0 || memcmp(_bytes_of(texts[0]), _bytes_of(texts[1]), _length_of(texts[0])) == 0);
                     continue;
@@ -2084,6 +2123,10 @@ namespace pyco_script
                 {
                     // A copy out: the element retained before the slot's old value is released.
                     uint32_t record = element - bytecode::RECORD_BASE;
+                    if (!_pay(machine, unpaid_class_t::copied, _stride_of(machine, element)))
+                    {
+                        return false; // AQ201: one element
+                    }
                     uint8_t *from = _elements_of(machine, array) + index * _stride_of(machine, element);
                     if (!_count(machine, record, from, _counting_t::retain) || !_count(machine, record, slot, _counting_t::release))
                     {
@@ -2118,6 +2161,10 @@ namespace pyco_script
                     return true;
                 }
                 uint32_t record = element - bytecode::RECORD_BASE;
+                if (!_pay(machine, unpaid_class_t::copied, _stride_of(machine, element)))
+                {
+                    return false; // AQ201: one element
+                }
                 if (!_count(machine, record, referred[1].bytes, _counting_t::retain) || !_count(machine, record, to, _counting_t::release))
                 {
                     return true;
@@ -2146,6 +2193,10 @@ namespace pyco_script
                 else
                 {
                     uint32_t record = element - bytecode::RECORD_BASE;
+                    if (!_pay(machine, unpaid_class_t::copied, _stride_of(machine, element)))
+                    {
+                        return false; // AQ201: one element
+                    }
                     if (!_count(machine, record, referred[1].bytes, _counting_t::retain))
                     {
                         return true;
@@ -2162,6 +2213,10 @@ namespace pyco_script
                 {
                     _trapped(machine, outcome, bytecode::trap_t::array_empty, frame->function, at, false);
                     return true;
+                }
+                if (format == format_t::array_record_pop && !_pay(machine, unpaid_class_t::copied, _stride_of(machine, element)))
+                {
+                    return false; // AQ201: one element moved out
                 }
                 _array_t *own = _own_array(machine, slot, element, length, &limited);
                 if (own == nullptr)
@@ -2399,6 +2454,10 @@ namespace pyco_script
             }
             case format_t::fixed_fill:
             {
+                if (!_pay(machine, unpaid_class_t::copied, row.length * stride))
+                {
+                    return false; // AQ201: every element
+                }
                 uint64_t bits = registers[instruction.b];
                 for (uint64_t place = 0; place < row.length; place++)
                 {
@@ -2414,6 +2473,10 @@ namespace pyco_script
             uint32_t record = element - bytecode::RECORD_BASE;
             uint64_t first = format == format_t::fixed_record_fill ? 0 : index;
             uint64_t past = format == format_t::fixed_record_fill ? row.length : index + 1;
+            if (!_pay(machine, unpaid_class_t::copied, (past - first) * stride))
+            {
+                return false; // AQ201: one element, or every element for a fill
+            }
             for (uint64_t place = first; place < past; place++)
             {
                 uint8_t *in_array = array_bytes + place * stride;
@@ -2533,6 +2596,10 @@ namespace pyco_script
                 }
                 uint32_t lengths[2] = {_length_of(texts[0]), _length_of(texts[1])};
                 uint32_t common = lengths[0] < lengths[1] ? lengths[0] : lengths[1];
+                if (!_pay(machine, unpaid_class_t::copied, common))
+                {
+                    return false; // AQ201: the shorter string's bytes; the spent count ends the sort (_sort_elements)
+                }
                 int32_t order = common == 0 ? 0 : memcmp(_bytes_of(texts[0]), _bytes_of(texts[1]), common);
                 return order != 0 ? order < 0 : lengths[0] < lengths[1];
             }
@@ -2582,6 +2649,11 @@ namespace pyco_script
                     if (_sorts_before(machine, next, sorted.data + uint64_t{middle} * stride, element))
                     {
                         high = middle;
+                    }
+                    else if (machine->unpaid_spent)
+                    {
+                        core::destroy(&sorted);
+                        return false; // AQ201: a comparison's string bytes past the input's limit
                     }
                     else
                     {
@@ -2795,6 +2867,12 @@ namespace pyco_script
             {
                 uint64_t scalar = record_element ? 0 : registers[value_register];
                 const uint8_t *value = record_element ? value_place.bytes : reinterpret_cast<const uint8_t *>(&scalar);
+                // AQ201: a fixed array's scalar elements, no step each, before the walk; a record element's bytes by
+                // `_equal` at each pair, a fixed array's and a dynamic array's alike.
+                if (fixed && !record_element && !_pay(machine, unpaid_class_t::walked, uint64_t{length} * stride))
+                {
+                    return false;
+                }
                 uint32_t found = length;
                 for (uint32_t index = 0; index < length && found == length; index++)
                 {
@@ -2842,6 +2920,10 @@ namespace pyco_script
             }
             case _method_t::last:
             {
+                if (!_pay(machine, unpaid_class_t::copied, stride))
+                {
+                    return false; // AQ201: one element
+                }
                 uint8_t *last = length > 0 ? elements + uint64_t{length - 1} * stride : nullptr;
                 if ((last != nullptr && record_element && !_count(machine, element_record, last, _counting_t::retain)) || !_count(machine, other.record, other.bytes, _counting_t::release))
                 {
@@ -2860,6 +2942,10 @@ namespace pyco_script
             {
                 if (fixed)
                 {
+                    if (!_pay(machine, unpaid_class_t::copied, uint64_t{length} * stride))
+                    {
+                        return false; // AQ201: every element; a dynamic array's reversal is an allocation
+                    }
                     // In place when the destination is the source; else each element retained, the destination's
                     // old elements released, then the copy.
                     if (other.bytes == elements)
@@ -2997,6 +3083,10 @@ namespace pyco_script
                     PYCO_SCRIPT_UNUSED(_release_array(machine, word));
                     return true;
                 }
+                if (!_pay(machine, unpaid_class_t::walked, uint64_t{length} * stride))
+                {
+                    return false; // AQ201: its own storage's elements released
+                }
                 for (uint32_t index = 0; index < length && record_element; index++)
                 {
                     if (!_count(machine, element_record, elements + uint64_t{index} * stride, _counting_t::release))
@@ -3009,6 +3099,27 @@ namespace pyco_script
             }
             default:
                 break;
+            }
+            // AQ201: the elements an insert or a remove moves by one, a record removed moved out, a swap's two.
+            uint64_t moved = 0;
+            switch (method)
+            {
+            case _method_t::insert:
+                moved = (uint64_t{length} - registers[third]) * stride;
+                break;
+            case _method_t::remove:
+            case _method_t::remove_record:
+                moved = (uint64_t{length} - registers[third] - 1) * stride + (method == _method_t::remove_record ? stride : 0);
+                break;
+            case _method_t::swap:
+                moved = 2 * stride;
+                break;
+            default:
+                break;
+            }
+            if (!_pay(machine, unpaid_class_t::copied, moved))
+            {
+                return false;
             }
             if (!fixed && room > 0)
             {
@@ -3223,6 +3334,10 @@ namespace pyco_script
                 }
                 uint32_t lengths[2] = {_length_of(texts[0]), _length_of(texts[1])};
                 uint32_t common = lengths[0] < lengths[1] ? lengths[0] : lengths[1];
+                if (!_pay(machine, unpaid_class_t::copied, common))
+                {
+                    return false; // AQ201: the shorter string's bytes
+                }
                 int32_t order = common == 0 ? 0 : memcmp(_bytes_of(texts[0]), _bytes_of(texts[1]), common);
                 order = order != 0 ? order : (lengths[0] < lengths[1] ? -1 : (lengths[0] > lengths[1] ? 1 : 0));
                 bool holds = condition == 0 ? order < 0 : condition == 1 ? order <= 0 : condition == 2 ? order > 0 : order >= 0;
@@ -3842,6 +3957,15 @@ namespace pyco_script
                 }
                 texts[index] = {.data = reinterpret_cast<const char *>(_bytes_of(text)), .length = _length_of(text)};
             }
+            // AQ201, before the search: `contains` and `find` the text and the pattern (two-way, linear),
+            // `starts_with` and `ends_with` the pattern, `trim` the text.
+            uint64_t searched = built_in == bytecode::built_in_t::contains || built_in == bytecode::built_in_t::find ? uint64_t{texts[0].length} + texts[1].length
+                                : built_in == bytecode::built_in_t::trim                                              ? texts[0].length
+                                                                                                                      : texts[1].length;
+            if (!_pay(machine, built_in == bytecode::built_in_t::starts_with || built_in == bytecode::built_in_t::ends_with ? unpaid_class_t::copied : unpaid_class_t::searched, searched))
+            {
+                return false;
+            }
             if (bytecode::built_in_writes(built_in))
             {
                 uint32_t offset = 0;
@@ -3912,7 +4036,9 @@ namespace pyco_script
                         .text = {.allocator = allocator},
                         .elements = {.allocator = allocator},
                         .message = {.allocator = allocator},
-                        .has_message = false};
+                        .has_message = false,
+                        .unpaid_bytes = 0,
+                        .unpaid_by_class = {}};
             _machine_t machine = {.program = program,
                                   .frames = {.allocator = allocator},
                                   .registers = {.allocator = allocator},
@@ -3944,7 +4070,12 @@ namespace pyco_script
                                   .free_arrays = {.allocator = allocator},
                                   .steps = &outcome->steps,
                                   .step_budget = limits.step_budget,
-                                  .exhausted = false};
+                                  .exhausted = false,
+                                  .unpaid_bytes = &outcome->unpaid_bytes,
+                                  .unpaid_by_class = outcome->unpaid_by_class,
+                                  .unpaid = limits.unpaid,
+                                  .unpaid_limit = limits.unpaid_limit,
+                                  .unpaid_spent = false};
             ran_t ran = ran_t::ran;
             const bytecode::function_t entry = bytecode::function(program, function);
             bool refused = !_mark_starts(&machine) || !_lay_out(&machine) || (machine.broken == assumption_t::none && (!_prepare_texts(&machine) || !_hold_texts(&machine) || !_prepare_arrays(&machine)));
@@ -4234,6 +4365,11 @@ namespace pyco_script
                         ran = ran_t::refused;
                         break;
                     }
+                    if (!_pay(&machine, unpaid_class_t::copied, callee.memory_size))
+                    {
+                        ran = ran_t::refused; // AQ201: the callee's frame memory zeroed
+                        break;
+                    }
                     memset(machine.memory.data + memory_first, 0, callee.memory_size);
                     memset(machine.written.data + slot_first, 0, callee.slots.count);
                     _written_at_entry(&machine, slot_first, callee);
@@ -4255,7 +4391,16 @@ namespace pyco_script
                         _referred_t referred = {};
                         written = _resolve(&machine, machine.result_references.data[returning.result_first + index], &referred) && *referred.written != 0;
                     }
-                    if (!_assumed(&machine, assumption_t::memory, written) || !_release_frame(&machine, returning))
+                    if (!_assumed(&machine, assumption_t::memory, written))
+                    {
+                        break;
+                    }
+                    if (!_pay(&machine, unpaid_class_t::copied, running.memory_size))
+                    {
+                        ran = ran_t::refused; // AQ201: the frame's memory walked for its releases
+                        break;
+                    }
+                    if (!_release_frame(&machine, returning))
                     {
                         break;
                     }
@@ -4514,6 +4659,11 @@ namespace pyco_script
                             break;
                         }
                         // Its strings, the program's, by their indices; what it overwrites released (005/05).
+                        if (!_pay(&machine, unpaid_class_t::copied, size))
+                        {
+                            ran = ran_t::refused; // AQ201: the record's bytes
+                            break;
+                        }
                         if (!_count(&machine, target.record, target.bytes, _counting_t::release))
                         {
                             break;
@@ -4531,6 +4681,11 @@ namespace pyco_script
                     // (R22a).
                     if (!_assumed(&machine, assumption_t::memory, !target.field || *target.written != 0))
                     {
+                        break;
+                    }
+                    if (!_pay(&machine, unpaid_class_t::copied, size))
+                    {
+                        ran = ran_t::refused; // AQ201: the record's bytes, zeroed, copied or moved
                         break;
                     }
                     if (info.format == format_t::memory_zero)
@@ -4594,6 +4749,11 @@ namespace pyco_script
                         break;
                     }
                     size_t size = static_cast<size_t>(_record_size(&machine, payload));
+                    if (!_pay(&machine, unpaid_class_t::copied, making ? _record_size(&machine, enumeration) : size))
+                    {
+                        ran = ran_t::refused; // AQ201: the enum's bytes made, or the payload's unpacked
+                        break;
+                    }
                     // Its counts before its bytes move (005/05 R4): the payload it writes retained, then what it
                     // overwrites released.
                     uint64_t case_offset = _is_optional(&machine, enumeration) ? 0 : machine.offsets.data[machine.field_first.data[enumeration] + which];
@@ -4806,8 +4966,13 @@ namespace pyco_script
                     core::destroy(&held.bytes);
                 }
             }
+            // A row's unpaid work past the input's limit ended the run before it (AQ201).
+            if (machine.unpaid_spent && ran == ran_t::refused)
+            {
+                ran = ran_t::unpaid;
+            }
             // A broken assumption, the entry's included, ends the run as its mode says: no refusal follows one.
-            if (machine.broken != assumption_t::none && ran != ran_t::refused)
+            if (machine.broken != assumption_t::none && ran != ran_t::refused && ran != ran_t::unpaid)
             {
                 outcome->broken = machine.broken;
                 ran = mode == mode_t::trusting ? ran_t::gap : ran_t::malformed;
@@ -4835,6 +5000,130 @@ namespace pyco_script
             core::destroy(&machine.arrays);
             core::destroy(&machine.free_arrays);
             return ran;
+        }
+
+        unpaid_t unpaid_of(bytecode::opcode_t opcode)
+        {
+            switch (bytecode::opcode_info(opcode).format)
+            {
+            case format_t::abc:
+            case format_t::abc_count:
+            case format_t::abcd:
+            case format_t::ab:
+            case format_t::ab_immediate:
+            case format_t::a_type_immediate:
+            case format_t::a_type_constant:
+            case format_t::branch_registers:
+            case format_t::branch_registers_unless:
+            case format_t::branch_short:
+            case format_t::branch_bool:
+            case format_t::branch_bool_unless:
+            case format_t::jump:
+            case format_t::switch_table:
+            case format_t::trap:
+            case format_t::extended:
+            case format_t::frame_load:
+            case format_t::frame_store:
+            case format_t::through_load:
+            case format_t::through_store:
+            case format_t::address_of:
+            case format_t::memory_field:
+            case format_t::string_measure:
+            case format_t::string_at:
+            case format_t::array_measure:
+            case format_t::array_at:
+            case format_t::array_put:
+            case format_t::array_push:
+            case format_t::array_pop:
+            case format_t::array_slice:
+            case format_t::fixed_at:
+            case format_t::fixed_put:
+            case format_t::fixed_slice:
+            case format_t::constant_address:
+            case format_t::trap_message: // once a run, at its end
+                return unpaid_t::constant;
+            case format_t::step:
+                return unpaid_t::step;
+            case format_t::string_pair:
+            case format_t::string_join:
+            case format_t::string_slice:
+            case format_t::array_split:
+            case format_t::array_reserve:
+                return unpaid_t::allocation;
+            case format_t::call:
+            case format_t::return_values:
+                return unpaid_t::frame;
+            case format_t::memory_copy:
+            case format_t::memory_constant:
+            case format_t::memory_zero:
+                return unpaid_t::record;
+            case format_t::memory_compare:
+                return unpaid_t::compare;
+            case format_t::memory_case:
+                return unpaid_t::payload;
+            case format_t::string_compare:
+                return unpaid_t::text;
+            case format_t::string_call:
+                return unpaid_t::built_in;
+            case format_t::array_record_at:
+            case format_t::array_record_put:
+            case format_t::array_record_push:
+            case format_t::array_record_pop:
+            case format_t::fixed_record_at:
+            case format_t::fixed_record_put:
+                return unpaid_t::element;
+            case format_t::fixed_fill:
+            case format_t::fixed_record_fill:
+                return unpaid_t::elements;
+            case format_t::array_insert:
+                return unpaid_t::moved;
+            case format_t::array_call:
+            case format_t::fixed_method:
+                return unpaid_t::method;
+            }
+            return unpaid_t::unlisted;
+        }
+
+        unpaid_t unpaid_of(bytecode::array_method_t method)
+        {
+            switch (method)
+            {
+            case bytecode::array_method_t::last:
+                return unpaid_t::element;
+            case bytecode::array_method_t::remove:
+            case bytecode::array_method_t::remove_record:
+                return unpaid_t::moved;
+            case bytecode::array_method_t::clear:
+                return unpaid_t::elements;
+            case bytecode::array_method_t::contains:
+            case bytecode::array_method_t::index_of:
+                return unpaid_t::compare; // a dynamic array's pairs a step, and a fixed array's scalar elements counted
+            case bytecode::array_method_t::sort:
+                return unpaid_t::step; // a string pair's bytes counted besides
+            case bytecode::array_method_t::reversed:
+                return unpaid_t::elements; // a fixed array's; a dynamic array's an allocation
+            case bytecode::array_method_t::swap:
+                return unpaid_t::element; // two of them
+            }
+            return unpaid_t::unlisted;
+        }
+
+        unpaid_t unpaid_of(bytecode::built_in_t built_in)
+        {
+            switch (built_in)
+            {
+            case bytecode::built_in_t::text:
+                return unpaid_t::allocation;
+            case bytecode::built_in_t::contains:
+            case bytecode::built_in_t::find:
+                return unpaid_t::search;
+            case bytecode::built_in_t::starts_with:
+            case bytecode::built_in_t::ends_with:
+                return unpaid_t::pattern;
+            case bytecode::built_in_t::trim:
+                return unpaid_t::text;
+            }
+            return unpaid_t::unlisted;
         }
 
         void destroy(outcome_t *outcome)

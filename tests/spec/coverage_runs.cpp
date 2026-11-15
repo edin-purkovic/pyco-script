@@ -3,6 +3,7 @@
 // a merge of several processes' corpora, a replay of a corpus or a mapped file, or a reduction (cases.h lists them).
 
 #include "cases.h"
+#include "differential/differential.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -366,6 +367,25 @@ namespace
              "    }\n    return x\n}\n", true},
             {"calls to the budget", "g :: function(n int) int {\n    x := n\n", "", "    x = (x * 3 + n) & 1023\n", "", "", "", 0,
              "    return x\n}\n\nmain :: function() int {\n    total := 0\n    for n in 0 ..< 2147483647 {\n        total = (total + g(n)) & 1023\n    }\n    return total\n}\n", true},
+            // AQ200: bytes made under the budget and the live cap, which the input's work ends: a wide `text` grown
+            // each step and appended whole into an emptied string by every part; and an `[]int8` grown each part and
+            // copied whole by a shared copy's push, which the interpreter holds at 8 bytes an element, its side 9 times
+            // the others'.
+            {"a wide text appended whole to the budget (AQ200)", "main :: function() int {\n    s := \"\"\n    t := \"\"\n    n := 0\n    while n < 2147483647 {\n        n += 1\n        s += \"{n:65535}\"\n", "",
+             "        t = \"\"\n        t += s\n", "", "", "", 0, "    }\n    return t.length()\n}\n", true},
+            {"an []int8 grown and copied to the budget (AQ200)", "main :: function() int {\n    a := []int8{}\n    b := []int8{}\n    n := 0\n    while n < 2147483647 {\n        n += 1\n", "",
+             "        a.push(1)\n        b = a\n        b.push(2)\n", "", "", "", 0, "    }\n    return a.length() + b.length()\n}\n", true},
+            // AQ201: work no step and no allocation pays, which the input's unpaid count ends: long strings compared
+            // and searched, a large array's front moved, a large fixed array searched, arrays of long strings and of
+            // large fixed arrays searched, long strings sorted, and two large fixed arrays copied and compared.
+            {"two long equal strings compared (AQ201)", "main :: function() int {\n    n := 1\n    x := 0\n" "    s := \"{n:65535}\"\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    t := \"\"\n    t += s\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "", "        x += if s == t then 1 else 0\n", "", "", "", 0, "    }\n    return x\n}\n", true},
+            {"a long text searched for an absent pattern (AQ201)", "main :: function() int {\n    n := 1\n    x := 0\n" "    s := \"{n:65535}\"\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    t := \"\"\n    t += s\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "", "        x += if s.contains(\"      z\") then 1 else 0\n", "", "", "", 0, "    }\n    return x\n}\n", true},
+            {"an insert and a remove at a large array's front (AQ201)", "main :: function() int {\n    n := 1\n    x := 0\n" "    f := [1000000]int{}\n    a := f[0 ..< 1000000]\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "", "        a.insert(0, i)\n        _ = a.remove(0)\n", "", "", "", 0, "    }\n    return x\n}\n", true},
+            {"a large fixed array searched for an absent value (AQ201)", "main :: function() int {\n    n := 1\n    x := 0\n" "    f := [4000000]int{}\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "", "        x += if f.contains(-1) then 1 else 0\n", "", "", "", 0, "    }\n    return x\n}\n", true},
+            {"long equal strings' array searched for a longer one (AQ201)", "main :: function() int {\n    n := 1\n    x := 0\n" "    s := \"{n:65535}\"\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    t := \"\"\n    t += s\n" "    u := t\n    u += \"!\"\n    a := [s, s, s, s]\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "", "        x += if a.contains(u) then 1 else 0\n", "", "", "", 0, "    }\n    return x\n}\n", true},
+            {"large fixed arrays' array searched for another (AQ201)", "main :: function() int {\n    n := 1\n    x := 0\n" "    g := [100000]int{}\n    a := [g, g, g, g]\n    h := g\n    h[99999] = 1\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "", "        x += if a.contains(h) then 1 else 0\n", "", "", "", 0, "    }\n    return x\n}\n", true},
+            {"long equal strings sorted (AQ201)", "main :: function() int {\n    n := 1\n    x := 0\n" "    s := \"{n:65535}\"\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    t := \"\"\n    t += s\n" "    a := [s, t, s, t, s, t, s, t]\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "", "        a.sort()\n", "", "", "", 0, "    }\n    return x\n}\n", true},
+            {"two fixed arrays copied and compared (AQ201)", "main :: function() int {\n    n := 1\n    x := 0\n" "    a := [4000000]int{}\n    b := [4000000]int{}\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "", "        b = a\n        x += if a == b then 1 else 0\n", "", "", "", 0, "    }\n    return x\n}\n", true},
         };
 #undef PYCO_SCRIPT_CALLS_F
 #undef PYCO_SCRIPT_RETURNS_F
@@ -391,10 +411,12 @@ namespace
                 }
                 double taken = 0;
                 bool ran = false;
+                uint32_t worked = source_runs_work_capped() + source_runs_unpaid();
                 bool passed = source_text_cost(context, target, built.bytes.data, built.bytes.count, &taken, &ran);
                 PYCO_SCRIPT_CHECK(context, passed && ran);
-                printf("pyco-script-spec-tests: the source target's cost: %s, %u bytes, budget %llu steps: %.1f ms, %.0f ns a byte%s\n", shape.name, built.bytes.count, static_cast<unsigned long long>(source_step_budget(built.bytes.count, source_work())), taken / 1e6,
-                       taken / built.bytes.count, ran ? "" : ", REACHED NO RUN");
+                worked = source_runs_work_capped() + source_runs_unpaid() - worked;
+                printf("pyco-script-spec-tests: the source target's cost: %s, %u bytes, budget %llu steps, work %llu bytes: %.1f ms, %.0f ns a byte, %u runs passed over at the work or unpaid cap%s\n", shape.name, built.bytes.count,
+                       static_cast<unsigned long long>(source_step_budget(built.bytes.count, source_work())), static_cast<unsigned long long>(differential::work_bytes()), taken / 1e6, taken / built.bytes.count, worked, ran ? "" : ", REACHED NO RUN");
                 if (taken > most)
                 {
                     most = taken;
@@ -461,6 +483,21 @@ bool coverage_option(const char *program, const char *argument)
     if (strncmp(argument, "--fuzz-source-work=", 19) == 0)
     {
         set_source_work(strtoull(argument + 19, nullptr, 10));
+        return true;
+    }
+    if (strncmp(argument, "--fuzz-frame-bytes=", 19) == 0)
+    {
+        set_frame_bytes(strtoull(argument + 19, nullptr, 10));
+        return true;
+    }
+    if (strncmp(argument, "--fuzz-unpaid-bytes=", 20) == 0)
+    {
+        differential::set_unpaid_bytes(strtoull(argument + 20, nullptr, 10));
+        return true;
+    }
+    if (strncmp(argument, "--fuzz-work-bytes=", 18) == 0)
+    {
+        differential::set_work_bytes(strtoull(argument + 18, nullptr, 10));
         return true;
     }
     if (strcmp(argument, "--fuzz-block-cost") == 0)

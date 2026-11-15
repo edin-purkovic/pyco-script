@@ -28,6 +28,8 @@ namespace pyco_script
             limited,   // codegen met a limit (R9, R14), a diagnostic; `difference` says so
             refused,   // an allocator refused
             capped,    // a run's tracker refused an allocation past RUN_BYTES_MOST (N16, AQ161), which a fuzz tallies
+            work_capped, // a run's side of the input had made WORK_BYTES_MOST (AQ200), which a fuzz tallies apart
+            unpaid,      // an oracle's run met the input's UNPAID_BYTES_MOST (AQ201), which a fuzz tallies apart
         };
 
         // ---- refusals, as a host meets them (refusals.cpp, plans/003 10 R7) ---------------------------------------
@@ -116,6 +118,66 @@ namespace pyco_script
         constexpr size_t RUN_BYTES_MOST = size_t{64} << 20;
         constexpr size_t CAPPED_PEAK_LEAST = RUN_BYTES_MOST / 4;
 
+        // AQ200: what one fuzz input may make. The live cap bounds what a run holds, not what it makes over its course:
+        // an append into an empty string copies the piece whole, by R28's design, so a string grown by a wide `text`
+        // each step and appended whole into an emptied one made 17 GB in 1,026 steps under both the budget and the
+        // cap. Each side of an input's comparison, the evaluator's runs, the VM's and the IR interpreter's, counts
+        // every byte its runs allocate over the whole input (every allocate's size and every reallocate's new size,
+        // frees not subtracted), and past its limit refuses the allocation. A run so refused is `work_capped`, which a
+        // fuzz tallies apart from the live cap's and passes over; a later run that allocates nothing still runs and
+        // compares. The count is a function of the input alone, so a replay meets the bound at the same allocation.
+        // The interpreter's side is 9 times the bound, as its RUN_BYTES_MOST is (AQ198), so it never ends a run the
+        // others would not, and the VM cut while the evaluator's side made under a quarter of the bound is a
+        // difference, as CAPPED_PEAK_LEAST is for the live cap. Its size, the calibration's (cases.h's comment on it):
+        // the largest power of two at which each target's worst shape, every side at its bound, costs at most half
+        // that target's hang bound.
+        constexpr uint64_t WORK_BYTES_MOST = uint64_t{1} << 28;
+        constexpr uint64_t WORK_INTERPRETER_TIMES = 9;
+        // AQ201: what one fuzz input's rows may walk or move that no step and no counted allocation pays for, each
+        // oracle's count (evaluator::unpaid_of, interpreter::unpaid_of), the interpreter's side 9 times it as for the
+        // live cap and AQ200's. A run past it ends `unpaid`, passed over and tallied apart; the VM is not counted, run
+        // only after its evaluator run ended within it. Its size, the calibration's (cases.h's comment on it).
+        constexpr uint64_t UNPAID_BYTES_MOST = uint64_t{1} << 28;
+
+        // One side's count over an input: its limit (0: none), what its runs made, and whether it refused one.
+        struct work_t
+        {
+            uint64_t limit;
+            uint64_t made;
+            bool refused;
+        };
+
+        // An input's three sides, each at its bound, and each oracle's unpaid work (AQ201).
+        struct input_work_t
+        {
+            work_t evaluator;
+            work_t vm;
+            work_t interpreter;
+            work_t evaluator_unpaid;
+            work_t interpreter_unpaid;
+        };
+
+        input_work_t input_work();
+
+        // The calibration's lever (`--fuzz-work-bytes=<n>`): the bound input_work() gives each side, WORK_BYTES_MOST
+        // unless set, the interpreter's WORK_INTERPRETER_TIMES that.
+        void set_work_bytes(uint64_t bytes);
+        uint64_t work_bytes();
+        // And `--fuzz-unpaid-bytes=<n>` for AQ201's bound, UNPAID_BYTES_MOST unless set.
+        void set_unpaid_bytes(uint64_t bytes);
+        uint64_t unpaid_bytes();
+
+        // An allocator over `parent` that adds each allocation to `work` and refuses one past its limit; working()
+        // makes it, which lives in `view`, or gives `parent` itself when `work` is null.
+        struct work_allocator_t
+        {
+            const allocator_t *parent;
+            work_t *work;
+            allocator_t view;
+        };
+
+        const allocator_t *working(work_allocator_t *allocator);
+
         // The evaluator's run of `entry` in `mode`, its allocations from `run`, a tracker the caller makes over its own
         // allocator with `.limit_bytes = RUN_BYTES_MOST` and destroys after `outcome`, whose allocator this sets to it.
         evaluator::ran_t run_evaluator(core::tracking_allocator_t *run, const bytecode::program_t *program, uint32_t entry, core::view_t<const uint64_t> arguments, const evaluator::limits_t &limits, evaluator::outcome_t *outcome,
@@ -128,14 +190,19 @@ namespace pyco_script
         // Each run's strings and arrays come from a run allocator capped at RUN_BYTES_MOST, which a run leaves holding
         // nothing; a run the cap ends is `capped`, unless `expected_peak`, the evaluator's run's peak live bytes,
         // stayed below CAPPED_PEAK_LEAST, a difference. A VM context refused is `refused`.
+        // With `work`, an input's (AQ200), the runs' trackers make their allocations through its VM side: a run it
+        // refuses is `work_capped`, unless its evaluator side made under a quarter of the VM side's limit, a
+        // difference.
         compared_t vm_alike(const allocator_t *allocator, const bytecode::verified_program_t *program, uint32_t entry, core::view_t<const uint64_t> arguments, const evaluator::limits_t &limits, const evaluator::outcome_t *expected,
-                            size_t expected_peak, core::string_builder_t *difference);
+                            size_t expected_peak, core::string_builder_t *difference, input_work_t *work = nullptr);
 
         // generates_alike(), into `program`, then `entry` run on the program by the evaluator, trusting it since it is
         // verified, under the cap (run_evaluator), and held to `expected`, the IR interpreter's run on the same IR
         // under the same limits, and by the VM, held to the evaluator's (vm_alike). The evaluator capped is `capped`.
+        // With `work`, an input's (AQ200), the evaluator's run takes its evaluator side and the VM's its VM side; one
+        // its side refused is `work_capped`.
         compared_t run_alike(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, uint32_t entry, const interpreter::limits_t &limits, const interpreter::outcome_t *expected,
-                             bytecode::verified_program_t *program, core::string_builder_t *difference);
+                             bytecode::verified_program_t *program, core::string_builder_t *difference, input_work_t *work = nullptr);
 
         // Whether one program's bytecode at O0 and optimized names its functions alike (plans/003 08 AQ10): the same
         // functions by the same names, and each name found by `find` in both or in neither, at one index, since

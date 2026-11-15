@@ -382,8 +382,11 @@ static bool _refused_once(const allocator_t *allocator, const _mutated_example_t
 // function left unbuilt is not generated: E9908 is an error, and codegen runs only on a compilation with none. A limit
 // codegen meets is a diagnostic, and a refusal the fuzz's to skip; a difference, or codegen's structural check failing,
 // is unsound. The bytecode is `program`, which the caller destroys.
+static uint32_t _runs_work_capped = 0; // the runs the input's work passed over (AQ200), at any of its three sides
+static uint32_t _runs_unpaid = 0;      // the runs the input's unpaid work passed over (AQ201), the interpreter's or the evaluator's
+
 static bool _bytecode_alike(test::context_t *context, const source::registry_t *registry, const ir::program_t *built, bool runs, const interpreter::outcome_t *expected, const interpreter::limits_t &limits, const char *stage,
-                            bytecode::verified_program_t *program, const char **what)
+                            differential::input_work_t *work, bytecode::verified_program_t *program, const char **what)
 {
     for (uint32_t function = 0; function < built->functions.count; function++)
     {
@@ -396,7 +399,9 @@ static bool _bytecode_alike(test::context_t *context, const source::registry_t *
     differential::compared_t compared = differential::compared_t::alike;
     if (runs)
     {
-        compared = differential::run_alike(context->allocator, built, registry, static_cast<uint32_t>(built->entry), limits, expected, program, &out);
+        compared = differential::run_alike(context->allocator, built, registry, static_cast<uint32_t>(built->entry), limits, expected, program, &out, work);
+        _runs_work_capped += compared == differential::compared_t::work_capped ? 1 : 0;
+        _runs_unpaid += compared == differential::compared_t::unpaid ? 1 : 0;
     }
     else
     {
@@ -426,6 +431,16 @@ uint64_t source_work()
 uint32_t source_runs_made()
 {
     return _runs_made;
+}
+
+uint32_t source_runs_work_capped()
+{
+    return _runs_work_capped;
+}
+
+uint32_t source_runs_unpaid()
+{
+    return _runs_unpaid;
 }
 
 void set_source_work(uint64_t work)
@@ -472,7 +487,11 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
         sound = false;
         *what = "built IR whose capabilities bytecode lacks";
     }
-    const interpreter::limits_t limits = {.recursion_limit = 64, .step_budget = step_budget};
+    // AQ200: the input's work, every run of it on one count a side, the interpreter's its run's parent.
+    differential::input_work_t work = differential::input_work();
+    differential::work_allocator_t interpreter_work = {.parent = context->allocator, .work = &work.interpreter, .view = {}};
+    const interpreter::limits_t limits = {.recursion_limit = 64, .step_budget = step_budget, .run_parent = differential::working(&interpreter_work), .unpaid = &work.interpreter_unpaid.made,
+                                          .unpaid_limit = work.interpreter_unpaid.limit};
     bool runs = sound && built->entry >= 0 && built->functions.data[built->entry].built;
     _runs_made += runs ? 1 : 0;
     // AQ198: a run the interpreter's own cap ends (interpreter::RUN_BYTES_MOST) is passed over as a capped comparison
@@ -487,6 +506,16 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
             runs = false;
             _runs_capped++;
         }
+        else if (ran == interpreter::ran_t::refused && work.interpreter.refused)
+        {
+            runs = false; // the input's work spent on the interpreter's side (AQ200): passed over, as the cap's end is
+            _runs_work_capped++;
+        }
+        else if (ran == interpreter::ran_t::unpaid)
+        {
+            runs = false; // and its unpaid work (AQ201)
+            _runs_unpaid++;
+        }
         else if (ran != interpreter::ran_t::ran)
         {
             sound = false;
@@ -495,7 +524,7 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
     }
     bytecode::verified_program_t built_bytecode = {};
     bytecode::verified_program_t optimized_bytecode = {};
-    sound = sound && _bytecode_alike(context, registry, built, runs, &unoptimized, limits, "built", &built_bytecode, what);
+    sound = sound && _bytecode_alike(context, registry, built, runs, &unoptimized, limits, "built", &work, &built_bytecode, what);
     // R11: each pass, the verifier after it, then the optimized program run under the same budget, alike (V5).
     core::clear(&out.bytes);
     bool optimizing = sound;
@@ -520,13 +549,23 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
         runs = false; // the optimized program's run past the cap too (AQ198): passed over, its bytecode still generated
         _runs_capped++;
     }
+    else if (optimized_ran == interpreter::ran_t::refused && work.interpreter.refused)
+    {
+        runs = false; // and past the input's work (AQ200)
+        _runs_work_capped++;
+    }
+    else if (optimized_ran == interpreter::ran_t::unpaid)
+    {
+        runs = false; // and past its unpaid work (AQ201)
+        _runs_unpaid++;
+    }
     else if (sound && runs && (optimized_ran != interpreter::ran_t::ran || !interpreter::same(&unoptimized, &optimized, &out)))
     {
         printf("the optimized run: %.*s\n", static_cast<int>(out.bytes.count), out.bytes.data);
         sound = false;
         *what = "optimized IR that ran unlike the built IR";
     }
-    sound = sound && _bytecode_alike(context, registry, built, runs, &optimized, limits, "optimized", &optimized_bytecode, what);
+    sound = sound && _bytecode_alike(context, registry, built, runs, &optimized, limits, "optimized", &work, &optimized_bytecode, what);
     core::clear(&out.bytes);
     // A program not generated at both levels (a function left unbuilt, a limit met, a refusal) has no two to compare.
     if (sound && bytecode::program(&built_bytecode)->block != nullptr && bytecode::program(&optimized_bytecode)->block != nullptr && !differential::named_alike(bytecode::program(&built_bytecode), bytecode::program(&optimized_bytecode), &out))
@@ -1160,7 +1199,8 @@ void sources_fuzzed_by_coverage(test::context_t *context)
                                  .name = "the source target",
                                  .corpus_path = nullptr};
     run_coverage_target(context, "sources_fuzzed_by_coverage", fuzz_source, options, {seeds.data, seeds.count});
-    printf("pyco-script-spec-tests: the source target: %u entries run, %u of the runs passed over at the interpreter's cap (AQ198)\n", _runs_made, _runs_capped);
+    printf("pyco-script-spec-tests: the source target: %u entries run, %u of the runs passed over at the interpreter's cap (AQ198), %u at the work cap (AQ200), %u at the unpaid work cap (AQ201)\n", _runs_made, _runs_capped,
+           _runs_work_capped, _runs_unpaid);
     for (uint32_t index = 0; index < corpus.count; index++)
     {
         core::destroy(&corpus.data[index]);

@@ -901,6 +901,78 @@ void a_run_the_cap_ends_is_told_from_a_difference(test::context_t *context)
     destroy(&built);
 }
 
+void a_run_the_work_ends_is_told_from_a_difference(test::context_t *context)
+{
+    // AQ200: each side of a fuzz input counts the bytes its runs make over the input, and past its limit refuses the
+    // allocation. A wide `text` grown each step and appended whole into an emptied string makes them under the budget
+    // and the live cap. Under the bound the runs compare alike; with the evaluator's side small its run ends refused at
+    // the allocation that crosses it, the work's and not the live cap's, and a later run that makes no string still
+    // runs; with the VM's side small the VM's runs are `work_capped`, which a fuzz passes over, unless the evaluator's
+    // side made under a quarter of its limit, a difference.
+    const char *text = "wide :: function(count int) int {\n    s := \"\"\n    t := \"\"\n    for index in 0 ..< count {\n        s += \"{index:4096}\"\n        t = \"\"\n        t += s\n    }\n    return t.length()\n}\n\n"
+                       "main :: function() int {\n    return wide(3)\n}\n";
+    built_program_t built = {};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, generate_text(context, text, true, false, &built, &program));
+    uint32_t function = function_named(&program, "wide");
+    PYCO_SCRIPT_REQUIRE(context, function != UINT32_MAX);
+    const evaluator::limits_t limits = {.recursion_limit = 16, .step_budget = 100000};
+    const uint64_t steps[1] = {200};
+    const uint64_t none[1] = {0};
+    constexpr uint64_t SMALL = uint64_t{4} << 20;
+    core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
+    // Under the bound: alike, the evaluator's side past what a small side holds.
+    differential::input_work_t work = differential::input_work();
+    differential::work_allocator_t evaluator_work = {.parent = context->allocator, .work = &work.evaluator, .view = {}};
+    core::tracking_allocator_t evaluated = {.parent = differential::working(&evaluator_work), .limit_bytes = differential::RUN_BYTES_MOST};
+    evaluator::outcome_t outcome = {.allocator = context->allocator};
+    evaluator::ran_t ran = differential::run_evaluator(&evaluated, bytecode::program(&program), function, {steps, 1}, limits, &outcome, evaluator::mode_t::trusting);
+    bool under = ran == evaluator::ran_t::ran && outcome.trap == bytecode::trap_t::none && !work.evaluator.refused && work.evaluator.made > 4 * SMALL;
+    differential::compared_t alike = under ? differential::vm_alike(context->allocator, &program, function, {steps, 1}, limits, &outcome, core::peak_bytes(&evaluated), &difference, &work) : differential::compared_t::refused;
+    // The VM's side small: work_capped beside an evaluator's side that made the bytes, a difference beside one that
+    // made under a quarter of its limit.
+    differential::input_work_t vm_small = {.evaluator = work.evaluator, .vm = {.limit = SMALL, .made = 0, .refused = false}, .interpreter = work.interpreter};
+    differential::compared_t worked = under ? differential::vm_alike(context->allocator, &program, function, {steps, 1}, limits, &outcome, core::peak_bytes(&evaluated), &difference, &vm_small) : differential::compared_t::refused;
+    differential::input_work_t unexplained_work = {.evaluator = {.limit = differential::work_bytes(), .made = 0, .refused = false}, .vm = {.limit = SMALL, .made = 0, .refused = false}, .interpreter = work.interpreter};
+    core::clear(&difference);
+    differential::compared_t unexplained = under ? differential::vm_alike(context->allocator, &program, function, {steps, 1}, limits, &outcome, core::peak_bytes(&evaluated), &difference, &unexplained_work) : differential::compared_t::refused;
+    evaluator::destroy(&outcome);
+    core::destroy(&evaluated);
+    // The evaluator's side small: refused at the crossing allocation, by the work and not the cap; then a run that
+    // makes the bytes again is refused, the count never past its limit, and one that makes only its machine's tables,
+    // which fit what is left, runs.
+    differential::input_work_t small = {.evaluator = {.limit = SMALL, .made = 0, .refused = false}, .vm = {.limit = SMALL, .made = 0, .refused = false}, .interpreter = work.interpreter};
+    differential::work_allocator_t small_work = {.parent = context->allocator, .work = &small.evaluator, .view = {}};
+    core::tracking_allocator_t cut = {.parent = differential::working(&small_work), .limit_bytes = differential::RUN_BYTES_MOST};
+    evaluator::outcome_t cut_outcome = {.allocator = context->allocator};
+    ran = differential::run_evaluator(&cut, bytecode::program(&program), function, {steps, 1}, limits, &cut_outcome, evaluator::mode_t::trusting);
+    bool refused = ran == evaluator::ran_t::refused && small.evaluator.refused && core::past_limit(&cut) == 0 && small.evaluator.made <= SMALL;
+    evaluator::destroy(&cut_outcome);
+    core::destroy(&cut);
+    core::tracking_allocator_t again = {.parent = differential::working(&small_work), .limit_bytes = differential::RUN_BYTES_MOST};
+    evaluator::outcome_t again_outcome = {.allocator = context->allocator};
+    uint64_t made = small.evaluator.made;
+    bool spent = differential::run_evaluator(&again, bytecode::program(&program), function, {steps, 1}, limits, &again_outcome, evaluator::mode_t::trusting) == evaluator::ran_t::refused && small.evaluator.made >= made &&
+                 small.evaluator.made <= SMALL;
+    evaluator::destroy(&again_outcome);
+    core::destroy(&again);
+    core::tracking_allocator_t idle = {.parent = differential::working(&small_work), .limit_bytes = differential::RUN_BYTES_MOST};
+    evaluator::outcome_t idle_outcome = {.allocator = context->allocator};
+    bool runs = differential::run_evaluator(&idle, bytecode::program(&program), function, {none, 1}, limits, &idle_outcome, evaluator::mode_t::trusting) == evaluator::ran_t::ran && idle_outcome.trap == bytecode::trap_t::none;
+    evaluator::destroy(&idle_outcome);
+    core::destroy(&idle);
+    if (!under || alike != differential::compared_t::alike || worked != differential::compared_t::work_capped || unexplained != differential::compared_t::different || !refused || !spent || !runs)
+    {
+        printf("the input's work: under %u (made %llu), alike %u, worked %u, unexplained %u, refused %u (made %llu), spent %u, runs %u: %.*s\n", under, static_cast<unsigned long long>(work.evaluator.made), static_cast<uint32_t>(alike), static_cast<uint32_t>(worked),
+               static_cast<uint32_t>(unexplained), refused, static_cast<unsigned long long>(small.evaluator.made), spent, runs, static_cast<int>(difference.bytes.count), difference.bytes.data);
+    }
+    PYCO_SCRIPT_CHECK(context, under && alike == differential::compared_t::alike && worked == differential::compared_t::work_capped && unexplained == differential::compared_t::different);
+    PYCO_SCRIPT_CHECK(context, refused && spent && runs);
+    core::destroy(&difference.bytes);
+    bytecode::destroy(&program);
+    destroy(&built);
+}
+
 void an_empty_optional_string_constant_keeps_its_word_zero(test::context_t *context)
 {
     // AQ157, AQ152's skip by a white-box row: an empty `?string` of a struct constant names the program's string 0 by
@@ -1174,4 +1246,92 @@ void a_constants_cell_is_read_in_place(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, held);
     evaluator::destroy(&outcome);
     bytecode::destroy(&program);
+}
+
+void each_rows_unpaid_work_is_its_formula(test::context_t *context)
+{
+    // AQ201: each family of the closed tables (evaluator::unpaid_of, interpreter::unpaid_of) counted by its formula,
+    // held by an exact count. Each program's `f`, run alone at its argument by the evaluator and by the IR interpreter
+    // at O0, gives the outcome's `unpaid_bytes`: the frame's memory at the call's entry and at its return (the
+    // evaluator's) or its slots' leaves, 8 bytes each (the interpreter's), and then the family's own rows.
+    struct row_t
+    {
+        const char *name;
+        const char *text;
+        uint64_t argument;
+        uint64_t evaluator;
+        uint64_t interpreter;
+    };
+#define PYCO_SCRIPT_MAIN "\n\nmain :: function() int {\n    return f(1)\n}\n"
+    static const row_t ROWS[] = {
+        {"a frame alone", "f :: function(n int) int {\n    return n\n}" PYCO_SCRIPT_MAIN, 1, 0, 0},
+        {"a struct copied", "s :: struct { a int64, b int64, c int64, d int64 }\n\nf :: function(n int) int {\n    x := s{ .a = int64(n) }\n    y := x\n    y.b = 2\n    return int(x.a + y.b)\n}" PYCO_SCRIPT_MAIN, 1, 128, 128}, // the frame's two structs at the return 64, the zero 32, the copy 32
+        {"two structs compared", "s :: struct { a int64, b int64, c int64, d int64 }\n\nf :: function(n int) int {\n    x := s{ .a = int64(n) }\n    y := s{ .a = int64(n) }\n    return if x == y then 1 else 0\n}" PYCO_SCRIPT_MAIN, 1, 704, 2240}, // the frame's three structs 96, two zeros 64, the copy into a temporary 32, and the compare's record 32 walked, weighted 16 and 64
+        {"two strings compared", "f :: function(n int) int {\n    x := \"abcdefgh{n}\"\n    y := \"abcdefg\"\n    return if x < y then 1 else 0\n}" PYCO_SCRIPT_MAIN, 1, 39, 39}, // the ordering's shorter string, 7 bytes, beside the frame and the strings' rows
+        {"a string searched", "f :: function(n int) int {\n    x := \"abcdefghij{n}\"\n    return if x.contains(\"hij\") then 1 else 0\n}" PYCO_SCRIPT_MAIN, 1, 88, 928}, // the search's text and pattern, 11 + 3, weighted 4 and 64
+        {"a string's prefix", "f :: function(n int) int {\n    x := \"abcdefghij{n}\"\n    return if x.starts_with(\"abcd\") then 1 else 0\n}" PYCO_SCRIPT_MAIN, 1, 36, 36}, // the prefix's pattern, 4
+        {"an element inserted at the front", "f :: function(n int) int {\n    a := [n, 2, 3, 4, 5]\n    a.insert(0, 9)\n    return a.length()\n}" PYCO_SCRIPT_MAIN, 1, 36, 56}, // five `int`s moved, 20 bytes, 40 as the interpreter's leaves
+        {"an element removed at the front", "f :: function(n int) int {\n    a := [n, 2, 3, 4, 5]\n    _ = a.remove(0)\n    return a.length()\n}" PYCO_SCRIPT_MAIN, 1, 32, 48}, // four `int`s moved, 16 bytes, 32 as leaves
+        {"a fixed array filled and searched", "f :: function(n int) int {\n    a := [8]int{}\n    a[1] = n\n    return if a.contains(n) then 1 else 0\n}" PYCO_SCRIPT_MAIN, 1, 576, 4224}, // the frame's [8]int and its zero, 32 each, 64 as leaves, and its search walked, weighted 16 and 64
+        {"strings sorted", "f :: function(n int) int {\n    a := [\"ccc{n}\", \"bb\", \"a\"]\n    a.sort()\n    return a[0].length()\n}" PYCO_SCRIPT_MAIN, 1, 84, 107}, // each comparison's shorter string, the evaluator's insertion and core's merge comparing other pairs
+        {"a record element copied out", "s :: struct { a int64, b int64 }\n\nf :: function(n int) int {\n    a := [s{ .a = int64(n) }, s{}]\n    x := a[0]\n    return int(x.a)\n}" PYCO_SCRIPT_MAIN, 1, 112, 144}, // the element copied out 16, 16 as leaves
+        {"an array cleared", "f :: function(n int) int {\n    a := [n, 2, 3, 4]\n    a.clear()\n    return a.length()\n}" PYCO_SCRIPT_MAIN, 1, 272, 2064}, // its own four `int`s released, 16 bytes, 32 as leaves, walked, weighted 16 and 64
+        {"a fixed array reversed", "f :: function(n int) int {\n    a := [4]int{}\n    a[0] = n\n    b := a.reversed()\n    return b[3]\n}" PYCO_SCRIPT_MAIN, 1, 64, 128}, // the [4]int reversed 16, 32 as leaves, beside its frame and zero
+        {"a call's frame", "s :: struct { a int64, b int64 }\n\ng :: function(n int) int {\n    x := s{ .a = int64(n) }\n    return int(x.a)\n}\n\nf :: function(n int) int {\n    return g(n)\n}" PYCO_SCRIPT_MAIN, 1, 48, 48}, // g's struct at the call and at the return, 16 each, and its zero
+        {"a case made", "e :: enum { empty, some(a int64, b int64) }\n\nf :: function(n int) int {\n    x := e.some(int64(n), 2)\n    return if x is .empty then 0 else 1\n}" PYCO_SCRIPT_MAIN, 1, 80, 80}, // the enum made whole, beside the payload's zero and the frame
+    };
+#undef PYCO_SCRIPT_MAIN
+    for (const row_t &row : ROWS)
+    {
+        built_program_t built = {};
+        bytecode::verified_program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, generate_text(context, row.text, false, false, &built, &program));
+        uint32_t function = function_named(&program, "f");
+        PYCO_SCRIPT_REQUIRE(context, function != UINT32_MAX);
+        const uint64_t arguments[1] = {row.argument};
+        evaluator::outcome_t outcome = {.allocator = context->allocator};
+        bool ran = evaluator::run(bytecode::program(&program), function, {arguments, 1}, {.recursion_limit = 16, .step_budget = 100000}, &outcome, evaluator::mode_t::trusting) == evaluator::ran_t::ran;
+        interpreter::outcome_t expected = {.allocator = context->allocator};
+        bool interpreted = interpreter::run(&built.ir, function, {arguments, 1}, {.recursion_limit = 16, .step_budget = 100000}, &expected) == interpreter::ran_t::ran;
+        bool held = ran && interpreted && outcome.unpaid_bytes == row.evaluator && expected.unpaid_bytes == row.interpreter;
+        if (!held)
+        {
+            printf("%s: ran %u, interpreted %u, the evaluator's unpaid bytes %llu (%llu expected), the interpreter's %llu (%llu expected)\n", row.name, ran, interpreted, static_cast<unsigned long long>(outcome.unpaid_bytes),
+                   static_cast<unsigned long long>(row.evaluator), static_cast<unsigned long long>(expected.unpaid_bytes), static_cast<unsigned long long>(row.interpreter));
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        interpreter::destroy(&expected);
+        evaluator::destroy(&outcome);
+        bytecode::destroy(&program);
+        destroy(&built);
+    }
+}
+
+void every_row_says_what_pays_its_work(test::context_t *context)
+{
+    // AQ201: the evaluator's table has an entry for every opcode, every array method and every built-in, and the
+    // interpreter's for the form of every IR operation, so no row arrives without saying what pays for its work. Each
+    // table is a switch with no default, so a format or a form added unlisted is also a build's warning, an error.
+    uint32_t unlisted = 0;
+    for (uint32_t index = 0; index < bytecode::opcode_count(); index++)
+    {
+        unlisted += evaluator::unpaid_of(static_cast<bytecode::opcode_t>(index)) == evaluator::unpaid_t::unlisted ? 1 : 0;
+    }
+    for (uint32_t index = 0; index < bytecode::ARRAY_METHOD_COUNT; index++)
+    {
+        unlisted += evaluator::unpaid_of(static_cast<bytecode::array_method_t>(index)) == evaluator::unpaid_t::unlisted ? 1 : 0;
+    }
+    for (uint32_t index = 0; index < bytecode::BUILT_IN_COUNT; index++)
+    {
+        unlisted += evaluator::unpaid_of(static_cast<bytecode::built_in_t>(index)) == evaluator::unpaid_t::unlisted ? 1 : 0;
+    }
+    for (uint32_t index = 0; index < ir::opcode_count(); index++)
+    {
+        unlisted += interpreter::unpaid_of(ir::operation_info(static_cast<ir::opcode_t>(index)).form) == interpreter::unpaid_t::unlisted ? 1 : 0;
+    }
+    if (unlisted != 0)
+    {
+        printf("%u rows, methods, built-ins or forms say nothing of what pays their work\n", unlisted);
+    }
+    PYCO_SCRIPT_CHECK(context, unlisted == 0);
 }

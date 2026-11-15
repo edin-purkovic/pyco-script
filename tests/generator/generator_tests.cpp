@@ -198,6 +198,8 @@ struct _census_t
     double bound_most[3]; // the most of codegen's bound a frame, a code and a block took (005/05 AQ136)
     uint64_t runs;
     uint32_t capped; // the programs an interpreter run's cap passed over (AQ198)
+    uint32_t work_capped; // the programs whose work passed a run over (AQ200)
+    uint32_t unpaid;      // and whose unpaid work did (AQ201)
     uint64_t slowest;    // milliseconds, one program's oracle
     uint64_t steps_most; // the most steps an O0 run that returned took
     uint64_t twin_types[ir::TYPE_COUNT];
@@ -242,6 +244,8 @@ static void _add(_census_t *census, const generator::program_t *program, const o
     }
     census->runs += report->runs;
     census->capped += report->capped ? 1 : 0;
+    census->work_capped += report->work_capped ? 1 : 0;
+    census->unpaid += report->unpaid ? 1 : 0;
     for (uint32_t index = 0; index < ir::TYPE_COUNT; index++)
     {
         census->twin_types[index] += report->twin_types[index];
@@ -298,7 +302,7 @@ static void _print_census(const char *program_name, const _census_t *census)
     printf("%s: the generator's census, the pressure functions by the values they keep live: 1 to 128 %u, 129 to 254 %u, past 254 %u\n", program_name, census->pressure_values[0], census->pressure_values[1], census->pressure_values[2]);
     printf("%s: the generator's census, the most of codegen's bounds taken (AQ136): registers %.3f, words %.3f, bytes %.3f\n", program_name, census->bound_most[0], census->bound_most[1], census->bound_most[2]);
     printf("%s: the generator's census, the refusals (one each, R7): no compiler %u, the compile refused %u, no context %u, out_of_memory %u, a trap's message lost %u\n", program_name, census->refusals[0], census->refusals[1], census->refusals[2], census->refusals[3], census->refusals[4]);
-    printf("%s: the generator's census, the programs passed over at the interpreter's cap (AQ198): %u\n", program_name, census->capped);
+    printf("%s: the generator's census, the programs passed over at the interpreter's cap (AQ198): %u, at the work cap (AQ200): %u, at the unpaid work cap (AQ201): %u\n", program_name, census->capped, census->work_capped, census->unpaid);
     printf("%s: the generator's census, the O0 runs:", program_name);
     for (uint32_t index = 0; index < generator::TRAP_KINDS; index++)
     {

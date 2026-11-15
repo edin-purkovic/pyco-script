@@ -30,7 +30,7 @@ const char *twin_outcome_name(twin_outcome_t outcome)
 
 oracle_report_t empty_report(const allocator_t *allocator)
 {
-    return {.check = oracle_check_t::none, .code = 0, .pressure_limited = false, .trap = ir::trap_t::none, .steps = 0, .deepest = 0, .frame_most = 0, .bound_most = {}, .runs = 0, .capped = false, .results = {.allocator = allocator}, .twin_types = {}, .twin_outcomes = {}, .detail = {.bytes = {.allocator = allocator}}};
+    return {.check = oracle_check_t::none, .code = 0, .pressure_limited = false, .trap = ir::trap_t::none, .steps = 0, .deepest = 0, .frame_most = 0, .bound_most = {}, .runs = 0, .capped = false, .work = differential::input_work(), .work_capped = false, .unpaid = false, .results = {.allocator = allocator}, .twin_types = {}, .twin_outcomes = {}, .detail = {.bytes = {.allocator = allocator}}};
 }
 
 // The runs' limits: deeper and longer than a generated program goes but for a planted trap's, whose budget then costs
@@ -88,10 +88,15 @@ static void _tamper(interpreter::outcome_t *outcome)
     }
 }
 
-static bool _runs_alike(const allocator_t *allocator, const ir::program_t *ir, uint32_t entry, const bytecode::verified_program_t *program, const interpreter::limits_t &limits, oracle_report_t *report, oracle_fault_t fault)
+static bool _runs_alike(const allocator_t *allocator, const ir::program_t *ir, uint32_t entry, const bytecode::verified_program_t *program, const interpreter::limits_t &ladder, oracle_report_t *report, oracle_fault_t fault)
 {
+    // Each side's runs on the program's work (AQ200).
+    differential::work_allocator_t interpreter_work = {.parent = allocator, .work = &report->work.interpreter, .view = {}};
+    differential::work_allocator_t evaluator_work = {.parent = allocator, .work = &report->work.evaluator, .view = {}};
+    const interpreter::limits_t limits = {.recursion_limit = ladder.recursion_limit, .step_budget = ladder.step_budget, .run_parent = differential::working(&interpreter_work), .unpaid = &report->work.interpreter_unpaid.made,
+                                          .unpaid_limit = report->work.interpreter_unpaid.limit};
     interpreter::outcome_t expected = {.allocator = allocator};
-    core::tracking_allocator_t evaluated = {.parent = allocator, .limit_bytes = differential::RUN_BYTES_MOST};
+    core::tracking_allocator_t evaluated = {.parent = differential::working(&evaluator_work), .limit_bytes = differential::RUN_BYTES_MOST};
     evaluator::outcome_t outcome = {.allocator = allocator};
     core::string_builder_t difference = {.bytes = {.allocator = allocator}};
     interpreter::ran_t ran = interpreter::run(ir, entry, {.data = nullptr, .count = 0}, limits, &expected);
@@ -105,16 +110,30 @@ static bool _runs_alike(const allocator_t *allocator, const ir::program_t *ir, u
     // The entry's bytecode parameters each a zero, a struct parameter's or result's an address its caller gives (R10).
     core::array_t<uint64_t> arguments = {.allocator = allocator};
     alike = alike && differential::entry_arguments(bytecode::program(program), entry, &arguments);
-    alike = alike && differential::run_evaluator(&evaluated, bytecode::program(program), entry, {.data = arguments.data, .count = arguments.count}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, evaluator::mode_t::trusting) == evaluator::ran_t::ran;
+    evaluator::ran_t evaluated_ran = alike ? differential::run_evaluator(&evaluated, bytecode::program(program), entry, {.data = arguments.data, .count = arguments.count},
+                                                                          {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget, .unpaid = &report->work.evaluator_unpaid.made, .unpaid_limit = report->work.evaluator_unpaid.limit}, &outcome,
+                                                                          evaluator::mode_t::trusting)
+                                           : evaluator::ran_t::ran;
+    alike = alike && evaluated_ran == evaluator::ran_t::ran;
     alike = alike && differential::same(&expected, &outcome, &difference);
-    alike = alike && differential::vm_alike(allocator, program, entry, {.data = arguments.data, .count = arguments.count}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, core::peak_bytes(&evaluated), &difference) ==
-                         differential::compared_t::alike;
+    differential::compared_t compared = alike ? differential::vm_alike(allocator, program, entry, {.data = arguments.data, .count = arguments.count}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, core::peak_bytes(&evaluated), &difference, &report->work)
+                                              : differential::compared_t::alike;
+    alike = alike && compared == differential::compared_t::alike;
     core::destroy(&arguments);
     report->runs += 4;
+    bool unpaid = ran == interpreter::ran_t::unpaid || evaluated_ran == evaluator::ran_t::unpaid;
+    bool worked = report->work.interpreter.refused || report->work.evaluator.refused || compared == differential::compared_t::work_capped || unpaid;
     if (ran == interpreter::ran_t::capped)
     {
         _fail(report, oracle_check_t::refused, core::text("the interpreter's run past its cap"));
         alike = true; // no comparison stood; passed over, not a ladder's difference
+    }
+    else if (!alike && worked)
+    {
+        report->work_capped = report->work_capped || !unpaid;
+        report->unpaid = report->unpaid || unpaid;
+        _fail(report, oracle_check_t::refused, core::text("a run past the program's work (AQ200)"));
+        alike = true; // passed over, as the cap's end is
     }
     else if (!alike)
     {
@@ -188,12 +207,23 @@ static bool _within_bounds(const allocator_t *allocator, const built_program_t *
 static bool _level(const allocator_t *allocator, const generator::program_t *program, built_program_t *built, const char *level, interpreter::outcome_t *expected, oracle_report_t *report, oracle_fault_t fault)
 {
     uint32_t entry = static_cast<uint32_t>(built->ir.entry);
-    interpreter::ran_t ran = interpreter::run(&built->ir, entry, {.data = nullptr, .count = 0}, LIMITS, expected);
+    differential::work_allocator_t interpreter_work = {.parent = allocator, .work = &report->work.interpreter, .view = {}};
+    const interpreter::limits_t limits = {.recursion_limit = LIMITS.recursion_limit, .step_budget = LIMITS.step_budget, .run_parent = differential::working(&interpreter_work), .unpaid = &report->work.interpreter_unpaid.made,
+                                          .unpaid_limit = report->work.interpreter_unpaid.limit};
+    interpreter::ran_t ran = interpreter::run(&built->ir, entry, {.data = nullptr, .count = 0}, limits, expected);
     if (ran == interpreter::ran_t::capped)
     {
         // AQ198: the interpreter's cap ended the run, which holds no comparison: passed over as a refusal is, counted.
         report->capped = true;
         _fail(report, oracle_check_t::refused, core::text("the interpreter's run past its cap"));
+        return false;
+    }
+    if ((ran == interpreter::ran_t::refused && report->work.interpreter.refused) || ran == interpreter::ran_t::unpaid)
+    {
+        // AQ200: the program's work spent on the interpreter's side, passed over as the cap's end is; or AQ201's.
+        report->work_capped = ran != interpreter::ran_t::unpaid;
+        report->unpaid = ran == interpreter::ran_t::unpaid;
+        _fail(report, oracle_check_t::refused, core::text("the interpreter's run past the program's work"));
         return false;
     }
     if (ran != interpreter::ran_t::ran)
@@ -203,7 +233,7 @@ static bool _level(const allocator_t *allocator, const generator::program_t *pro
     }
     bytecode::verified_program_t generated = {};
     core::string_builder_t difference = {.bytes = {.allocator = allocator}};
-    differential::compared_t compared = differential::run_alike(allocator, &built->ir, &built->registry, entry, LIMITS, expected, &generated, &difference);
+    differential::compared_t compared = differential::run_alike(allocator, &built->ir, &built->registry, entry, LIMITS, expected, &generated, &difference, &report->work);
     report->runs += 3;
     bool going = false;
     if (compared == differential::compared_t::limited)
@@ -223,6 +253,13 @@ static bool _level(const allocator_t *allocator, const generator::program_t *pro
     {
         // A run the cap ended (N16, AQ161), passed over as a refusal is.
         _fail(report, oracle_check_t::refused, core::text("a run past the run's cap"));
+    }
+    else if (compared == differential::compared_t::work_capped || compared == differential::compared_t::unpaid)
+    {
+        // A run the program's work ended (AQ200), or its unpaid work (AQ201), passed over as a refusal is.
+        report->work_capped = compared == differential::compared_t::work_capped;
+        report->unpaid = compared == differential::compared_t::unpaid;
+        _fail(report, oracle_check_t::refused, core::text("a run past the program's work"));
     }
     else if (compared == differential::compared_t::different)
     {

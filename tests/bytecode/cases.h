@@ -123,6 +123,17 @@ extern const hand_memory_t FIXED_MEMORY;
 extern const hand_function_t FIXED_FUNCTIONS[1];
 extern const hand_memory_t FIXED_COUNTED_MEMORY;
 extern const hand_function_t FIXED_COUNTED_FUNCTIONS[1];
+// A fixed array's place pinned, of programs.cpp (005/06 R43): two `[2]bin` slots, `bin` {items []point, n int32}, a
+// writable reference into the first's [0].items' element live while the second's [1].n is stored at its constant
+// offset, through the second's reference and through its element's field address, so the fuzz's kind 14 can move
+// those stores into the first; `main` returns 7.
+extern const hand_memory_t FIXED_PINNED_MEMORY;
+extern const hand_function_t FIXED_PINNED_FUNCTIONS[1];
+// A case made of a payload while another payload's array is pinned, of programs.cpp (005/06 AQ214): two `{items
+// []point}` payload slots, a writable reference into the first's items' element live while the second is made into
+// a case, so the fuzz's kind 15 can move that case's source into the first; `main` returns 9.
+extern const hand_memory_t CASE_PINNED_MEMORY;
+extern const hand_function_t CASE_PINNED_FUNCTIONS[1];
 extern const hand_memory_t METHOD_MEMORY;
 extern const hand_function_t METHOD_FUNCTIONS[1];
 // A shared array stored out of bounds (R16), of ARRAY_MEMORY: `main` traps with index_out_of_bounds.
@@ -193,6 +204,12 @@ void verifying_scales_linearly_in_nodes(pyco_script::test::context_t *context);
 void verifying_zero_runs_takes_each_whole(pyco_script::test::context_t *context);
 void memory_rules_hold_on_their_own_programs(pyco_script::test::context_t *context);
 void field_references_hold_their_rules(pyco_script::test::context_t *context);
+// 06 R43: the element rule's three rules, each by a hand program, and their accepted neighbours.
+void an_elements_pins_hold(pyco_script::test::context_t *context);
+// R43 under R19: the pin pass linear in the code, 240 references live through a growing function of many blocks.
+void verifying_pins_is_linear(pyco_script::test::context_t *context);
+// R43: the pass at the ladder's top, flat and nested to the depth's most, for the auditor's figures.
+void the_pins_cost_at_the_top(pyco_script::test::context_t *context);
 void struct_constant_nodes_are_held(pyco_script::test::context_t *context);
 void struct_constant_forms_are_one(pyco_script::test::context_t *context);
 

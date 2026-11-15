@@ -184,6 +184,11 @@ PYCO_SCRIPT_OPERATION(fixed_fill_record, "fixed_fill_record", fixed_record_fill,
 // A fixed array's slice (09, AQ184): a new `[]T` of a copy of the elements from the first index to the end, their bits
 // read as uint64s, `..=`'s end and a negative index made so by the builder; outside the array `index_out_of_bounds`.
 PYCO_SCRIPT_OPERATION(fixed_slice, "fixed_slice", fixed_slice, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none)
+// A record element by reference (06 R4, R43): its element slot bound to the element of a dynamic or a fixed array at an
+// index, compared in full, outside it `index_out_of_bounds`; bound for writing, a dynamic array made its own after the
+// bounds, which may run out of memory. The slot then reads and writes the element where it stands until its binding's
+// last use, and nothing writes the array meanwhile (R43's pin, which the bytecode verifier holds).
+PYCO_SCRIPT_OPERATION(element_reference, "element_reference", element_reference, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none)
 // A struct moved whole (R3): the destination gets the source's leaves, and the source is left zero, a string in it
 // "", so its counts move with it and none changes.
 PYCO_SCRIPT_OPERATION(move, "move", move, none, 0, none)

@@ -235,6 +235,7 @@ what the fix does, and which kind it is.
 | E0912 | An empty array literal `[]` | machine where the context gives the type: `[]T{}` | [Types and literals](09-arrays-and-maps.md#types-and-literals) |
 | E0913 | A fixed array's length that is no integer, or below 0 | | [Types and literals](09-arrays-and-maps.md#types-and-literals) |
 | E0914 | An index or a slice of a value of no array, fixed array, string or map type; for a distinct type over an array or a fixed array, the note writes the conversion to its base, or through an alias of a written base | | [Indexing and slicing](09-arrays-and-maps.md#indexing-and-slicing) |
+| E0915 | A `&mutable` loop over a collection that can't be assigned: a `&` or by-value parameter, a by-value or `&` loop's variable, a constant, or `this` in a plain method, or a field or element of one | | [Iteration](09-arrays-and-maps.md#iteration) |
 
 ## 10 Strings
 
@@ -476,7 +477,6 @@ it has one, `none_unwrapped` the `must`'s, and `failure_unwrapped` the `must`'s 
 | `failure_unwrapped` | `must` on a failed result | [Getting the value out](08-optionals-and-results.md#getting-the-value-out) |
 | `string_boundary` | A string slice whose end falls inside a character's bytes | [Strings](10-strings.md#strings) |
 | `invalid_step` | A `for` whose `by` step is zero when the loop starts | [Iteration](09-arrays-and-maps.md#iteration) |
-| `negative_count` | `reserve(count)` with a `count` below 0 | [Operations](09-arrays-and-maps.md#operations) |
 | `empty_separator` | `split` with an empty separator | [Strings](10-strings.md#strings) |
 | `negative_count` | A count below zero where a count is required: an array's `reserve`, `strings.repeat` | [Operations](09-arrays-and-maps.md#operations), [Case, repeating, joining and padding](22-strings.md#case-repeating-joining-and-padding) |
 | `assertion_failed` | An `assert` whose condition is false | [assert](04-statements.md#assert) |

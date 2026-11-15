@@ -26,6 +26,18 @@ bool verify_hand(const allocator_t *allocator, const hand_function_t *functions,
     return verified == bytecode::verified_t::accepted;
 }
 
+bool verifies_audited(test::context_t *context, const bytecode::verified_program_t *program, const char *name)
+{
+    bytecode::rejection_t rejection = {};
+    bytecode::verified_t verified = bytecode::verify(context->allocator, bytecode::program(program), &rejection, bytecode::verify_options_t{.audit_pins = true});
+    if (verified != bytecode::verified_t::accepted)
+    {
+        core::string_view_t rule = bytecode::rule_name(rejection.rule);
+        printf("%s: verified %u under the pins' audit, %.*s at function %u, offset %u\n", name, static_cast<uint32_t>(verified), static_cast<int>(rule.length), rule.data, rejection.function, rejection.offset);
+    }
+    return verified == bytecode::verified_t::accepted;
+}
+
 bool generate_text(test::context_t *context, const char *text, bool optimized, bool debug, built_program_t *built, bytecode::verified_program_t *program)
 {
     build_text(context->allocator, text, built);

@@ -405,6 +405,7 @@ void every_row_runs_as_the_evaluator_runs_it(test::context_t *context)
         case format_t::array_pop:
         case format_t::array_slice:
         case format_t::array_record_at:
+        case format_t::element_at:
         case format_t::array_record_put:
         case format_t::array_record_push:
         case format_t::array_record_pop:

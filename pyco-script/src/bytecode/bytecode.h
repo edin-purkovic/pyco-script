@@ -250,6 +250,9 @@ namespace pyco_script
             fixed_slice,       // a a mutable reference, the `[]T` made; b a reference read, the fixed array; c the first
                                // index; the second word's low byte the end's register; each index's bits a uint64
                                // (005/06-2b-b, AQ184: codegen gives `..=`'s end and an index's sign in them)
+            element_at,        // extended: a written, a reference to an element of b's array or fixed array, mutable for
+                               // a row `_mutable`; b a reference read, mutable for one; the second word's low byte `c`,
+                               // the index; the element's record above it (plans/005-data 06 R4, R43)
             constant_address,  // extended: a written, a reference to a program constant, read-only; the second word its
                                // cell's index (005/06 R41): the cell holds the constant's word, as a slot of its record
                                // would, and no row writes, moves or passes it
@@ -609,6 +612,8 @@ namespace pyco_script
             case format_t::memory_constant:
             case format_t::constant_address:
                 return {.a = true, .b = false, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
+            case format_t::element_at:
+                return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = true, .second_is_d = false};
             case format_t::memory_copy:
             case format_t::memory_case:
                 return {.a = true, .b = true, .c = false, .words = 2, .second = 0xFFFFFF00u, .second_is_c = false, .second_is_d = false};
@@ -725,6 +730,24 @@ namespace pyco_script
         // The registers an instruction writes through or moves from, by its row's `writes` (R41), into `registers`,
         // at most two; their count.
         uint32_t written_references(const instruction_t &instruction, uint8_t *registers);
+
+        // What a row retains of the places its references name (005/06 R43, AQ209, AQ214): the register whose place's
+        // bytes it copies into another place, so that every counted word among them, an array's storage among them,
+        // gains a count; or none. A closed table by format with no default, a format's rows told apart where they
+        // differ, every format of the table listed, so a format added unlisted is a build's error; `unlisted` only
+        // for an opcode or an array method past the tables, which the tests hold no row gives. A call's references
+        // are by their parameters' modes, not here. The IR's `touch_of` gives `copies` to each form that selects a row
+        // retaining here, which a case holds both ways.
+        enum class retains_t : uint8_t
+        {
+            none = 0,
+            a,
+            b,
+            unlisted,
+        };
+
+        retains_t retained_of(const instruction_t &instruction);
+        retains_t retained_of(array_method_t method);
 
         // ---- layouts (layout.cpp) ----------------------------------------------------------------------------------
 
@@ -1363,11 +1386,21 @@ namespace pyco_script
             refused,
         };
 
+        // A test's options for `verify`, never set on the API's path (codegen and the API call the forms without them).
+        // `audit_pins` (06 R43): at every row, each register's pins held to its live references and each use's answer
+        // to the walk the counts replaced, read whole, an assert on any difference, on every preset; the walk runs
+        // only then.
+        struct verify_options_t
+        {
+            bool audit_pins;
+        };
+
         // Whether the VM can run `program` with no check but those plans/003 08 R1 leaves it: an accepted program
         // reads and writes only its own frames, code, pools and tables, every loop counts a step, and it is the one
         // form the builder makes of its functions (R5, R12, R16). `allocator` is the verifier's scratch, freed before
         // it returns; a rejection is in `rejection`.
         [[nodiscard]] verified_t verify(const allocator_t *allocator, const program_t *program, rejection_t *rejection);
+        [[nodiscard]] verified_t verify(const allocator_t *allocator, const program_t *program, rejection_t *rejection, const verify_options_t &options);
 
         // A program `verify` accepted, held as the proof that it was (plans/003 09 R6): the only kind the VM runs. The
         // verifying `verify` below is the one function that fills `_program`, by moving an accepted block into it, so a
@@ -1470,6 +1503,7 @@ namespace pyco_script
         // Verifies `program` as `verify` does; when it is accepted, moves its block into `verified`, `program` then
         // holding nothing, and otherwise leaves `program` as it was and `verified` empty.
         [[nodiscard]] verified_t verify(const allocator_t *allocator, program_t *program, rejection_t *rejection, verified_program_t *verified);
+        [[nodiscard]] verified_t verify(const allocator_t *allocator, program_t *program, rejection_t *rejection, verified_program_t *verified, const verify_options_t &options);
         // The verified program's block, which the accessors above read.
         const program_t *program(const verified_program_t *verified);
         // A record's layout from the verified program's own table, inline, since every whole write asks (06 R27).

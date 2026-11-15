@@ -309,6 +309,8 @@ namespace pyco_script
             array_search,         // `contains`, `index_of`, `last` or `reversed` of a local (005/06-2c)
             fixed_method,         // a fixed array's `contains`, `index_of`, `swap`, `reversed` and `sort`, of `[4]int`
                                   // and of `f_R`'s records (005/06-2c)
+            array_reference_loop, // `for &x in v` or `for &mutable x in v`, the body never naming `v` (06-3, E1101)
+            element_argument,     // `f(&mutable v[0])`, `f(v[0])` to a `&`, or a receiver `v[0].f()`, guarded (06-3)
             count,
         };
 

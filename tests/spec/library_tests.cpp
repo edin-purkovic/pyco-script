@@ -384,6 +384,7 @@ static bool _refused_once(const allocator_t *allocator, const _mutated_example_t
 // is unsound. The bytecode is `program`, which the caller destroys.
 static uint32_t _runs_work_capped = 0; // the runs the input's work passed over (AQ200), at any of its three sides
 static uint32_t _runs_unpaid = 0;      // the runs the input's unpaid work passed over (AQ201), the interpreter's or the evaluator's
+static uint32_t _runs_unpaid_interpreter = 0; // of them the interpreter's, whose side runs first (AQ204's calibration)
 
 static bool _bytecode_alike(test::context_t *context, const source::registry_t *registry, const ir::program_t *built, bool runs, const interpreter::outcome_t *expected, const interpreter::limits_t &limits, const char *stage,
                             differential::input_work_t *work, bytecode::verified_program_t *program, const char **what)
@@ -441,6 +442,11 @@ uint32_t source_runs_work_capped()
 uint32_t source_runs_unpaid()
 {
     return _runs_unpaid;
+}
+
+uint32_t source_runs_unpaid_interpreter()
+{
+    return _runs_unpaid_interpreter;
 }
 
 void set_source_work(uint64_t work)
@@ -515,6 +521,7 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
         {
             runs = false; // and its unpaid work (AQ201)
             _runs_unpaid++;
+            _runs_unpaid_interpreter++;
         }
         else if (ran != interpreter::ran_t::ran)
         {
@@ -558,6 +565,7 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
     {
         runs = false; // and past its unpaid work (AQ201)
         _runs_unpaid++;
+        _runs_unpaid_interpreter++;
     }
     else if (sound && runs && (optimized_ran != interpreter::ran_t::ran || !interpreter::same(&unoptimized, &optimized, &out)))
     {

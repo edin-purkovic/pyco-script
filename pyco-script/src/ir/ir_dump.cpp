@@ -256,6 +256,9 @@ namespace pyco_script
             case form_t::fixed_slice:
                 written = written && _append(dump, " ") && _accesses(dump, row, 0) && _append(dump, ", ") && _value(dump, operands[0]) && _append(dump, " ..< ") && _value(dump, operands[1]);
                 break;
+            case form_t::element_reference:
+                written = written && _append(dump, row.immediate != 0 ? " mutable " : " ") && _accesses(dump, row, 0) && _append(dump, ", ") && _values(dump, operands, row.operand_count);
+                break;
             case form_t::store:
                 written = written && _append(dump, " ") && _accesses(dump, row, 0) && _append(dump, ", ") && _value(dump, operands[0]);
                 break;
@@ -407,7 +410,7 @@ namespace pyco_script
             {
                 written = _region(&dump, region);
             }
-            static const char *const SLOT_KINDS[] = {"none", "local", "temporary", "parameter", "result"};
+            static const char *const SLOT_KINDS[] = {"none", "local", "temporary", "parameter", "result", "element"};
             for (uint32_t slot = 1; slot < function->slots.count && written; slot++)
             {
                 const slot_t &row = function->slots.data[slot];

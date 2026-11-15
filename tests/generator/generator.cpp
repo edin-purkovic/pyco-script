@@ -128,7 +128,8 @@ namespace pyco_script
                                                        "array reads", "array pops", "array slices", "array loops", "array comparisons", "splits",
                                                        "holder locals", "holder literals", "field array methods", "field array stores",
                                                        "arrays into optionals", "typed slice bounds", "range steps", "wide structs", "wide enums", "wide optionals", "wide arrays",
-                                                       "fixed locals", "fixed comparisons", "fixed fields", "fixed fills", "fixed slices", "fixed empties", "array methods", "array searches", "fixed methods"};
+                                                       "fixed locals", "fixed comparisons", "fixed fields", "fixed fills", "fixed slices", "fixed empties", "array methods", "array searches", "fixed methods",
+                                                       "array reference loops", "element arguments"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -295,6 +296,12 @@ namespace pyco_script
             uint32_t loop_depth;
             bool in_defer;
             uint32_t current; // the function being written, an index into `functions`, or UINT32_MAX for `main`
+            // The variables the calls being written lend: each `&mutable` argument's root and each element argument's
+            // array, which no mutation in another argument may touch (E0511), so `_pick_variable` passes them over when
+            // it picks for a mutation. A call adds its own while its arguments are written, a nested call's to its
+            // caller's, and restores the count after.
+            uint32_t lent[256];
+            uint32_t lent_count;
             type_t main_results[_RESULTS_MOST];
             uint32_t main_result_count;
             uint32_t pressure_number; // the pressure function's, 0 for none
@@ -679,14 +686,28 @@ namespace pyco_script
             _count_type(state, type);
         }
 
-        // A variable of `type` in scope, assignable when asked, picked at random; false when there is none.
+        // Whether a call being written lends variable `number` (`lent`).
+        static bool _lent(const _state_t *state, uint32_t number)
+        {
+            for (uint32_t at = 0; at < state->lent_count; at++)
+            {
+                if (state->lent[at] == number)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // A variable of `type` in scope, assignable when asked and then none a call being written lends, picked at
+        // random; false when there is none.
         static bool _pick_variable(_state_t *state, type_t type, bool assignable, _variable_t *picked)
         {
             uint32_t count = 0;
             for (uint32_t index = 0; index < state->scope.count; index++)
             {
                 const _variable_t &variable = state->scope.data[index];
-                count += ir::same(variable.type, type) && (!assignable || variable.assignable) ? 1 : 0;
+                count += ir::same(variable.type, type) && (!assignable || (variable.assignable && !_lent(state, variable.number))) ? 1 : 0;
             }
             if (count == 0)
             {
@@ -696,7 +717,7 @@ namespace pyco_script
             for (uint32_t index = 0; index < state->scope.count; index++)
             {
                 const _variable_t &variable = state->scope.data[index];
-                if (ir::same(variable.type, type) && (!assignable || variable.assignable) && chosen-- == 0)
+                if (ir::same(variable.type, type) && (!assignable || (variable.assignable && !_lent(state, variable.number))) && chosen-- == 0)
                 {
                     *picked = variable;
                     return true;
@@ -2732,6 +2753,28 @@ namespace pyco_script
         static bool _array_expression(_state_t *state, type_t type);
         static bool _holder_expression(_state_t *state);
 
+        // The array type here whose element is `element`, as `_array_type` may draw it; false when none is.
+        static bool _array_holding(_state_t *state, type_t element, type_t *array)
+        {
+            type_t choices[4] = {_ARRAY_INT, _ARRAY_GRID, _ARRAY_STRING, _ARRAY_HOLDERS};
+            bool allowed[4] = {true, true, _strings_here(state), _holder_here(state)};
+            for (uint32_t choice = 0; choice < 4; choice++)
+            {
+                if (allowed[choice] && ir::same(_element_of(choices[choice]), element))
+                {
+                    *array = choices[choice];
+                    return true;
+                }
+            }
+            type_t structures = {_ARRAY_STRUCTS + (element._value - ir::TYPE_COUNT)};
+            if (_structures_here(state) && element._value >= ir::TYPE_COUNT && ir::same(_element_of(structures), element) && _is_array(structures))
+            {
+                *array = structures;
+                return true;
+            }
+            return false;
+        }
+
         // An assignable array local in scope, picked at random; false when there is none.
         static bool _held_array(_state_t *state, _variable_t *picked)
         {
@@ -3562,6 +3605,8 @@ namespace pyco_script
         // push onto the array it walks; or, one time in three where the holder is, and three in four while a holder
         // local is held, the holder's statement (005/06-2a: at one in four and one in two, field array stores were too
         // rare).
+        static bool _element_call(_state_t *state);
+
         static void _array_statement(_state_t *state, uint32_t depth)
         {
             _variable_t holder = {};
@@ -3577,6 +3622,12 @@ namespace pyco_script
             type_t element = _element_of(type);
             _variable_t variable = {};
             bool held = _pick_variable(state, type, true, &variable);
+            // With a local held, one time in six, a call passing an element of an array in scope where a function
+            // takes one (06-3).
+            if (held && _below(state, 6) == 0 && _element_call(state))
+            {
+                return;
+            }
             // With a local held: a push 3 times in 13, a store, a walk and a method 2 each, a declaration 2, an
             // assignment 1 and a pop 1.
             uint32_t draw = held ? _below(state, 13) : 0;
@@ -3710,19 +3761,40 @@ namespace pyco_script
             }
             uint32_t label = _label(state);
             uint32_t marked = state->scope.count;
-            bool positions = _below(state, 3) == 0;
+            // A reference walk one time in three (06-3), `&` or `&mutable` alike, with no positions; its array is out
+            // of scope in the body, which E1101 refuses to name it, and a `&mutable` one's variable is assignable.
+            uint32_t reference = _below(state, 3) == 0 ? 1 + _below(state, 2) : 0;
+            bool positions = reference == 0 && _below(state, 3) == 0;
             _write(state, "for ");
             if (positions)
             {
                 _write_name(state, "v_", _declare(state, ir::TYPE_INT32, false));
                 _write(state, ", ");
             }
-            _write_name(state, "v_", _declare(state, element, false));
+            _write(state, reference == 2 ? "&mutable " : reference == 1 ? "&" : "");
+            _write_name(state, "v_", _declare(state, element, reference == 2));
             _write(state, " in ");
             _write_name(state, "v_", variable.number);
             _write(state, " ");
-            _count(state, construct_t::array_loop);
+            _count(state, reference != 0 ? construct_t::array_reference_loop : construct_t::array_loop);
+            uint32_t hidden = UINT32_MAX;
+            for (uint32_t index = 0; index < marked && reference != 0; index++)
+            {
+                hidden = state->scope.data[index].number == variable.number ? index : hidden;
+            }
+            // Hidden as no type and not assignable, so no draw by type, a swap's among them, can name it.
+            bool assignable = hidden != UINT32_MAX && state->scope.data[hidden].assignable;
+            if (hidden != UINT32_MAX)
+            {
+                state->scope.data[hidden].type = ir::TYPE_NONE;
+                state->scope.data[hidden].assignable = false;
+            }
             _loop_body(state, depth, label, 0, 0);
+            if (hidden != UINT32_MAX)
+            {
+                state->scope.data[hidden].type = type;
+                state->scope.data[hidden].assignable = assignable;
+            }
             state->scope.count = marked;
         }
 
@@ -4025,41 +4097,193 @@ namespace pyco_script
             return found;
         }
 
+        // How many array variables in scope have `element` as their element, assignable ones alone when asked. Draws
+        // nothing.
+        static uint32_t _element_roots(const _state_t *state, type_t element, bool assignable)
+        {
+            uint32_t found = 0;
+            for (uint32_t index = 0; index < state->scope.count; index++)
+            {
+                const _variable_t &variable = state->scope.data[index];
+                found += _is_array(variable.type) && ir::same(_element_of(variable.type), element) && (!assignable || variable.assignable) ? 1 : 0;
+            }
+            return found;
+        }
+
+        // Whether one of `function`'s `&mutable` or `&` arguments can be an element of an array in scope, a mutable
+        // method's receiver among them and a plain one's not.
+        static bool _takes_an_element(const _state_t *state, const _function_t &function)
+        {
+            bool found = false;
+            for (uint32_t parameter = 0; parameter < function.parameter_count && !found; parameter++)
+            {
+                bool writable = function.modes[parameter] == _mode_t::mutable_reference;
+                bool reference = function.modes[parameter] == _mode_t::reference && !(function.method && parameter == 0);
+                found = (writable || reference) && _element_roots(state, function.parameters[parameter], writable) > 0;
+            }
+            return found;
+        }
+
+        // An array variable in scope whose element is `element`, assignable when asked, none of the first `count` of
+        // `taken`, picked at random; 0 when there is none.
+        static uint32_t _element_root(_state_t *state, type_t element, bool assignable, const uint32_t *taken, uint32_t count)
+        {
+            uint32_t found = 0;
+            for (uint32_t pass = 0; pass < 2; pass++)
+            {
+                uint32_t chosen = pass == 1 && found > 0 ? _below(state, found) : 0;
+                for (uint32_t index = 0; index < state->scope.count; index++)
+                {
+                    const _variable_t &variable = state->scope.data[index];
+                    bool fits = _is_array(variable.type) && ir::same(_element_of(variable.type), element) && (!assignable || variable.assignable);
+                    for (uint32_t earlier = 0; earlier < count && fits; earlier++)
+                    {
+                        fits = taken[earlier] != variable.number;
+                    }
+                    if (fits && pass == 0)
+                    {
+                        found++;
+                    }
+                    else if (fits && chosen-- == 0)
+                    {
+                        return variable.number;
+                    }
+                }
+                if (found == 0)
+                {
+                    return 0;
+                }
+            }
+            return 0;
+        }
+
         // A call as a statement: a function of no result, `_ = f(...)`, or `v_a, v_b := f(...)`, with `&mutable`
         // arguments, each a distinct assignable variable, declared first when there is none. Where structs are, among
         // the functions an argument of which can be a field path when there is one, so field references are met
         // (005/06-2a: at the draw among all, seeds 116 and 124 wrote 2 in 400 programs; at one time in two, seed 4).
+        static void _write_call(_state_t *state, const _function_t *callee, bool elements);
+
         static bool _call_statement(_state_t *state)
         {
+            // Toward the functions an argument of which can be an element, one time in two where arrays are (06-3),
+            // else toward those one of which can be a field path, where structs are.
             uint32_t count = 0;
             uint32_t takers = 0;
-            bool toward = _structures_here(state);
+            uint32_t element_takers = 0;
+            bool pathing = _structures_here(state);
+            bool elements = _arrays_here(state) && _below(state, 2) == 0;
             for (uint32_t index = 0; index < state->functions.count; index++)
             {
                 const _function_t &function = state->functions.data[index];
                 bool callable = _callable(state, function);
                 count += callable ? 1 : 0;
-                takers += callable && toward && _takes_a_path(state, function) ? 1 : 0;
+                takers += callable && pathing && _takes_a_path(state, function) ? 1 : 0;
+                element_takers += callable && elements && _takes_an_element(state, function) ? 1 : 0;
             }
             if (count == 0)
             {
                 return false;
             }
-            toward = takers > 0;
-            uint32_t chosen = _below(state, toward ? takers : count);
+            // Drawn for elements and no array in scope holds one a callable function takes: a one-element array local
+            // of such a parameter's type, on a line of its own, so the draw meets element arguments as it means to.
+            // (06-3: at the arrays in scope alone, a run met them once or none, seed 245246136517617380 none in its
+            // programs.)
+            if (elements && element_takers == 0)
+            {
+                uint32_t candidates = 0;
+                for (uint32_t pass = 0; pass < 2; pass++)
+                {
+                    uint32_t chosen = pass == 1 ? _below(state, candidates) : 0;
+                    for (uint32_t index = 0; index < state->functions.count && (pass == 0 || candidates > 0); index++)
+                    {
+                        const _function_t &function = state->functions.data[index];
+                        for (uint32_t parameter = function.method ? 1 : 0; parameter < function.parameter_count && _callable(state, function); parameter++)
+                        {
+                            type_t array = {};
+                            bool fits = function.modes[parameter] != _mode_t::value && _array_holding(state, function.parameters[parameter], &array);
+                            if (fits && pass == 0)
+                            {
+                                candidates++;
+                            }
+                            else if (fits && chosen-- == 0)
+                            {
+                                uint32_t first = _here(state);
+                                uint32_t made = _declare(state, array, true);
+                                _write_name(state, "v_", made);
+                                _write(state, " := [");
+                                _element_expression(state, function.parameters[parameter]);
+                                _write(state, "]\n");
+                                _record(state, first, range_kind_t::statement, {});
+                                _write_indent(state);
+                                candidates = 0; // done
+                                index = state->functions.count;
+                                break;
+                            }
+                        }
+                    }
+                    if (candidates == 0)
+                    {
+                        break;
+                    }
+                }
+                for (uint32_t index = 0; index < state->functions.count; index++)
+                {
+                    const _function_t &function = state->functions.data[index];
+                    element_takers += _callable(state, function) && _takes_an_element(state, function) ? 1 : 0;
+                }
+            }
+            elements = element_takers > 0;
+            bool toward = !elements && takers > 0;
+            uint32_t chosen = _below(state, elements ? element_takers : toward ? takers : count);
             const _function_t *callee = nullptr;
             for (uint32_t index = 0; index < state->functions.count && !callee; index++)
             {
                 const _function_t &function = state->functions.data[index];
-                if (_callable(state, function) && (!toward || _takes_a_path(state, function)) && chosen-- == 0)
+                bool taken = elements ? _takes_an_element(state, function) : !toward || _takes_a_path(state, function);
+                if (_callable(state, function) && taken && chosen-- == 0)
                 {
                     callee = &function;
                 }
             }
+            _write_call(state, callee, elements);
+            return true;
+        }
+
+        // A call of a function an argument of which can be an element of an array in scope (06-3), written as a
+        // statement, where there is one; false when there is none.
+        static bool _element_call(_state_t *state)
+        {
+            uint32_t takers = 0;
+            for (uint32_t index = 0; index < state->functions.count; index++)
+            {
+                takers += _callable(state, state->functions.data[index]) && _takes_an_element(state, state->functions.data[index]) ? 1 : 0;
+            }
+            if (takers == 0)
+            {
+                return false;
+            }
+            uint32_t chosen = _below(state, takers);
+            for (uint32_t index = 0; index < state->functions.count; index++)
+            {
+                const _function_t &function = state->functions.data[index];
+                if (_callable(state, function) && _takes_an_element(state, function) && chosen-- == 0)
+                {
+                    _write_call(state, &function, true);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // `callee` called as a statement (`_call_statement`), its arguments elements wherever they can be when
+        // `elements` says the callee was drawn for them.
+        static void _write_call(_state_t *state, const _function_t *callee, bool elements)
+        {
             // The `&mutable` arguments first, each a distinct assignable variable of its type.
             uint32_t mutable_variables[_PARAMETERS_MOST] = {};
             _path_t paths[_PARAMETERS_MOST] = {};
             bool pathed[_PARAMETERS_MOST] = {};
+            bool elemented[_PARAMETERS_MOST] = {}; // an element of the array `mutable_variables` names, `v[0]` (06-3)
             bool mutating = false;
             for (uint32_t parameter = 0; parameter < callee->parameter_count; parameter++)
             {
@@ -4073,7 +4297,14 @@ namespace pyco_script
                 // (E0511), so its reference is a field's (R22). (005/06-2a: at one in two, a struct local with a field
                 // of the parameter's type being rare beside arrays, seeds 117, 123 and 125 wrote none in 400 programs;
                 // at three in four, field references' least count over seeds 13 and 101 to 130 was 6.)
-                if (_structures_here(state) && _pick_path(state, callee->parameters[parameter], true, &paths[parameter]))
+                // An element of an assignable array where one is, always when the callee was drawn for it and else one
+                // time in two (06-3), its root no other `&mutable` argument's (E0511); else a field path.
+                if (_arrays_here(state) && (elements || _below(state, 2) == 0))
+                {
+                    found = _element_root(state, callee->parameters[parameter], true, mutable_variables, parameter);
+                    elemented[parameter] = found != 0;
+                }
+                if (found == 0 && _structures_here(state) && _pick_path(state, callee->parameters[parameter], true, &paths[parameter]))
                 {
                     bool taken = false;
                     for (uint32_t earlier = 0; earlier < parameter; earlier++)
@@ -4107,10 +4338,41 @@ namespace pyco_script
                 }
                 mutable_variables[parameter] = found;
             }
+            // A `&` argument an element of any array where nothing is passed `&mutable`, always when the callee was
+            // drawn for it and else one time in four (06-3); a plain method's receiver stays an expression.
+            for (uint32_t parameter = callee->method ? 1 : 0; parameter < callee->parameter_count && !mutating && _arrays_here(state); parameter++)
+            {
+                if (callee->modes[parameter] == _mode_t::reference && (elements || _below(state, 4) == 0))
+                {
+                    mutable_variables[parameter] = _element_root(state, callee->parameters[parameter], false, nullptr, 0);
+                    elemented[parameter] = mutable_variables[parameter] != 0;
+                }
+            }
+            // Each array an element is taken of guarded by its length, the call inside the guard, so it declares no
+            // result.
+            bool guarded = false;
+            for (uint32_t parameter = 0; parameter < callee->parameter_count; parameter++)
+            {
+                if (!elemented[parameter])
+                {
+                    continue;
+                }
+                _write(state, guarded ? " && " : "if ");
+                _write_name(state, "v_", mutable_variables[parameter]);
+                _write(state, ".length() > 0");
+                guarded = true;
+            }
+            if (guarded)
+            {
+                _write(state, " {\n");
+                state->indent++;
+                _write_indent(state);
+                _count(state, construct_t::element_argument);
+            }
             // Its results: none, one or several, discarded or declared. A declared one is in scope after the call, so
             // its arguments never read it, and one at least is declared, since `_ := ` is E0404.
             uint32_t declared[_RESULTS_MOST] = {};
-            bool declaring = callee->result_count > 1 && _below(state, 2) == 0;
+            bool declaring = callee->result_count > 1 && _below(state, 2) == 0 && !guarded;
             if (declaring)
             {
                 for (uint32_t result = 0; result < callee->result_count; result++)
@@ -4142,6 +4404,11 @@ namespace pyco_script
                 {
                     _write_path(state, paths[0]);
                 }
+                else if (mutable_method && elemented[0])
+                {
+                    _write_name(state, "v_", mutable_variables[0]);
+                    _write(state, "[0]");
+                }
                 else if (mutable_method)
                 {
                     _write_name(state, "v_", mutable_variables[0]);
@@ -4168,6 +4435,15 @@ namespace pyco_script
             {
                 _write_callee(state, *callee);
             }
+            // Its `&mutable` roots and element arguments' arrays lent while its arguments are written.
+            uint32_t lent_before = state->lent_count;
+            for (uint32_t parameter = 0; parameter < callee->parameter_count && state->lent_count < 256; parameter++)
+            {
+                if (mutable_variables[parameter] != 0)
+                {
+                    state->lent[state->lent_count++] = mutable_variables[parameter];
+                }
+            }
             _write(state, "(");
             for (uint32_t parameter = first; parameter < callee->parameter_count; parameter++)
             {
@@ -4177,6 +4453,12 @@ namespace pyco_script
                     _write(state, "&mutable ");
                     _write_path(state, paths[parameter]);
                     _count(state, construct_t::field_reference);
+                }
+                else if (elemented[parameter])
+                {
+                    _write(state, callee->modes[parameter] == _mode_t::mutable_reference ? "&mutable " : ""); // a `&` one bare (E0522)
+                    _write_name(state, "v_", mutable_variables[parameter]);
+                    _write(state, "[0]");
                 }
                 else if (callee->modes[parameter] == _mode_t::mutable_reference)
                 {
@@ -4194,6 +4476,14 @@ namespace pyco_script
                 }
             }
             _write(state, ")");
+            state->lent_count = lent_before;
+            if (guarded)
+            {
+                _write(state, "\n");
+                state->indent--;
+                _write_indent(state);
+                _write(state, "}");
+            }
             for (uint32_t result = 0; declaring && result < callee->result_count; result++)
             {
                 if (declared[result] != 0)
@@ -4204,7 +4494,6 @@ namespace pyco_script
                 }
             }
             _count(state, construct_t::call);
-            return true;
         }
 
         static void _if(_state_t *state, uint32_t depth)
@@ -6614,6 +6903,8 @@ namespace pyco_script
                               .loop_depth = 0,
                               .in_defer = false,
                               .current = UINT32_MAX,
+                              .lent = {},
+                              .lent_count = 0,
                               .main_results = {},
                               .main_result_count = 0,
                               .pressure_number = 0,

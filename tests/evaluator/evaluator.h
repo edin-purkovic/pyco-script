@@ -58,6 +58,9 @@ namespace pyco_script
 
         core::string_view_t assumption_name(assumption_t assumption);
 
+        // AQ201's and AQ204's classes of unpaid work (unpaid_class_t, below).
+        constexpr uint32_t UNPAID_CLASSES = 4;
+
         // How an entry ended: its results' bits, the write-backs included, or the trap it raised, where, and in which
         // function: the trapping instruction's debug range, or the function's name for a trap at the entry, both
         // empty without debug info, and the instruction's word offset.
@@ -91,7 +94,7 @@ namespace pyco_script
             core::array_t<uint8_t> message;
             bool has_message;
             uint64_t unpaid_bytes; // AQ201: the bytes this run's rows counted as unpaid work, each times its class's weight
-            uint64_t unpaid_by_class[3]; // and each class's own bytes, unweighted (unpaid_class_t)
+            uint64_t unpaid_by_class[UNPAID_CLASSES]; // and each class's own bytes, unweighted (unpaid_class_t)
         };
 
         enum class mode_t : uint8_t
@@ -133,24 +136,27 @@ namespace pyco_script
             text,
             search,
             pattern,
+            scan, // AQ203: `split`'s scans of every start, (the text - the separator + 1) x the separator, twice
             frame,
             method,
             built_in,
         };
 
-        // AQ201's classes, by the rate the evaluator's own code works a counted byte at, each with its weight: bytes
-        // moved or compared by libc (`copied`, 1); leaves walked one by one through `core::evaluate` or a record's
-        // counts (`walked`); bytes searched by `core::find_bytes` (`searched`). A weight is the least power of two at
-        // which its class's worst shape, run through the block target to UNPAID_BYTES_MOST, costs at most half the
-        // smaller hang bound (tests/spec/cases.h carries the figures).
+        // AQ201's classes, by the code that works a counted byte and its rate, each with its weight: bytes moved or
+        // compared by libc (`copied`, 1); leaves walked one by one through `core::evaluate` (`walked`); bytes searched
+        // by `core::find_bytes` (`searched`); a record's counted leaves walked by `_count` to retain or release them
+        // (`counted`, AQ204), wherever it is called from. A weight is the least power of two at which its class's worst
+        // shape, run through the block target to UNPAID_BYTES_MOST, costs at most half the smaller hang bound with the
+        // runs' spread (tests/spec/cases.h carries the figures).
         enum class unpaid_class_t : uint8_t
         {
             copied = 0,
             walked,
             searched,
+            counted,
         };
 
-        constexpr uint64_t UNPAID_WEIGHTS[3] = {1, 16, 4};
+        constexpr uint64_t UNPAID_WEIGHTS[UNPAID_CLASSES] = {1, 16, 4, 4};
 
         unpaid_t unpaid_of(bytecode::opcode_t opcode);
         unpaid_t unpaid_of(bytecode::array_method_t method);

@@ -15,6 +15,9 @@ bool verify_hand(const pyco_script::allocator_t *allocator, const hand_function_
 // `text`, its one file main.pyco with `main` required, built into the IR, optimized when asked, and generated into
 // `program`, with debug info when asked; false, printed, when any step did not hold. The caller destroys both.
 bool generate_text(pyco_script::test::context_t *context, const char *text, bool optimized, bool debug, built_program_t *built, pyco_script::bytecode::verified_program_t *program);
+// Whether `program`, as codegen verified it, verifies again with the pins' audit on (06 R43): its counts held to the
+// walk they replaced at every row.
+bool verifies_audited(pyco_script::test::context_t *context, const pyco_script::bytecode::verified_program_t *program, const char *name);
 // The callable function named `name`; UINT32_MAX when there is none.
 uint32_t function_named(const pyco_script::bytecode::verified_program_t *program, const char *name);
 // Whether `function` of `program` runs on the VM as the trusting evaluator runs it, under `limits`, printed when not:
@@ -44,10 +47,18 @@ void a_run_the_cap_ends_is_told_from_a_difference(pyco_script::test::context_t *
 void a_run_the_work_ends_is_told_from_a_difference(pyco_script::test::context_t *context);
 void each_rows_unpaid_work_is_its_formula(pyco_script::test::context_t *context);
 void every_row_says_what_pays_its_work(pyco_script::test::context_t *context);
+void every_row_says_what_it_retains(pyco_script::test::context_t *context);
+void retaining_rows_are_the_irs_copies(pyco_script::test::context_t *context);
+void an_element_is_written_through_its_reference(pyco_script::test::context_t *context);
+void a_spent_count_ends_the_run_at_its_walk(pyco_script::test::context_t *context);
+// R43: every pair of references 09 and 11 allow, through a local, a field and a `&mutable` parameter, verified and run
+// alike at both levels; each overlapping one refused by the checker.
+void allowed_element_pairs_verify_and_run_alike(pyco_script::test::context_t *context);
 void an_empty_optional_string_constant_keeps_its_word_zero(pyco_script::test::context_t *context);
 void an_empty_optional_string_in_a_program_array_keeps_its_word_zero(pyco_script::test::context_t *context);
 void a_counted_slot_reads_zero_at_every_entry(pyco_script::test::context_t *context);
 void a_constants_cell_is_read_in_place(pyco_script::test::context_t *context);
+void a_return_releases_a_slot_whose_first_word_is_zero(pyco_script::test::context_t *context);
 void deep_records_compare_as_the_evaluator_compares_them(pyco_script::test::context_t *context);
 void frames_memory_crosses_chunks_and_comes_back(pyco_script::test::context_t *context);
 void narrow_fields_load_as_the_evaluator_loads_them(pyco_script::test::context_t *context);

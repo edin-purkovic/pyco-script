@@ -180,6 +180,7 @@ PYCO_SCRIPT_CODE(e0911, "the size is written `length()`")
 PYCO_SCRIPT_CODE(e0912, "an empty array literal needs its type")
 PYCO_SCRIPT_CODE(e0913, "a fixed array's length must be an integer of 0 or more")
 PYCO_SCRIPT_CODE(e0914, "this has no elements to index or slice")
+PYCO_SCRIPT_CODE(e0915, "a `&mutable` loop's collection must be assignable")
 
 // 10 Strings
 PYCO_SCRIPT_CODE(e1001, "a string can't be indexed")

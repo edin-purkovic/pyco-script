@@ -198,5 +198,5 @@ void every_operation_has_a_slot_effect(test::context_t *context)
         listed += held ? 1 : 0;
         PYCO_SCRIPT_CHECK(context, held);
     }
-    PYCO_SCRIPT_CHECK(context, listed == PYCO_SCRIPT_COUNT_OF(OPERATIONS) && listed == 112);
+    PYCO_SCRIPT_CHECK(context, listed == PYCO_SCRIPT_COUNT_OF(OPERATIONS) && listed == 113);
 }

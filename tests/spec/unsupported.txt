@@ -30,13 +30,9 @@
 09-arrays-and-maps.md#operations 547fcaf4583db814 maps
 09-arrays-and-maps.md#operations cf3da605a06d45b3 function_values
 09-arrays-and-maps.md#operations fcd90ad4bf240b02 maps
-09-arrays-and-maps.md#iteration fcf4c95e3522ee16 element_references
-09-arrays-and-maps.md#iteration ac873932cbbbd642 element_references
-09-arrays-and-maps.md#iteration 160675531a98df73 element_references
+09-arrays-and-maps.md#iteration ac873932cbbbd642 arrays
 10-strings.md#the-text-form-of-a-value 30e07474594ebf15 vectors
 10-strings.md#the-text-form-of-a-value 157c40e10ada0a19 function_values
-11-values-and-references.md#exclusivity 67bbb5ac298de470 element_references
-11-values-and-references.md#exclusivity 5d9fec69e9fff19d element_references
 11-values-and-references.md#spans a3d61a31e54d3665 spans
 11-values-and-references.md#spans 25a177aec3b4405b spans
 11-values-and-references.md#spans d4a4eff11dadbce7 spans

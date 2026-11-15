@@ -89,8 +89,9 @@ void entry_zeros_stand_in_for_zero_rows(test::context_t *context)
 
 // R41's constants read in place: each program's `copy_constant` rows at O0 and optimized, and its `constant_address`
 // rows optimized. A temporary written whole by a string's or an array's constant and then only read in its block is
-// the constant's cell, loaded as a constant is, so before a loop; one passed as a `&` argument, read in another block,
-// or pushed (the IR's table: a push may write every slot it names) keeps its temporary.
+// the constant's cell, loaded as a constant is, so before a loop; one passed as a `&` argument keeps its temporary. A
+// loop over a literal reads its cell in blocks the copy dominates, and a string pushed or stored as an element is only
+// read, its row writing the array alone (06-3, R41's two kept temporaries).
 struct _in_place_t
 {
     const char *name;
@@ -114,12 +115,33 @@ static const _in_place_t IN_PLACE[] = {
      "look :: function(&text string) int {\n    return text.length()\n}\n\nf :: function(n int) int {\n    total := 0\n    for _ in 0 ..< n {\n        total += look(\"de\")\n    }\n    return total\n}\n\nmain :: function() int {\n    return f(3)\n}\n", 1, 1, 0},
     {"an array compared with a literal and searched in one",
      "f :: function(x int) int {\n    total := 0\n    values := [1, 2, 3]\n    if values == [1, 2, 3] {\n        total += 1\n    }\n    if [4, 5, 6].contains(x) {\n        total += 2\n    }\n    return total\n}\n\nmain :: function() int {\n    return f(5)\n}\n", 3, 1, 2},
-    {"a loop over a literal keeps its temporary",
-     "f :: function() int {\n    total := 0\n    for v in [7, 8] {\n        total += v\n    }\n    return total\n}\n\nmain :: function() int {\n    return f()\n}\n", 1, 1, 0},
+    {"a loop over a literal reads its cell",
+     "f :: function() int {\n    total := 0\n    for v in [7, 8] {\n        total += v\n    }\n    return total\n}\n\nmain :: function() int {\n    return f()\n}\n", 1, 0, 2}, // the length and the element each read it
     {"an interpolation's buffer keeps its temporary",
      "f :: function(x int) int {\n    return \"n={x}\".length()\n}\n\nmain :: function() int {\n    return f(42)\n}\n", 1, 1, 0}, // a temporary, written by `text` after its copy
-    {"a string pushed keeps its temporary",
-     "f :: function(word string) int {\n    parts := [\"a\", word]\n    return parts.length()\n}\n\nmain :: function() int {\n    return f(\"b\")\n}\n", 2, 1, 1}, // main's argument a cell
+    {"a string pushed reads its cell",
+     "f :: function(word string) int {\n    parts := [\"a\", word]\n    return parts.length()\n}\n\nmain :: function() int {\n    return f(\"b\")\n}\n", 2, 0, 2}, // main's argument a cell too
+    {"a pool constant and cells of low indexes, hoisted apart in one loop",
+     "f :: function(word string, n int) int {\n    big := int64(0)\n    for _ in 0 ..< n {\n        big += 10000000000\n"
+     "        if word.contains(\"a\") {\n            big += 1\n        }\n        if word.contains(\"b\") {\n"
+     "            big += 1\n        }\n        if word.contains(\"c\") {\n            big += 1\n        }\n        if word.contains(\"d\") {\n"
+     "            big += 1\n        }\n        if word.contains(\"e\") {\n            big += 1\n        }\n        if word.contains(\"f\") {\n"
+     "            big += 1\n        }\n        if word.contains(\"g\") {\n            big += 1\n        }\n        if word.contains(\"h\") {\n"
+     "            big += 1\n        }\n        if word.contains(\"i\") {\n            big += 1\n        }\n        if word.contains(\"j\") {\n"
+     "            big += 1\n        }\n        if word.contains(\"k\") {\n            big += 1\n        }\n        if word.contains(\"l\") {\n"
+     "            big += 1\n        }\n        if word.contains(\"m\") {\n            big += 1\n        }\n        if word.contains(\"n\") {\n"
+     "            big += 1\n        }\n        if word.contains(\"o\") {\n            big += 1\n        }\n        if word.contains(\"p\") {\n"
+     "            big += 1\n        }\n        if word.contains(\"q\") {\n            big += 1\n        }\n        if word.contains(\"r\") {\n"
+     "            big += 1\n        }\n        if word.contains(\"s\") {\n            big += 1\n        }\n        if word.contains(\"t\") {\n"
+     "            big += 1\n        }\n        if word.contains(\"u\") {\n            big += 1\n        }\n        if word.contains(\"v\") {\n"
+     "            big += 1\n        }\n        if word.contains(\"w\") {\n            big += 1\n        }\n        if word.contains(\"x\") {\n"
+     "            big += 1\n        }\n        if word.contains(\"y\") {\n            big += 1\n        }\n        if word.contains(\"z\") {\n"
+     "            big += 1\n        }\n    }\n    return int(big % 1000)\n}\n\nmain :: function() int {\n    return f(\"abc\", 3)\n"
+     "}\n",
+     27, 0, 27}, // the hoisting key's kind bit (R41): a pool constant is keyed by its value's index and a cell by
+                  // its program constant's, so 26 cells under one loop meet the pool constant's index
+    {"a string stored as an element reads its cell",
+     "f :: function(word string) int {\n    parts := [word, word]\n    parts[1] = \"cd\"\n    return parts[0].length() + parts[1].length()\n}\n\nmain :: function() int {\n    return f(\"b\")\n}\n", 2, 0, 2}, // main's argument a cell too
 };
 
 void constants_are_read_in_place(test::context_t *context)

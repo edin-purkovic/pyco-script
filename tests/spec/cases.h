@@ -88,6 +88,7 @@ uint64_t source_work();
 uint32_t source_runs_made();
 uint32_t source_runs_work_capped(); // the runs the input's work passed over (AQ200), so far
 uint32_t source_runs_unpaid();      // and its unpaid work (AQ201)
+uint32_t source_runs_unpaid_interpreter(); // of them the interpreter's side's
 // coverage_runs.cpp: one text through the source target, its processor time and whether it reached a run; the cost
 // calibration's measure, and its self-test's.
 bool source_text_cost(pyco_script::test::context_t *context, pyco_script::fuzzer::target_t target, const char *text, uint32_t length, double *nanoseconds, bool *ran);
@@ -113,6 +114,11 @@ uint64_t block_step_budget(size_t bytes, uint64_t work);
 // 446 ms, the text searched about 27,000 ms, the fixed array searched about 28,000 ms, the fixed arrays' array 38,090
 // ms. So the evaluator's weights copied 1, walked 16, searched 4, and the interpreter's 1, 64, 64. Weighted: the block
 // target's most 714.9 ms (the text searched), the source target's 815.4 ms (the fixed arrays' array, 32 KB).
+// AQ204's `counted` class, a record's counted leaves retained or released, weighted 4 in each oracle: alone on `fuzz`
+// (2026-11-15, 02:57 and 03:33). At copied's 1, the block target's `[100000]string` copied and zeroed took 1,887.7
+// ms and a `[50000]` struct of two strings 3,326.5 ms, the source target's 787.8 and 2,334.6 ms at 2 KB, passed over
+// on the interpreter's side. At 4: 309.6 and 493.7 ms, and 161.4 to 400.7 and 265.0 to 586.1 ms, each at most 800
+// and 846, half the bound less the 6 percent the old shapes spread between runs.
 void set_block_work(uint64_t work);
 uint64_t block_work();
 size_t mutate_source(void *user_data, pyco_script::test::random_t *random, uint8_t *data, size_t size, size_t capacity);

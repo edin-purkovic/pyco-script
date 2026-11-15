@@ -32,11 +32,13 @@ spec suite) runs every `.block` file here through `fuzz_block` each time, listin
   change nothing in it. At version 9 (005/06-2b: a record's fourth word, a fixed array's length) its version byte alone
   changed, since its records section is empty, and at version 10 (005/06-2c: the extended page's codes, moved by the
   methods' rows) its version byte alone again, since its code holds no extended instruction, and at version 11
-  (005/06 R41: the extended page's `constant_address`, each constant's cell made at verify) its version byte alone.
+  (005/06 R41: the extended page's `constant_address`, each constant's cell made at verify) its version byte alone,
+  and at version 12 (005/06-3: an element's reference rows, before `constant_address` on the extended page) its
+  version byte alone again, since its code holds no extended instruction.
 - **`wide_text_appended_whole.block` and `wide_text_appended_whole_2.block`** (AQ200): the coverage long runs' inputs
   on 9fab195, blocks_3's and blocks_4's, each as its run's mapped file kept it, unreduced (the reducer's candidates took
-  about 5 s each, nearly all of it the target's seeds). Each `main` appends a 32,512- or 32,768-wide `text` of an `int`
-  to a string each step and then that whole string into an emptied one, which made 17.2 and 17.3 GB under the budget
-  and the live cap and passed the hang bound; each now passes, a run past the input's work (differential's
-  WORK_BYTES_MOST). At version 10 eb50f05's verifier rejected blocks_3's by `slot_unwritten`: 2f's counted run written
-  at the entry made it runnable.
+  about 5 s each, nearly all of it the target's seeds), its version byte made 12 by hand, every instruction the same at
+  both versions by the disassembler. Each `main` appends a 32,512- or 32,768-wide `text` of an `int` to a string each
+  step and then that whole string into an emptied one, which made 17.2 and 17.3 GB under the budget and the live cap
+  and passed the hang bound; each now passes, a run past the input's work (differential's WORK_BYTES_MOST). At version
+  11 eb50f05's verifier rejected blocks_3's by `slot_unwritten`: 2f's counted run written at the entry made it runnable.

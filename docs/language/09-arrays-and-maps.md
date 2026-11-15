@@ -339,7 +339,10 @@ map, or for each value of a range ([04](04-statements.md#for)). Iterating anythi
 - **A reference loop (`&item`, `&mutable item`) holds the collection exclusively** while it runs: anything else in the
   body that uses the collection is an error ([11](11-values-and-references.md#exclusivity)). That is what lets `item`
   be the element itself. Its subject must be a variable, or a field or element of one; a reference loop over a
-  temporary is an error (E0909).
+  temporary is an error (E0909). A `&mutable` loop writes its collection, so the collection must also be assignable,
+  as a mutable method's receiver must be ([06](06-structs-and-methods.md#methods)): a local, a `&mutable` parameter, or
+  a field or element of one. Over a `&` or by-value parameter, a by-value or `&` loop's variable, a constant, or
+  `this` in a plain method, it is an error (E0915).
 - **No write is ever lost.** Before a `&mutable` loop starts, the array is given storage of its own if it shares any,
   and each `item` is then the element in that storage. A write through `item` changes the array at once, so it stays
   however the loop ends: at its end, by `break`, by `continue` or by `return`. (The old engine's scripting language lost
@@ -449,5 +452,18 @@ main :: function() int {
         total += item
     }
     return total
+}
+```
+
+```pyco
+bump :: function(scores []int) int {
+    for &mutable score in scores {   # expect error E0915 at "scores"
+        score += 1
+    }
+    return scores.length()
+}
+
+main :: function() int {
+    return bump([1, 2])
 }
 ```

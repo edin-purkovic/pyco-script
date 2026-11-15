@@ -3681,6 +3681,8 @@ namespace pyco_script
             core::destroy(&checker->body.blocks);
             core::destroy(&checker->body.loops);
             core::destroy(&checker->body.fixed_walks);
+            core::destroy(&checker->body.loop_holds);
+            core::destroy(&checker->body.loop_steps);
             core::destroy(&checker->body.undefined);
             core::destroy(&checker->body.indexed);
             core::destroy(&checker->body.declarations);
@@ -3737,6 +3739,9 @@ namespace pyco_script
                          .blocks = {.allocator = allocator},
                          .loops = {.allocator = allocator},
                          .fixed_walks = {.allocator = allocator},
+                         .loop_holds = {.allocator = allocator},
+                         .loop_steps = {.allocator = allocator},
+                         .path_checked = 0,
                          .defers = 0,
                          .undefined = {.allocator = allocator, .seed = options.map_seed},
                          .dead = false,

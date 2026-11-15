@@ -168,7 +168,7 @@ namespace pyco_script
                    info.form == form_t::array_store || info.form == form_t::array_push || info.form == form_t::array_pop || info.form == form_t::array_slice || info.form == form_t::array_record_load ||
                    info.form == form_t::array_record_store || info.form == form_t::array_record_push || info.form == form_t::array_record_pop || info.form == form_t::array_split || info.form == form_t::fixed_store ||
                    info.form == form_t::fixed_record_load || info.form == form_t::fixed_record_store || info.form == form_t::fixed_fill || info.form == form_t::fixed_record_fill ||
-                   info.form == form_t::fixed_slice || info.form == form_t::array_call;
+                   info.form == form_t::fixed_slice || info.form == form_t::array_call || info.form == form_t::element_reference;
         }
 
         // A specifier's fields, each at a place of its own: its width's 16 bits, its precision's 16 above them, then

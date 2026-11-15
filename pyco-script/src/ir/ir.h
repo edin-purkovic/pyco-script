@@ -197,6 +197,10 @@ namespace pyco_script
             fixed_record_fill,  // an access to the fixed array, written in it, every element, then one to the element's slot
             fixed_slice,        // an access to a `[]T` of the element, written whole, then one to the fixed array; its first
                                 // index and its end, of one 64-bit integer type (AQ184)
+            // An element by reference (plans/005-data 06 R4, R43): an access to an element slot, bound to the element,
+            // then one to the array or fixed array that holds it; an index of any integer type; the immediate 1 when it
+            // is bound for writing, which makes a dynamic array its own first, after the bounds.
+            element_reference,
         };
 
         // What an operation's value operands may be.
@@ -325,6 +329,9 @@ namespace pyco_script
             temporary,
             parameter,
             result,
+            // An element of an array or a fixed array, bound by `element_reference` (plans/005-data 06 R4, R43): its
+            // accesses read and write the element itself, where it stands, from its binding on.
+            element,
         };
 
         struct slot_t
@@ -716,6 +723,26 @@ namespace pyco_script
         // or zeros. Each constant once, after the build, so a constant copied n times is held once (AQ180 (c)); a
         // function's `copy_constant` is held by `verify` to name a constant of its access's type.
         [[nodiscard]] verified_t verify_constants(const program_t *program, core::string_builder_t *message);
+
+        // How an instruction's access touches its place, for an element's pin (005/06 R43). `copies` is the class the
+        // bytecode's `retained_of` must give the row the form selects (AQ214), which a case holds by walking compiled
+        // programs' forms against their rows.
+        enum class touch_t : uint8_t
+        {
+            reads,          // reads it, or a part of it, where it stands
+            copies,         // copies it, or what it holds, into another place, so its arrays' storage gains a count: a
+                            // copy's or a case's source, a record stored, pushed, inserted or filled, a struct passed
+                            // by value, a slice's source, a record element loaded out, `last` and `reversed` (AQ209)
+            writes,         // writes it, whole or in part, moves from it, or is the element slot a binding binds
+            refers,         // passes it by `&`
+            refers_mutable, // passes it by `&mutable`
+            binds,          // holds an element bound for reading
+            binds_mutable,  // holds an element bound for writing, which makes a dynamic array its own
+        };
+
+        // The touch of `row`'s access `index`, by the accesses its form's line gives; a call's struct parameters by
+        // their modes.
+        touch_t touch_of(const program_t *program, const instruction_t &row, uint32_t index);
 
         // ---- passes (passes.cpp) ------------------------------------------------------------------------------------
 

@@ -282,7 +282,7 @@ namespace pyco_script
                 info.form == ir::form_t::array_slice || info.form == ir::form_t::array_record_load || info.form == ir::form_t::array_record_store || info.form == ir::form_t::array_record_push ||
                 info.form == ir::form_t::array_record_pop || info.form == ir::form_t::array_split || info.form == ir::form_t::fixed_load || info.form == ir::form_t::fixed_store ||
                 info.form == ir::form_t::fixed_record_load || info.form == ir::form_t::fixed_record_store || info.form == ir::form_t::fixed_fill || info.form == ir::form_t::fixed_record_fill ||
-                info.form == ir::form_t::fixed_slice || info.form == ir::form_t::array_call)
+                info.form == ir::form_t::fixed_slice || info.form == ir::form_t::array_call || info.form == ir::form_t::element_reference)
             {
                 selection.shape = _shape_t::memory;
                 return selection;

@@ -475,6 +475,13 @@ PYCO_SCRIPT_OPCODE(fixed_swap, fixed_method, extended, none, address, TRAP_INDEX
 PYCO_SCRIPT_OPCODE(fixed_slice, fixed_slice, primary, none, address, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none, none, none, a, "a's array = a copy of b's fixed array's elements from index c to the second word's end, trapping outside it")
 // A trap carrying a message (R28): `assert`'s and `must`'s, `a` the trap and `b` the string its failing path made.
 PYCO_SCRIPT_OPCODE(trap_message, trap_message, extended, none, address, TRAP_ASSERTION_FAILED | TRAP_NONE_UNWRAPPED | TRAP_FAILURE_UNWRAPPED, none, none, none, none, "raise the trap in a, b's string its message")
+// An element by reference (plans/005-data 06 R4, R43), a record element's: its index compared in full against the
+// length, outside it `index_out_of_bounds`; a `_mutable` row's dynamic array made its own after the bounds (R5), which
+// may run out of memory. A register of its element's address, where it stands, a reference of the element's record.
+PYCO_SCRIPT_OPCODE(array_element, element_at, extended, address, none, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, none, "a = a reference to the element at index c of b's array, trapping outside it")
+PYCO_SCRIPT_OPCODE(array_element_mutable, element_at, extended, address, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none, none, none, b, "a = a mutable reference to the element at index c of b's array, made its own, trapping outside it")
+PYCO_SCRIPT_OPCODE(fixed_element, element_at, extended, address, none, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, none, "a = a reference to the element at index c of b's fixed array, trapping outside it")
+PYCO_SCRIPT_OPCODE(fixed_element_mutable, element_at, extended, address, none, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, b, "a = a mutable reference to the element at index c of b's fixed array, trapping outside it")
 // A program constant read where the program holds it (005/06 R41): a's register the address of the verified program's
 // cell for the constant the second word names, which holds its word as a slot of its record would. A read-only
 // reference: every row reads it as it reads a slot, and none writes, moves or passes it (the verifier).

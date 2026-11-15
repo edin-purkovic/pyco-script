@@ -533,6 +533,7 @@ namespace pyco_script
                 return;
             case format_t::array_record_at:
             case format_t::array_record_put:
+            case format_t::element_at:
                 _element_place(disassembly, instruction.a, instruction.b, instruction.c);
                 _record_of(disassembly, instruction);
                 return;

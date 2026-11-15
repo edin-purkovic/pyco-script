@@ -391,6 +391,43 @@ static void _report_failure(test::context_t *context, uint64_t seed, uint32_t in
 
 // ---- the fuzz -------------------------------------------------------------------------------------------------------
 
+void calls_keep_their_lent_roots_apart(test::context_t *context)
+{
+    // The generator's rule (005/06-3d): a call's `&mutable` roots and element arguments' arrays are lent while its
+    // arguments are written, a nested call's added to its caller's, and no other argument's mutation picks one. At 3c
+    // the coverage preset's fuzz, seed 20261027, input 2317, wrote `f_19(&mutable v_30[0], (if v_30.length() > 0 then
+    // v_30.pop() else 0), ...)`, E0511. Here that seed's inputs 2200 to 2399, input 2317 among them, each judged
+    // alike, the element arguments they wrote counted.
+    constexpr uint64_t SEED = 20261027;
+    test::random_t random = {.state = SEED};
+    _census_t census = {};
+    bool sound = true;
+    for (uint32_t input = 0; input < 2400 && sound; input++)
+    {
+        uint64_t word = test::next(&random);
+        if (input < 2200)
+        {
+            continue;
+        }
+        uint8_t data[sizeof(word)];
+        memcpy(data, &word, sizeof(word));
+        generator::program_t program = {};
+        oracle_report_t report = {};
+        PYCO_SCRIPT_REQUIRE(context, fuzz_one(context->allocator, data, sizeof(data), &program, &report));
+        if (report.check != oracle_check_t::none && report.check != oracle_check_t::refused)
+        {
+            _report_failure(context, SEED, input, &program, &report);
+            sound = false;
+        }
+        _add(&census, &program, &report, 0);
+        destroy(&report);
+        generator::destroy(&program);
+    }
+    uint64_t elements = census.constructs[static_cast<uint32_t>(generator::construct_t::element_argument)];
+    printf("pyco-script-generator-tests: seed %llu's inputs 2200 to 2399: element arguments %llu, every program judged alike\n", static_cast<unsigned long long>(SEED), static_cast<unsigned long long>(elements));
+    PYCO_SCRIPT_CHECK(context, sound && elements > 0);
+}
+
 void generated_programs_run_alike(test::context_t *context)
 {
     // R1-R3, R10: generated programs, each under a mask drawn for it, judged by the oracle; a failure printed with its

@@ -167,6 +167,7 @@ static instruction_t _sample(opcode_t opcode)
     case format_t::array_record_at:
     case format_t::array_record_put:
     case format_t::array_split:
+    case format_t::element_at:
         instruction.a = 1;
         instruction.b = 2;
         instruction.c = 254;
@@ -363,6 +364,7 @@ static _layout_t _layout(opcode_t opcode)
     case format_t::array_record_at:
     case format_t::array_record_put:
     case format_t::array_split:
+    case format_t::element_at:
         return {true, true, false, 2, UINT32_MAX}; // c the low byte, the record above it
     case format_t::array_record_push:
     case format_t::array_record_pop:
@@ -536,6 +538,7 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         {{.opcode = opcode_t::array_pop, .a = 1, .b = 2, .c = 4, .d = 0, .word = 0}, "2", "1", -1},
         {{.opcode = opcode_t::array_slice, .a = 1, .b = 2, .c = 0, .d = 0, .word = 4u | 5u << 8}, "1245", "", -1},
         {{.opcode = opcode_t::array_load_record, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8}, "123", "", -1},
+        {{.opcode = opcode_t::array_element, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8}, "23", "1", -1},
         {{.opcode = opcode_t::array_store_record, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8}, "123", "", -1},
         {{.opcode = opcode_t::array_push_record, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3u << 8}, "12", "", -1},
         {{.opcode = opcode_t::array_pop_record, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3u << 8}, "12", "", -1},

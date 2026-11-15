@@ -145,6 +145,19 @@ namespace pyco_script
             bool written;
         };
 
+        // A reference loop's hold (09, 11 "Exclusivity", E1101): its subject's path, a variable and then each step
+        // after it, a field's index or _ELEMENT_STEP for an element, so two element steps of one array always match.
+        constexpr uint32_t _ELEMENT_STEP = UINT32_MAX - 1;
+
+        struct _loop_hold_t
+        {
+            symbol_t variable;
+            uint32_t first_step; // in the body's `loop_steps`
+            uint32_t step_count;
+            uint32_t subject; // the loop's subject, where E1101 labels it
+            symbol_t element; // its variable, the element itself: a write of it is read by the array (no W0202)
+        };
+
         // A function body's scope (05 R1): one map from name to symbol, since the shadowing ban lets at most one
         // symbol of a name be visible, with the names each open block declared, which its end removes. Labels have a
         // namespace of their own, the loops' (04).
@@ -156,6 +169,9 @@ namespace pyco_script
             core::array_t<_block_t> blocks;
             core::array_t<_loop_t> loops;
             core::array_t<_fixed_walk_t> fixed_walks; // innermost last
+            core::array_t<_loop_hold_t> loop_holds;  // the open reference loops' subjects, innermost last (E1101)
+            core::array_t<uint32_t> loop_steps;
+            uint32_t path_checked; // a postfix's base, its whole path checked at the postfix's end
             uint32_t defers;                                // the deferred blocks around the statement being checked
             core::hash_map_t<core::name_t, bool> undefined; // E0202 and E0203, once per name of a body (V3)
             bool dead;                                      // the statement being checked can never run, which a block's W0401 has said already
@@ -568,6 +584,12 @@ namespace pyco_script
         // What a use of `symbol` at `node` gives as a value, `symbol` being what the name or qualified name means: a
         // constant's value, resolved first if it is not yet, or the error type, reported where the symbol is no value.
         _operand_t _symbol_operand(_checker_t *checker, const _context_t &context, uint32_t node, symbol_t symbol);
+        // E1101 (11 "Exclusivity"): a use of the path `node` names, a name or a postfix's variable and the field and
+        // element steps after it, inside a reference loop whose subject it overlaps, reads included.
+        void _loop_use(_checker_t *checker, const _context_t &context, uint32_t node);
+        // A write of `symbol`: a reference loop's element variable's is the element's, read by its array, so a use.
+        void _element_written(_checker_t *checker, symbol_t symbol);
+        symbol_t _use_path(_checker_t *checker, const _context_t &context, uint32_t node, core::array_t<uint32_t> *steps, uint32_t *last);
 
         enum class _adapted_t : uint32_t
         {

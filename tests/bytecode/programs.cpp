@@ -788,6 +788,95 @@ const hand_function_t FIXED_COUNTED_FUNCTIONS[1] = {
      .code = {COUNTED_CODE, PYCO_SCRIPT_COUNT_OF(COUNTED_CODE)}, .name_range = {}, .modes = {}, .slots = {COUNTED_SLOTS, 2}, .memory_size = 32, .counted_first = 0, .counted_count = 2},
 };
 
+// ---- a fixed array's place pinned (005/06 R43, the counts' own-count answer) ----------------------------------------
+
+namespace
+{
+    using bytecode::instruction_t;
+    using bytecode::opcode_t;
+    using bytecode::slot_kind_t;
+    using bytecode::type_t;
+
+    constexpr uint32_t PINNED_INT32 = static_cast<uint32_t>(type_t::int32);
+    const uint32_t PINNED_POINT[] = {PINNED_INT32, PINNED_INT32};
+    const uint32_t PINNED_POINTS[] = {bytecode::RECORD_BASE + 0};
+    const uint32_t PINNED_BIN[] = {bytecode::RECORD_BASE + 1, PINNED_INT32};
+    const uint32_t PINNED_BINS[] = {bytecode::RECORD_BASE + 2};
+    const hand_record_t PINNED_RECORDS[] = {{{PINNED_POINT, 2}}, {{PINNED_POINTS, 1}, bytecode::record_kind_t::array}, {{PINNED_BIN, 2}}, {{PINNED_BINS, 1}, bytecode::record_kind_t::fixed, 2}};
+    const type_t PINNED_RESULTS[] = {type_t::int32};
+    const bytecode::slot_t PINNED_SLOTS[] = {{slot_kind_t::memory, 3, 0}, {slot_kind_t::memory, 3, 32}, {slot_kind_t::memory, 0, 64}};
+    const instruction_t PINNED_CODE[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 3u << 8},
+        {.opcode = opcode_t::address_of, .a = 7, .b = 0, .c = 0, .d = 0, .word = 32},
+        {.opcode = opcode_t::zero, .a = 7, .b = 0, .c = 0, .d = 0, .word = 3u << 8},
+        {.opcode = opcode_t::address_of, .a = 6, .b = 0, .c = 0, .d = 0, .word = 64},
+        {.opcode = opcode_t::zero, .a = 6, .b = 0, .c = 0, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::load_immediate, .a = 2, .b = PINNED_INT32, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::fixed_element_mutable, .a = 3, .b = 0, .c = 2, .d = 0, .word = 3u << 8},
+        {.opcode = opcode_t::address_field, .a = 4, .b = 3, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::array_push_record, .a = 4, .b = 6, .c = 0, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::array_element_mutable, .a = 5, .b = 4, .c = 2, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::load_immediate, .a = 1, .b = PINNED_INT32, .c = 0, .d = 0, .word = 7},
+        {.opcode = opcode_t::store_through, .a = 1, .b = 7, .c = PINNED_INT32, .d = 0, .word = 24},
+        {.opcode = opcode_t::address_field, .a = 6, .b = 7, .c = 0, .d = 0, .word = 16},
+        {.opcode = opcode_t::store_through, .a = 1, .b = 6, .c = PINNED_INT32, .d = 0, .word = 8},
+        {.opcode = opcode_t::store_through, .a = 1, .b = 5, .c = PINNED_INT32, .d = 0, .word = 4},
+        {.opcode = opcode_t::load_through, .a = 1, .b = 5, .c = PINNED_INT32, .d = 0, .word = 4},
+        {.opcode = opcode_t::return_values, .a = 1, .b = 1, .c = 0, .d = 0, .word = 0},
+    };
+} // namespace
+
+const hand_memory_t FIXED_PINNED_MEMORY = {{PINNED_RECORDS, 4}, {}, {}, {}, {}, {}};
+const hand_function_t FIXED_PINNED_FUNCTIONS[1] = {
+    {.name = "main", .parameters = {}, .results = {PINNED_RESULTS, 1}, .write_back_count = 0, .frame_size = 8, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {PINNED_CODE, PYCO_SCRIPT_COUNT_OF(PINNED_CODE)}, .name_range = {}, .modes = {}, .slots = {PINNED_SLOTS, 3}, .memory_size = 72, .counted_first = 0, .counted_count = 2},
+};
+
+// ---- a case made of a payload holding a pinned array (005/06 AQ214) -------------------------------------------------
+
+namespace
+{
+    using bytecode::instruction_t;
+    using bytecode::opcode_t;
+    using bytecode::slot_kind_t;
+    using bytecode::type_t;
+
+    constexpr uint32_t CASED_INT32 = static_cast<uint32_t>(type_t::int32);
+    const uint32_t CASED_POINT[] = {CASED_INT32, CASED_INT32};
+    const uint32_t CASED_POINTS[] = {bytecode::RECORD_BASE + 0};
+    const uint32_t CASED_PAYLOAD[] = {bytecode::RECORD_BASE + 1};
+    const uint32_t CASED_CASES[] = {bytecode::RECORD_BASE + 2};
+    const hand_record_t CASED_RECORDS[] = {{{CASED_POINT, 2}}, {{CASED_POINTS, 1}, bytecode::record_kind_t::array}, {{CASED_PAYLOAD, 1}}, {{CASED_CASES, 1}, bytecode::record_kind_t::enumeration}};
+    const type_t CASED_RESULTS[] = {type_t::int32};
+    const bytecode::slot_t CASED_SLOTS[] = {{slot_kind_t::memory, 2, 0}, {slot_kind_t::memory, 2, 8}, {slot_kind_t::memory, 3, 16}, {slot_kind_t::memory, 0, 32}};
+    const instruction_t CASED_CODE[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 2u << 8},
+        {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 8},
+        {.opcode = opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = 2u << 8},
+        {.opcode = opcode_t::address_of, .a = 6, .b = 0, .c = 0, .d = 0, .word = 16},
+        {.opcode = opcode_t::zero, .a = 6, .b = 0, .c = 0, .d = 0, .word = 3u << 8},
+        {.opcode = opcode_t::address_of, .a = 7, .b = 0, .c = 0, .d = 0, .word = 32},
+        {.opcode = opcode_t::zero, .a = 7, .b = 0, .c = 0, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::address_field, .a = 2, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::array_push_record, .a = 2, .b = 7, .c = 0, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::load_immediate, .a = 3, .b = CASED_INT32, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::array_element_mutable, .a = 4, .b = 2, .c = 3, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::make_case, .a = 6, .b = 1, .c = 0, .d = 0, .word = 2u << 8},
+        {.opcode = opcode_t::load_immediate, .a = 5, .b = CASED_INT32, .c = 0, .d = 0, .word = 9},
+        {.opcode = opcode_t::store_through, .a = 5, .b = 4, .c = CASED_INT32, .d = 0, .word = 4},
+        {.opcode = opcode_t::load_through, .a = 5, .b = 4, .c = CASED_INT32, .d = 0, .word = 4},
+        {.opcode = opcode_t::return_values, .a = 5, .b = 1, .c = 0, .d = 0, .word = 0},
+    };
+} // namespace
+
+const hand_memory_t CASE_PINNED_MEMORY = {{CASED_RECORDS, 4}, {}, {}, {}, {}, {}};
+const hand_function_t CASE_PINNED_FUNCTIONS[1] = {
+    {.name = "main", .parameters = {}, .results = {CASED_RESULTS, 1}, .write_back_count = 0, .frame_size = 8, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {CASED_CODE, PYCO_SCRIPT_COUNT_OF(CASED_CODE)}, .name_range = {}, .modes = {}, .slots = {CASED_SLOTS, 4}, .memory_size = 40, .counted_first = 0, .counted_count = 3},
+};
+
 // ---- a methods program (005/06-2c) ----------------------------------------------------------------------------------
 
 // Records: 0 []int32; 1 point { int32 x, int32 y }; 2 []point; 3 { int32 } and 4 ?int32 over it; 5 { point } and 6

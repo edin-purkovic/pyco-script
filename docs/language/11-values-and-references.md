@@ -80,6 +80,9 @@ same storage**, or the function would see one thing under two names, one of them
   receiver, of a call anywhere inside the later argument is E0511 at that write, labelled at the earlier reference. A
   later argument that only reads the path is allowed, and so is a write in an argument before the reference, which is
   done before the reference is taken.
+- **Element arguments.** An element passed by reference, `&cells[i]` or `&mutable cells[i]`, is found last: its index
+  is evaluated in order with the call's other arguments, and the element itself only once every argument has been, so
+  an index out of bounds traps (`index_out_of_bounds`) after every argument's value is made.
 - **Reference loops.** A `for &item` or `for &mutable item` loop holds its collection exclusively while it runs: any
   other use of a path that overlaps it, inside the body, is an error (E1101), reads included. That is what lets `item`
   be the element itself ([09](09-arrays-and-maps.md#iteration)).

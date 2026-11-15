@@ -1090,11 +1090,21 @@ namespace pyco_script
             }
         }
 
+        // Each counted slot released, then the run zeroed. A string's or an array's slot is one counted word, whose 0
+        // holds nothing to release, so that word is tested before the walk (plans/005-data 06 R42): a slot the frame
+        // never wrote costs a load and a compare, not a call through the record's counting.
         static void _release_counted(const context_t *context, const bytecode::callee_t &callee, uint8_t *memory)
         {
             for (uint32_t slot = 0; slot < callee.counted_count; slot++)
             {
-                _count_record(context, callee.counted_slots[slot].record, memory + callee.counted_slots[slot].place, _counting_t::release);
+                const bytecode::slot_t &held = callee.counted_slots[slot];
+                uint8_t *at = memory + held.place;
+                bytecode::counting_t counting = bytecode::record_counting(context->program, held.record);
+                if ((counting == bytecode::counting_t::string || counting == bytecode::counting_t::array) && _word_at(at) == 0)
+                {
+                    continue;
+                }
+                _count_record(context, held.record, at, _counting_t::release);
             }
             _zero_counted(callee, memory);
         }
@@ -1397,6 +1407,42 @@ namespace pyco_script
             _count_record(context, element, from, _counting_t::retain);
             _count_record(context, element, to, _counting_t::release);
             memmove(to, from, size);
+            return bytecode::trap_t::none;
+        }
+
+        // An element by reference (plans/005-data 06 R4, R43): its address, where it stands, into `*place`. The bounds
+        // first, then a `_mutable` row's dynamic array made its own (R5), so a trap is decided before anything moves.
+        // An array row names its element's record, a fixed one its fixed array's, whose length bounds the index.
+        static bytecode::trap_t _element_place(const context_t *context, uint32_t code, uint8_t *container, uint64_t index, uint32_t record, uint64_t *place)
+        {
+            bool fixed = code == bytecode::code_of(opcode_t::fixed_element) || code == bytecode::code_of(opcode_t::fixed_element_mutable);
+            if (fixed)
+            {
+                bytecode::fixed_shape_t shape = bytecode::fixed_shape(context->program, record);
+                if (index >= shape.length)
+                {
+                    return bytecode::trap_t::index_out_of_bounds;
+                }
+                *place = reinterpret_cast<uint64_t>(container + index * shape.stride);
+                return bytecode::trap_t::none;
+            }
+            uint32_t length = _array_length(_word_at(container));
+            if (index >= length)
+            {
+                return bytecode::trap_t::index_out_of_bounds;
+            }
+            uint64_t size = bytecode::record_layout(context->program, record).size;
+            if (code == bytecode::code_of(opcode_t::array_element_mutable))
+            {
+                bytecode::array_header_t *header = _unique(context, container, bytecode::RECORD_BASE + record, length);
+                if (header == nullptr)
+                {
+                    return bytecode::trap_t::out_of_memory;
+                }
+                *place = reinterpret_cast<uint64_t>(header->elements + index * size);
+                return bytecode::trap_t::none;
+            }
+            *place = reinterpret_cast<uint64_t>(_array(_word_at(container))->elements + index * size);
             return bytecode::trap_t::none;
         }
 
@@ -3267,6 +3313,18 @@ namespace pyco_script
             goto _trapped;                                                                                                            \
         }                                                                                                                             \
         pc += _WORDS<format_t::fixed_record_at, page_t::extended>;                                                                     \
+        PYCO_SCRIPT_VM_NEXT();                                                                                                        \
+    }
+#define PYCO_SCRIPT_VM_BODY_element_at(format, page, result, operands, evaluation, kind, other)                                        \
+    {                                                                                                                                 \
+        _check<format_t::element_at, page_t::extended, type_class_t::none>(net, pc, registers);                                       \
+        trap = _element_place(context, word >> 24, reinterpret_cast<uint8_t *>(registers[_b(word)]), registers[_c<format_t::element_at, page_t::extended>(word, pc)], \
+                              pc[1] >> 8, &registers[_a(word)]);                                                                      \
+        if (trap != bytecode::trap_t::none) [[unlikely]]                                                                              \
+        {                                                                                                                             \
+            goto _trapped;                                                                                                            \
+        }                                                                                                                             \
+        pc += _WORDS<format_t::element_at, page_t::extended>;                                                                          \
         PYCO_SCRIPT_VM_NEXT();                                                                                                        \
     }
 #define PYCO_SCRIPT_VM_BODY_fixed_record_put(format, page, result, operands, evaluation, kind, other)                                  \

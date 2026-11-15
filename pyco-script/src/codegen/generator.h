@@ -94,6 +94,9 @@ namespace pyco_script
             address,
             parameter,
             constant_address,
+            // An element slot's address (plans/005-data 06 R4, R43), written by its `element_reference` row and read by
+            // its accesses until its last, never hoisted and never past its binding's region.
+            element,
         };
 
         // A constant loaded into a register of its own: before the one use it serves, or, hoisted, on the edges
@@ -185,6 +188,8 @@ namespace pyco_script
             writes_all,
             zeroes,
             moves,
+            binds, // an element's reference: its first access an element slot bound, its second the array, made its
+                   // own when it binds for writing, so taken as written (R43)
         };
         _slot_effect_t _slot_effect(ir::opcode_t opcode);
 
@@ -199,6 +204,11 @@ namespace pyco_script
             core::string_builder_t *message;
             bool refused;
             bool faulted; // emission broke a rule of its own, which `message` says (AQ101)
+            // The IR instruction being emitted, or _NONE between them, and its rows so far: all of them, and those that
+            // retain a place's bytes or move from one (AQ214's hold of `retained_of` against the IR's `touch_of`).
+            uint32_t emitting;
+            uint32_t emitting_rows;
+            uint32_t emitting_kept;
             bool hoisting; // the first allocation hoists every loaded constant; the second loads each at its use (AQ4)
 
             // The layout: the blocks in a reverse postorder, successors in their edges' order (R5), each loop whole at

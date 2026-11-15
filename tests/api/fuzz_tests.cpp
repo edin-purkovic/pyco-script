@@ -63,7 +63,7 @@ namespace
     // AQ200's bound on what one call makes over its course, the differential's WORK_BYTES_MOST, counted as it counts
     // (every allocate's size and every reallocate's new size, frees not subtracted): past it the tracker's parent
     // refuses, the call ends with `out_of_memory`, and the census counts it apart.
-    constexpr uint64_t _WORK_BYTES_MOST = uint64_t{1} << 30;
+    constexpr uint64_t _WORK_BYTES_MOST = uint64_t{1} << 28;
 
     struct _work_t
     {

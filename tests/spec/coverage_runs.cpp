@@ -386,6 +386,8 @@ namespace
             {"large fixed arrays' array searched for another (AQ201)", "main :: function() int {\n    n := 1\n    x := 0\n" "    g := [100000]int{}\n    a := [g, g, g, g]\n    h := g\n    h[99999] = 1\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "", "        x += if a.contains(h) then 1 else 0\n", "", "", "", 0, "    }\n    return x\n}\n", true},
             {"long equal strings sorted (AQ201)", "main :: function() int {\n    n := 1\n    x := 0\n" "    s := \"{n:65535}\"\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    t := \"\"\n    t += s\n" "    a := [s, t, s, t, s, t, s, t]\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "", "        a.sort()\n", "", "", "", 0, "    }\n    return x\n}\n", true},
             {"two fixed arrays copied and compared (AQ201)", "main :: function() int {\n    n := 1\n    x := 0\n" "    a := [4000000]int{}\n    b := [4000000]int{}\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "", "        b = a\n        x += if a == b then 1 else 0\n", "", "", "", 0, "    }\n    return x\n}\n", true},
+            {"empty strings' fixed array copied and zeroed (AQ204)", "main :: function() int {\n    n := 1\n    x := 0\n" "    a := [100000]string{}\n    b := [100000]string{}\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "", "        b = a\n        b = [100000]string{}\n", "", "", "", 0, "    }\n    return x\n}\n", true},
+            {"a struct of strings' fixed array copied and zeroed (AQ204)", "w :: struct { a string = \"ab\", b string = \"cd\" }\n\nmain :: function() int {\n    n := 1\n    x := 0\n" "    a := [50000]w{}\n    b := [50000]w{}\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "", "        b = a\n        b = [50000]w{}\n", "", "", "", 0, "    }\n    return x\n}\n", true},
         };
 #undef PYCO_SCRIPT_CALLS_F
 #undef PYCO_SCRIPT_RETURNS_F
@@ -412,11 +414,14 @@ namespace
                 double taken = 0;
                 bool ran = false;
                 uint32_t worked = source_runs_work_capped() + source_runs_unpaid();
+                uint32_t interpreted = source_runs_unpaid_interpreter();
                 bool passed = source_text_cost(context, target, built.bytes.data, built.bytes.count, &taken, &ran);
                 PYCO_SCRIPT_CHECK(context, passed && ran);
                 worked = source_runs_work_capped() + source_runs_unpaid() - worked;
-                printf("pyco-script-spec-tests: the source target's cost: %s, %u bytes, budget %llu steps, work %llu bytes: %.1f ms, %.0f ns a byte, %u runs passed over at the work or unpaid cap%s\n", shape.name, built.bytes.count,
-                       static_cast<unsigned long long>(source_step_budget(built.bytes.count, source_work())), static_cast<unsigned long long>(differential::work_bytes()), taken / 1e6, taken / built.bytes.count, worked, ran ? "" : ", REACHED NO RUN");
+                interpreted = source_runs_unpaid_interpreter() - interpreted;
+                printf("pyco-script-spec-tests: the source target's cost: %s, %u bytes, budget %llu steps, work %llu bytes: %.1f ms, %.0f ns a byte, %u runs passed over at the work or unpaid cap, %u at the interpreter's unpaid cap%s\n", shape.name,
+                       built.bytes.count, static_cast<unsigned long long>(source_step_budget(built.bytes.count, source_work())), static_cast<unsigned long long>(differential::work_bytes()), taken / 1e6, taken / built.bytes.count, worked, interpreted,
+                       ran ? "" : ", REACHED NO RUN");
                 if (taken > most)
                 {
                     most = taken;
@@ -722,8 +727,8 @@ void a_block_that_lost_its_verdict_fails(test::context_t *context)
         fclose(opened);
     }
     PYCO_SCRIPT_REQUIRE(context, kept && text.count > 0);
-    // The header's magic and version, `50 59 43 42 0b` (005/06 R41's version, 11), its version's last digit made 5.
-    const char *version_now = "50 59 43 42 0b";
+    // The header's magic and version, `50 59 43 42 0c` (005/06-3's version, 12), its version's last digit made 5.
+    const char *version_now = "50 59 43 42 0c";
     uint32_t at = 0;
     while (at + strlen(version_now) <= text.count && memcmp(text.data + at, version_now, strlen(version_now)) != 0)
     {

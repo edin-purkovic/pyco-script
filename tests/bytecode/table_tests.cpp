@@ -143,11 +143,12 @@ void the_table_traps_as_the_evaluator_does(test::context_t *context)
             // computes: the limits', `assert`'s and `must`'s, a string's `out_of_memory` and 10's two (005/05), and an
             // array's bounds, `array_empty` and `empty_separator` (06), a fixed array's bounds (06 R2), and `==`'s and
             // `!=`'s budget at each pair of array elements (R33), each only theirs; and the methods' (005/06-2c): the
-            // budget of `contains`, `index_of` and `sort` (R33), and `reserve`'s `negative_count`.
+            // budget of `contains`, `index_of` and `sort` (R33), and `reserve`'s `negative_count`; an element's
+            // reference's bounds and a `_mutable` one's `out_of_memory` (R4).
             bool control = opcode == bytecode::opcode_t::step || opcode == bytecode::opcode_t::call || opcode == bytecode::opcode_t::trap || opcode == bytecode::opcode_t::trap_message ||
                            ((opcode == bytecode::opcode_t::equal_records || opcode == bytecode::opcode_t::not_equal_records) && info.traps == bytecode::TRAP_BUDGET_EXHAUSTED);
             uint32_t strings = bytecode::TRAP_OUT_OF_MEMORY | bytecode::TRAP_INDEX_OUT_OF_BOUNDS | bytecode::TRAP_STRING_BOUNDARY | bytecode::TRAP_ARRAY_EMPTY | bytecode::TRAP_EMPTY_SEPARATOR;
-            bool array = info.format >= format_t::array_measure && info.format <= format_t::fixed_slice;
+            bool array = (info.format >= format_t::array_measure && info.format <= format_t::fixed_slice) || info.format == format_t::element_at;
             bool searches = opcode == bytecode::opcode_t::array_call || opcode == bytecode::opcode_t::fixed_contains || opcode == bytecode::opcode_t::fixed_index_of || opcode == bytecode::opcode_t::fixed_sort;
             bool reserves = info.format == format_t::array_reserve;
             uint32_t allowed = strings | (searches ? bytecode::TRAP_BUDGET_EXHAUSTED : 0u) | (reserves ? bytecode::TRAP_NEGATIVE_COUNT : 0u);
@@ -282,7 +283,7 @@ void the_pages_hold_their_rows(test::context_t *context)
                         info.format == format_t::array_record_push || info.format == format_t::array_record_pop || info.format == format_t::array_split || info.format == format_t::fixed_record_at ||
                         info.format == format_t::fixed_record_put || info.format == format_t::fixed_fill || info.format == format_t::fixed_record_fill || info.format == format_t::array_call ||
                         info.format == format_t::array_insert || info.format == format_t::array_reserve || info.format == format_t::fixed_method ||
-                        info.format == format_t::constant_address);
+                        info.format == format_t::constant_address || info.format == format_t::element_at);
     }
     PYCO_SCRIPT_CHECK(context, held);
     PYCO_SCRIPT_CHECK(context, counts[0] == bytecode::page_count(bytecode::page_t::primary) && counts[1] == bytecode::page_count(bytecode::page_t::extended));
@@ -352,8 +353,9 @@ void class_rows_are_closed_on_their_sets(test::context_t *context)
         const bytecode::opcode_info_t &info = bytecode::opcode_info(opcode);
         const bytecode::instruction_t instruction = {.opcode = opcode, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0};
         uint32_t count = bytecode::joined_reads(instruction);
-        // address_field joins its reference's target, not a set (plans/005-data 01 R22a): the verifier's cases hold it.
-        if (count == 0 || info.format == format_t::memory_field)
+        // address_field joins its reference's target, not a set (plans/005-data 01 R22a), and an element's reference
+        // its array's (06 R4): the verifier's cases hold them.
+        if (count == 0 || info.format == format_t::memory_field || info.format == format_t::element_at)
         {
             continue;
         }

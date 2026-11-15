@@ -58,6 +58,7 @@ void a_refusal_is_no_violation(pyco_script::test::context_t *context);
 void constants_hold_their_leaves_exactly(pyco_script::test::context_t *context);
 void references_name_fields_of_leaves(pyco_script::test::context_t *context);
 void the_verifier_judges_dominance_on_random_graphs(pyco_script::test::context_t *context);
+void the_verifier_holds_an_elements_pin(pyco_script::test::context_t *context);
 
 // ir/pass_tests.cpp: each pass's goldens, and runs that end alike at O0 and optimized.
 void constant_propagation_folds_through_the_evaluator(pyco_script::test::context_t *context);

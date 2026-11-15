@@ -650,3 +650,209 @@ void references_name_fields_of_leaves(test::context_t *context)
         destroy(&built);
     }
 }
+
+// ---- an element's pin (plans/005-data 06 R4, R43) ----------------------------------------------------------------
+
+// The element_reference instructions of `function`, in order: the `which`th's index, or UINT32_MAX.
+static uint32_t _binding(const ir::function_t *function, uint32_t which)
+{
+    for (uint32_t index = 0; index < function->instructions.count; index++)
+    {
+        if (function->instructions.data[index].opcode == ir::opcode_t::element_reference && which-- == 0)
+        {
+            return index;
+        }
+    }
+    return UINT32_MAX;
+}
+
+// The first `opcode` whose access `access` is a whole slot of the first binding's array's type other than that array,
+// retargeted to the array: a write, a copy or a pass of another array made one of the array a reference is bound in.
+static bool _retarget(ir::function_t *function, ir::opcode_t opcode, uint32_t access)
+{
+    uint32_t binding = _binding(function, 0);
+    if (binding == UINT32_MAX)
+    {
+        return false;
+    }
+    uint32_t array = function->accesses.data[function->instructions.data[binding].first_access + 1].slot;
+    for (uint32_t index = 0; index < function->instructions.count; index++)
+    {
+        const ir::instruction_t &row = function->instructions.data[index];
+        if (row.opcode != opcode || access >= row.access_count)
+        {
+            continue;
+        }
+        ir::access_t &taken = function->accesses.data[row.first_access + access];
+        if (taken.slot != array && taken.index_count == 0 && ir::same(function->slots.data[taken.slot].type, function->slots.data[array].type))
+        {
+            taken.slot = array;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Every access of the second binding's element slot made the first's: one slot bound at two bindings.
+static bool _one_slot(ir::function_t *function)
+{
+    uint32_t first = _binding(function, 0);
+    uint32_t second = _binding(function, 1);
+    if (first == UINT32_MAX || second == UINT32_MAX)
+    {
+        return false;
+    }
+    uint32_t kept = function->accesses.data[function->instructions.data[first].first_access].slot;
+    uint32_t replaced = function->accesses.data[function->instructions.data[second].first_access].slot;
+    for (uint32_t index = 0; index < function->accesses.count; index++)
+    {
+        function->accesses.data[index].slot = function->accesses.data[index].slot == replaced ? kept : function->accesses.data[index].slot;
+    }
+    return kept != replaced;
+}
+
+void the_verifier_holds_an_elements_pin(test::context_t *context)
+{
+    // R43's pin in the IR: from an element's binding to its slot's last access, its array is never written, moved,
+    // bound for writing or passed `&mutable`, and under a writable binding never copied or passed `&`; a read, a read
+    // binding and a pass by `&` beside a read binding are allowed (`f(values[0], values)` to two `&` parameters). Each
+    // program verifies as built; each change of one access, or of one binding, then verifies or fails as the row says,
+    // naming the rule. The changes reach a write in a block the element is live through, one after its last access, a
+    // call's arguments, a binding under another, a nested element's outer array (its pin's chain), the bindings' own
+    // rules, and an element slot written whole with its binding gone (only a binding writes one whole).
+    enum class change_t : uint32_t
+    {
+        none,
+        push,      // the first array_push_record's array
+        copy,      // the first copy's source
+        call,      // the first call's first struct argument
+        bind,      // the second binding's array
+        one_slot,  // the second binding's slot made the first's
+        read_only, // the first binding's immediate made 0
+        call_second, // the first call's second struct argument
+        rebind,      // the first binding binds the second binding's slot
+        slice,       // the first array_slice's source (AQ209)
+        load_record, // the first array_load_record's array (AQ209)
+        reversed,    // the first array_reversed's array (AQ209)
+    };
+    struct row_t
+    {
+        const char *name;
+        const char *text;
+        change_t change;
+        const char *rule; // nullptr: it verifies
+    };
+    static const char WRITES[] = "it writes, moves, binds for writing or passes by `&mutable` a place an element's reference pins";
+    static const char COPIES[] = "it copies, or passes by `&`, a place a writable element's reference pins";
+#define PYCO_SCRIPT_CELL "cell :: struct {\n    x int\n}\n\n"
+#define PYCO_SCRIPT_CELLS "    cells := [cell{ .x = 1 }, cell{ .x = 2 }]\n    others := [cell{ .x = 3 }]\n    total := 0\n"
+    const row_t ROWS[] = {
+        {"a push under a read pin, in a block it is live through", PYCO_SCRIPT_CELL "main :: function() int {\n" PYCO_SCRIPT_CELLS "    for &c in cells {\n        if total > 100 {\n            others.push(cell{ .x = 4 })\n        }\n        total += c.x\n    }\n    return total + others.length()\n}\n", change_t::push, WRITES},
+        {"a push after the element's last access", PYCO_SCRIPT_CELL "main :: function() int {\n" PYCO_SCRIPT_CELLS "    for &mutable c in cells {\n        c.x += 1\n        others.push(cell{ .x = 4 })\n    }\n    return cells[0].x + others.length()\n}\n", change_t::push, nullptr},
+        {"a copy under a writable pin", PYCO_SCRIPT_CELL "main :: function() int {\n" PYCO_SCRIPT_CELLS "    for &mutable c in cells {\n        snapshot := others\n        c.x += snapshot.length()\n    }\n    return cells[0].x\n}\n", change_t::copy, COPIES},
+        {"a copy under a read pin", PYCO_SCRIPT_CELL "main :: function() int {\n" PYCO_SCRIPT_CELLS "    for &c in cells {\n        snapshot := others\n        total += c.x + snapshot.length()\n    }\n    return total\n}\n", change_t::copy, nullptr},
+        // AQ209: a row that retains the pinned storage is a copy, refused under a writable pin alone.
+        {"a slice under a writable pin", PYCO_SCRIPT_CELL "main :: function() int {\n" PYCO_SCRIPT_CELLS "    for &mutable c in cells {\n        part := others[0 ..< 1]\n        c.x += part.length()\n    }\n    return cells[0].x\n}\n", change_t::slice, COPIES},
+        {"a slice under a read pin", PYCO_SCRIPT_CELL "main :: function() int {\n" PYCO_SCRIPT_CELLS "    for &c in cells {\n        part := others[0 ..< 1]\n        total += c.x + part.length()\n    }\n    return total\n}\n", change_t::slice, nullptr},
+        {"a record element loaded out under a writable pin", PYCO_SCRIPT_CELL "main :: function() int {\n" PYCO_SCRIPT_CELLS "    for &mutable c in cells {\n        o := others[0]\n        c.x += o.x\n    }\n    return cells[0].x\n}\n", change_t::load_record, COPIES},
+        {"a record element loaded out under a read pin", PYCO_SCRIPT_CELL "main :: function() int {\n" PYCO_SCRIPT_CELLS "    for &c in cells {\n        o := others[0]\n        total += c.x + o.x\n    }\n    return total\n}\n", change_t::load_record, nullptr},
+        {"a reversal under a writable pin", PYCO_SCRIPT_CELL "main :: function() int {\n" PYCO_SCRIPT_CELLS "    for &mutable c in cells {\n        r := others.reversed()\n        c.x += r.length()\n    }\n    return cells[0].x\n}\n", change_t::reversed, COPIES},
+        {"a reversal under a read pin", PYCO_SCRIPT_CELL "main :: function() int {\n" PYCO_SCRIPT_CELLS "    for &c in cells {\n        r := others.reversed()\n        total += c.x + r.length()\n    }\n    return total\n}\n", change_t::reversed, nullptr},
+        {"a pass by `&` under a writable pin", PYCO_SCRIPT_CELL "look :: function(&items []cell) int {\n    return items.length()\n}\n\nmain :: function() int {\n" PYCO_SCRIPT_CELLS "    for &mutable c in cells {\n        c.x += look(others)\n    }\n    return cells[0].x\n}\n", change_t::call, COPIES},
+        {"a pass by `&` under a read pin", PYCO_SCRIPT_CELL "look :: function(&items []cell) int {\n    return items.length()\n}\n\nmain :: function() int {\n" PYCO_SCRIPT_CELLS "    for &c in cells {\n        total += c.x + look(others)\n    }\n    return total\n}\n", change_t::call, nullptr},
+        {"a pass by `&mutable` beside a read element argument", PYCO_SCRIPT_CELL "both :: function(&mutable items []cell, &first cell) int {\n    return first.x + items.length()\n}\n\nmain :: function() int {\n" PYCO_SCRIPT_CELLS "    return both(&mutable others, cells[0])\n}\n", change_t::call, WRITES},
+        {"an element and its array, both by `&`", PYCO_SCRIPT_CELL "both :: function(&first cell, &items []cell) int {\n    return first.x + items.length()\n}\n\nmain :: function() int {\n" PYCO_SCRIPT_CELLS "    return both(cells[0], cells) + others.length()\n}\n", change_t::none, nullptr},
+        {"a writable binding under a read one", PYCO_SCRIPT_CELL "pair :: function(&first cell, &mutable second cell) int {\n    second.x += first.x\n    return second.x\n}\n\nmain :: function() int {\n" PYCO_SCRIPT_CELLS "    return pair(cells[0], &mutable others[0])\n}\n", change_t::bind, WRITES},
+        {"two read bindings of one array", PYCO_SCRIPT_CELL "pair :: function(&first cell, &second cell) int {\n    return first.x + second.x\n}\n\nmain :: function() int {\n" PYCO_SCRIPT_CELLS "    return pair(cells[0], others[0])\n}\n", change_t::bind, nullptr},
+        {"one element slot bound in two arrays", PYCO_SCRIPT_CELL "main :: function() int {\n" PYCO_SCRIPT_CELLS "    for &c in cells {\n        total += c.x\n    }\n    for &c in others {\n        total += c.x\n    }\n    return total\n}\n", change_t::one_slot, "an element slot is bound by more than one instruction"},
+        {"one element slot bound twice to one place, for reading each time (AQ208)", PYCO_SCRIPT_CELL "main :: function() int {\n" PYCO_SCRIPT_CELLS "    for &c in cells {\n        total += c.x\n    }\n    for &c in cells {\n        total += c.x\n    }\n    return total + others.length()\n}\n", change_t::one_slot, "an element slot is bound by more than one instruction"},
+        {"one element slot bound for reading and for writing", PYCO_SCRIPT_CELL "main :: function() int {\n" PYCO_SCRIPT_CELLS "    for &c in cells {\n        total += c.x\n    }\n    for &mutable c in cells {\n        c.x += total\n    }\n    return cells[0].x + others.length()\n}\n", change_t::one_slot, "an element slot is bound by more than one instruction"},
+        {"a write through a read binding", PYCO_SCRIPT_CELL "main :: function() int {\n" PYCO_SCRIPT_CELLS "    for &mutable c in cells {\n        c.x = 5\n    }\n    return cells[0].x + others.length() + total\n}\n", change_t::read_only, "it writes through an element bound for reading"},
+        {"a nested element's outer array passed by `&mutable`", PYCO_SCRIPT_CELL "pairs :: function(&first cell, &mutable rows [][]cell) int {\n    return first.x + rows.length()\n}\n\nmain :: function() int {\n    grid := [[cell{ .x = 1 }], [cell{ .x = 2 }]]\n    spare := [[cell{ .x = 3 }]]\n    return pairs(grid[0][0], &mutable spare)\n}\n", change_t::call_second, WRITES},
+        {"an element slot written whole with no binding", PYCO_SCRIPT_CELL "main :: function() int {\n" PYCO_SCRIPT_CELLS "    for &mutable c in cells {\n        c = cell{ .x = 5 }\n        total += c.x\n    }\n    for &mutable d in others {\n        total += d.x\n    }\n    return total\n}\n", change_t::rebind, "it reads, or writes a field of, a slot no whole write of it dominates"},
+    };
+#undef PYCO_SCRIPT_CELL
+#undef PYCO_SCRIPT_CELLS
+    for (const row_t &row : ROWS)
+    {
+        for (uint32_t trial = 0; trial < 2; trial++)
+        {
+            built_program_t built = {};
+            build_text(context->allocator, row.text, &built);
+            if (!built.built || built.ir.functions.count == 0)
+            {
+                printf("%s: not built (compiled %d): %.*s\n", row.name, built.compiled ? 1 : 0, static_cast<int>(built.violation.bytes.count), built.violation.bytes.data);
+                PYCO_SCRIPT_CHECK(context, false);
+                destroy(&built);
+                break;
+            }
+            ir::function_t *main = &built.ir.functions.data[built.ir.functions.count - 1];
+            bool changed = trial == 0 || row.change == change_t::none;
+            if (trial == 1)
+            {
+                switch (row.change)
+                {
+                case change_t::none:
+                    break;
+                case change_t::push:
+                    changed = _retarget(main, ir::opcode_t::array_push_record, 0);
+                    break;
+                case change_t::copy:
+                    changed = _retarget(main, ir::opcode_t::copy, 1);
+                    break;
+                case change_t::call:
+                    changed = _retarget(main, ir::opcode_t::call, 0);
+                    break;
+                case change_t::call_second:
+                    changed = _retarget(main, ir::opcode_t::call, 1);
+                    break;
+                case change_t::slice:
+                    changed = _retarget(main, ir::opcode_t::array_slice, 1);
+                    break;
+                case change_t::load_record:
+                    changed = _retarget(main, ir::opcode_t::array_load_record, 1);
+                    break;
+                case change_t::reversed:
+                    changed = _retarget(main, ir::opcode_t::array_reversed, 1);
+                    break;
+                case change_t::rebind:
+                {
+                    uint32_t first = _binding(main, 0);
+                    uint32_t second = _binding(main, 1);
+                    changed = first != UINT32_MAX && second != UINT32_MAX;
+                    if (changed)
+                    {
+                        main->accesses.data[main->instructions.data[first].first_access].slot = main->accesses.data[main->instructions.data[second].first_access].slot;
+                    }
+                    break;
+                }
+                case change_t::bind:
+                    changed = _binding(main, 1) != UINT32_MAX && _retarget(main, ir::opcode_t::element_reference, 1);
+                    break;
+                case change_t::one_slot:
+                    changed = _one_slot(main);
+                    break;
+                case change_t::read_only:
+                {
+                    uint32_t binding = _binding(main, 0);
+                    changed = binding != UINT32_MAX && main->instructions.data[binding].immediate == 1;
+                    main->instructions.data[binding == UINT32_MAX ? 0 : binding].immediate = binding == UINT32_MAX ? main->instructions.data[0].immediate : 0;
+                    break;
+                }
+                }
+            }
+            core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+            ir::verified_t verified = ir::verify(&built.ir, built.ir.functions.count - 1, &message);
+            const char *rule = trial == 0 ? nullptr : row.rule;
+            uint32_t at = 0;
+            bool held = changed && (rule == nullptr ? verified == ir::verified_t::held : verified == ir::verified_t::violated && core::find(core::view(&message), core::text(rule), &at));
+            if (!held)
+            {
+                printf("%s, trial %u: %s verified %u, %.*s\n", row.name, trial, changed ? "" : "not changed;", static_cast<uint32_t>(verified), static_cast<int>(message.bytes.count), message.bytes.data);
+            }
+            PYCO_SCRIPT_CHECK(context, held);
+            core::destroy(&message.bytes);
+            destroy(&built);
+        }
+    }
+}

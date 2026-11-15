@@ -30,6 +30,55 @@ namespace pyco_script
 
         // ---- putting instructions and their notes -------------------------------------------------------------------
 
+        // Whether the IR instruction being emitted has an access its form copies (`ir::touch_of`).
+        static bool _copies(const _function_state_t *state, const ir::instruction_t &row)
+        {
+            for (uint32_t access = 0; access < row.access_count; access++)
+            {
+                if (ir::touch_of(state->ir, row, access) == ir::touch_t::copies)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // AQ214: a row that retains a place's bytes (`bytecode::retained_of`) is emitted only for an IR instruction
+        // one of whose accesses copies, so the verifier's pin and the IR's agree on every row codegen selects. A
+        // fault, as any rule of emission's own is (AQ101), and on every preset.
+        static bool _retains_as_its_form(_function_state_t *state, const bytecode::instruction_t &instruction, uint32_t offset)
+        {
+            bool retains = bytecode::retained_of(instruction) != bytecode::retains_t::none;
+            bool moves = bytecode::opcode_info(instruction.opcode).writes == bytecode::writes_t::a_moving_b;
+            state->emitting_rows++;
+            state->emitting_kept += retains || moves ? 1 : 0;
+            if (retains && !_copies(state, _instruction(state, state->emitting)))
+            {
+                PYCO_SCRIPT_UNUSED(core::append(state->message, core::text("function ")) && core::append_unsigned(state->message, state->index) && core::append(state->message, core::text(": at offset ")) &&
+                                   core::append_unsigned(state->message, offset) &&
+                                   core::append(state->message, core::text(", a row that retains a place, for an IR instruction none of whose accesses copies (AQ214)")));
+                state->faulted = true;
+                return false;
+            }
+            return true;
+        }
+
+        // The other way (AQ214): an IR instruction one of whose accesses copies, but a call (its struct arguments by
+        // their modes), emits a row that retains or moves, or no row at all (a copy codegen elides).
+        static bool _emitted_as_its_form(_function_state_t *state, uint32_t instruction)
+        {
+            const ir::instruction_t &row = _instruction(state, instruction);
+            if (state->emitting_rows == 0 || state->emitting_kept > 0 || ir::operation_info(row.opcode).form == ir::form_t::call || !_copies(state, row))
+            {
+                return true;
+            }
+            core::string_view_t name = ir::operation_info(row.opcode).name;
+            PYCO_SCRIPT_UNUSED(core::append(state->message, core::text("function ")) && core::append_unsigned(state->message, state->index) && core::append(state->message, core::text(": the IR's ")) &&
+                               core::append(state->message, name) && core::append(state->message, core::text(" copies, and none of its rows retains or moves (AQ214)")));
+            state->faulted = true;
+            return false;
+        }
+
         static bool _put(_function_state_t *state, const bytecode::instruction_t &instruction, source::range_t range)
         {
             if (state->refused || state->limited)
@@ -42,6 +91,10 @@ namespace pyco_script
             {
                 state->refused = built == bytecode::built_t::refused;
                 state->limited = built == bytecode::built_t::limited;
+                return false;
+            }
+            if (state->emitting != _NONE && !_retains_as_its_form(state, instruction, offset))
+            {
                 return false;
             }
             _note_t note = {.offset = offset, .first_read = state->note_reads.count, .read_count = 0, .first_write = state->note_writes.count, .write_count = 0, .clobber = _NONE};
@@ -641,6 +694,38 @@ namespace pyco_script
             return !state->refused;
         }
 
+        // An element by reference (plans/005-data 06 R4, R43): its row writes the element slot's address, from the
+        // array's or the fixed array's reference and the index; an array row names its element's record, a fixed one
+        // the fixed array's, as their record rows do; bound for writing, a `_mutable` row.
+        static bool _element_reference(_function_state_t *state, const ir::instruction_t &row)
+        {
+            const ir::function_t *function = state->function;
+            uint32_t place = state->access_feeds.data[row.first_access];
+            uint32_t container = state->access_feeds.data[row.first_access + 1];
+            uint32_t index = _feed(state, row, 0);
+            uint32_t leaf = 0;
+            ir::type_t type = ir::access_type(state->ir, function, function->accesses.data[row.first_access + 1], &leaf);
+            bool fixed = ir::is_fixed(state->ir, type);
+            uint32_t record = 0;
+            if (!_record_of(state, fixed ? type : ir::array_element(state->ir, type), &record))
+            {
+                state->refused = true;
+                return false;
+            }
+            bool writable = row.immediate != 0;
+            bytecode::opcode_t opcode = fixed ? (writable ? bytecode::opcode_t::fixed_element_mutable : bytecode::opcode_t::fixed_element)
+                                              : (writable ? bytecode::opcode_t::array_element_mutable : bytecode::opcode_t::array_element);
+            bytecode::instruction_t emitted = {.opcode = opcode, .a = _register(state, place), .b = _register(state, container), .c = _register(state, index), .d = 0, .word = record << 8};
+            if (!_put(state, emitted, row.range))
+            {
+                return false;
+            }
+            _read(state, emitted.b, container);
+            _read(state, emitted.c, index);
+            _write(state, emitted.a, place);
+            return !state->refused;
+        }
+
         // A fixed array's operation (005/06 R2): its bytecode row, every access a reference in a register, the fixed
         // array's and an element slot's; the array's record named in it, above a scalar row's element type, as its
         // index and its value are fed in registers.
@@ -945,6 +1030,10 @@ namespace pyco_script
                 PYCO_SCRIPT_UNUSED(offset);
                 PYCO_SCRIPT_UNUSED(emitted);
                 return _array_method(state, row);
+            case ir::form_t::element_reference:
+                PYCO_SCRIPT_UNUSED(offset);
+                PYCO_SCRIPT_UNUSED(emitted);
+                return _element_reference(state, row);
             case ir::form_t::load:
             {
                 uint8_t type = static_cast<uint8_t>(type_of(function->values.data[row.first_result].type));
@@ -1621,7 +1710,12 @@ namespace pyco_script
                     {
                         continue; // a `zero` the frame's entry already did (plans/005-data 06 R41)
                     }
-                    if ((!state->fused.data[instruction] && !_loads_for(state, instruction)) || !_operation(state, instruction))
+                    state->emitting = instruction;
+                    state->emitting_rows = 0;
+                    state->emitting_kept = 0;
+                    bool emitted = (state->fused.data[instruction] || _loads_for(state, instruction)) && _operation(state, instruction) && _emitted_as_its_form(state, instruction);
+                    state->emitting = _NONE;
+                    if (!emitted)
                     {
                         return false;
                     }

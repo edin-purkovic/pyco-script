@@ -332,6 +332,10 @@ namespace pyco_script
             _record_symbol(context, node, symbol);
             source::range_t range = _range(context, node);
             _use(checker, symbol);
+            if (node != checker->body.path_checked)
+            {
+                _loop_use(checker, context, node); // a postfix's base is its whole path's, checked at its end
+            }
             symbol_row_t &row = _row(checker, symbol);
             switch (row.kind)
             {

@@ -56,6 +56,22 @@ namespace pyco_script
         // A program constant read in place (plans/005-data 06 R41): a register holds its reference as this serial's
         // index, the constant's, into the machine's own `cells`, read-only.
         constexpr uint32_t _CONSTANT_SERIAL = UINT32_MAX - 1;
+        // An element by reference (plans/005-data 06 R4, R43): a register holds it as this serial's index into the
+        // machine's `elements`, each its base reference, the element's place in it, and what its binding saw, so that
+        // every use finds the element again and holds the evaluator's own pin: the array's word and storage as they
+        // were, the element within its length.
+        constexpr uint32_t _ELEMENT_SERIAL = UINT32_MAX - 2;
+
+        struct _element_t
+        {
+            uint64_t base;    // the array's or the fixed array's reference
+            uint64_t index;   // the element's
+            uint32_t record;  // the element's
+            bool fixed;
+            uint64_t word;    // a dynamic array's word at the binding
+            const uint8_t *storage; // and its elements' first byte then
+            bool writable;    // bound for writing: its storage has one count, its own, at every use (AQ209)
+        };
 
         struct _area_t
         {
@@ -113,6 +129,8 @@ namespace pyco_script
             core::array_t<uint64_t> result_references;
             core::array_t<uint8_t> expanded; // a struct constant's record whole, its node expanded (06 R36)
             core::array_t<uint64_t> cells;   // each struct constant's cell, once a `constant_address` names it (R41)
+            core::array_t<_element_t> elements;            // each element reference a binding made (06 R4)
+            core::hash_map_t<uint64_t, uint32_t> element_index; // a base and an index's latest entry, reused when alike
             uint8_t cell_written;            // 1: a cell is the program's, written from the start
             core::array_t<uint8_t> areas;
             core::array_t<_area_t> area_list;
@@ -125,6 +143,7 @@ namespace pyco_script
             core::array_t<_text_t> texts;
             core::array_t<uint32_t> free_texts;
             core::array_t<uint8_t> counted;
+            core::array_t<uint64_t> counted_bytes; // AQ204: a record's counted leaves' bytes, at most, which `_count` walks
             // Arrays (plans/005-data 06): every array of the run, the program's first; the entries freed, for reuse.
             core::array_t<_array_t> arrays;
             core::array_t<uint32_t> free_arrays;
@@ -140,6 +159,7 @@ namespace pyco_script
             uint64_t *unpaid;
             uint64_t unpaid_limit;
             bool unpaid_spent;
+            bool ended; // the run over: its teardown's walks are no row's work (AQ204)
         };
 
         // AQ201: `bytes` of a row's work that no step and no counted allocation pays for, of `kind`, added before the
@@ -410,7 +430,7 @@ namespace pyco_script
         {
             return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
                    format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field ||
-                   format == format_t::memory_case || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format);
+                   format == format_t::memory_case || format == format_t::element_at || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format);
         }
 
         // Every register an instruction reads written on every path to it, so since its frame began, and its set within
@@ -546,7 +566,7 @@ namespace pyco_script
         {
             const bytecode::program_t *program = machine->program;
             uint32_t count = bytecode::record_count(program);
-            if (!core::resize(&machine->payload_enumerations, count) || !core::resize(&machine->payload_cases, count) || !core::resize(&machine->counted, count))
+            if (!core::resize(&machine->payload_enumerations, count) || !core::resize(&machine->payload_cases, count) || !core::resize(&machine->counted, count) || !core::resize(&machine->counted_bytes, count))
             {
                 return false;
             }
@@ -578,6 +598,10 @@ namespace pyco_script
                     return true;
                 }
                 machine->counted.data[index] = string || array ? 1 : 0;
+                // Its counted leaves' bytes, an upper bound on `_count`'s walk: a word for a string or an array, a
+                // struct's fields' together, a fixed array's element's times its length, an optional's value's, and
+                // an enum's largest case's.
+                machine->counted_bytes.data[index] = string || array ? sizeof(uint64_t) : 0;
                 for (uint32_t field = 0; field < types.count; field++)
                 {
                     uint32_t type = types.data[field];
@@ -587,6 +611,9 @@ namespace pyco_script
                         return true;
                     }
                     machine->counted.data[index] = machine->counted.data[index] != 0 || (earlier && machine->counted.data[type - bytecode::RECORD_BASE] != 0) ? 1 : 0;
+                    uint64_t inner = earlier ? machine->counted_bytes.data[type - bytecode::RECORD_BASE] : 0;
+                    uint64_t &held = machine->counted_bytes.data[index];
+                    held = row.kind == bytecode::record_kind_t::fixed ? inner * row.length : enumeration ? (inner > held ? inner : held) : held + inner;
                     if (enumeration || optional)
                     {
                         uint32_t payload = type - bytecode::RECORD_BASE;
@@ -622,6 +649,8 @@ namespace pyco_script
         }
 
         static uint64_t _stride_of(const _machine_t *machine, uint32_t element);
+        static bool _array_of(_machine_t *machine, uint64_t word, _array_t **array);
+        static uint8_t *_elements_of(_machine_t *machine, const _array_t *array);
 
         // A record's fields as the walks take them: a fixed array's are its length's elements, each its element's type
         // at its multiple of the element's size (005/06 R2); any other's its own, at their offsets.
@@ -854,6 +883,41 @@ namespace pyco_script
                 referred->bytes += field.offset;
                 referred->record = field.record;
                 referred->field = true;
+                return true;
+            }
+            if (serial == _ELEMENT_SERIAL)
+            {
+                if (index >= machine->elements.count)
+                {
+                    return false;
+                }
+                const _element_t element = machine->elements.data[index];
+                _referred_t base = {};
+                if (!_resolve(machine, element.base, &base))
+                {
+                    return false;
+                }
+                uint64_t stride = _stride_of(machine, bytecode::RECORD_BASE + element.record);
+                if (element.fixed)
+                {
+                    *referred = {.bytes = base.bytes + element.index * stride, .record = element.record, .written = &machine->cell_written, .field = false};
+                    return true;
+                }
+                // The pin, held here: the array's word and its storage as the binding saw them, the element inside.
+                uint64_t word = 0;
+                memcpy(&word, base.bytes, sizeof(word));
+                _array_t *array = nullptr;
+                if (word != element.word || !_array_of(machine, word, &array) || array == nullptr || element.index >= array->length || _elements_of(machine, array) != element.storage)
+                {
+                    return false;
+                }
+                // R43's writable pin (AQ209): from a writable binding to its last use, the array's storage has one
+                // count and is its own, so a write through the reference is seen through no other value.
+                if (element.writable && (array->count != 1 || array->owner != 0))
+                {
+                    return false;
+                }
+                *referred = {.bytes = _elements_of(machine, array) + element.index * stride, .record = element.record, .written = &machine->cell_written, .field = false};
                 return true;
             }
             if (serial == _CONSTANT_SERIAL)
@@ -1441,7 +1505,9 @@ namespace pyco_script
             return core::reserve(&machine->free_texts, machine->texts.capacity);
         }
 
-        // A frame's strings released, each of its memory slots' (R3); its parameters' and results' are its caller's.
+        // A frame's strings released, each of its memory slots' (R3); its parameters' and results' are its caller's. A
+        // string's or an array's slot is one word, whose 0 holds nothing to release, so it is tested before the walk
+        // (plans/005-data 06 R42), as the VM does.
         static bool _release_frame(_machine_t *machine, const _frame_t &frame)
         {
             bytecode::function_t function = bytecode::function(machine->program, frame.function);
@@ -1449,12 +1515,53 @@ namespace pyco_script
             for (uint32_t slot = 0; slot < function.slots.count && held; slot++)
             {
                 const bytecode::slot_t &row = function.slots.data[slot];
-                if (row.kind == bytecode::slot_kind_t::memory)
+                if (row.kind != bytecode::slot_kind_t::memory)
                 {
-                    held = _count(machine, row.record, machine->memory.data + frame.memory_first + row.place, _counting_t::release);
+                    continue;
                 }
+                uint8_t *at = machine->memory.data + frame.memory_first + row.place;
+                bytecode::record_kind_t kind = bytecode::record(machine->program, row.record).kind;
+                uint64_t word = 1;
+                if (kind == bytecode::record_kind_t::string || kind == bytecode::record_kind_t::array)
+                {
+                    memcpy(&word, at, sizeof(word));
+                }
+                held = word == 0 || _count(machine, row.record, at, _counting_t::release);
             }
             return held;
+        }
+
+        // AQ204: `times` walks of `record`'s counted leaves paid before a row does any of them, in the `counted`
+        // class, so a refusal leaves no walk half done: each row pays every walk it makes up front, a retain and a
+        // release together. False when the input's count would pass its limit.
+        static bool _pay_walks(_machine_t *machine, uint32_t record, uint64_t times)
+        {
+            return _pay(machine, unpaid_class_t::counted, times * machine->counted_bytes.data[record]);
+        }
+
+        // The counted leaves `_release_frame` walks for `frame`, as it walks them: each memory slot's, a string's or an
+        // array's word only when it is not 0 (R42).
+        static uint64_t _frame_walks(const _machine_t *machine, const _frame_t &frame)
+        {
+            bytecode::function_t function = bytecode::function(machine->program, frame.function);
+            uint64_t bytes = 0;
+            for (uint32_t slot = 0; slot < function.slots.count; slot++)
+            {
+                const bytecode::slot_t &row = function.slots.data[slot];
+                if (row.kind != bytecode::slot_kind_t::memory || machine->counted.data[row.record] == 0)
+                {
+                    continue;
+                }
+                const uint8_t *at = machine->memory.data + frame.memory_first + row.place;
+                bytecode::record_kind_t kind = bytecode::record(machine->program, row.record).kind;
+                uint64_t word = 1;
+                if (kind == bytecode::record_kind_t::string || kind == bytecode::record_kind_t::array)
+                {
+                    memcpy(&word, at, sizeof(word));
+                }
+                bytes += word == 0 ? 0 : machine->counted_bytes.data[row.record];
+            }
+            return bytes;
         }
 
         // Whether a struct constant has one form, into `canonical`: each field canonical for its type, and every byte
@@ -2128,6 +2235,10 @@ namespace pyco_script
                         return false; // AQ201: one element
                     }
                     uint8_t *from = _elements_of(machine, array) + index * _stride_of(machine, element);
+                    if (!_pay_walks(machine, record, 2))
+                    {
+                        return false; // AQ204: the retain and the release
+                    }
                     if (!_count(machine, record, from, _counting_t::retain) || !_count(machine, record, slot, _counting_t::release))
                     {
                         return true;
@@ -2165,6 +2276,10 @@ namespace pyco_script
                 {
                     return false; // AQ201: one element
                 }
+                if (!_pay_walks(machine, record, 2))
+                {
+                    return false; // AQ204: the retain and the release
+                }
                 if (!_count(machine, record, referred[1].bytes, _counting_t::retain) || !_count(machine, record, to, _counting_t::release))
                 {
                     return true;
@@ -2197,6 +2312,10 @@ namespace pyco_script
                     {
                         return false; // AQ201: one element
                     }
+                    if (!_pay_walks(machine, record, 1))
+                    {
+                        return false; // AQ204: the retain
+                    }
                     if (!_count(machine, record, referred[1].bytes, _counting_t::retain))
                     {
                         return true;
@@ -2214,9 +2333,9 @@ namespace pyco_script
                     _trapped(machine, outcome, bytecode::trap_t::array_empty, frame->function, at, false);
                     return true;
                 }
-                if (format == format_t::array_record_pop && !_pay(machine, unpaid_class_t::copied, _stride_of(machine, element)))
+                if (format == format_t::array_record_pop && (!_pay(machine, unpaid_class_t::copied, _stride_of(machine, element)) || !_pay_walks(machine, element - bytecode::RECORD_BASE, 1)))
                 {
-                    return false; // AQ201: one element moved out
+                    return false; // AQ201: one element moved out; AQ204: the destination's release, before any of the row's work
                 }
                 _array_t *own = _own_array(machine, slot, element, length, &limited);
                 if (own == nullptr)
@@ -2297,7 +2416,12 @@ namespace pyco_script
                     _trapped(machine, outcome, bytecode::trap_t::empty_separator, frame->function, at, false);
                     return true;
                 }
-                // The pieces' bounds, found by a scan of every start (the oracle's own search, not core's).
+                // The pieces' bounds, found by a scan of every start (the oracle's own search, not core's), twice:
+                // AQ203, each scan's every start compared at the separator's length, counted before the first.
+                if (whole >= needle && !_pay(machine, unpaid_class_t::copied, 2 * (uint64_t{whole} - needle + 1) * needle))
+                {
+                    return false;
+                }
                 uint32_t pieces = 1;
                 for (uint32_t start = 0; start + needle <= whole;)
                 {
@@ -2473,9 +2597,9 @@ namespace pyco_script
             uint32_t record = element - bytecode::RECORD_BASE;
             uint64_t first = format == format_t::fixed_record_fill ? 0 : index;
             uint64_t past = format == format_t::fixed_record_fill ? row.length : index + 1;
-            if (!_pay(machine, unpaid_class_t::copied, (past - first) * stride))
+            if (!_pay(machine, unpaid_class_t::copied, (past - first) * stride) || !_pay_walks(machine, record, 2 * (past - first)))
             {
-                return false; // AQ201: one element, or every element for a fill
+                return false; // AQ201: one element, or every element for a fill; AQ204: each one's retain and release
             }
             for (uint64_t place = first; place < past; place++)
             {
@@ -2925,6 +3049,10 @@ namespace pyco_script
                     return false; // AQ201: one element
                 }
                 uint8_t *last = length > 0 ? elements + uint64_t{length - 1} * stride : nullptr;
+                if (!_pay(machine, unpaid_class_t::counted, (last != nullptr && record_element ? machine->counted_bytes.data[element_record] : 0) + machine->counted_bytes.data[other.record]))
+                {
+                    return false; // AQ204: the element's retain and the destination's release
+                }
                 if ((last != nullptr && record_element && !_count(machine, element_record, last, _counting_t::retain)) || !_count(machine, other.record, other.bytes, _counting_t::release))
                 {
                     return true;
@@ -2960,6 +3088,10 @@ namespace pyco_script
                             }
                         }
                         return true;
+                    }
+                    if (!_pay(machine, unpaid_class_t::counted, (record_element ? uint64_t{length} * machine->counted_bytes.data[element_record] : 0) + machine->counted_bytes.data[other.record]))
+                    {
+                        return false; // AQ204: each element's retain and the destination's release
                     }
                     for (uint32_t index = 0; index < length && record_element; index++)
                     {
@@ -3083,9 +3215,10 @@ namespace pyco_script
                     PYCO_SCRIPT_UNUSED(_release_array(machine, word));
                     return true;
                 }
-                if (!_pay(machine, unpaid_class_t::walked, uint64_t{length} * stride))
+                // Its own storage's elements released, every walk paid first (AQ204); a scalar's walk none.
+                if (record_element && !_pay_walks(machine, element_record, length))
                 {
-                    return false; // AQ201: its own storage's elements released
+                    return false;
                 }
                 for (uint32_t index = 0; index < length && record_element; index++)
                 {
@@ -3117,7 +3250,10 @@ namespace pyco_script
             default:
                 break;
             }
-            if (!_pay(machine, unpaid_class_t::copied, moved))
+            // AQ204: an inserted record's retain, a removed one's destination's release, paid before any of the row's
+            // work, its storage made its own among it.
+            uint64_t walks = method == _method_t::insert && record_element ? machine->counted_bytes.data[element_record] : method == _method_t::remove_record ? machine->counted_bytes.data[other.record] : 0;
+            if (!_pay(machine, unpaid_class_t::copied, moved) || !_pay(machine, unpaid_class_t::counted, walks))
             {
                 return false;
             }
@@ -4056,6 +4192,8 @@ namespace pyco_script
                                   .result_references = {.allocator = allocator},
                                   .expanded = {.allocator = allocator},
                                   .cells = {.allocator = allocator},
+                                  .elements = {.allocator = allocator},
+                                  .element_index = {.allocator = allocator, .seed = 0},
                                   .cell_written = 1,
                                   .areas = {.allocator = allocator},
                                   .area_list = {.allocator = allocator},
@@ -4066,6 +4204,7 @@ namespace pyco_script
                                   .texts = {.allocator = allocator},
                                   .free_texts = {.allocator = allocator},
                                   .counted = {.allocator = allocator},
+                                  .counted_bytes = {.allocator = allocator},
                                   .arrays = {.allocator = allocator},
                                   .free_arrays = {.allocator = allocator},
                                   .steps = &outcome->steps,
@@ -4075,7 +4214,7 @@ namespace pyco_script
                                   .unpaid_by_class = outcome->unpaid_by_class,
                                   .unpaid = limits.unpaid,
                                   .unpaid_limit = limits.unpaid_limit,
-                                  .unpaid_spent = false};
+                                  .unpaid_spent = false, .ended = false};
             ran_t ran = ran_t::ran;
             const bytecode::function_t entry = bytecode::function(program, function);
             bool refused = !_mark_starts(&machine) || !_lay_out(&machine) || (machine.broken == assumption_t::none && (!_prepare_texts(&machine) || !_hold_texts(&machine) || !_prepare_arrays(&machine)));
@@ -4395,9 +4534,9 @@ namespace pyco_script
                     {
                         break;
                     }
-                    if (!_pay(&machine, unpaid_class_t::copied, running.memory_size))
+                    if (!_pay(&machine, unpaid_class_t::copied, running.memory_size) || !_pay(&machine, unpaid_class_t::counted, _frame_walks(&machine, returning)))
                     {
-                        ran = ran_t::refused; // AQ201: the frame's memory walked for its releases
+                        ran = ran_t::refused; // AQ201: the frame's memory walked for its releases; AQ204: its counted leaves
                         break;
                     }
                     if (!_release_frame(&machine, returning))
@@ -4579,6 +4718,100 @@ namespace pyco_script
                     shadows[instruction.a] = _MUTABLE;
                     break;
                 }
+                case format_t::element_at:
+                {
+                    // An element by reference (plans/005-data 06 R4, R43): its base a reference, mutable for a
+                    // `_mutable` row, of the array of the record the row names or of the fixed array it names; the
+                    // index's bounds first, then a mutable row's dynamic array made its own; a register of an entry the
+                    // element is found again through at each use.
+                    bool fixed = instruction.opcode == opcode_t::fixed_element || instruction.opcode == opcode_t::fixed_element_mutable;
+                    bool writable = instruction.opcode == opcode_t::array_element_mutable || instruction.opcode == opcode_t::fixed_element_mutable;
+                    uint32_t named = bytecode::record_of(instruction);
+                    _referred_t base = {};
+                    if (!_assumed(&machine, assumption_t::operands, named < machine.layouts.count) ||
+                        !_assumed(&machine, assumption_t::memory, _is_reference(shadows[instruction.b]) && (!writable || shadows[instruction.b] == _MUTABLE) && _resolve(&machine, registers[instruction.b], &base) && *base.written != 0) ||
+                        !_assumed(&machine, assumption_t::types, _is_set(shadows[instruction.c]) && bytecode::set_in_class(bytecode::type_class_t::integer, _set_of(shadows[instruction.c]))))
+                    {
+                        break;
+                    }
+                    bytecode::record_t container = bytecode::record(program, base.record);
+                    uint32_t element_record = fixed ? container.fields.data[0] - bytecode::RECORD_BASE : named;
+                    bool fits = fixed ? base.record == named && container.kind == bytecode::record_kind_t::fixed && container.fields.data[0] >= bytecode::RECORD_BASE
+                                      : container.kind == bytecode::record_kind_t::array && container.fields.data[0] == bytecode::RECORD_BASE + named;
+                    if (!_assumed(&machine, assumption_t::memory, fits))
+                    {
+                        break;
+                    }
+                    uint64_t index = registers[instruction.c];
+                    uint64_t word = 0;
+                    const uint8_t *storage = nullptr;
+                    uint64_t length = fixed ? container.length : 0;
+                    if (!fixed)
+                    {
+                        memcpy(&word, base.bytes, sizeof(word));
+                        _array_t *array = nullptr;
+                        if (!_assumed(&machine, assumption_t::memory, _array_of(&machine, word, &array)))
+                        {
+                            break;
+                        }
+                        length = array != nullptr ? array->length : 0;
+                    }
+                    if (index >= length)
+                    {
+                        _trapped(&machine, outcome, bytecode::trap_t::index_out_of_bounds, frame->function, at, false);
+                        break;
+                    }
+                    if (!fixed)
+                    {
+                        _array_t *array = nullptr;
+                        if (writable)
+                        {
+                            bool limited = false;
+                            array = _own_array(&machine, base.bytes, bytecode::RECORD_BASE + named, length, &limited);
+                            if (array == nullptr)
+                            {
+                                if (limited)
+                                {
+                                    _trapped(&machine, outcome, bytecode::trap_t::out_of_memory, frame->function, at, false);
+                                }
+                                else if (machine.broken == assumption_t::none)
+                                {
+                                    ran = ran_t::refused;
+                                }
+                                break;
+                            }
+                            memcpy(&word, base.bytes, sizeof(word));
+                        }
+                        else
+                        {
+                            PYCO_SCRIPT_UNUSED(_array_of(&machine, word, &array));
+                        }
+                        storage = _elements_of(&machine, array);
+                    }
+                    _element_t made = {.base = registers[instruction.b], .index = index, .record = element_record, .fixed = fixed, .word = word, .storage = storage, .writable = writable};
+                    uint64_t key = made.base * 0x9E3779B97F4A7C15ull ^ index;
+                    const uint32_t *existing = core::find(&machine.element_index, key);
+                    uint32_t made_at = UINT32_MAX;
+                    if (existing != nullptr)
+                    {
+                        const _element_t &earlier = machine.elements.data[*existing];
+                        bool alike = earlier.base == made.base && earlier.index == made.index && earlier.record == made.record && earlier.fixed == made.fixed && earlier.word == made.word && earlier.storage == made.storage &&
+                                     earlier.writable == made.writable;
+                        made_at = alike ? *existing : UINT32_MAX;
+                    }
+                    if (made_at == UINT32_MAX)
+                    {
+                        made_at = machine.elements.count;
+                        if (!core::push(&machine.elements, made) || !core::insert(&machine.element_index, key, made_at))
+                        {
+                            ran = ran_t::refused;
+                            break;
+                        }
+                    }
+                    registers[instruction.a] = uint64_t(_ELEMENT_SERIAL) << 32 | made_at;
+                    shadows[instruction.a] = writable ? _MUTABLE : _READ_ONLY;
+                    break;
+                }
                 case format_t::constant_address:
                 {
                     // A program constant read in place (plans/005-data 06 R41): a string's or an array's constant of
@@ -4659,9 +4892,9 @@ namespace pyco_script
                             break;
                         }
                         // Its strings, the program's, by their indices; what it overwrites released (005/05).
-                        if (!_pay(&machine, unpaid_class_t::copied, size))
+                        if (!_pay(&machine, unpaid_class_t::copied, size) || !_pay_walks(&machine, target.record, 1))
                         {
-                            ran = ran_t::refused; // AQ201: the record's bytes
+                            ran = ran_t::refused; // AQ201: the record's bytes; AQ204: what it overwrites released
                             break;
                         }
                         if (!_count(&machine, target.record, target.bytes, _counting_t::release))
@@ -4683,7 +4916,8 @@ namespace pyco_script
                     {
                         break;
                     }
-                    if (!_pay(&machine, unpaid_class_t::copied, size))
+                    // AQ204: a zero's and a move's release of what they overwrite, a copy's retain of its source too.
+                    if (!_pay(&machine, unpaid_class_t::copied, size) || !_pay_walks(&machine, target.record, info.format == format_t::memory_zero || instruction.opcode == opcode_t::move_record ? 1 : 2))
                     {
                         ran = ran_t::refused; // AQ201: the record's bytes, zeroed, copied or moved
                         break;
@@ -4758,6 +4992,11 @@ namespace pyco_script
                     // overwrites released.
                     uint64_t case_offset = _is_optional(&machine, enumeration) ? 0 : machine.offsets.data[machine.field_first.data[enumeration] + which];
                     bool matches = making || _field_bits(source.bytes, static_cast<uint32_t>(bytecode::type_t::uint32)) == which;
+                    if (!_pay(&machine, unpaid_class_t::counted, (matches ? machine.counted_bytes.data[payload] : 0) + machine.counted_bytes.data[target.record]))
+                    {
+                        ran = ran_t::refused; // AQ204: the payload's retain and what it overwrites released
+                        break;
+                    }
                     if ((matches && !_count(&machine, payload, source.bytes + (making ? 0 : case_offset), _counting_t::retain)) || !_count(&machine, target.record, target.bytes, _counting_t::release))
                     {
                         break;
@@ -4942,6 +5181,7 @@ namespace pyco_script
             // structs' (005/05 R11). A run that broke no assumption leaves every string of its own released, so one
             // still counted is a count left over, which the case's allocator then finds; a broken one's are freed.
             bool clean = machine.broken == assumption_t::none;
+            machine.ended = true;
             while (machine.frames.count > 0)
             {
                 clean = _release_frame(&machine, machine.frames.data[--machine.frames.count]) && clean;
@@ -4966,7 +5206,8 @@ namespace pyco_script
                     core::destroy(&held.bytes);
                 }
             }
-            // A row's unpaid work past the input's limit ended the run before it (AQ201).
+            // A row's unpaid work past the input's limit ended the run before it (AQ201): every payment, a walk's by
+            // `_count` among them (AQ204), is made before its row's work, and a refusal ends the row refused.
             if (machine.unpaid_spent && ran == ran_t::refused)
             {
                 ran = ran_t::unpaid;
@@ -4991,12 +5232,15 @@ namespace pyco_script
             core::destroy(&machine.result_references);
             core::destroy(&machine.expanded);
             core::destroy(&machine.cells);
+            core::destroy(&machine.elements);
+            core::destroy(&machine.element_index);
             core::destroy(&machine.areas);
             core::destroy(&machine.area_list);
             core::destroy(&machine.fields);
             core::destroy(&machine.texts);
             core::destroy(&machine.free_texts);
             core::destroy(&machine.counted);
+            core::destroy(&machine.counted_bytes);
             core::destroy(&machine.arrays);
             core::destroy(&machine.free_arrays);
             return ran;
@@ -5038,8 +5282,8 @@ namespace pyco_script
             case format_t::array_slice:
             case format_t::fixed_at:
             case format_t::fixed_put:
-            case format_t::fixed_slice:
             case format_t::constant_address:
+            case format_t::element_at: // the bounds, then `_unique`, an allocation (06-3)
             case format_t::trap_message: // once a run, at its end
                 return unpaid_t::constant;
             case format_t::step:
@@ -5047,9 +5291,11 @@ namespace pyco_script
             case format_t::string_pair:
             case format_t::string_join:
             case format_t::string_slice:
-            case format_t::array_split:
             case format_t::array_reserve:
+            case format_t::fixed_slice: // a new array of the elements kept
                 return unpaid_t::allocation;
+            case format_t::array_split:
+                return unpaid_t::scan;
             case format_t::call:
             case format_t::return_values:
                 return unpaid_t::frame;

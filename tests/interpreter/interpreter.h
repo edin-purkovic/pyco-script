@@ -34,6 +34,9 @@ namespace pyco_script
             uint64_t unpaid_limit;
         };
 
+        // AQ201's and AQ204's classes of unpaid work (unpaid_class_t, below).
+        constexpr uint32_t UNPAID_CLASSES = 4;
+
         // How an entry ended: its results' bits, the write-backs included, or the trap it raised and where. A struct
         // result is its scalars in field order, consecutive among the bits, beside its one type (005/01 R3). A string
         // in one is its bytes' first offset in `text`, in the high 32 bits, and its length, in the low 32 (005/05 R1),
@@ -54,7 +57,7 @@ namespace pyco_script
             core::string_builder_t message;
             bool has_message;
             uint64_t unpaid_bytes;       // AQ201: the bytes this run's forms counted as unpaid work, each times its weight
-            uint64_t unpaid_by_class[3]; // and each class's own bytes, unweighted (unpaid_class_t)
+            uint64_t unpaid_by_class[UNPAID_CLASSES]; // and each class's own bytes, unweighted (unpaid_class_t)
         };
 
         enum class ran_t : uint32_t
@@ -104,15 +107,17 @@ namespace pyco_script
 
         // AQ201's classes, as the evaluator's (evaluator::unpaid_class_t), with the interpreter's own weights from its
         // figures on the source target: `copied` 1, `walked` (a leaf's compare through `core::evaluate`), `searched`
-        // (`core::find_bytes`).
+        // (`core::find_bytes`), `counted` (a type's counted leaves retained or released, `_retain_all` and
+        // `_release_all`, AQ204).
         enum class unpaid_class_t : uint8_t
         {
             copied = 0,
             walked,
             searched,
+            counted,
         };
 
-        constexpr uint64_t UNPAID_WEIGHTS[3] = {1, 64, 64};
+        constexpr uint64_t UNPAID_WEIGHTS[UNPAID_CLASSES] = {1, 64, 64, 4};
         void destroy(outcome_t *outcome);
         // Whether two runs of one program ended alike, as V5 compares O0's and the optimized: the same trap at the same
         // range in the same function, or the same results of the same types, after as many steps and at the same depth

@@ -15,6 +15,8 @@
 //   compression, O(m log n) on any graph, whatever shape the builder or a pass gave it (core/dominators.h);
 // - slots' writes (005/01 R18): each read of a slot, or write of a field of one, dominated by a whole write of it, and
 //   each return by one of each result's;
+// - an element's pin (005/06 R4, R43): each element slot bound to one place, and from a binding to its last access no
+//   write of a place it pins, nor under a writable pin a copy of one;
 // - regions (R2): their tree, each region's header dominating its blocks, and every edge either structured or an exit
 //   its regions record. R2 admits only the exits a region records, and a region may record one no edge takes;
 // - counts (R5): exactly one `step` at each loop body's entry, and none elsewhere.
@@ -376,7 +378,7 @@ namespace pyco_script
                         return _fail(verifier, NO_BLOCK, UINT32_MAX, "a parameter's or a result's slot is not the signature's struct at its place, once, in order");
                     }
                 }
-                else if (row.kind != slot_kind_t::local && row.kind != slot_kind_t::temporary)
+                else if (row.kind != slot_kind_t::local && row.kind != slot_kind_t::temporary && row.kind != slot_kind_t::element)
                 {
                     return _fail(verifier, NO_BLOCK, UINT32_MAX, "a slot has no kind");
                 }
@@ -558,6 +560,33 @@ namespace pyco_script
             return false;
         }
 
+        // An element by reference (plans/005-data 06 R4, R43): its first access a whole element slot, its second a
+        // dynamic or a fixed array whose element is a record of the slot's type, its index of any integer type, and its
+        // immediate 0 or 1; bound for writing, the array it makes its own is no place inside an optional or an enum,
+        // which only their whole writes write.
+        static bool _check_element_reference(_verifier_t *verifier, uint32_t instruction)
+        {
+            const function_t *function = verifier->function;
+            const program_t *program = verifier->program;
+            const instruction_t &row = function->instructions.data[instruction];
+            const access_t &bound = function->accesses.data[row.first_access];
+            type_t array = _access_type(verifier, row, 1);
+            bool dynamic = is_array(program, array);
+            type_t element = dynamic ? array_element(program, array) : is_fixed(program, array) ? fixed_element(program, array) : TYPE_NONE;
+            bool held = bound.slot < function->slots.count && function->slots.data[bound.slot].kind == slot_kind_t::element && bound.index_count == 0 && is_structure(element) &&
+                        same(function->slots.data[bound.slot].type, element) && is_integer(_type(function, function->operands.data[row.first_operand])) && row.immediate <= 1;
+            if (!held)
+            {
+                return _fail(verifier, row.block, instruction, "an element's reference binds no element slot of an array's record element, or its index or immediate is not of its form");
+            }
+            bool tag = false;
+            if (row.immediate != 0 && (_enters_optional(verifier, row, 1) || _enters_enumeration(verifier, row, 1, &tag)))
+            {
+                return _fail(verifier, row.block, instruction, "an element's reference for writing makes its own an array inside an optional or an enum, which only their whole writes write");
+            }
+            return true;
+        }
+
         // A fixed array's operation (005/06 R2): its fixed access a fixed array's, its index any integer type, its
         // element a scalar for a load's result or a store's value, or for a record's the slot its other access names,
         // of the element's record. Its writes: a store's the fixed array, a record load's its element slot.
@@ -696,6 +725,20 @@ namespace pyco_script
             return is_integer(function->values.data[value._value].type);
         }
 
+        // Whether an array's method writes a destination whole, its first access, before the array's.
+        static bool _has_destination(const instruction_t &row)
+        {
+            opcode_t opcode = row.opcode;
+            return opcode == opcode_t::array_last || opcode == opcode_t::array_index_of || opcode == opcode_t::array_reversed || (opcode == opcode_t::array_remove && row.access_count == 2);
+        }
+
+        // Whether an array's method changes its array.
+        static bool _changes_its_array(opcode_t opcode)
+        {
+            return opcode == opcode_t::array_insert || opcode == opcode_t::array_remove || opcode == opcode_t::array_clear || opcode == opcode_t::array_reserve || opcode == opcode_t::array_sort ||
+                   opcode == opcode_t::array_swap;
+        }
+
         // One of 09's other methods (005/06-2c, operations.inc): its array access an array's, or a fixed array's for
         // the five a fixed array has; its accesses, operands and result by its method and its element, a scalar's value
         // an operand and a record's a slot of the element's type; and no access it writes inside an optional or an
@@ -707,7 +750,7 @@ namespace pyco_script
             const instruction_t &row = function->instructions.data[instruction];
             opcode_t opcode = row.opcode;
             const value_t *operands = function->operands.data + row.first_operand;
-            bool destination = opcode == opcode_t::array_last || opcode == opcode_t::array_index_of || opcode == opcode_t::array_reversed || (opcode == opcode_t::array_remove && row.access_count == 2);
+            bool destination = _has_destination(row);
             uint32_t array_access = destination ? 1 : 0;
             if (row.access_count <= array_access)
             {
@@ -786,7 +829,7 @@ namespace pyco_script
                 return _fail(verifier, row.block, instruction, "an array's method's element, index, value, result or other slot is not of the types its method holds");
             }
             // The accesses it writes: the array a writing method changes, and the destination it writes whole.
-            bool writes = opcode == opcode_t::array_insert || opcode == opcode_t::array_remove || opcode == opcode_t::array_clear || opcode == opcode_t::array_reserve || opcode == opcode_t::array_sort || opcode == opcode_t::array_swap;
+            bool writes = _changes_its_array(opcode);
             bool tag = false;
             for (uint32_t index = 0; index < row.access_count; index++)
             {
@@ -924,6 +967,10 @@ namespace pyco_script
                 break;
             case form_t::fixed_slice:
                 operand_count = 2;
+                access_count = 2;
+                break;
+            case form_t::element_reference:
+                operand_count = 1;
                 access_count = 2;
                 break;
             case form_t::array_call:
@@ -1378,6 +1425,8 @@ namespace pyco_script
             case form_t::fixed_record_fill:
             case form_t::fixed_slice:
                 return _check_fixed_types(verifier, instruction);
+            case form_t::element_reference:
+                return _check_element_reference(verifier, instruction);
             case form_t::array_call:
                 return _check_array_call(verifier, instruction);
             case form_t::copy_constant:
@@ -1721,13 +1770,14 @@ namespace pyco_script
         }
 
         // A slot's writes (005/01 R18): a slot is read only where a whole write of it dominates the read, earlier in
-        // its block or in a block that dominates its block, as the bytecode verifier holds it. A read is a load, a
-        // store of a field, a copy's source or a write of a field, a comparison's, and a call's struct argument; a
-        // whole write is a copy, a copy of a constant or a zeroing of the whole slot, an operation's destination (a
-        // slice's, a split's, an element copied out or popped), or a call's struct result into it; a parameter's slot
-        // is written at the entry; and a return needs each result's slot written. The dominator tree is walked in
-        // preorder with an explicit stack, each slot holding the depth it became written at on the walk's path, and a
-        // log of those set, undone when a block's subtree is left.
+        // its block or in a block that dominates its block, as the bytecode verifier holds it. An element slot's only
+        // whole write is its binding: any other writes the element it is bound to, so it needs the binding first. A
+        // read is a load, a store of a field, a copy's source or a write of a field, a comparison's, and a call's
+        // struct argument; a whole write is a copy, a copy of a constant or a zeroing of the whole slot, an operation's
+        // destination (a slice's, a split's, an element copied out or popped), or a call's struct result into it; a
+        // parameter's slot is written at the entry; and a return needs each result's slot written. The dominator tree
+        // is walked in preorder with an explicit stack, each slot holding the depth it became written at on the walk's
+        // path, and a log of those set, undone when a block's subtree is left.
         static bool _check_slot_writes(_verifier_t *verifier)
         {
             const function_t *function = verifier->function;
@@ -1777,7 +1827,7 @@ namespace pyco_script
                         uint32_t first_whole = held.access_count;
                         if (form == form_t::copy || form == form_t::copy_constant || form == form_t::zero || form == form_t::make_case || form == form_t::unpack_case || form == form_t::join || form == form_t::slice || form == form_t::move ||
                             form == form_t::find || form == form_t::trim || form == form_t::array_slice || form == form_t::array_split || form == form_t::array_record_load || form == form_t::array_record_pop ||
-                            form == form_t::fixed_record_load || form == form_t::fixed_slice ||
+                            form == form_t::fixed_record_load || form == form_t::fixed_slice || form == form_t::element_reference ||
                             (form == form_t::array_call &&
                              (held.opcode == opcode_t::array_last || held.opcode == opcode_t::array_index_of || held.opcode == opcode_t::array_reversed || (held.opcode == opcode_t::array_remove && held.access_count == 2))))
                         {
@@ -1796,7 +1846,8 @@ namespace pyco_script
                         for (uint32_t index = 0; index < held.access_count && kept; index++)
                         {
                             const access_t &access = function->accesses.data[held.first_access + index];
-                            bool whole = index >= first_whole && (form == form_t::call || index == 0) && access.index_count == 0;
+                            bool whole = index >= first_whole && (form == form_t::call || index == 0) && access.index_count == 0 &&
+                                         (function->slots.data[access.slot].kind != slot_kind_t::element || form == form_t::element_reference);
                             if (!whole && written.data[access.slot] == UNWRITTEN)
                             {
                                 kept = _fail(verifier, block, instruction, "it reads, or writes a field of, a slot no whole write of it dominates");
@@ -1804,6 +1855,8 @@ namespace pyco_script
                         }
                         for (uint32_t index = first_whole; index < held.access_count && kept; index++)
                         {
+                            // An element slot's whole write other than its binding was refused above, so it never
+                            // reaches here.
                             const access_t &access = function->accesses.data[held.first_access + index];
                             if ((form == form_t::call || index == 0) && access.index_count == 0 && written.data[access.slot] == UNWRITTEN)
                             {
@@ -1846,6 +1899,395 @@ namespace pyco_script
             core::destroy(&written);
             core::destroy(&log);
             core::destroy(&results);
+            return kept;
+        }
+
+        // ---- an element's pin (plans/005-data 06 R4, R43) ---------------------------------------------------------
+
+        touch_t touch_of(const program_t *program, const instruction_t &row, uint32_t index)
+        {
+            switch (operation_info(row.opcode).form)
+            {
+            case form_t::element_reference:
+                return index == 0 ? touch_t::writes : row.immediate != 0 ? touch_t::binds_mutable : touch_t::binds;
+            case form_t::array_slice:
+            case form_t::array_record_load:
+            case form_t::fixed_record_load:
+            case form_t::fixed_slice:
+                return index == 0 ? touch_t::writes : touch_t::copies; // each retains what it reads (AQ209)
+            case form_t::call:
+            {
+                const signature_t &signature = program->functions.data[row.immediate].signature;
+                const type_t *types = program->types.data + signature.first_type;
+                const semantic::parameter_mode_t *modes = program->modes.data + signature.first_mode;
+                uint32_t structures = 0;
+                for (uint32_t parameter = 0; parameter < signature.parameter_count; parameter++)
+                {
+                    if (is_structure(types[parameter]) && structures++ == index)
+                    {
+                        semantic::parameter_mode_t mode = modes[parameter];
+                        return mode == semantic::parameter_mode_t::mutable_reference ? touch_t::refers_mutable : mode == semantic::parameter_mode_t::reference ? touch_t::refers : touch_t::copies;
+                    }
+                }
+                return touch_t::writes; // a struct result
+            }
+            case form_t::copy:
+            case form_t::make_case:
+            case form_t::unpack_case:
+            case form_t::array_record_store:
+            case form_t::array_record_push:
+            case form_t::fixed_record_store:
+            case form_t::fixed_record_fill:
+                return index == 0 ? touch_t::writes : touch_t::copies;
+            case form_t::move:
+            case form_t::array_record_pop:
+                return touch_t::writes;
+            case form_t::array_call:
+            {
+                uint32_t array_access = _has_destination(row) ? 1 : 0;
+                if (index < array_access)
+                {
+                    return touch_t::writes;
+                }
+                if (index == array_access)
+                {
+                    bool retains = row.opcode == opcode_t::array_last || row.opcode == opcode_t::array_reversed; // AQ209
+                    return _changes_its_array(row.opcode) ? touch_t::writes : retains ? touch_t::copies : touch_t::reads;
+                }
+                return row.opcode == opcode_t::array_insert ? touch_t::copies : touch_t::reads;
+            }
+            case form_t::trap_message:
+            case form_t::load:
+            case form_t::compare:
+            case form_t::measure:
+            case form_t::byte:
+            case form_t::decode:
+            case form_t::array_measure:
+            case form_t::array_load:
+            case form_t::fixed_load:
+                return touch_t::reads;
+            case form_t::store:
+            case form_t::copy_constant:
+            case form_t::zero:
+            case form_t::append:
+            case form_t::join:
+            case form_t::slice:
+            case form_t::find:
+            case form_t::trim:
+            case form_t::text:
+            case form_t::array_store:
+            case form_t::array_push:
+            case form_t::array_pop:
+            case form_t::array_split:
+            case form_t::fixed_store:
+            case form_t::fixed_fill:
+                return index == 0 ? touch_t::writes : touch_t::reads;
+            case form_t::unary:
+            case form_t::binary:
+            case form_t::ternary:
+            case form_t::shift:
+            case form_t::comparison:
+            case form_t::overflow:
+            case form_t::fits:
+            case form_t::conversion:
+            case form_t::step:
+            case form_t::jump:
+            case form_t::branch:
+            case form_t::switch_branch:
+            case form_t::return_values:
+            case form_t::trap:
+                break; // no access
+            }
+            return touch_t::writes;
+        }
+
+        // Whether two places overlap: one slot, and either path the other's prefix. A place is exact to its fields,
+        // and an array's elements are one place, since no path steps into an element (R43).
+        static bool _overlaps(const function_t *function, const access_t &first, const access_t &second)
+        {
+            if (first.slot != second.slot)
+            {
+                return false;
+            }
+            uint32_t count = first.index_count < second.index_count ? first.index_count : second.index_count;
+            for (uint32_t step = 0; step < count; step++)
+            {
+                if (function->path.data[first.first_index + step] != function->path.data[second.first_index + step])
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // The pin's walk: each element slot's binding's place (an access's index, or UINT32_MAX) and whether it binds
+        // for writing; the instructions that access each element slot, in order, from `first_use` by slot; each
+        // block's marks, stamped with the slot being walked, so none is cleared between slots; the blocks left to walk
+        // back into, and those the slot is live through with no access of it.
+        struct _pins_t
+        {
+            core::array_t<uint32_t> place;
+            core::array_t<uint32_t> writable;
+            core::array_t<uint32_t> first_use;
+            core::array_t<uint32_t> uses;
+            core::array_t<uint32_t> touched;  // an access of the slot in it
+            core::array_t<uint32_t> live_in;  // the slot live at its start
+            core::array_t<uint32_t> live_out; // the slot live at its end
+            core::array_t<uint32_t> work;
+            core::array_t<uint32_t> through;
+        };
+
+        static void _destroy(_pins_t *pins)
+        {
+            core::destroy(&pins->place);
+            core::destroy(&pins->writable);
+            core::destroy(&pins->first_use);
+            core::destroy(&pins->uses);
+            core::destroy(&pins->touched);
+            core::destroy(&pins->live_in);
+            core::destroy(&pins->live_out);
+            core::destroy(&pins->work);
+            core::destroy(&pins->through);
+        }
+
+        static bool _binds(const function_t *function, const instruction_t &row, uint32_t slot)
+        {
+            return operation_info(row.opcode).form == form_t::element_reference && function->accesses.data[row.first_access].slot == slot;
+        }
+
+        // Whether `row` accesses `slot` but as the slot its binding binds.
+        static bool _uses(const function_t *function, const instruction_t &row, uint32_t slot)
+        {
+            uint32_t first = operation_info(row.opcode).form == form_t::element_reference ? 1 : 0;
+            for (uint32_t index = first; index < row.access_count; index++)
+            {
+                if (function->accesses.data[row.first_access + index].slot == slot)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // The writable pin's invariant (R43, AQ209): from a writable binding to its slot's last access, the storage of
+        // the array it binds into has one count, the `_unique` its binding made. So every row that would add a count,
+        // a copy of the place or of anything holding it, a slice or a record element loaded out, is refused under it,
+        // and a write through the reference is never seen through another value.
+        // One pinned instruction, while `slot`'s element is bound: no access of it touches a place the binding pins
+        // in a way the pin forbids. Under either pin: a write or a move, a binding for writing, a pass by `&mutable`;
+        // under a writable pin also a copy and a pass by `&`. A read, and a binding for reading, are allowed:
+        // `f(&values[0], &values)` is valid (R43). The places pinned are the binding's place and those holding it,
+        // the place's slot's binding's place on when that slot is an element slot; never the element itself.
+        static bool _check_pinned(_verifier_t *verifier, const _pins_t &pins, uint32_t slot, uint32_t instruction)
+        {
+            const function_t *function = verifier->function;
+            const instruction_t &row = function->instructions.data[instruction];
+            for (uint32_t index = 0; index < row.access_count; index++)
+            {
+                touch_t touch = touch_of(verifier->program, row, index);
+                bool always = touch == touch_t::writes || touch == touch_t::refers_mutable || touch == touch_t::binds_mutable;
+                bool writable = touch == touch_t::copies || touch == touch_t::refers;
+                if (!always && !(writable && pins.writable.data[slot] != 0))
+                {
+                    continue;
+                }
+                const access_t &access = function->accesses.data[row.first_access + index];
+                for (uint32_t pinned = pins.place.data[slot]; pinned != UINT32_MAX;)
+                {
+                    const access_t &place = function->accesses.data[pinned];
+                    if (_overlaps(function, access, place))
+                    {
+                        return _fail(verifier, row.block, instruction, always ? "it writes, moves, binds for writing or passes by `&mutable` a place an element's reference pins" : "it copies, or passes by `&`, a place a writable element's reference pins");
+                    }
+                    pinned = function->slots.data[place.slot].kind == slot_kind_t::element ? pins.place.data[place.slot] : UINT32_MAX;
+                }
+            }
+            return true;
+        }
+
+        // An element's pin (plans/005-data 06 R4, R43), the IR's own, so the interpreter and every pass keep the rule
+        // the bytecode verifier holds. Each element slot is bound to one place, for reading at every binding or for
+        // writing at every one, and an element bound for reading is never written through. A place's chain of element
+        // slots ends: a binding reads its place's slot, so the slot-write rule, run first, has a binding of that slot
+        // dominate it, and no chain can come back to a slot whose binding would then have to dominate itself. From
+        // a binding to the slot's last access before the next, its place is pinned (`_check_pinned`). The slot's live
+        // instructions come from a backward walk from each access to its bindings, over its live range alone, so the
+        // work is the sum of the slots' ranges: each block that accesses the slot is walked once, from its end or its
+        // last access, and each block the slot is live through once whole.
+        static bool _check_element_pins(_verifier_t *verifier)
+        {
+            const function_t *function = verifier->function;
+            uint32_t slots = function->slots.count;
+            uint32_t blocks = function->blocks.count;
+            uint32_t elements = 0;
+            for (uint32_t slot = 1; slot < slots; slot++)
+            {
+                elements += function->slots.data[slot].kind == slot_kind_t::element ? 1 : 0;
+            }
+            if (elements == 0)
+            {
+                return true;
+            }
+            const allocator_t *allocator = verifier->program->allocator;
+            _pins_t pins = {
+                .place = {.allocator = allocator},
+                .writable = {.allocator = allocator},
+                .first_use = {.allocator = allocator},
+                .uses = {.allocator = allocator},
+                .touched = {.allocator = allocator},
+                .live_in = {.allocator = allocator},
+                .live_out = {.allocator = allocator},
+                .work = {.allocator = allocator},
+                .through = {.allocator = allocator},
+            };
+            bool kept = _fill(verifier, &pins.place, slots, UINT32_MAX) && _fill(verifier, &pins.writable, slots, 0) && _fill(verifier, &pins.first_use, slots + 1, 0) &&
+                        _fill(verifier, &pins.touched, blocks, 0) &&
+                        _fill(verifier, &pins.live_in, blocks, 0) && _fill(verifier, &pins.live_out, blocks, 0);
+            // Each slot's binding, and its accesses counted, then placed.
+            for (uint32_t instruction = 0; instruction < function->instructions.count && kept; instruction++)
+            {
+                const instruction_t &row = function->instructions.data[instruction];
+                for (uint32_t index = 0; index < row.access_count; index++)
+                {
+                    uint32_t slot = function->accesses.data[row.first_access + index].slot;
+                    pins.first_use.data[slot + 1] += function->slots.data[slot].kind == slot_kind_t::element ? 1 : 0;
+                }
+                if (operation_info(row.opcode).form != form_t::element_reference)
+                {
+                    continue;
+                }
+                uint32_t slot = function->accesses.data[row.first_access].slot;
+                uint32_t place = row.first_access + 1;
+                // One binding instruction for each element slot, which codegen's element load is (AQ208): the
+                // builder makes a slot of its own for every binding, and a loop's binds once in its header.
+                if (pins.place.data[slot] != UINT32_MAX)
+                {
+                    kept = _fail(verifier, row.block, instruction, "an element slot is bound by more than one instruction");
+                    continue;
+                }
+                pins.place.data[slot] = place;
+                pins.writable.data[slot] = static_cast<uint32_t>(row.immediate);
+            }
+            for (uint32_t slot = 0; slot < slots && kept; slot++)
+            {
+                pins.first_use.data[slot + 1] += pins.first_use.data[slot];
+            }
+            kept = kept && _fill(verifier, &pins.uses, pins.first_use.data[slots], 0) && _fill(verifier, &verifier->stack, slots, 0);
+            for (uint32_t instruction = 0; instruction < function->instructions.count && kept; instruction++)
+            {
+                const instruction_t &row = function->instructions.data[instruction];
+                for (uint32_t index = 0; index < row.access_count; index++)
+                {
+                    uint32_t slot = function->accesses.data[row.first_access + index].slot;
+                    if (function->slots.data[slot].kind == slot_kind_t::element)
+                    {
+                        pins.uses.data[pins.first_use.data[slot] + verifier->stack.data[slot]++] = instruction;
+                    }
+                }
+            }
+            // No element bound for reading written through.
+            for (uint32_t slot = 1; slot < slots && kept; slot++)
+            {
+                for (uint32_t use = pins.first_use.data[slot]; use < pins.first_use.data[slot + 1] && kept && pins.place.data[slot] != UINT32_MAX && pins.writable.data[slot] == 0; use++)
+                {
+                    uint32_t instruction = pins.uses.data[use];
+                    const instruction_t &row = function->instructions.data[instruction];
+                    for (uint32_t index = 0; index < row.access_count && kept; index++)
+                    {
+                        touch_t touch = touch_of(verifier->program, row, index);
+                        bool writes = (touch == touch_t::writes && !_binds(function, row, slot)) || touch == touch_t::refers_mutable || touch == touch_t::binds_mutable;
+                        if (writes && function->accesses.data[row.first_access + index].slot == slot)
+                        {
+                            kept = _fail(verifier, row.block, instruction, "it writes through an element bound for reading");
+                        }
+                    }
+                }
+            }
+            // Each slot's live range, and the instructions in it checked.
+            for (uint32_t slot = 1; slot < slots && kept; slot++)
+            {
+                uint32_t first = pins.first_use.data[slot];
+                uint32_t end = pins.first_use.data[slot + 1];
+                if (first == end)
+                {
+                    continue;
+                }
+                // The blocks that access it, marked; one whose first access is no binding is where the walk back
+                // starts.
+                core::clear(&pins.work);
+                core::clear(&pins.through);
+                for (uint32_t use = first; use < end; use++)
+                {
+                    const instruction_t &row = function->instructions.data[pins.uses.data[use]];
+                    uint32_t block = row.block;
+                    if (pins.touched.data[block] != slot)
+                    {
+                        pins.touched.data[block] = slot;
+                        kept = kept && (_binds(function, row, slot) || core::push(&pins.work, block));
+                    }
+                }
+                // Live into each block it is exposed in, and back from there through any block with no binding.
+                while (kept && pins.work.count > 0)
+                {
+                    uint32_t block = pins.work.data[--pins.work.count];
+                    if (pins.live_in.data[block] == slot)
+                    {
+                        continue;
+                    }
+                    pins.live_in.data[block] = slot;
+                    for (uint32_t edge = verifier->first_predecessor.data[block]; edge < verifier->first_predecessor.data[block + 1] && kept; edge++)
+                    {
+                        uint32_t predecessor = verifier->predecessors.data[edge];
+                        if (pins.live_out.data[predecessor] == slot)
+                        {
+                            continue;
+                        }
+                        pins.live_out.data[predecessor] = slot;
+                        if (pins.touched.data[predecessor] != slot)
+                        {
+                            kept = core::push(&pins.work, predecessor) && core::push(&pins.through, predecessor);
+                        }
+                    }
+                }
+                verifier->refused = verifier->refused || !kept;
+                // A block the slot is live through: each instruction pinned.
+                for (uint32_t index = 0; index < pins.through.count && kept; index++)
+                {
+                    const block_t &row = function->blocks.data[pins.through.data[index]];
+                    for (uint32_t instruction = row.first_instruction; instruction < row.first_instruction + row.instruction_count && kept; instruction++)
+                    {
+                        kept = _check_pinned(verifier, pins, slot, instruction);
+                    }
+                }
+                // A block that accesses it: back from its end, when the slot is live there, or else from its last
+                // access, to its first access once no later instruction needs the slot.
+                for (uint32_t use = first; use < end && kept; use++)
+                {
+                    uint32_t last = pins.uses.data[use];
+                    uint32_t block = function->instructions.data[last].block;
+                    uint32_t earliest = last;
+                    while (use + 1 < end && function->instructions.data[pins.uses.data[use + 1]].block == block)
+                    {
+                        last = pins.uses.data[++use];
+                    }
+                    const block_t &row = function->blocks.data[block];
+                    bool live = pins.live_out.data[block] == slot;
+                    uint32_t instruction = live ? row.first_instruction + row.instruction_count : last + 1;
+                    while (kept && instruction > row.first_instruction && (live || instruction > earliest))
+                    {
+                        instruction--;
+                        const instruction_t &held = function->instructions.data[instruction];
+                        bool binds = _binds(function, held, slot);
+                        bool uses = _uses(function, held, slot);
+                        if (!binds && (live || uses))
+                        {
+                            kept = _check_pinned(verifier, pins, slot, instruction);
+                        }
+                        live = binds ? false : uses ? true : live;
+                    }
+                }
+            }
+            _destroy(&pins);
             return kept;
         }
 
@@ -2064,7 +2506,8 @@ namespace pyco_script
                     kept = _fail(&verifier, row.block, instruction, "an instruction that may trap has no range");
                 }
             }
-            kept = kept && _order(&verifier) && _dominators(&verifier) && _check_dominance(&verifier) && _check_slot_writes(&verifier) && _check_regions(&verifier);
+            kept = kept && _order(&verifier) && _dominators(&verifier) && _check_dominance(&verifier) && _check_slot_writes(&verifier) && _check_element_pins(&verifier) &&
+                   _check_regions(&verifier);
             _destroy(&verifier);
             return kept ? verified_t::held : verifier.refused ? verified_t::refused
                                                               : verified_t::violated;

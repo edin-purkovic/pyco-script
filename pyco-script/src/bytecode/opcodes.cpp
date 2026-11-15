@@ -162,7 +162,7 @@ namespace pyco_script
                    format == format_t::trap_message || format == format_t::array_record_at || format == format_t::array_record_put || format == format_t::array_record_push ||
                    format == format_t::array_record_pop || format == format_t::array_split || format == format_t::fixed_record_at || format == format_t::fixed_record_put || format == format_t::fixed_fill || format == format_t::fixed_record_fill ||
                    format == format_t::array_call || format == format_t::fixed_method || format == format_t::array_insert || format == format_t::array_reserve ||
-                   format == format_t::constant_address;
+                   format == format_t::constant_address || format == format_t::element_at;
         }
 
         static constexpr _pages_t _layout()
@@ -268,6 +268,123 @@ namespace pyco_script
             // alone.
             out[1] = fields.second_is_c ? (instruction.c | (instruction.word & fields.second & 0xFFFFFF00u)) : (fields.second_is_d ? instruction.d : instruction.word);
             return 2;
+        }
+
+        retains_t retained_of(const instruction_t &instruction)
+        {
+            switch (opcode_info(instruction.opcode).format)
+            {
+            // Rows of registers, branches and the frame's own fields: no place's bytes copied.
+            case format_t::abc:
+            case format_t::abc_count:
+            case format_t::abcd:
+            case format_t::ab:
+            case format_t::ab_immediate:
+            case format_t::a_type_immediate:
+            case format_t::a_type_constant:
+            case format_t::branch_registers:
+            case format_t::branch_registers_unless:
+            case format_t::branch_short:
+            case format_t::branch_bool:
+            case format_t::branch_bool_unless:
+            case format_t::jump:
+            case format_t::switch_table:
+            case format_t::trap:
+            case format_t::extended:
+            case format_t::step:
+            case format_t::frame_load:
+            case format_t::frame_store:
+            case format_t::through_load:
+            case format_t::through_store:
+            case format_t::address_of:
+            case format_t::memory_field:
+            case format_t::constant_address:
+            case format_t::element_at: // a reference made, its binding the `writes` table's
+            case format_t::return_values:
+            case format_t::call: // by its parameters' modes (`_pin_uses`)
+                return retains_t::none;
+            // A place zeroed, compared or filled from a constant: nothing of a referenced place's held; a constant's
+            // cell is never pinned.
+            case format_t::memory_zero:
+            case format_t::memory_compare:
+            case format_t::memory_constant:
+                return retains_t::none;
+            // `copy` retains b's slot; `move_record` moves it, b written (`writes`' a_moving_b), no count gained.
+            case format_t::memory_copy:
+                return instruction.opcode == opcode_t::copy ? retains_t::b : retains_t::none;
+            // `make_case` copies b's payload into a's enum, `unpack_case` b's enum's payload out (AQ214); an enum's
+            // union holds no referenced place (`field_offset` refuses an address into one), so `unpack_case`'s source
+            // is never pinned, and it is listed as the copy it is.
+            case format_t::memory_case:
+                return retains_t::b;
+            // A string's rows copy their bytes into storage of their own, gaining no count of the source (the VM's
+            // `_join_text`, `_slice_text`, `_append_bytes`); a string's place is never on a chain.
+            case format_t::string_pair:
+            case format_t::string_join:
+            case format_t::string_compare:
+            case format_t::string_measure:
+            case format_t::string_at:
+            case format_t::string_slice:
+            case format_t::string_call: // `text` reads b's value, a struct's among them, writing its text form
+            case format_t::array_split: // its pieces new strings
+            case format_t::trap_message: // its message's bytes copied, at the run's end
+                return retains_t::none;
+            // A scalar element's rows: a register's value, no place's.
+            case format_t::array_measure:
+            case format_t::array_at:
+            case format_t::array_put:
+            case format_t::array_push:
+            case format_t::array_pop:
+            case format_t::fixed_at:
+            case format_t::fixed_put:
+            case format_t::fixed_fill:
+            case format_t::array_reserve:
+                return retains_t::none;
+            // A record element loaded out, or a record pushed, filled or inserted: the source's slot or element.
+            case format_t::array_record_at:
+            case format_t::fixed_record_at:
+            case format_t::array_record_push:
+            case format_t::fixed_record_fill:
+                return retains_t::b;
+            // A record element stored: a's slot, copied into b's array.
+            case format_t::array_record_put:
+            case format_t::fixed_record_put:
+                return retains_t::a;
+            // A record element popped is moved out, b written (a_and_b), no count gained.
+            case format_t::array_record_pop:
+                return retains_t::none;
+            // A slice of an array shares its storage; a fixed array's slice copies its elements into a new array.
+            case format_t::array_slice:
+            case format_t::fixed_slice:
+                return retains_t::b;
+            case format_t::array_insert:
+                return instruction.opcode == opcode_t::array_insert_record ? retains_t::b : retains_t::none;
+            case format_t::array_call:
+                return retained_of(array_method_of(instruction));
+            // `fixed_reversed` copies b's elements into a's fixed array; the rest compare, sort or swap in place.
+            case format_t::fixed_method:
+                return instruction.opcode == opcode_t::fixed_reversed ? retains_t::b : retains_t::none;
+            }
+            return retains_t::unlisted;
+        }
+
+        retains_t retained_of(array_method_t method)
+        {
+            switch (method)
+            {
+            case array_method_t::last:     // b's last element copied into a's `?T`
+            case array_method_t::reversed: // b's elements copied into a's new array
+                return retains_t::b;
+            case array_method_t::remove:        // the element moved out, b written
+            case array_method_t::remove_record: // the element moved into a's slot, b written
+            case array_method_t::clear:
+            case array_method_t::contains:
+            case array_method_t::index_of:
+            case array_method_t::sort:
+            case array_method_t::swap:
+                return retains_t::none;
+            }
+            return retains_t::unlisted;
         }
 
         uint32_t written_references(const instruction_t &instruction, uint8_t *registers)
@@ -463,6 +580,11 @@ namespace pyco_script
                 break;
             case format_t::array_at:
             case format_t::fixed_at:
+                registers->writes[registers->write_count++] = instruction.a;
+                registers->reads[registers->read_count++] = instruction.b;
+                registers->reads[registers->read_count++] = instruction.c;
+                break;
+            case format_t::element_at:
                 registers->writes[registers->write_count++] = instruction.a;
                 registers->reads[registers->read_count++] = instruction.b;
                 registers->reads[registers->read_count++] = instruction.c;

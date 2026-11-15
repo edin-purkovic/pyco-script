@@ -36,6 +36,7 @@ void print_program(const pyco_script::generator::program_t *program);
 // the pressure function, the reducer, the corpus, and the oracle against faults injected into it.
 void the_generators_table_is_the_irs(pyco_script::test::context_t *context);
 void every_production_compiles(pyco_script::test::context_t *context);
+void calls_keep_their_lent_roots_apart(pyco_script::test::context_t *context);
 void generated_programs_run_alike(pyco_script::test::context_t *context);
 void the_mix_needs_a_sample(pyco_script::test::context_t *context);
 void a_pressure_function_meets_e9909_or_compiles(pyco_script::test::context_t *context);

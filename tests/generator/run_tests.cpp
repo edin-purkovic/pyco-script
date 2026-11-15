@@ -16,6 +16,7 @@ using namespace pyco_script;
 static const test::case_t CASES[] = {
     {"the_generators_table_is_the_irs", the_generators_table_is_the_irs},
     {"every_production_compiles", every_production_compiles},
+    {"calls_keep_their_lent_roots_apart", calls_keep_their_lent_roots_apart},
     {"generated_programs_run_alike", generated_programs_run_alike},
     {"the_mix_needs_a_sample", the_mix_needs_a_sample},
     {"a_pressure_function_meets_e9909_or_compiles", a_pressure_function_meets_e9909_or_compiles},

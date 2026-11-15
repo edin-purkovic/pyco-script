@@ -1248,6 +1248,67 @@ void a_constants_cell_is_read_in_place(test::context_t *context)
     bytecode::destroy(&program);
 }
 
+void a_return_releases_a_slot_whose_first_word_is_zero(test::context_t *context)
+{
+    // R42 (plans/005-data 06): a return tests a string's or an array's slot's one word before its walk, and walks every
+    // other counted slot whole. `held` is a holder { int32 count, string name } whose count is 0, so its first word is
+    // zero, and whose name is "abab", made at run time; then an empty string slot the frame never writes. The run
+    // releases "abab" at the return: no allocation left, by the case's tracking allocator, in both stack modes, the
+    // checking evaluator alike.
+    using bytecode::instruction_t;
+    using bytecode::opcode_t;
+    using bytecode::type_t;
+    const uint32_t HOLDER_FIELDS[] = {static_cast<uint32_t>(type_t::int32), bytecode::RECORD_BASE + 0};
+    const hand_record_t records[] = {{{nullptr, 0}, bytecode::record_kind_t::string}, {{HOLDER_FIELDS, 2}}};
+    const core::string_view_t strings[] = {core::text("ab"), core::text("")};
+    const uint8_t ab[] = {1, 0, 0, 0, 0, 0, 0, 0};
+    const hand_constant_t constants[] = {{0, {ab, 8}, {}}};
+    const hand_memory_t memory = {{records, 2}, {constants, 1}, {strings, 2}, {}, {}, {}};
+    const instruction_t held[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::address_field, .a = 1, .b = 0, .c = 0, .d = 0, .word = 8},
+        {.opcode = opcode_t::constant_address, .a = 2, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::string_append, .a = 1, .b = 2, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::string_append, .a = 1, .b = 2, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::string_length, .a = 3, .b = 1, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 3, .b = 1, .c = 0, .d = 0, .word = 0},
+    };
+    const type_t INT32_ONLY[] = {type_t::int32};
+    const bytecode::slot_t slots[] = {{bytecode::slot_kind_t::memory, 1, 0}, {bytecode::slot_kind_t::memory, 0, 16}};
+    const hand_function_t functions[] = {
+        {.name = "held", .parameters = {}, .results = {INT32_ONLY, 1}, .write_back_count = 0, .frame_size = 4, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {held, PYCO_SCRIPT_COUNT_OF(held)},
+         .name_range = {}, .modes = {}, .slots = {slots, 2}, .memory_size = 24, .counted_first = 0, .counted_count = 2},
+    };
+    const evaluator::limits_t limits = {.recursion_limit = 16, .step_budget = 1000};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, functions, 1, false, &program, &memory));
+    PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {}, limits, "a slot whose first word is zero, released"));
+    for (uint32_t relocating = 0; relocating < 2; relocating++)
+    {
+        vm::context_t machine = {};
+        PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 16, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = relocating == 1}, &machine));
+        uint64_t result = 0;
+        bool held_run = vm::run(&machine, &program, 0, {}, &result) == vm::ran_t::returned && result == 4;
+        PYCO_SCRIPT_CHECK(context, held_run);
+        vm::destroy(&machine);
+    }
+    // The evaluator's machine on a tracker of its own: a string it left counted keeps its bytes past the run, so the
+    // tracker holds nothing once the run has released what it should.
+    core::tracking_allocator_t tracker = {.parent = context->allocator};
+    evaluator::outcome_t outcome = {.allocator = core::allocator_of(&tracker)};
+    evaluator::ran_t ran = evaluator::run(bytecode::program(&program), 0, {}, limits, &outcome, evaluator::mode_t::checking);
+    bool returned = ran == evaluator::ran_t::ran && outcome.results.count == 1 && outcome.results.data[0] == 4;
+    evaluator::destroy(&outcome);
+    uint32_t left = core::live_count(&tracker);
+    if (!returned || left != 0)
+    {
+        printf("a slot whose first word is zero, the evaluator: ran %u, %u allocations left\n", static_cast<uint32_t>(ran), left);
+    }
+    PYCO_SCRIPT_CHECK(context, returned && left == 0);
+    core::destroy(&tracker);
+    bytecode::destroy(&program);
+}
+
 void each_rows_unpaid_work_is_its_formula(test::context_t *context)
 {
     // AQ201: each family of the closed tables (evaluator::unpaid_of, interpreter::unpaid_of) counted by its formula,
@@ -1267,18 +1328,43 @@ void each_rows_unpaid_work_is_its_formula(test::context_t *context)
         {"a frame alone", "f :: function(n int) int {\n    return n\n}" PYCO_SCRIPT_MAIN, 1, 0, 0},
         {"a struct copied", "s :: struct { a int64, b int64, c int64, d int64 }\n\nf :: function(n int) int {\n    x := s{ .a = int64(n) }\n    y := x\n    y.b = 2\n    return int(x.a + y.b)\n}" PYCO_SCRIPT_MAIN, 1, 128, 128}, // the frame's two structs at the return 64, the zero 32, the copy 32
         {"two structs compared", "s :: struct { a int64, b int64, c int64, d int64 }\n\nf :: function(n int) int {\n    x := s{ .a = int64(n) }\n    y := s{ .a = int64(n) }\n    return if x == y then 1 else 0\n}" PYCO_SCRIPT_MAIN, 1, 704, 2240}, // the frame's three structs 96, two zeros 64, the copy into a temporary 32, and the compare's record 32 walked, weighted 16 and 64
-        {"two strings compared", "f :: function(n int) int {\n    x := \"abcdefgh{n}\"\n    y := \"abcdefg\"\n    return if x < y then 1 else 0\n}" PYCO_SCRIPT_MAIN, 1, 39, 39}, // the ordering's shorter string, 7 bytes, beside the frame and the strings' rows
-        {"a string searched", "f :: function(n int) int {\n    x := \"abcdefghij{n}\"\n    return if x.contains(\"hij\") then 1 else 0\n}" PYCO_SCRIPT_MAIN, 1, 88, 928}, // the search's text and pattern, 11 + 3, weighted 4 and 64
-        {"a string's prefix", "f :: function(n int) int {\n    x := \"abcdefghij{n}\"\n    return if x.starts_with(\"abcd\") then 1 else 0\n}" PYCO_SCRIPT_MAIN, 1, 36, 36}, // the prefix's pattern, 4
-        {"an element inserted at the front", "f :: function(n int) int {\n    a := [n, 2, 3, 4, 5]\n    a.insert(0, 9)\n    return a.length()\n}" PYCO_SCRIPT_MAIN, 1, 36, 56}, // five `int`s moved, 20 bytes, 40 as the interpreter's leaves
-        {"an element removed at the front", "f :: function(n int) int {\n    a := [n, 2, 3, 4, 5]\n    _ = a.remove(0)\n    return a.length()\n}" PYCO_SCRIPT_MAIN, 1, 32, 48}, // four `int`s moved, 16 bytes, 32 as leaves
+        {"two strings compared", "f :: function(n int) int {\n    x := \"abcdefgh{n}\"\n    y := \"abcdefg\"\n    return if x < y then 1 else 0\n}" PYCO_SCRIPT_MAIN, 1, 167, 231}, // the ordering's shorter string, 7 bytes, beside the frame and the strings' rows; and its counted leaves, 32 and 48 bytes, weighted 4 (AQ204)
+        {"a string searched", "f :: function(n int) int {\n    x := \"abcdefghij{n}\"\n    return if x.contains(\"hij\") then 1 else 0\n}" PYCO_SCRIPT_MAIN, 1, 216, 1120}, // the search's text and pattern, 11 + 3, weighted 4 and 64; and its counted leaves, 32 and 48 bytes, weighted 4 (AQ204)
+        {"a string's prefix", "f :: function(n int) int {\n    x := \"abcdefghij{n}\"\n    return if x.starts_with(\"abcd\") then 1 else 0\n}" PYCO_SCRIPT_MAIN, 1, 164, 228}, // the prefix's pattern, 4; and its counted leaves, 32 and 48 bytes, weighted 4 (AQ204)
+        {"an element inserted at the front", "f :: function(n int) int {\n    a := [n, 2, 3, 4, 5]\n    a.insert(0, 9)\n    return a.length()\n}" PYCO_SCRIPT_MAIN, 1, 100, 152}, // five `int`s moved, 20 bytes, 40 as the interpreter's leaves; and its counted leaves, 16 and 24 bytes, weighted 4 (AQ204)
+        {"an element removed at the front", "f :: function(n int) int {\n    a := [n, 2, 3, 4, 5]\n    _ = a.remove(0)\n    return a.length()\n}" PYCO_SCRIPT_MAIN, 1, 96, 144}, // four `int`s moved, 16 bytes, 32 as leaves; and its counted leaves, 16 and 24 bytes, weighted 4 (AQ204)
         {"a fixed array filled and searched", "f :: function(n int) int {\n    a := [8]int{}\n    a[1] = n\n    return if a.contains(n) then 1 else 0\n}" PYCO_SCRIPT_MAIN, 1, 576, 4224}, // the frame's [8]int and its zero, 32 each, 64 as leaves, and its search walked, weighted 16 and 64
-        {"strings sorted", "f :: function(n int) int {\n    a := [\"ccc{n}\", \"bb\", \"a\"]\n    a.sort()\n    return a[0].length()\n}" PYCO_SCRIPT_MAIN, 1, 84, 107}, // each comparison's shorter string, the evaluator's insertion and core's merge comparing other pairs
-        {"a record element copied out", "s :: struct { a int64, b int64 }\n\nf :: function(n int) int {\n    a := [s{ .a = int64(n) }, s{}]\n    x := a[0]\n    return int(x.a)\n}" PYCO_SCRIPT_MAIN, 1, 112, 144}, // the element copied out 16, 16 as leaves
-        {"an array cleared", "f :: function(n int) int {\n    a := [n, 2, 3, 4]\n    a.clear()\n    return a.length()\n}" PYCO_SCRIPT_MAIN, 1, 272, 2064}, // its own four `int`s released, 16 bytes, 32 as leaves, walked, weighted 16 and 64
+        {"strings sorted", "f :: function(n int) int {\n    a := [\"ccc{n}\", \"bb\", \"a\"]\n    a.sort()\n    return a[0].length()\n}" PYCO_SCRIPT_MAIN, 1, 500, 779}, // each comparison's shorter string, the evaluator's insertion and core's merge comparing other pairs; and its counted leaves, 128 and 168 bytes, weighted 4 (AQ204)
+        {"a record element copied out", "s :: struct { a int64, b int64 }\n\nf :: function(n int) int {\n    a := [s{ .a = int64(n) }, s{}]\n    x := a[0]\n    return int(x.a)\n}" PYCO_SCRIPT_MAIN, 1, 176, 240}, // the element copied out 16, 16 as leaves; and its counted leaves, 16 and 24 bytes, weighted 4 (AQ204)
+        {"an array cleared", "f :: function(n int) int {\n    a := [n, 2, 3, 4]\n    a.clear()\n    return a.length()\n}" PYCO_SCRIPT_MAIN, 1, 80, 112}, // a scalar array's clear walks nothing (AQ204); the array's word zeroed and released, its counted leaves, 16 and 24 bytes, weighted 4
         {"a fixed array reversed", "f :: function(n int) int {\n    a := [4]int{}\n    a[0] = n\n    b := a.reversed()\n    return b[3]\n}" PYCO_SCRIPT_MAIN, 1, 64, 128}, // the [4]int reversed 16, 32 as leaves, beside its frame and zero
         {"a call's frame", "s :: struct { a int64, b int64 }\n\ng :: function(n int) int {\n    x := s{ .a = int64(n) }\n    return int(x.a)\n}\n\nf :: function(n int) int {\n    return g(n)\n}" PYCO_SCRIPT_MAIN, 1, 48, 48}, // g's struct at the call and at the return, 16 each, and its zero
         {"a case made", "e :: enum { empty, some(a int64, b int64) }\n\nf :: function(n int) int {\n    x := e.some(int64(n), 2)\n    return if x is .empty then 0 else 1\n}" PYCO_SCRIPT_MAIN, 1, 80, 80}, // the enum made whole, beside the payload's zero and the frame
+        {"an array's last", "f :: function(n int) int {\n    a := [n, 2, 3]\n    l := a.last()\n    return l ?? 0\n}" PYCO_SCRIPT_MAIN, 1, 92, 136}, // the element copied out, 4 bytes, 8 as a leaf, beside the frame and the array's zero; and its counted leaves, 16 and 24 bytes, weighted 4 (AQ204)
+        {"an array's swap", "f :: function(n int) int {\n    a := [n, 2, 3]\n    a.swap(0, 2)\n    return a[0]\n}" PYCO_SCRIPT_MAIN, 1, 88, 128}, // two `int`s, 8 bytes, 16 as leaves; and its counted leaves, 16 and 24 bytes, weighted 4 (AQ204)
+        {"a fixed array's swap", "f :: function(n int) int {\n    a := [4]int{}\n    a[0] = n\n    a.swap(0, 3)\n    return a[3]\n}" PYCO_SCRIPT_MAIN, 1, 40, 80}, // two `int`s of the [4]int, 8 bytes, 16 as leaves, beside its frame and its zero
+        {"a string trimmed", "f :: function(n int) int {\n    x := \"   ab{n}   \"\n    return x.trim().length()\n}" PYCO_SCRIPT_MAIN, 1, 196, 840}, // the text scanned, 9 bytes, searched, weighted 4 and 64; and its counted leaves, 32 and 56 bytes, weighted 4 (AQ204)
+        {"a string found", "f :: function(n int) int {\n    x := \"abcdefghij{n}\"\n    i := x.find(\"ghi\")\n    return i ?? 0\n}" PYCO_SCRIPT_MAIN, 1, 224, 1136}, // the search's text and pattern, 11 + 3, weighted 4 and 64; and its counted leaves, 32 and 48 bytes, weighted 4 (AQ204)
+        {"a string's suffix", "f :: function(n int) int {\n    x := \"abcdefghij{n}\"\n    return if x.ends_with(\"j1\") then 1 else 0\n}" PYCO_SCRIPT_MAIN, 1, 162, 226}, // the suffix's pattern, 2; and its counted leaves, 32 and 48 bytes, weighted 4 (AQ204)
+        {"an index found", "f :: function(n int) int {\n    a := [5, 6, n]\n    i := a.index_of(n)\n    return i ?? 0\n}" PYCO_SCRIPT_MAIN, 1, 88, 128}, // a dynamic array's search a step a pair, so only the frame and the array's zero; and its counted leaves, 16 and 24 bytes, weighted 4 (AQ204)
+        {"a fixed array of records filled", "s :: struct { a int64 = 7 }\n\nf :: function(n int) int {\n    a := [160]s{}\n    a[0] = s{ .a = int64(n) }\n    return int(a[1].a)\n}" PYCO_SCRIPT_MAIN, 1, 3880, 3896}, // every element of the [160]s, 1,280 bytes, 160 leaves, beside its frame, its zero, two constants and two elements
+        {"a struct constant copied", "s :: struct { a int64 = 5, b int64 = 6 }\n\nf :: function(n int) int {\n    x := s{}\n    return int(x.a) + n\n}" PYCO_SCRIPT_MAIN, 1, 32, 32}, // the constant's 16 bytes, 2 leaves
+        {"a case unpacked", "e :: enum { empty, some(a int64, b int64) }\n\nf :: function(n int) int {\n    x := e.some(int64(n), 2)\n    return match x {\n        .some(a, b) => int(a + b)\n        .empty => 0\n    }\n}" PYCO_SCRIPT_MAIN, 1, 96, 112}, // the enum made whole 24, 3 leaves, and its payload unpacked 16, 2 leaves
+        {"record elements stored, pushed and popped", "s :: struct { a int64, b int64 }\n\nf :: function(n int) int {\n    a := [s{ .a = int64(n) }]\n    a[0] = s{ .a = 3 }\n    a.push(s{ .b = 4 })\n    x := a.pop()\n    return int(x.b)\n}" PYCO_SCRIPT_MAIN, 1, 208, 288}, // two pushes, a store and a pop, each the element's 16 bytes, 2 leaves; and its counted leaves, 16 and 24 bytes, weighted 4 (AQ204)
+        {"a record removed", "s :: struct { a int64, b int64 }\n\nf :: function(n int) int {\n    a := [s{ .a = int64(n) }, s{}]\n    x := a.remove(0)\n    return int(x.a)\n}" PYCO_SCRIPT_MAIN, 1, 192, 256}, // the element after the index moved and the removed one moved out, 32 bytes, 4 leaves; and its counted leaves, 16 and 24 bytes, weighted 4 (AQ204)
+        {"a string pair inside a record's compare", "s :: struct { name string, a int64 }\n\nf :: function(n int) int {\n    x := s{ .name = \"abcd{n}\" }\n    y := s{ .name = \"abcd{n}\" }\n    return if x == y then 1 else 0\n}" PYCO_SCRIPT_MAIN, 1, 717, 1781}, // the record's 16 bytes walked, weighted 16 and 64, and its strings' shorter 5 bytes; and its counted leaves, 80 and 152 bytes, weighted 4 (AQ204)
+        {"strings' array searched", "f :: function(n int) int {\n    a := [\"ab{n}\", \"cd{n}\"]\n    return if a.contains(\"cd{n}\") then 1 else 0\n}" PYCO_SCRIPT_MAIN, 1, 726, 1734}, // two pairs, each a string's record of 8 walked and its 3 bytes compared; and its counted leaves, 112 and 152 bytes, weighted 4 (AQ204)
+        {"records' array searched", "s :: struct { a int64, b int64 }\n\nf :: function(n int) int {\n    a := [s{ .a = 9 }, s{ .a = int64(n) }]\n    return if a.contains(s{ .a = int64(n) }) then 1 else 0\n}" PYCO_SCRIPT_MAIN, 1, 736, 2400}, // two pairs, each the record's 16 bytes walked, weighted 16 and 64; and its counted leaves, 24 and 48 bytes, weighted 4 (AQ204)
+        {"a compare under a dynamic array", "s :: struct { items []int, a int64 }\n\nf :: function(n int) int {\n    x := s{ .items = [n, 2, 3] }\n    y := s{ .items = [n, 2, 3] }\n    return if x == y then 1 else 0\n}" PYCO_SCRIPT_MAIN, 1, 712, 1776}, // the record's 16 bytes walked; its arrays' pairs are steps; and its counted leaves, 80 and 152 bytes, weighted 4 (AQ204)
+        {"a string split", "f :: function(n int) int {\n    x := \"a,b,c{n}\"\n    return x.split(\",\").length()\n}" PYCO_SCRIPT_MAIN, 1, 244, 264}, // the evaluator's scans, 2 x (6 - 1 + 1) x 1 (AQ203); the interpreter's are linear, its pieces an allocation; and its counted leaves, 72 and 56 bytes, weighted 4 (AQ204)
+        // A record of strings copied, then a trap no payment precedes, and then a scalar returned instead: every limit
+        // short of the count ends `unpaid` at the copy's walk, never at the trap with the copy's strings uncounted.
+        {"a record of strings copied, then a trap", "s :: struct { a string, b string }\n\nf :: function(n int) int {\n    x := s{ .a = \"ab{n}\", .b = \"cd{n}\" }\n    y := x\n    assert(n == 0)\n    return y.a.length()\n}" PYCO_SCRIPT_MAIN, 1, 320, 576},
+        {"a record of strings copied, then a scalar returned", "s :: struct { a string, b string }\n\nf :: function(n int) int {\n    x := s{ .a = \"ab{n}\", .b = \"cd{n}\" }\n    y := x\n    return n + y.b.length()\n}" PYCO_SCRIPT_MAIN, 1, 488, 816},
+        // AQ204: the `counted` class, a record's counted leaves walked to retain or release them.
+        {"a struct of strings copied", "s :: struct { a string, b string }\n\nf :: function(n int) int {\n    x := s{ .a = \"ab{n}\" }\n    y := x\n    return y.a.length()\n}" PYCO_SCRIPT_MAIN, 1, 408, 632}, // the struct's 16 counted bytes zeroed, moved and released, its string's 8 copied and moved, in the `counted` class (AQ204), weighted 4 and 4
+        {"a string array cleared", "f :: function(n int) int {\n    a := [\"ab{n}\", \"cd\"]\n    a.clear()\n    return a.length()\n}" PYCO_SCRIPT_MAIN, 1, 408, 544}, // each string's 8 counted bytes retained, released at the clear and at the second push's growth, weighted 4
+        {"a fixed array of strings zeroed", "f :: function(n int) int {\n    a := [4]string{}\n    a[0] = \"x{n}\"\n    a = [4]string{}\n    return a[0].length()\n}" PYCO_SCRIPT_MAIN, 1, 992, 1480}, // the [4]string's 32 counted bytes zeroed, moved and released, its element's 8 stored and loaded, weighted 4
     };
 #undef PYCO_SCRIPT_MAIN
     for (const row_t &row : ROWS)
@@ -1298,8 +1384,62 @@ void each_rows_unpaid_work_is_its_formula(test::context_t *context)
         {
             printf("%s: ran %u, interpreted %u, the evaluator's unpaid bytes %llu (%llu expected), the interpreter's %llu (%llu expected)\n", row.name, ran, interpreted, static_cast<unsigned long long>(outcome.unpaid_bytes),
                    static_cast<unsigned long long>(row.evaluator), static_cast<unsigned long long>(expected.unpaid_bytes), static_cast<unsigned long long>(row.interpreter));
+            printf("  by class, copied, walked, searched and counted: the evaluator's %llu, %llu, %llu, %llu; the interpreter's %llu, %llu, %llu, %llu\n", static_cast<unsigned long long>(outcome.unpaid_by_class[0]),
+                   static_cast<unsigned long long>(outcome.unpaid_by_class[1]), static_cast<unsigned long long>(outcome.unpaid_by_class[2]), static_cast<unsigned long long>(outcome.unpaid_by_class[3]),
+                   static_cast<unsigned long long>(expected.unpaid_by_class[0]), static_cast<unsigned long long>(expected.unpaid_by_class[1]), static_cast<unsigned long long>(expected.unpaid_by_class[2]),
+                   static_cast<unsigned long long>(expected.unpaid_by_class[3]));
+            core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+            if (ir::dump_function(&built.ir, &built.model, &built.interner, &built.registry, function, &out) && bytecode::disassemble(bytecode::program(&program), &built.registry, &out))
+            {
+                printf("%.*s\n", static_cast<int>(out.bytes.count), reinterpret_cast<const char *>(out.bytes.data));
+            }
+            core::destroy(&out);
         }
         PYCO_SCRIPT_CHECK(context, held);
+        // Every limit short of the program's own count ends `unpaid` in each oracle, never run, trapped or a gap, with
+        // nothing live after (the case's allocator holds that), and the full count runs: no row drops a refusal. Each
+        // byte where the program pays little, else about 4,096 limits across its count and its last byte.
+        for (uint32_t oracle = 0; oracle < 2 && held; oracle++)
+        {
+            uint64_t full = oracle == 0 ? outcome.unpaid_bytes : expected.unpaid_bytes;
+            uint64_t stride = full <= 4096 ? 1 : full / 4096;
+            for (uint64_t at = 0; at <= full + stride - 1; at += stride)
+            {
+                uint64_t limit = at < full ? at : full; // the last step the full count, the runs' own
+                uint64_t spent = 0;
+                bool ended = false;
+                core::tracking_allocator_t own = {.parent = context->allocator, .limit_bytes = 0}; // nothing live after
+                if (oracle == 0)
+                {
+                    evaluator::outcome_t swept = {.allocator = core::allocator_of(&own)};
+                    evaluator::ran_t swept_ran =
+                        evaluator::run(bytecode::program(&program), function, {arguments, 1}, {.recursion_limit = 16, .step_budget = 100000, .unpaid = &spent, .unpaid_limit = limit}, &swept, evaluator::mode_t::trusting);
+                    ended = limit < full ? swept_ran == evaluator::ran_t::unpaid : swept_ran == evaluator::ran_t::ran;
+                    evaluator::destroy(&swept);
+                }
+                else
+                {
+                    interpreter::outcome_t swept = {.allocator = core::allocator_of(&own)};
+                    interpreter::ran_t swept_ran = interpreter::run(&built.ir, function, {arguments, 1}, {.recursion_limit = 16, .step_budget = 100000, .run_parent = nullptr, .unpaid = &spent, .unpaid_limit = limit}, &swept);
+                    ended = limit < full ? swept_ran == interpreter::ran_t::unpaid : swept_ran == interpreter::ran_t::ran;
+                    interpreter::destroy(&swept);
+                }
+                uint32_t live = core::live_count(&own);
+                core::destroy(&own);
+                if (!ended || live != 0)
+                {
+                    printf("%s: the %s's run at a limit of %llu of its %llu bytes did not end as it should, %u blocks live after\n", row.name, oracle == 0 ? "evaluator" : "interpreter", static_cast<unsigned long long>(limit),
+                           static_cast<unsigned long long>(full), live);
+                }
+                ended = ended && live == 0;
+                PYCO_SCRIPT_CHECK(context, ended);
+                held = held && ended;
+                if (limit == full)
+                {
+                    break; // the full count run, and every step short of it
+                }
+            }
+        }
         interpreter::destroy(&expected);
         evaluator::destroy(&outcome);
         bytecode::destroy(&program);
@@ -1334,4 +1474,304 @@ void every_row_says_what_pays_its_work(test::context_t *context)
         printf("%u rows, methods, built-ins or forms say nothing of what pays their work\n", unlisted);
     }
     PYCO_SCRIPT_CHECK(context, unlisted == 0);
+}
+
+void every_row_says_what_it_retains(test::context_t *context)
+{
+    // AQ214: the bytecode's table of what a row retains (`retained_of`) has an entry for every opcode and every array
+    // method. It is a switch over formats with no default, so a format added unlisted is also a build's error.
+    uint32_t unlisted = 0;
+    for (uint32_t index = 0; index < bytecode::opcode_count(); index++)
+    {
+        bytecode::instruction_t row = {.opcode = static_cast<bytecode::opcode_t>(index), .a = 0, .b = 1, .c = 2, .d = 0, .word = 0};
+        unlisted += bytecode::retained_of(row) == bytecode::retains_t::unlisted ? 1 : 0;
+    }
+    for (uint32_t index = 0; index < bytecode::ARRAY_METHOD_COUNT; index++)
+    {
+        unlisted += bytecode::retained_of(static_cast<bytecode::array_method_t>(index)) == bytecode::retains_t::unlisted ? 1 : 0;
+    }
+    PYCO_SCRIPT_CHECK(context, unlisted == 0);
+}
+
+void retaining_rows_are_the_irs_copies(test::context_t *context)
+{
+    // AQ214: the bytecode's `retained_of` and the IR's `touch_of` held to each other by codegen as it emits. Each row
+    // that retains is emitted for an IR instruction one of whose accesses copies, and each instruction that copies,
+    // but a call, emits a row that retains or moves, or none; either broken is emission's fault. So a row that copies
+    // in one table and reads in the other fails every compile that selects it. These programs reach every row that
+    // retains, at both levels, each compile its own check: a struct's copy, a case made and unpacked, a record element
+    // loaded, stored, pushed and inserted, an array's and a fixed array's slice, `last`, `reversed` of each, and a
+    // fixed array's repeated record.
+    static const char *const PROGRAMS[] = {
+        "cell :: struct { x int, y int }\n\n"
+        "bag :: struct { rows []cell, n int }\n\nf :: function(n int) int {\n    a := bag{ .rows = [cell{ .x = n }] }\n    b := a\n    b.rows.push(cell{ .x = 2 })\n    c := b.rows[0]\n    b.rows[1] = c\n    b.rows.insert(0, c)\n    d := b.rows[0 ..< 2]\n    e := b.rows.reversed()\n    last := b.rows.last()\n    return a.rows.length() + b.rows.length() + d.length() + e.length() + c.x + (last ?? cell{}).x\n}\n\nmain :: function() int {\n    return f(1)\n}\n",
+        "cell :: struct { x int, y int }\n\n"
+        "shape :: enum { empty, full(rows []cell, n int) }\n\nsize :: function(s shape) int {\n    return match s {\n        .full(rows, n) => rows.length() + n\n        .empty => 0\n    }\n}\n\nf :: function(n int) int {\n    rows := [cell{ .x = n }]\n    s := shape.full(rows, 3)\n    t := s\n    return size(s) + size(t) + size(shape.empty)\n}\n\nmain :: function() int {\n    return f(1)\n}\n",
+        "cell :: struct { x int, y int }\n\n"
+        "bin :: struct { items []cell, n int }\n\ntile :: struct { kind uint8 = 1 }\n\nf :: function(n int) int {\n    tiles := [100000]tile{}\n    fs := [3]bin{}\n    fs[0].items.push(cell{ .x = n })\n    g := fs[n]\n    fs[2] = g\n    h := fs[0 ..< 2]\n    r := fs.reversed()\n    many := [64]cell{}\n    many[n] = cell{ .x = 4 }\n    copied := many\n    return g.items.length() + h.length() + r[2].items.length() + fs[2].items.length() + copied[1].x + int(tiles[n].kind)\n}\n\nmain :: function() int {\n    return f(1)\n}\n",
+    };
+    // The rows that retain, by opcode, and by array method for `array_call`.
+    uint32_t by_opcode[512] = {};
+    uint32_t by_method[bytecode::ARRAY_METHOD_COUNT] = {};
+    for (const char *text : PROGRAMS)
+    {
+        for (uint32_t optimized = 0; optimized < 2; optimized++)
+        {
+            built_program_t built = {};
+            bytecode::verified_program_t program = {};
+            bool generated = generate_text(context, text, optimized == 1, false, &built, &program);
+            PYCO_SCRIPT_CHECK(context, generated);
+            if (generated)
+            {
+                const bytecode::program_t *block = bytecode::program(&program);
+                for (uint32_t function = 0; function < bytecode::function_count(block); function++)
+                {
+                    bytecode::function_t shown = bytecode::function(block, function);
+                    uint32_t words = 0;
+                    bytecode::instruction_t row = {};
+                    for (uint32_t at = 0; at < shown.code.count && bytecode::decode(shown.code.data, shown.code.count, at, &row, &words); at += words)
+                    {
+                        if (bytecode::retained_of(row) == bytecode::retains_t::none)
+                        {
+                            continue;
+                        }
+                        by_opcode[static_cast<uint32_t>(row.opcode) % 512]++;
+                        if (bytecode::opcode_info(row.opcode).format == bytecode::format_t::array_call)
+                        {
+                            by_method[static_cast<uint32_t>(bytecode::array_method_of(row)) % bytecode::ARRAY_METHOD_COUNT]++;
+                        }
+                    }
+                }
+                bytecode::destroy(&program);
+            }
+            destroy(&built);
+        }
+    }
+    const bytecode::opcode_t REACHED[] = {bytecode::opcode_t::copy, bytecode::opcode_t::make_case, bytecode::opcode_t::unpack_case, bytecode::opcode_t::array_load_record, bytecode::opcode_t::array_store_record,
+                                          bytecode::opcode_t::array_push_record, bytecode::opcode_t::array_insert_record, bytecode::opcode_t::array_slice, bytecode::opcode_t::fixed_load_record,
+                                          bytecode::opcode_t::fixed_store_record, bytecode::opcode_t::fixed_slice, bytecode::opcode_t::fixed_reversed, bytecode::opcode_t::fixed_fill_record};
+    printf("pyco-script-vm-tests: the rows that retain, as compiled:");
+    for (bytecode::opcode_t opcode : REACHED)
+    {
+        core::string_view_t name = bytecode::opcode_info(opcode).name;
+        printf(" %.*s %u", static_cast<int>(name.length), name.data, by_opcode[static_cast<uint32_t>(opcode) % 512]);
+        PYCO_SCRIPT_CHECK(context, by_opcode[static_cast<uint32_t>(opcode) % 512] > 0);
+    }
+    printf(", array_call's last %u and reversed %u\n", by_method[static_cast<uint32_t>(bytecode::array_method_t::last)], by_method[static_cast<uint32_t>(bytecode::array_method_t::reversed)]);
+    PYCO_SCRIPT_CHECK(context, by_method[static_cast<uint32_t>(bytecode::array_method_t::last)] > 0 && by_method[static_cast<uint32_t>(bytecode::array_method_t::reversed)] > 0);
+}
+
+void an_element_is_written_through_its_reference(test::context_t *context)
+{
+    // 06 R4: a record element written through its reference, at O0 and optimized, the VM's run held to the
+    // evaluator's in both stack modes (vm_runs_alike) and the checking evaluator's result exact:
+    // - a reference loop over an array whose storage another variable shares, so the writable reference makes the array
+    //   its own first (R5) and the other keeps its value: 1 x 100 + 11;
+    // - a nested element written through its path, `grid[1][n].x += 40`: 43;
+    // - an element argument past the array's length, which traps `index_out_of_bounds` at its binding;
+    // - AQ207's: a method's receiver through an element, its indexes before the arguments and its binding after them,
+    //   so an argument's trap comes first, a by-value argument is copied before a writable binding, and an array's
+    //   writing method through an element may read the array in its arguments;
+    // - AQ211's: a by-value walk of a fixed array under each of 06-3's writes of it, which walks a snapshot.
+    struct row_t
+    {
+        const char *name;
+        const char *text;
+        uint64_t result;
+        bytecode::trap_t trap;
+    };
+#define PYCO_SCRIPT_CELL "cell :: struct { x int, y int }\n\n"
+    static const row_t ROWS[] = {
+        {"a reference loop over shared storage", PYCO_SCRIPT_CELL "f :: function(n int) int {\n    a := [cell{ .x = n }, cell{ .x = 2 }]\n    b := a\n    for &mutable c in a {\n        c.x += 10\n    }\n    return b[0].x * 100 + a[0].x\n}\n\nmain :: function() int {\n    return f(1)\n}\n", 111, bytecode::trap_t::none},
+        {"an array written between two reference loops", PYCO_SCRIPT_CELL "f :: function(n int) int {\n    a := [cell{ .x = n }]\n    b := [cell{ .x = 2 }]\n    for &mutable c in a {\n        c.x += 1\n    }\n    a.push(cell{ .x = 5 })\n    for &mutable d in b {\n        d.x += a.length()\n    }\n    return a[0].x * 100 + b[0].x\n}\n\nmain :: function() int {\n    return f(1)\n}\n", 204, bytecode::trap_t::none},
+        {"an array written between two element arguments", PYCO_SCRIPT_CELL "look :: function(&c cell) int {\n    return c.x\n}\n\nf :: function(n int) int {\n    a := [cell{ .x = n }]\n    b := [cell{ .x = 2 }]\n    total := look(a[0])\n    a.push(cell{ .x = 5 })\n    total += look(b[0])\n    return total * 10 + a.length()\n}\n\nmain :: function() int {\n    return f(1)\n}\n", 32, bytecode::trap_t::none},
+        {"a nested element written", PYCO_SCRIPT_CELL "f :: function(n int) int {\n    grid := [[cell{ .x = n }], [cell{ .x = 2 }, cell{ .x = 3 }]]\n    grid[1][n].x += 40\n    return grid[1][1].x\n}\n\nmain :: function() int {\n    return f(1)\n}\n", 43, bytecode::trap_t::none},
+        {"an element argument past the length", PYCO_SCRIPT_CELL "bump :: function(&mutable c cell) {\n    c.x += 1\n}\n\nf :: function(n int) int {\n    a := [cell{ .x = n }]\n    bump(&mutable a[n + 4])\n    return a[0].x\n}\n\nmain :: function() int {\n    return f(1)\n}\n", 0, bytecode::trap_t::index_out_of_bounds},
+        // AQ207: a method's receiver through an element is found after every argument, as a `&mutable` or `&` one is.
+        {"a receiver's bounds after its argument's trap", PYCO_SCRIPT_CELL "cell.grow :: mutable function(amount int) {\n    this.x += amount\n}\n\nf :: function(n int) int {\n    cells := [cell{ .x = n }]\n    zero := n - 1\n    cells[9].grow(1 / zero)\n    return cells[0].x\n}\n\nmain :: function() int {\n    return f(1)\n}\n", 0, bytecode::trap_t::division_by_zero},
+        {"an array method's receiver bounds after its argument's trap", "split :: function(a int, b int) int {\n    return a / b\n}\n\nf :: function(n int) int {\n    grid := [[n], [2]]\n    zero := n - 1\n    grid[7].push(split(1, zero))\n    return grid.length()\n}\n\nmain :: function() int {\n    return f(1)\n}\n", 0, bytecode::trap_t::division_by_zero},
+        {"a by-value argument copied before its receiver's binding", PYCO_SCRIPT_CELL "cell.absorb :: mutable function(others []cell) {\n    this.x += others.length()\n}\n\nf :: function(n int) int {\n    cells := [cell{ .x = n }, cell{ .x = 2 }]\n    cells[0].absorb(cells)\n    return cells[0].x * 10 + cells.length()\n}\n\nmain :: function() int {\n    return f(1)\n}\n", 32, bytecode::trap_t::none},
+        {"a push through an element reading its array", "f :: function(n int) int {\n    grid := [[n], [2, 3]]\n    grid[n].push(grid.length())\n    return grid[1].length() * 10 + grid[1][2]\n}\n\nmain :: function() int {\n    return f(1)\n}\n", 32, bytecode::trap_t::none},
+        {"an insert through an element reading another", "f :: function(n int) int {\n    grid := [[n], [5, 6]]\n    grid[0].insert(0, grid[1][0])\n    return grid[0][0] * 10 + grid[0].length()\n}\n\nmain :: function() int {\n    return f(1)\n}\n", 52, bytecode::trap_t::none},
+        {"a fixed array's element written at a constant index once its references are dead (R43 counts)", PYCO_SCRIPT_CELL "bin :: struct { items []cell, n int }\n\nf :: function(n int) int {\n    fs := [2]bin{}\n    fs[0].items.push(cell{ .x = n })\n    for &mutable c in fs[0].items {\n        c.x += 1\n    }\n    fs[1].n = 5\n    for &mutable b in fs {\n        b.n += 1\n    }\n    fs[1].n += 10\n    return fs[0].items[0].x * 100 + fs[1].n\n}\n\nmain :: function() int {\n    return f(1)\n}\n", 216, bytecode::trap_t::none},
+        {"a scalar field's receiver through an element", "meters :: distinct int\n\nmeters.grow :: mutable function(amount int) {\n    this = this + meters(amount)\n}\n\nholder :: struct { m meters, k int }\n\nf :: function(n int) int {\n    hs := [holder{ .m = meters(n) }, holder{}]\n    hs[0].m.grow(hs.length())\n    return int(hs[0].m)\n}\n\nmain :: function() int {\n    return f(1)\n}\n", 3, bytecode::trap_t::none},
+        // AQ211: each way 06-3 adds to write an array but by its name is a write for a by-value walk of it, which
+        // then walks a snapshot (09, AQ188).
+        {"a reference loop's scalar stores under a by-value walk", "f :: function(n int) int {\n    grid := [3]int{}\n    grid[0] = n\n    grid[1] = 2\n    grid[2] = 3\n    total := 0\n    for value in grid {\n        for &mutable slot in grid {\n            slot += 10\n        }\n        total += value\n    }\n    return grid[0] * 100 + total\n}\n\nmain :: function() int {\n    return f(1)\n}\n", 3106, bytecode::trap_t::none},
+        {"a reference loop's record bindings under a by-value walk", PYCO_SCRIPT_CELL "f :: function(n int) int {\n    cells := [2]cell{}\n    cells[0] = cell{ .x = n }\n    cells[1] = cell{ .x = 2 }\n    total := 0\n    for c in cells {\n        for &mutable d in cells {\n            d.x += 10\n        }\n        total += c.x\n    }\n    return cells[0].x * 100 + total\n}\n\nmain :: function() int {\n    return f(1)\n}\n", 2103, bytecode::trap_t::none},
+        {"a reference loop over a field under a by-value walk of it", PYCO_SCRIPT_CELL "holder :: struct { cells [2]cell }\n\nf :: function(n int) int {\n    h := holder{}\n    h.cells[0] = cell{ .x = n }\n    h.cells[1] = cell{ .x = 2 }\n    total := 0\n    for c in h.cells {\n        for &mutable d in h.cells {\n            d.x += 10\n        }\n        total += c.x\n    }\n    return h.cells[0].x * 100 + total\n}\n\nmain :: function() int {\n    return f(1)\n}\n", 2103, bytecode::trap_t::none},
+        {"a write through an element path under a by-value walk", PYCO_SCRIPT_CELL "f :: function(n int) int {\n    cells := [2]cell{}\n    cells[0] = cell{ .x = n }\n    cells[1] = cell{ .x = 2 }\n    total := 0\n    for c in cells {\n        cells[1].x += 10\n        total += c.x\n    }\n    return cells[1].x * 100 + total\n}\n\nmain :: function() int {\n    return f(1)\n}\n", 2203, bytecode::trap_t::none},
+        {"a writing method through an element under a by-value walk", "f :: function(n int) int {\n    rows := [2][]int{}\n    rows[1] = [7]\n    total := n - 1\n    for r in rows {\n        rows[1].push(5)\n        total += r.length()\n    }\n    return rows[1].length() * 100 + total\n}\n\nmain :: function() int {\n    return f(1)\n}\n", 301, bytecode::trap_t::none},
+        {"an element passed by `&mutable` under a by-value walk", PYCO_SCRIPT_CELL "bump :: function(&mutable c cell) {\n    c.x += 10\n}\n\nf :: function(n int) int {\n    cells := [2]cell{}\n    cells[0] = cell{ .x = n }\n    cells[1] = cell{ .x = 2 }\n    total := 0\n    for c in cells {\n        bump(&mutable cells[1])\n        total += c.x\n    }\n    return cells[1].x * 100 + total\n}\n\nmain :: function() int {\n    return f(1)\n}\n", 2203, bytecode::trap_t::none},
+        {"a mutable method on an element under a by-value walk", PYCO_SCRIPT_CELL "cell.grow :: mutable function(amount int) {\n    this.x += amount\n}\n\nf :: function(n int) int {\n    cells := [2]cell{}\n    cells[0] = cell{ .x = n }\n    cells[1] = cell{ .x = 2 }\n    total := 0\n    for c in cells {\n        cells[1].grow(10)\n        total += c.x\n    }\n    return cells[1].x * 100 + total\n}\n\nmain :: function() int {\n    return f(1)\n}\n", 2203, bytecode::trap_t::none},
+    };
+#undef PYCO_SCRIPT_CELL
+    const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 10000};
+    for (const row_t &row : ROWS)
+    {
+        for (uint32_t optimized = 0; optimized < 2; optimized++)
+        {
+            built_program_t built = {};
+            bytecode::verified_program_t program = {};
+            bool generated = generate_text(context, row.text, optimized == 1, false, &built, &program);
+            if (!generated)
+            {
+                core::string_builder_t said = {.bytes = {.allocator = context->allocator}};
+                bool rendered = diagnostics::render_text(&built.diagnostics, &built.registry, &said);
+                printf("%s (optimized %u): not generated: %.*s\n", row.name, optimized, rendered ? static_cast<int>(said.bytes.count) : 0, said.bytes.data);
+                core::destroy(&said);
+            }
+            PYCO_SCRIPT_REQUIRE(context, generated);
+            uint32_t function = function_named(&program, "f");
+            PYCO_SCRIPT_REQUIRE(context, function != UINT32_MAX);
+            const uint64_t arguments[1] = {1};
+            PYCO_SCRIPT_CHECK(context, verifies_audited(context, &program, row.name));
+            PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, function, {arguments, 1}, limits, row.name));
+            evaluator::outcome_t outcome = {.allocator = context->allocator};
+            evaluator::ran_t ran = evaluator::run(bytecode::program(&program), function, {arguments, 1}, limits, &outcome, evaluator::mode_t::checking);
+            bool held = ran == evaluator::ran_t::ran && outcome.trap == row.trap && (row.trap != bytecode::trap_t::none || (outcome.results.count == 1 && outcome.results.data[0] == row.result));
+            if (!held)
+            {
+                printf("%s (optimized %u): ran %u, trap %u, %u results, first %llu\n", row.name, optimized, static_cast<uint32_t>(ran), static_cast<uint32_t>(outcome.trap), outcome.results.count,
+                       static_cast<unsigned long long>(outcome.results.count > 0 ? outcome.results.data[0] : 0));
+            }
+            PYCO_SCRIPT_CHECK(context, held);
+            evaluator::destroy(&outcome);
+            bytecode::destroy(&program);
+            destroy(&built);
+        }
+    }
+}
+
+// The input's unpaid limit for the case below, which the loop's first `last` passes.
+static constexpr uint64_t UNPAID_LIMIT = 300;
+
+void a_spent_count_ends_the_run_at_its_walk(test::context_t *context)
+{
+    // AQ204: a walk by `_count` refused past the input's unpaid limit ends the run `unpaid` at once, whichever row
+    // called the walk: an array of strings' `last` each step to a budget, under a limit its walk passes, ends within
+    // the loop's first steps, not at its end.
+    const char *text = "f :: function(n int) int {\n    xs := [\"ab{n}\", \"cd\"]\n    total := 0\n    for _ in 0 ..< 100 {\n        l := xs.last()\n        total += if l == none then 0 else 1\n    }\n    return total\n}\n\nmain :: function() int {\n    return f(1)\n}\n";
+    built_program_t built = {};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, generate_text(context, text, false, false, &built, &program));
+    uint32_t function = function_named(&program, "f");
+    PYCO_SCRIPT_REQUIRE(context, function != UINT32_MAX);
+    const uint64_t arguments[1] = {1};
+    uint64_t spent = 0;
+    evaluator::outcome_t outcome = {.allocator = context->allocator};
+    evaluator::ran_t ran = evaluator::run(bytecode::program(&program), function, {arguments, 1}, {.recursion_limit = 16, .step_budget = 100000, .unpaid = &spent, .unpaid_limit = UNPAID_LIMIT}, &outcome, evaluator::mode_t::trusting);
+    bool held = ran == evaluator::ran_t::unpaid && outcome.steps < 10 && outcome.unpaid_by_class[static_cast<uint32_t>(evaluator::unpaid_class_t::counted)] > 0;
+    if (!held)
+    {
+        printf("a spent count's walk: ran %u, %llu steps, %llu unpaid bytes (copied %llu, counted %llu)\n", static_cast<uint32_t>(ran), static_cast<unsigned long long>(outcome.steps), static_cast<unsigned long long>(outcome.unpaid_bytes),
+               static_cast<unsigned long long>(outcome.unpaid_by_class[0]), static_cast<unsigned long long>(outcome.unpaid_by_class[3]));
+    }
+    PYCO_SCRIPT_CHECK(context, held);
+    evaluator::destroy(&outcome);
+    bytecode::destroy(&program);
+    destroy(&built);
+}
+
+void allowed_element_pairs_verify_and_run_alike(test::context_t *context)
+{
+    // R43: every pair of references 09 and 11 allow verifies and runs alike, at O0 and optimized, the VM held to the
+    // evaluator, each shape through three roots: a local, a struct's field and a `&mutable` parameter. Each overlapping
+    // shape is refused by the checker (E0511, E1101); the bytecode fuzz's aimed mutations of the same shapes meet the
+    // verifier's rules.
+    struct shape_t
+    {
+        const char *name;
+        const char *body; // `A` and `B` the two arrays of `cell`, `total` an `int` the body adds to
+        const char *refused; // the checker's code, or none
+    };
+    static const shape_t SHAPES[] = {
+        {"a read element beside a writable one of another array", "    total += both(A[0], &mutable B[0])\n", nullptr},
+        {"two read elements of one array", "    total += pair(A[0], A[1])\n", nullptr},
+        {"an element and its array, both by `&`", "    total += with(A[0], A)\n", nullptr},
+        {"a writable element beside its array by value", "    total += copied(&mutable A[0], A)\n", nullptr},
+        {"a writable loop reading another array", "    for &mutable c in A {\n        c.x += B.length()\n        total += c.x\n    }\n", nullptr},
+        {"a read loop writing another array's element", "    for &c in A {\n        bump(&mutable B[0])\n        total += c.y\n    }\n", nullptr},
+        {"a nested writable loop", "    for &mutable c in A {\n        c.y += 1\n    }\n    for &mutable d in B {\n        total += d.y\n    }\n", nullptr},
+        {"two elements of one array, one writable", "    total += both(A[0], &mutable A[1])\n", "E0511"},
+        {"a writable element beside its array by `&`", "    total += mixed(&mutable A[0], A)\n", "E0511"},
+        {"a use of the array under its reference loop", "    for &mutable c in A {\n        c.x += A.length()\n    }\n", "E1101"},
+    };
+    static const char HEAD[] = "cell :: struct { x int, y int }\n\nholder :: struct { a []cell, b []cell }\n\n"
+                               "both :: function(&first cell, &mutable second cell) int {\n    second.y += first.x\n    return second.y\n}\n\n"
+                               "pair :: function(&first cell, &second cell) int {\n    return first.x + second.x\n}\n\n"
+                               "with :: function(&first cell, &items []cell) int {\n    return first.x + items.length()\n}\n\n"
+                               "copied :: function(&mutable first cell, items []cell) int {\n    first.x += 10\n    return items[0].x\n}\n\n"
+                               "mixed :: function(&mutable first cell, &items []cell) int {\n    first.x += 10\n    return items[0].x\n}\n\n"
+                               "bump :: function(&mutable spot cell) {\n    spot.y += 1\n}\n\n";
+    const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 10000};
+    for (const shape_t &shape : SHAPES)
+    {
+        for (uint32_t root = 0; root < 3; root++)
+        {
+            // A and B a local's, a field's of a local holder, or a `&mutable` parameter's.
+            core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+            bool made = core::append(&text, core::text(HEAD));
+            const char *a = root == 1 ? "h.a" : root == 2 ? "rows" : "first_rows";
+            const char *b = root == 1 ? "h.b" : root == 2 ? "others" : "second_rows";
+            core::string_builder_t body = {.bytes = {.allocator = context->allocator}};
+            for (const char *at = shape.body; *at != 0 && made; at++)
+            {
+                made = *at == 'A' ? core::append(&body, core::text(a)) : *at == 'B' ? core::append(&body, core::text(b)) : core::append(&body, core::string_view_t{at, 1});
+            }
+            const char *opening = root == 2 ? "run :: function(&mutable rows []cell, &mutable others []cell) int {\n    total := 0\n"
+                                  : root == 1 ? "run :: function(n int) int {\n    h := holder{ .a = [cell{ .x = n }, cell{ .x = 2 }], .b = [cell{ .x = 3 }] }\n    total := 0\n"
+                                              : "run :: function(n int) int {\n    first_rows := [cell{ .x = n }, cell{ .x = 2 }]\n    second_rows := [cell{ .x = 3 }]\n    total := 0\n";
+            const char *closing = root == 2 ? "    return total + rows[0].x + others[0].y\n}\n\nf :: function(n int) int {\n    rows := [cell{ .x = n }, cell{ .x = 2 }]\n    others := [cell{ .x = 3 }]\n    return run(&mutable rows, &mutable others)\n}\n"
+                                  : root == 1 ? "    return total + h.a[0].x + h.b[0].y\n}\n\nf :: function(n int) int {\n    return run(n)\n}\n"
+                                              : "    return total + first_rows[0].x + second_rows[0].y\n}\n\nf :: function(n int) int {\n    return run(n)\n}\n";
+            made = made && core::append(&text, core::text(opening)) && core::append(&text, core::view(&body)) && core::append(&text, core::text(closing)) &&
+                   core::append(&text, core::text("\nmain :: function() int {\n    return f(1)\n}\n")) && core::append(&text, core::string_view_t{"", 1}); // its NUL, so the text is a C string
+            PYCO_SCRIPT_REQUIRE(context, made);
+            const char *source = reinterpret_cast<const char *>(text.bytes.data);
+            for (uint32_t optimized = 0; optimized < 2; optimized++)
+            {
+                built_program_t built = {};
+                bytecode::verified_program_t program = {};
+                bool generated = generate_text(context, source, optimized == 1, false, &built, &program);
+                if (shape.refused != nullptr)
+                {
+                    core::string_builder_t said = {.bytes = {.allocator = context->allocator}};
+                    uint32_t at = 0;
+                    bool refused = !generated && diagnostics::render_text(&built.diagnostics, &built.registry, &said) && core::find(core::view(&said), core::text(shape.refused), &at);
+                    if (!refused)
+                    {
+                        printf("%s (root %u, optimized %u): not refused with %s: %.*s\n", shape.name, root, optimized, shape.refused, static_cast<int>(said.bytes.count), said.bytes.data);
+                    }
+                    PYCO_SCRIPT_CHECK(context, refused);
+                    core::destroy(&said);
+                    if (generated)
+                    {
+                        bytecode::destroy(&program);
+                    }
+                    destroy(&built);
+                    continue;
+                }
+                if (!generated)
+                {
+                    core::string_builder_t said = {.bytes = {.allocator = context->allocator}};
+                    bool rendered = diagnostics::render_text(&built.diagnostics, &built.registry, &said);
+                    printf("%s (root %u, optimized %u): not generated: %.*s\n", shape.name, root, optimized, rendered ? static_cast<int>(said.bytes.count) : 0, said.bytes.data);
+                    core::destroy(&said);
+                }
+                PYCO_SCRIPT_CHECK(context, generated);
+                if (generated)
+                {
+                    uint32_t function = function_named(&program, "f");
+                    const uint64_t arguments[1] = {1};
+                    PYCO_SCRIPT_CHECK(context, verifies_audited(context, &program, shape.name));
+                    PYCO_SCRIPT_CHECK(context, function != UINT32_MAX && vm_runs_alike(context, &program, function, {arguments, 1}, limits, shape.name));
+                    bytecode::destroy(&program);
+                }
+                destroy(&built);
+            }
+            core::destroy(&body);
+            core::destroy(&text);
+        }
+    }
 }

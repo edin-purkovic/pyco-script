@@ -1706,7 +1706,8 @@ static const _rule_case_t TEXT_CASES[] = {
 };
 
 static const bytecode::rule_t MEMORY_PROGRAM_RULES[] = {bytecode::rule_t::record_size,      bytecode::rule_t::record_depth, bytecode::rule_t::argument_reference, bytecode::rule_t::slot_unwritten,
-                                                        bytecode::rule_t::result_unwritten, bytecode::rule_t::field_offset, bytecode::rule_t::reference_targets,  bytecode::rule_t::field_result};
+                                                        bytecode::rule_t::result_unwritten, bytecode::rule_t::field_offset, bytecode::rule_t::reference_targets,  bytecode::rule_t::field_result,
+                                                        bytecode::rule_t::element_pinned, bytecode::rule_t::element_writable, bytecode::rule_t::argument_overlap}; // the last three by an_elements_pins_hold
 
 static const _rule_case_t STRUCT_CASES[] = {
     {"a record's fields not where the previous ended", bytecode::rule_t::record_extent, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _record_fields_shifted},
@@ -3607,9 +3608,9 @@ void field_references_hold_their_rules(test::context_t *context)
         bytecode::destroy(&many_program);
     }
     // The bytecode fuzz's seed at the cap, mutated (R22a): SLOTS_MAXIMUM - 1 slots, a duo {point, size} first, and its
-    // point's reference made twice. A target is a slot and a record, not an offset: a line's second point is the
-    // first's target, and accepted; the duo's size beside its point is a new one, past the cap, reference_targets at
-    // the second address_field.
+    // point's reference made twice. A target is a slot, a record and its offset (06 R43, places exact to their
+    // bytes): the first point's reference made twice is one target, and accepted; a line's second point and the duo's
+    // size beside its point are each a new one, past the cap, reference_targets at the second address_field.
     {
         const uint32_t SIZE[] = {static_cast<uint32_t>(type_t::int32), static_cast<uint32_t>(type_t::int32), static_cast<uint32_t>(type_t::int32)};
         const uint32_t LINE[] = {bytecode::RECORD_BASE + 0, bytecode::RECORD_BASE + 0};
@@ -3623,7 +3624,7 @@ void field_references_hold_their_rules(test::context_t *context)
             uint32_t second;
             bool accepted;
         };
-        const capped_case_t CAPPED[] = {{2, 16, 0, true}, {2, 16, 8, true}, {3, 20, 0, true}, {3, 20, 8, false}};
+        const capped_case_t CAPPED[] = {{2, 16, 0, true}, {2, 16, 8, false}, {3, 20, 0, true}, {3, 20, 8, false}};
         for (const capped_case_t &capped_case : CAPPED)
         {
             core::array_t<bytecode::slot_t> capped = {.allocator = context->allocator};
@@ -4239,5 +4240,670 @@ void counted_slots_are_written_at_the_entry(test::context_t *context)
         }
         PYCO_SCRIPT_CHECK(context, held);
         bytecode::destroy(&program);
+    }
+}
+
+// The cost case's shapes (below): a depth, 0 the wide shape, and whether the pins' audit is on.
+struct _pins_shape_t
+{
+    uint32_t depth;
+    bool audited;
+};
+
+static bool _measure_pins(test::context_t *context, void *user_data, uint32_t count, double *seconds);
+static bool _measure_calls(test::context_t *context, void *user_data, uint32_t count, double *seconds);
+
+void an_elements_pins_hold(test::context_t *context)
+{
+    const bytecode::verify_options_t AUDITED = {.audit_pins = true}; // each row's pins held to their walk (06 R43)
+    // 06 R43, the element rule's three rules, each in a program of its own on the methods program's records (1 a point,
+    // 2 a []point), three []point slots zeroed first, each element reference then read through after the row checked:
+    // - under a writable element reference into slot 0, slot 0 zeroed (`element_pinned`) and slot 1 zeroed (accepted);
+    // - a read reference into slot 0, then a writable one (`element_writable`);
+    // - slot 0 copied into slot 2 under a writable reference (`element_pinned`, AQ209's invariant) and under a read one
+    //   (accepted);
+    // - an element of slot 0 by `&` beside slot 0 by `&mutable` to one call (`argument_overlap`, E0511's rule);
+    // - slot 0 by `&` and as the same call's struct result's address (`argument_overlap`: a result is written).
+    using bytecode::instruction_t;
+    const uint32_t POINT = 1;
+    const uint32_t POINT_ARRAY = 2;
+    const bytecode::slot_t SLOTS[] = {{bytecode::slot_kind_t::memory, POINT_ARRAY, 0}, {bytecode::slot_kind_t::memory, POINT_ARRAY, 8}, {bytecode::slot_kind_t::memory, POINT_ARRAY, 16}};
+    const instruction_t ZEROED = {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = POINT_ARRAY << 8};
+    struct row_t
+    {
+        const char *name;
+        opcode_t first;   // the element reference into slot 0
+        opcode_t second;  // a second one into slot 0, or the row checked
+        uint32_t target;  // the row checked's slot, or a call
+        bool accepted;
+        bytecode::rule_t rule;
+    };
+    const row_t ROWS[] = {
+        {"slot 0 zeroed under a writable reference into it", opcode_t::array_element_mutable, opcode_t::zero, 0, false, bytecode::rule_t::element_pinned},
+        {"slot 1 zeroed under a writable reference into slot 0", opcode_t::array_element_mutable, opcode_t::zero, 8, true, bytecode::rule_t::element_pinned},
+        {"a writable reference under a read one", opcode_t::array_element, opcode_t::array_element_mutable, 0, false, bytecode::rule_t::element_writable},
+        {"slot 0 copied under a writable reference into it", opcode_t::array_element_mutable, opcode_t::copy, 0, false, bytecode::rule_t::element_pinned},
+        {"slot 0 copied under a read reference into it", opcode_t::array_element, opcode_t::copy, 0, true, bytecode::rule_t::element_pinned},
+        {"an element by `&` beside its array by `&mutable`", opcode_t::array_element, opcode_t::call, 0, false, bytecode::rule_t::argument_overlap},
+        {"an array by `&` and as its call's result's address", opcode_t::array_element, opcode_t::call, 1, false, bytecode::rule_t::argument_overlap},
+    };
+    const bytecode::type_t PINS_ADDRESSES[] = {bytecode::type_t::address, bytecode::type_t::address};
+    const bytecode::parameter_mode_t BOTH_MODES[] = {bytecode::parameter_mode_t::reference, bytecode::parameter_mode_t::mutable_reference};
+    const bytecode::slot_t BOTH_SLOTS[] = {{bytecode::slot_kind_t::parameter, POINT, 0}, {bytecode::slot_kind_t::parameter, POINT_ARRAY, 1}};
+    const instruction_t BOTH_CODE[] = {{.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}};
+    // kept(&xs []point) []point: its result written whole, then returned.
+    const bytecode::parameter_mode_t KEPT_MODES[] = {bytecode::parameter_mode_t::reference, bytecode::parameter_mode_t::value};
+    const bytecode::slot_t KEPT_SLOTS[] = {{bytecode::slot_kind_t::parameter, POINT_ARRAY, 0}, {bytecode::slot_kind_t::result, POINT_ARRAY, 0}};
+    const instruction_t KEPT_CODE[] = {{.opcode = opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = POINT_ARRAY << 8}, {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}};
+    for (const row_t &row : ROWS)
+    {
+        instruction_t code[16] = {};
+        uint32_t count = 0;
+        for (uint32_t slot = 0; slot < 3; slot++)
+        {
+            code[count++] = {.opcode = opcode_t::address_of, .a = static_cast<uint8_t>(slot), .b = 0, .c = 0, .d = 0, .word = 8 * slot};
+            instruction_t zeroed = ZEROED;
+            zeroed.a = static_cast<uint8_t>(slot);
+            code[count++] = zeroed;
+        }
+        code[count++] = {.opcode = opcode_t::load_immediate, .a = 3, .b = static_cast<uint8_t>(bytecode::type_t::int32), .c = 0, .d = 0, .word = 0};
+        code[count++] = {.opcode = row.first, .a = 4, .b = 0, .c = 3, .d = 0, .word = 3u | POINT << 8};
+        switch (row.second)
+        {
+        case opcode_t::zero:
+            code[count++] = {.opcode = opcode_t::zero, .a = static_cast<uint8_t>(row.target / 8), .b = 0, .c = 0, .d = 0, .word = POINT_ARRAY << 8};
+            break;
+        case opcode_t::array_element_mutable:
+            code[count++] = {.opcode = opcode_t::array_element_mutable, .a = 5, .b = 0, .c = 3, .d = 0, .word = 3u | POINT << 8};
+            break;
+        case opcode_t::copy:
+            code[count++] = {.opcode = opcode_t::copy, .a = 2, .b = 0, .c = 0, .d = 0, .word = POINT_ARRAY << 8};
+            break;
+        default: // a call of `both`, its window at register 6
+            code[count++] = {.opcode = opcode_t::move, .a = 6, .b = static_cast<uint8_t>(row.target == 1 ? 0 : 4), .c = 0, .d = 0, .word = 0};
+            code[count++] = {.opcode = opcode_t::move, .a = 7, .b = 0, .c = 0, .d = 0, .word = 0};
+            code[count++] = {.opcode = opcode_t::call, .a = 6, .b = 2, .c = 0, .d = 0, .word = row.target == 1 ? 2u : 1u}; // `both`, or `kept`
+            break;
+        }
+        code[count++] = {.opcode = opcode_t::load_through, .a = 5, .b = 4, .c = static_cast<uint8_t>(bytecode::type_t::int32), .d = 0, .word = 0};
+        code[count++] = {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0};
+        const hand_function_t functions[3] = {
+            {.name = "pinned", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = row.second == opcode_t::call ? 8u : 6u, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {code, count}, .name_range = {}, .modes = {},
+             .slots = {SLOTS, 3}, .memory_size = 24, .counted_first = 0, .counted_count = 3},
+            {.name = "both", .parameters = {PINS_ADDRESSES, 2}, .results = {}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {BOTH_CODE, 1}, .name_range = {},
+             .modes = {BOTH_MODES, 2}, .slots = {BOTH_SLOTS, 2}, .memory_size = 0, .counted_first = 0, .counted_count = 0},
+            {.name = "kept", .parameters = {PINS_ADDRESSES, 2}, .results = {}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {KEPT_CODE, 2}, .name_range = {},
+             .modes = {KEPT_MODES, 2}, .slots = {KEPT_SLOTS, 2}, .memory_size = 0, .counted_first = 0, .counted_count = 0},
+        };
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, functions, 3, false, &program, &METHOD_MEMORY));
+        bytecode::rejection_t rejection = {};
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection, AUDITED);
+        bool held = row.accepted ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == row.rule && rejection.function == 0;
+        if (!held)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: verified %u, %.*s at function %u, offset %u\n", row.name, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        bytecode::destroy(&program);
+    }
+    // One element reference passed to two calls (R43.3's last places, remembered for the function): `both(&a[0],
+    // &mutable b)`, accepted, then `flipped(&mutable a, &a[0])`, `argument_overlap`. The second call asks the
+    // element's last place, after its array's, from the first call's memory, which must be the array's slot: a raise
+    // carries a pin down its chain, so only the asking side shows a wrong last place.
+    {
+        instruction_t code[16] = {};
+        uint32_t count = 0;
+        for (uint32_t slot = 0; slot < 3; slot++)
+        {
+            code[count++] = {.opcode = opcode_t::address_of, .a = static_cast<uint8_t>(slot), .b = 0, .c = 0, .d = 0, .word = 8 * slot};
+            instruction_t zeroed = ZEROED;
+            zeroed.a = static_cast<uint8_t>(slot);
+            code[count++] = zeroed;
+        }
+        code[count++] = {.opcode = opcode_t::load_immediate, .a = 3, .b = static_cast<uint8_t>(bytecode::type_t::int32), .c = 0, .d = 0, .word = 0};
+        code[count++] = {.opcode = opcode_t::array_element, .a = 4, .b = 0, .c = 3, .d = 0, .word = 3u | POINT << 8};
+        code[count++] = {.opcode = opcode_t::move, .a = 6, .b = 4, .c = 0, .d = 0, .word = 0};
+        code[count++] = {.opcode = opcode_t::move, .a = 7, .b = 1, .c = 0, .d = 0, .word = 0};
+        code[count++] = {.opcode = opcode_t::call, .a = 6, .b = 2, .c = 0, .d = 0, .word = 1}; // both(&a[0], &mutable b)
+        code[count++] = {.opcode = opcode_t::move, .a = 6, .b = 0, .c = 0, .d = 0, .word = 0};
+        code[count++] = {.opcode = opcode_t::move, .a = 7, .b = 4, .c = 0, .d = 0, .word = 0};
+        code[count++] = {.opcode = opcode_t::call, .a = 6, .b = 2, .c = 0, .d = 0, .word = 2}; // flipped(&mutable a, &a[0])
+        code[count++] = {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0};
+        static const bytecode::parameter_mode_t FLIPPED_MODES[] = {bytecode::parameter_mode_t::mutable_reference, bytecode::parameter_mode_t::reference};
+        const bytecode::slot_t FLIPPED_SLOTS[] = {{bytecode::slot_kind_t::parameter, POINT_ARRAY, 0}, {bytecode::slot_kind_t::parameter, POINT, 1}};
+        const hand_function_t functions[3] = {
+            {.name = "twice", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 8, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {code, count}, .name_range = {}, .modes = {},
+             .slots = {SLOTS, 3}, .memory_size = 24, .counted_first = 0, .counted_count = 3},
+            {.name = "both", .parameters = {PINS_ADDRESSES, 2}, .results = {}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {BOTH_CODE, 1}, .name_range = {},
+             .modes = {BOTH_MODES, 2}, .slots = {BOTH_SLOTS, 2}, .memory_size = 0, .counted_first = 0, .counted_count = 0},
+            {.name = "flipped", .parameters = {PINS_ADDRESSES, 2}, .results = {}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {BOTH_CODE, 1}, .name_range = {},
+             .modes = {FLIPPED_MODES, 2}, .slots = {FLIPPED_SLOTS, 2}, .memory_size = 0, .counted_first = 0, .counted_count = 0},
+        };
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, functions, 3, false, &program, &METHOD_MEMORY));
+        bytecode::rejection_t rejection = {};
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection, AUDITED);
+        bool held = verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::argument_overlap && rejection.function == 0;
+        if (!held)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("one element passed to two calls, the second beside its array: verified %u, %.*s at function %u, offset %u\n", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function,
+                   rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        bytecode::destroy(&program);
+    }
+    // The pins' index is each function's (AQ216): `held` ends on its loop's body, last in code order, with a writable
+    // reference into its slot 0's element live across the back edge; `passed` then passes its own slot 0, of the same
+    // root number, offset and record, alone to a `&mutable` parameter. Accepted: no count of `held`'s stands at
+    // `passed`'s call.
+    {
+        const uint8_t int32 = static_cast<uint8_t>(bytecode::type_t::int32);
+        const instruction_t HELD_CODE[] = {
+            {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0},
+            {.opcode = opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = POINT_ARRAY << 8},
+            {.opcode = opcode_t::load_immediate, .a = 2, .b = int32, .c = 0, .d = 0, .word = 0},
+            {.opcode = opcode_t::array_element_mutable, .a = 3, .b = 1, .c = 2, .d = 0, .word = 2u | POINT << 8},
+            {.opcode = opcode_t::step, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+            {.opcode = opcode_t::branch_equal_signed_short, .a = 0, .b = 0, .c = 0, .d = 0, .word = 3}, // to the body
+            {.opcode = opcode_t::load_through, .a = 4, .b = 3, .c = int32, .d = 0, .word = 0},
+            {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+            {.opcode = opcode_t::store_through, .a = 2, .b = 3, .c = int32, .d = 0, .word = 0},
+            {.opcode = opcode_t::jump, .a = 0, .b = 0, .c = 0, .d = 0, .word = static_cast<uint32_t>(-10)}, // to the step, ten words back from the next row
+        };
+        const instruction_t PASSED_CODE[] = {
+            {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+            {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = POINT_ARRAY << 8},
+            {.opcode = opcode_t::move, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0},
+            {.opcode = opcode_t::call, .a = 1, .b = 1, .c = 0, .d = 0, .word = 2},
+            {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        };
+        const instruction_t TAKES_CODE[] = {{.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}};
+        const bytecode::type_t HELD_PARAMETERS[] = {bytecode::type_t::int32};
+        const bytecode::type_t TAKES_PARAMETERS[] = {bytecode::type_t::address};
+        static const bytecode::parameter_mode_t TAKES_MODES[] = {bytecode::parameter_mode_t::mutable_reference};
+        const bytecode::slot_t TAKES_SLOTS[] = {{bytecode::slot_kind_t::parameter, POINT_ARRAY, 0}};
+        const bytecode::slot_t ONE_ARRAY[] = {{bytecode::slot_kind_t::memory, POINT_ARRAY, 0}};
+        const hand_function_t functions[3] = {
+            {.name = "held", .parameters = {HELD_PARAMETERS, 1}, .results = {}, .write_back_count = 0, .frame_size = 5, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {HELD_CODE, 10}, .name_range = {},
+             .modes = {}, .slots = {ONE_ARRAY, 1}, .memory_size = 8, .counted_first = 0, .counted_count = 1},
+            {.name = "passed", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {PASSED_CODE, 5}, .name_range = {}, .modes = {},
+             .slots = {ONE_ARRAY, 1}, .memory_size = 8, .counted_first = 0, .counted_count = 1},
+            {.name = "takes", .parameters = {TAKES_PARAMETERS, 1}, .results = {}, .write_back_count = 0, .frame_size = 1, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {TAKES_CODE, 1}, .name_range = {},
+             .modes = {TAKES_MODES, 1}, .slots = {TAKES_SLOTS, 1}, .memory_size = 0, .counted_first = 0, .counted_count = 0},
+        };
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, functions, 3, false, &program, &METHOD_MEMORY));
+        bytecode::rejection_t rejection = {};
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection, AUDITED);
+        if (verified != bytecode::verified_t::accepted)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("a function's pins left for the next one's call: verified %u, %.*s at function %u, offset %u\n", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+            PYCO_SCRIPT_UNUSED(disassembles_as(context, &program, "", "held"));
+        }
+        PYCO_SCRIPT_CHECK(context, verified == bytecode::verified_t::accepted);
+        bytecode::destroy(&program);
+    }
+    // Places exact to their bytes (R43.1): a holder {cells []point, n int32} whose cells a writable reference pins.
+    // Its n stored through the holder's reference is no write of cells, accepted; the holder zeroed whole is.
+    const uint32_t H_POINT[] = {static_cast<uint32_t>(bytecode::type_t::int32), static_cast<uint32_t>(bytecode::type_t::int32)};
+    const uint32_t H_POINTS[] = {bytecode::RECORD_BASE + 0};
+    const uint32_t H_HOLDER[] = {bytecode::RECORD_BASE + 1, static_cast<uint32_t>(bytecode::type_t::int32)};
+    const hand_record_t H_RECORDS[] = {{{H_POINT, 2}}, {{H_POINTS, 1}, bytecode::record_kind_t::array}, {{H_HOLDER, 2}}};
+    const hand_memory_t H_MEMORY = {{H_RECORDS, 3}, {}, {}, {}, {}, {}};
+    const bytecode::slot_t H_SLOTS[] = {{bytecode::slot_kind_t::memory, 2, 0}};
+    for (uint32_t whole = 0; whole < 2; whole++)
+    {
+        const uint8_t int32 = static_cast<uint8_t>(bytecode::type_t::int32);
+        const instruction_t written = whole == 1 ? instruction_t{.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 2u << 8} : instruction_t{.opcode = opcode_t::store_through, .a = 2, .b = 0, .c = int32, .d = 0, .word = 8};
+        const instruction_t code[] = {
+            {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+            {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 2u << 8},
+            {.opcode = opcode_t::address_field, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0},
+            {.opcode = opcode_t::load_immediate, .a = 2, .b = int32, .c = 0, .d = 0, .word = 0},
+            {.opcode = opcode_t::array_element_mutable, .a = 3, .b = 1, .c = 2, .d = 0, .word = 2u},
+            written,
+            {.opcode = opcode_t::load_through, .a = 4, .b = 3, .c = int32, .d = 0, .word = 0},
+            {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        };
+        const hand_function_t holder = {.name = "holder", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 5, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {code, 8}, .name_range = {},
+                                         .modes = {}, .slots = {H_SLOTS, 1}, .memory_size = 16, .counted_first = 0, .counted_count = 1};
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &holder, 1, false, &program, &H_MEMORY));
+        bytecode::rejection_t rejection = {};
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection, AUDITED);
+        bool held = whole == 0 ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::element_pinned;
+        if (!held)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("a holder's %s under a writable reference into its cells: verified %u, %.*s at offset %u\n", whole == 1 ? "whole zero" : "n stored", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        bytecode::destroy(&program);
+    }
+    // The pins as a block enters (the counts, RX69, RX76): a writable reference into a []point slot, then a branch to
+    // the block that reads it; the block between, next in code order, has the reference dead, so its zero of the slot
+    // is no write under a pin, accepted. Its frame's states are its predecessor's, so its entry must move the pins by
+    // its liveness alone.
+    {
+        const uint8_t int32 = static_cast<uint8_t>(bytecode::type_t::int32);
+        // r0 the parameter the branch reads, so neither way is decided at verification.
+        const instruction_t code[] = {
+            {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0},
+            {.opcode = opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+            {.opcode = opcode_t::load_immediate, .a = 2, .b = int32, .c = 0, .d = 0, .word = 0},
+            {.opcode = opcode_t::array_element_mutable, .a = 3, .b = 1, .c = 2, .d = 0, .word = 2u},
+            {.opcode = opcode_t::branch_equal_signed_short, .a = 0, .b = 0, .c = 0, .d = 0, .word = 3}, // past three words, to the reading block
+            {.opcode = opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+            {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+            {.opcode = opcode_t::load_through, .a = 4, .b = 3, .c = int32, .d = 0, .word = 0},
+            {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        };
+        const bytecode::type_t E_PARAMETERS[] = {bytecode::type_t::int32};
+        const bytecode::slot_t E_SLOTS[] = {{bytecode::slot_kind_t::memory, 1, 0}};
+        const hand_function_t entered = {.name = "entered", .parameters = {E_PARAMETERS, 1}, .results = {}, .write_back_count = 0, .frame_size = 5, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {code, 9}, .name_range = {},
+                                          .modes = {}, .slots = {E_SLOTS, 1}, .memory_size = 8, .counted_first = 0, .counted_count = 1};
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &entered, 1, false, &program, &H_MEMORY));
+        bytecode::rejection_t rejection = {};
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection, AUDITED);
+        if (verified != bytecode::verified_t::accepted)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("a slot zeroed where its element's reference is dead: verified %u, %.*s at offset %u\n", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, verified == bytecode::verified_t::accepted);
+        bytecode::destroy(&program);
+    }
+    // A fixed array's place pinned (the counts, RX71): holder {f [2]S, k int32}, S {items []point, n int32}, and a
+    // writable reference into f[0].items' element live, bound through f's element at a register index, so its chain
+    // pins f[0].items' word and f's whole place. A fixed array's place is no leaf: codegen writes an element at a
+    // constant index as a field of f's place, so a use narrower than f, inside it, meets the pin by f's own count.
+    // f[0] and f[1] stored whole (`fixed_store_record`, its elements always one place) and f zeroed are each
+    // `element_pinned`, and so is f[1].n stored as f's field at its constant offset; holder.k beside f is accepted.
+    {
+        const uint8_t int32 = static_cast<uint8_t>(bytecode::type_t::int32);
+        const uint32_t X_POINT[] = {static_cast<uint32_t>(bytecode::type_t::int32), static_cast<uint32_t>(bytecode::type_t::int32)};
+        const uint32_t X_POINTS[] = {bytecode::RECORD_BASE + 0};
+        const uint32_t X_S[] = {bytecode::RECORD_BASE + 1, static_cast<uint32_t>(bytecode::type_t::int32)};
+        const uint32_t X_F[] = {bytecode::RECORD_BASE + 2};
+        const uint32_t X_HOLDER[] = {bytecode::RECORD_BASE + 3, static_cast<uint32_t>(bytecode::type_t::int32)};
+        const hand_record_t X_RECORDS[] = {{{X_POINT, 2}}, {{X_POINTS, 1}, bytecode::record_kind_t::array}, {{X_S, 2}}, {{X_F, 1}, bytecode::record_kind_t::fixed, 2}, {{X_HOLDER, 2}}};
+        const hand_memory_t X_MEMORY = {{X_RECORDS, 5}, {}, {}, {}, {}, {}};
+        const bytecode::slot_t X_SLOTS[] = {{bytecode::slot_kind_t::memory, 4, 0}, {bytecode::slot_kind_t::memory, 2, 40}};
+        struct fixed_row_t
+        {
+            const char *name;
+            instruction_t checked;
+            bool accepted;
+        };
+        const fixed_row_t FIXED_ROWS[] = {
+            {"f[0] stored whole", {.opcode = opcode_t::fixed_store_record, .a = 7, .b = 1, .c = 2, .d = 0, .word = 3u << 8}, false},
+            {"f zeroed", {.opcode = opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = 3u << 8}, false},
+            {"f[1] stored whole", {.opcode = opcode_t::fixed_store_record, .a = 7, .b = 1, .c = 8, .d = 0, .word = 3u << 8}, false},
+            {"f[1].n stored at its constant offset in f", {.opcode = opcode_t::store_through, .a = 2, .b = 1, .c = int32, .d = 0, .word = 24}, false},
+            {"holder.k beside f stored", {.opcode = opcode_t::store_through, .a = 2, .b = 0, .c = int32, .d = 0, .word = 32}, true},
+        };
+        for (const fixed_row_t &row : FIXED_ROWS)
+        {
+            const instruction_t code[] = {
+                {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+                {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 4u << 8},
+                {.opcode = opcode_t::address_of, .a = 7, .b = 0, .c = 0, .d = 0, .word = 40},
+                {.opcode = opcode_t::zero, .a = 7, .b = 0, .c = 0, .d = 0, .word = 2u << 8},
+                {.opcode = opcode_t::address_field, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0},
+                {.opcode = opcode_t::load_immediate, .a = 2, .b = int32, .c = 0, .d = 0, .word = 0},
+                {.opcode = opcode_t::load_immediate, .a = 8, .b = int32, .c = 0, .d = 0, .word = 1},
+                {.opcode = opcode_t::fixed_element_mutable, .a = 3, .b = 1, .c = 2, .d = 0, .word = 2u | 3u << 8},
+                {.opcode = opcode_t::address_field, .a = 4, .b = 3, .c = 0, .d = 0, .word = 0},
+                {.opcode = opcode_t::array_element_mutable, .a = 5, .b = 4, .c = 2, .d = 0, .word = 2u | 0u << 8},
+                row.checked,
+                {.opcode = opcode_t::load_through, .a = 6, .b = 5, .c = int32, .d = 0, .word = 0},
+                {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+            };
+            const hand_function_t fixed = {.name = "fixed", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 9, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {code, 13}, .name_range = {},
+                                            .modes = {}, .slots = {X_SLOTS, 2}, .memory_size = 56, .counted_first = 0, .counted_count = 2};
+            bytecode::program_t program = {};
+            PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &fixed, 1, false, &program, &X_MEMORY));
+            bytecode::rejection_t rejection = {};
+            bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection, AUDITED);
+            bool held = row.accepted ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::element_pinned && rejection.offset == 20;
+            if (!held)
+            {
+                core::string_view_t name = bytecode::rule_name(rejection.rule);
+                printf("%s under a writable reference into f[0].items' element: verified %u, %.*s at offset %u\n", row.name, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.offset);
+                PYCO_SCRIPT_UNUSED(disassembles_as(context, &program, "", row.name));
+            }
+            PYCO_SCRIPT_CHECK(context, held);
+            bytecode::destroy(&program);
+        }
+    }
+    // A case made of a payload whose array an element reference pins (AQ214): payload {items []point}, an enum of one
+    // case of it, and a reference into the payload's items' element live across `make_case`, which copies the payload
+    // into the enum, so the array's storage gains a count: `element_pinned` under a writable reference, accepted under
+    // a read one, as any copy is.
+    {
+        const uint8_t int32 = static_cast<uint8_t>(bytecode::type_t::int32);
+        const uint32_t C_POINT[] = {static_cast<uint32_t>(bytecode::type_t::int32), static_cast<uint32_t>(bytecode::type_t::int32)};
+        const uint32_t C_POINTS[] = {bytecode::RECORD_BASE + 0};
+        const uint32_t C_PAYLOAD[] = {bytecode::RECORD_BASE + 1};
+        const uint32_t C_CASES[] = {bytecode::RECORD_BASE + 2};
+        const hand_record_t C_RECORDS[] = {{{C_POINT, 2}}, {{C_POINTS, 1}, bytecode::record_kind_t::array}, {{C_PAYLOAD, 1}}, {{C_CASES, 1}, bytecode::record_kind_t::enumeration}};
+        const hand_memory_t C_MEMORY = {{C_RECORDS, 4}, {}, {}, {}, {}, {}};
+        const bytecode::slot_t C_SLOTS[] = {{bytecode::slot_kind_t::memory, 2, 0}, {bytecode::slot_kind_t::memory, 3, 8}};
+        for (uint32_t writable = 0; writable < 2; writable++)
+        {
+            const instruction_t code[] = {
+                {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+                {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 2u << 8},
+                {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 8},
+                {.opcode = opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = 3u << 8},
+                {.opcode = opcode_t::address_field, .a = 2, .b = 0, .c = 0, .d = 0, .word = 0},
+                {.opcode = opcode_t::load_immediate, .a = 3, .b = int32, .c = 0, .d = 0, .word = 0},
+                {.opcode = writable == 1 ? opcode_t::array_element_mutable : opcode_t::array_element, .a = 4, .b = 2, .c = 3, .d = 0, .word = 0u << 8},
+                {.opcode = opcode_t::make_case, .a = 1, .b = 0, .c = 0, .d = 0, .word = 2u << 8},
+                {.opcode = opcode_t::load_through, .a = 5, .b = 4, .c = int32, .d = 0, .word = 0},
+                {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+            };
+            const hand_function_t cased = {.name = "cased", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 6, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {code, 10}, .name_range = {},
+                                            .modes = {}, .slots = {C_SLOTS, 2}, .memory_size = 24, .counted_first = 0, .counted_count = 2};
+            bytecode::program_t program = {};
+            PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &cased, 1, false, &program, &C_MEMORY));
+            bytecode::rejection_t rejection = {};
+            bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection, AUDITED);
+            bool held = writable == 0 ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::element_pinned;
+            if (!held)
+            {
+                core::string_view_t name = bytecode::rule_name(rejection.rule);
+                printf("a case made of a payload under a %s reference into its array: verified %u, %.*s at offset %u\n", writable == 1 ? "writable" : "read", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data,
+                       rejection.offset);
+                PYCO_SCRIPT_UNUSED(disassembles_as(context, &program, "", "cased"));
+            }
+            PYCO_SCRIPT_CHECK(context, held);
+            bytecode::destroy(&program);
+        }
+    }
+    // An element of a program constant's cell (R43, as ruled): a `[]point` constant read in place, and an element
+    // row on its reference, read or writable, is `constant_cell`, so no chain of the pins ends at a constant's cell.
+    {
+        const uint8_t int32 = static_cast<uint8_t>(bytecode::type_t::int32);
+        static const uint8_t ZERO_WORD[8] = {};
+        const hand_constant_t K_CONSTANTS[] = {{1, {ZERO_WORD, 8}}};
+        const hand_memory_t K_MEMORY = {{H_RECORDS, 3}, {K_CONSTANTS, 1}, {}, {}, {}, {}};
+        for (uint32_t writable = 0; writable < 2; writable++)
+        {
+            const instruction_t code[] = {
+                {.opcode = opcode_t::constant_address, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+                {.opcode = opcode_t::load_immediate, .a = 1, .b = int32, .c = 0, .d = 0, .word = 0},
+                {.opcode = writable == 1 ? opcode_t::array_element_mutable : opcode_t::array_element, .a = 2, .b = 0, .c = 1, .d = 0, .word = 0u << 8},
+                {.opcode = opcode_t::load_through, .a = 3, .b = 2, .c = int32, .d = 0, .word = 0},
+                {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+            };
+            const hand_function_t celled = {.name = "celled", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 4, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {code, 5}, .name_range = {},
+                                             .modes = {}, .slots = {}, .memory_size = 0, .counted_first = 0, .counted_count = 0};
+            bytecode::program_t program = {};
+            PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &celled, 1, false, &program, &K_MEMORY));
+            bytecode::rejection_t rejection = {};
+            bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection, AUDITED);
+            bool held = verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::constant_cell && rejection.offset == 4;
+            if (!held)
+            {
+                core::string_view_t name = bytecode::rule_name(rejection.rule);
+                printf("a %s element of a constant's cell: verified %u, %.*s at offset %u\n", writable == 1 ? "writable" : "read", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.offset);
+                PYCO_SCRIPT_UNUSED(disassembles_as(context, &program, "", "celled"));
+            }
+            PYCO_SCRIPT_CHECK(context, held);
+            bytecode::destroy(&program);
+        }
+    }
+    // The cost case's three shapes, small, under the audit: each row's counts held to the walk, flat, nested and wide.
+    _pins_shape_t shapes[3] = {{1, true}, {bytecode::RECORD_DEPTH_MAXIMUM - 1, true}, {0, true}};
+    for (_pins_shape_t &shape : shapes)
+    {
+        double seconds = 0;
+        PYCO_SCRIPT_CHECK(context, _measure_pins(context, &shape, 64, &seconds));
+        PYCO_SCRIPT_CHECK(context, shape.depth == 0 || _measure_calls(context, &shape, 300, &seconds)); // its calls, audited
+    }
+}
+
+// R43's pin pass alone, timed: 240 writable element references live at once, each into an array slot of its own so
+// none pins another's array, each bound through `depth` levels of element rows (an array of arrays, `depth` deep, to a
+// point, so its chain has `depth` places), then `count` stores through them in turn, with a jump to the next row every
+// eight rows so the liveness runs over as many blocks. The records: 0 a point, k an array of k - 1, to
+// RECORD_DEPTH_MAXIMUM. Depth 0 is the wide shape: one slot, a struct of 240 arrays of points and an int32 last, each
+// array pinned by an element reference into it, and every other row a store into the struct's int32 through the
+// slot's reference, its pins' check down a path through the struct's 241 fields.
+static uint32_t _NESTED_FIELDS[bytecode::RECORD_DEPTH_MAXIMUM];
+static hand_record_t _NESTED_RECORDS[bytecode::RECORD_DEPTH_MAXIMUM];
+static uint32_t _WIDE_FIELDS[241];
+
+static bool _measure_pins(test::context_t *context, void *user_data, uint32_t count, double *seconds)
+{
+    const _pins_shape_t &shape = *static_cast<const _pins_shape_t *>(user_data);
+    const uint32_t depth = shape.depth; // levels of element rows, 1 to RECORD_DEPTH_MAXIMUM - 1; 0 the wide shape
+    const bool wide = depth == 0;
+    constexpr uint32_t REFERENCES = 240;
+    static const uint32_t POINT[] = {static_cast<uint32_t>(bytecode::type_t::int32), static_cast<uint32_t>(bytecode::type_t::int32)};
+    _NESTED_RECORDS[0] = {{POINT, 2}};
+    for (uint32_t level = 1; level <= (wide ? 1 : depth); level++)
+    {
+        _NESTED_FIELDS[level] = bytecode::RECORD_BASE + level - 1;
+        _NESTED_RECORDS[level] = {{&_NESTED_FIELDS[level], 1}, bytecode::record_kind_t::array};
+    }
+    for (uint32_t field = 0; field < REFERENCES; field++)
+    {
+        _WIDE_FIELDS[field] = bytecode::RECORD_BASE + 1;
+    }
+    _WIDE_FIELDS[REFERENCES] = static_cast<uint32_t>(bytecode::type_t::int32);
+    _NESTED_RECORDS[2] = wide ? hand_record_t{{_WIDE_FIELDS, REFERENCES + 1}} : _NESTED_RECORDS[2];
+    const hand_memory_t memory = {{_NESTED_RECORDS, wide ? 3 : depth + 1}, {}, {}, {}, {}, {}};
+    const uint8_t int32 = static_cast<uint8_t>(bytecode::type_t::int32);
+    core::array_t<bytecode::slot_t> slots = {.allocator = context->allocator};
+    core::array_t<instruction_t> code = {.allocator = context->allocator};
+    bool kept = true;
+    for (uint32_t slot = 0; slot < (wide ? 1 : REFERENCES) && kept; slot++)
+    {
+        kept = core::push(&slots, bytecode::slot_t{bytecode::slot_kind_t::memory, wide ? 2 : depth, 8 * slot});
+    }
+    kept = kept && core::push(&code, instruction_t{.opcode = opcode_t::load_immediate, .a = 2, .b = int32, .c = 0, .d = 0, .word = 0});
+    if (wide)
+    {
+        // The struct's slot in r0 throughout, each array's field reference in r1 and its element's into its own.
+        kept = kept && core::push(&code, instruction_t{.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}) &&
+               core::push(&code, instruction_t{.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 2u << 8});
+        for (uint32_t field = 0; field < REFERENCES && kept; field++)
+        {
+            kept = core::push(&code, instruction_t{.opcode = opcode_t::address_field, .a = 1, .b = 0, .c = 0, .d = 0, .word = 8 * field}) &&
+                   core::push(&code, instruction_t{.opcode = opcode_t::array_element_mutable, .a = static_cast<uint8_t>(3 + field), .b = 1, .c = 2, .d = 0, .word = 2u | 0u << 8});
+        }
+    }
+    for (uint32_t slot = 0; slot < REFERENCES && kept && !wide; slot++)
+    {
+        kept = core::push(&code, instruction_t{.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 8 * slot}) &&
+               core::push(&code, instruction_t{.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = depth << 8});
+        // Each level's element from the last, between r0 and r1, the innermost, a point's, into its own register.
+        for (uint32_t level = depth; level >= 1 && kept; level--)
+        {
+            uint8_t from = static_cast<uint8_t>((depth - level) % 2);
+            uint8_t to = level == 1 ? static_cast<uint8_t>(3 + slot) : static_cast<uint8_t>(1 - from);
+            kept = core::push(&code, instruction_t{.opcode = opcode_t::array_element_mutable, .a = to, .b = from, .c = 2, .d = 0, .word = 2u | (level - 1) << 8});
+        }
+    }
+    for (uint32_t row = 0; row < count && kept; row++)
+    {
+        kept = wide && row % 2 == 1 ? core::push(&code, instruction_t{.opcode = opcode_t::store_through, .a = 2, .b = 0, .c = int32, .d = 0, .word = 8 * REFERENCES})
+                                    : core::push(&code, instruction_t{.opcode = opcode_t::store_through, .a = 2, .b = static_cast<uint8_t>(3 + row % REFERENCES), .c = int32, .d = 0, .word = 0});
+        if (kept && row % 8 == 7)
+        {
+            kept = core::push(&code, instruction_t{.opcode = opcode_t::jump, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}); // to the next row, its offset from it
+        }
+    }
+    // Every reference read at the end, so each is live through every row.
+    for (uint32_t slot = 0; slot < REFERENCES && kept; slot++)
+    {
+        kept = core::push(&code, instruction_t{.opcode = opcode_t::load_through, .a = 1, .b = static_cast<uint8_t>(3 + slot), .c = int32, .d = 0, .word = 0});
+    }
+    kept = kept && core::push(&code, instruction_t{.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0});
+    const hand_function_t pinned = {.name = "pinned", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 3 + REFERENCES, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+                                    .code = {code.data, code.count}, .name_range = {}, .modes = {}, .slots = {slots.data, slots.count}, .memory_size = 8 * REFERENCES + (wide ? 8 : 0), .counted_first = 0, .counted_count = wide ? 1 : REFERENCES};
+    bytecode::program_t program = {};
+    kept = kept && build_unverified(context->allocator, &pinned, 1, false, &program, &memory);
+    if (kept)
+    {
+        bytecode::rejection_t rejection = {};
+        clock_t started = clock();
+        kept = bytecode::verify(context->allocator, &program, &rejection, bytecode::verify_options_t{.audit_pins = shape.audited}) == bytecode::verified_t::accepted;
+        seconds[0] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
+        if (!kept)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("the pins at %u rows, %u deep: %.*s at offset %u\n", count, depth, static_cast<int>(name.length), name.data, rejection.offset);
+        }
+    }
+    bytecode::destroy(&program);
+    core::destroy(&code);
+    core::destroy(&slots);
+    return kept;
+}
+
+// R43.3's overlap rule alone, timed (the auditor's fourth shape): 120 writable element references live at once, each
+// into an array slot of its own and bound through `depth` levels of element rows as `_measure_pins` binds them, then
+// calls of a function of 120 `&mutable` point parameters, each call's window filled by a move of each reference, so
+// every call holds 120 chains of `depth` places apart. `count` rows in all, a call each 121.
+static bool _measure_calls(test::context_t *context, void *user_data, uint32_t count, double *seconds)
+{
+    const _pins_shape_t &shape = *static_cast<const _pins_shape_t *>(user_data);
+    const uint32_t depth = shape.depth;
+    constexpr uint32_t REFERENCES = 120;
+    constexpr uint8_t WINDOW = 130;
+    static const uint32_t POINT[] = {static_cast<uint32_t>(bytecode::type_t::int32), static_cast<uint32_t>(bytecode::type_t::int32)};
+    _NESTED_RECORDS[0] = {{POINT, 2}};
+    for (uint32_t level = 1; level <= depth; level++)
+    {
+        _NESTED_FIELDS[level] = bytecode::RECORD_BASE + level - 1;
+        _NESTED_RECORDS[level] = {{&_NESTED_FIELDS[level], 1}, bytecode::record_kind_t::array};
+    }
+    const hand_memory_t memory = {{_NESTED_RECORDS, depth + 1}, {}, {}, {}, {}, {}};
+    const uint8_t int32 = static_cast<uint8_t>(bytecode::type_t::int32);
+    static bytecode::type_t parameters[REFERENCES];
+    static bytecode::parameter_mode_t modes[REFERENCES];
+    static bytecode::slot_t parameter_slots[REFERENCES];
+    for (uint32_t parameter = 0; parameter < REFERENCES; parameter++)
+    {
+        parameters[parameter] = bytecode::type_t::address;
+        modes[parameter] = bytecode::parameter_mode_t::mutable_reference;
+        parameter_slots[parameter] = {bytecode::slot_kind_t::parameter, 0, parameter};
+    }
+    static const instruction_t TAKEN[] = {{.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}};
+    core::array_t<bytecode::slot_t> slots = {.allocator = context->allocator};
+    core::array_t<instruction_t> code = {.allocator = context->allocator};
+    bool kept = true;
+    for (uint32_t slot = 0; slot < REFERENCES && kept; slot++)
+    {
+        kept = core::push(&slots, bytecode::slot_t{bytecode::slot_kind_t::memory, depth, 8 * slot});
+    }
+    kept = kept && core::push(&code, instruction_t{.opcode = opcode_t::load_immediate, .a = 2, .b = int32, .c = 0, .d = 0, .word = 0});
+    for (uint32_t slot = 0; slot < REFERENCES && kept; slot++)
+    {
+        kept = core::push(&code, instruction_t{.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 8 * slot}) &&
+               core::push(&code, instruction_t{.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = depth << 8});
+        for (uint32_t level = depth; level >= 1 && kept; level--)
+        {
+            uint8_t from = static_cast<uint8_t>((depth - level) % 2);
+            uint8_t to = level == 1 ? static_cast<uint8_t>(3 + slot) : static_cast<uint8_t>(1 - from);
+            kept = core::push(&code, instruction_t{.opcode = opcode_t::array_element_mutable, .a = to, .b = from, .c = 2, .d = 0, .word = 2u | (level - 1) << 8});
+        }
+    }
+    for (uint32_t row = 0; row + REFERENCES + 1 <= count && kept; row += REFERENCES + 1)
+    {
+        for (uint32_t argument = 0; argument < REFERENCES && kept; argument++)
+        {
+            kept = core::push(&code, instruction_t{.opcode = opcode_t::move, .a = static_cast<uint8_t>(WINDOW + argument), .b = static_cast<uint8_t>(3 + argument), .c = 0, .d = 0, .word = 0});
+        }
+        kept = kept && core::push(&code, instruction_t{.opcode = opcode_t::call, .a = WINDOW, .b = REFERENCES, .c = 0, .d = 0, .word = 1});
+    }
+    // Every reference read at the end, so each is live through every call.
+    for (uint32_t slot = 0; slot < REFERENCES && kept; slot++)
+    {
+        kept = core::push(&code, instruction_t{.opcode = opcode_t::load_through, .a = 1, .b = static_cast<uint8_t>(3 + slot), .c = int32, .d = 0, .word = 0});
+    }
+    kept = kept && core::push(&code, instruction_t{.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0});
+    const hand_function_t functions[2] = {
+        {.name = "caller", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = WINDOW + REFERENCES, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {code.data, code.count}, .name_range = {}, .modes = {},
+         .slots = {slots.data, slots.count}, .memory_size = 8 * REFERENCES, .counted_first = 0, .counted_count = REFERENCES},
+        {.name = "taken", .parameters = {parameters, REFERENCES}, .results = {}, .write_back_count = 0, .frame_size = REFERENCES, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {TAKEN, 1}, .name_range = {},
+         .modes = {modes, REFERENCES}, .slots = {parameter_slots, REFERENCES}, .memory_size = 0, .counted_first = 0, .counted_count = 0},
+    };
+    bytecode::program_t program = {};
+    kept = kept && build_unverified(context->allocator, functions, 2, false, &program, &memory);
+    if (kept)
+    {
+        bytecode::rejection_t rejection = {};
+        clock_t started = clock();
+        kept = bytecode::verify(context->allocator, &program, &rejection, bytecode::verify_options_t{.audit_pins = shape.audited}) == bytecode::verified_t::accepted;
+        seconds[0] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
+        if (!kept)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("the calls at %u rows, %u deep: %.*s at function %u, offset %u\n", count, depth, static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+        }
+    }
+    bytecode::destroy(&program);
+    core::destroy(&code);
+    core::destroy(&slots);
+    return kept;
+}
+
+void verifying_pins_is_linear(test::context_t *context)
+{
+    // R43 under R19 and R20: the pin pass reads the pinned places off the live references at each row, every live
+    // register's state, so its work is the rows times the frame's registers, linear in the code; the liveness's fixed
+    // point is over the blocks a jump every eight rows makes. `verify` alone, timed up the ladder.
+    const char *const names[1] = {"verifying 240 live element references' pins over a growing function"};
+    _pins_shape_t flat = {1, false};
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure_pins, &flat, 32000));
+}
+
+void the_pins_cost_at_the_top(test::context_t *context)
+{
+    // R43's figures for the auditor's ruling on the pass's constant: `verify` alone at the ladder's top, 32,000 rows
+    // and 240 live references, flat, nested to the record depth's most (63 levels of element rows), and wide (one
+    // struct root, its 240 arrays each pinned), the least of three, printed beside each other; the same block with
+    // the pass taken out is a build of RX56's edit (06-3's notes, the pins by counts).
+    _pins_shape_t shapes[3] = {{1, false}, {bytecode::RECORD_DEPTH_MAXIMUM - 1, false}, {0, false}};
+    for (_pins_shape_t &shape : shapes)
+    {
+        double least = 0;
+        for (uint32_t run = 0; run < 3; run++)
+        {
+            double seconds = 0;
+            PYCO_SCRIPT_REQUIRE(context, _measure_pins(context, &shape, 32000, &seconds));
+            least = run == 0 || seconds < least ? seconds : least;
+        }
+        if (shape.depth == 0)
+        {
+            printf("pyco-script-bytecode-tests: the pins at the top, 240 live references into one struct's 240 arrays over 32000 rows: %.3f s\n", least);
+        }
+        else
+        {
+            printf("pyco-script-bytecode-tests: the pins at the top, 240 live references %u deep over 32000 rows: %.3f s\n", shape.depth, least);
+        }
+    }
+    // The fourth shape: calls of 120 `&mutable` reference arguments, flat and 63 deep; the same block with the overlap
+    // rule taken out is a build of RX59's edit.
+    _pins_shape_t calls[2] = {{1, false}, {bytecode::RECORD_DEPTH_MAXIMUM - 1, false}};
+    for (_pins_shape_t &shape : calls)
+    {
+        double least = 0;
+        for (uint32_t run = 0; run < 3; run++)
+        {
+            double seconds = 0;
+            PYCO_SCRIPT_REQUIRE(context, _measure_calls(context, &shape, 32000, &seconds));
+            least = run == 0 || seconds < least ? seconds : least;
+        }
+        printf("pyco-script-bytecode-tests: the calls at the top, 120 reference arguments %u deep over 32000 rows: %.3f s\n", shape.depth, least);
     }
 }

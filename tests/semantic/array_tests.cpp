@@ -66,7 +66,7 @@ void array_elements_and_slices_are_checked(test::context_t *context)
         _one("a constant's element past its end", "PRIMES :: [2, 3, 5, 7]\nFIFTH :: PRIMES[4]\n\nmain :: function() int {\n    return FIFTH\n}\n", "E1802 main.pyco:2 `PRIMES[4]`\n"),
         _one("a constant's element past its end in a body runs", "PRIMES :: [2, 3, 5, 7]\n\nmain :: function() int {\n    return PRIMES[4]\n}\n", ""),
         _one("a constant's slice past its end", "PRIMES :: [2, 3, 5, 7]\nMORE :: PRIMES[2 ..= 4]\n\nmain :: function() []int {\n    return MORE\n}\n", "E1802 main.pyco:2 `PRIMES[2 ..= 4]`\n"),
-        _one("a store through an element", "point :: struct { x int }\n\nmain :: function() int {\n    cells := [point{}]\n    cells[0].x = 3\n    return 0\n}\n", ""),
+        _one("a store through an element", "point :: struct { x int }\n\nmain :: function() int {\n    cells := [point{}]\n    cells[0].x = 3\n    return 0\n}\n", "W0202 main.pyco:4 `cells`\n"),
         _one("an element by reference", "bump :: function(&mutable n int) {\n    n += 1\n}\n\nmain :: function() int {\n    items := [1]\n    bump(&mutable items[0])\n    return items[0]\n}\n", ""),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
@@ -95,6 +95,15 @@ void array_methods_and_loops_are_checked(test::context_t *context)
         _one("an order", "main :: function() bool {\n    a := [1, 2]\n    return a < a\n}\n", "E0302 main.pyco:3 `a < a`\n"),
         _one("a by-value loop", "main :: function() int {\n    total := 0\n    for value in [10, 20] {\n        total += value\n    }\n    for index, value in [\"a\", \"bc\"] {\n        total += index + value.length()\n    }\n    return total\n}\n", ""),
         _one("a loop variable written", "main :: function() int {\n    for value in [10, 20] {\n        value = 1\n    }\n    return 0\n}\n", "E0408 main.pyco:3 `value`\n"),
+        // A `&mutable` loop's collection assignable (E0915, AQ210), as a mutable method's receiver is: over a by-value
+        // parameter, a `&` one, a by-value loop's variable and `this` in a plain method refused; over a `&mutable`
+        // parameter's field and `this` in a mutable method allowed.
+        _one("a `&mutable` loop over a by-value parameter", "bump :: function(scores []int) int {\n    for &mutable score in scores {\n        score += 1\n    }\n    return scores.length()\n}\n\nmain :: function() int {\n    return bump([1])\n}\n", "E0915 main.pyco:2 `scores`\n"),
+        _one("a `&mutable` loop over a `&` parameter", "bump :: function(&scores []int) int {\n    for &mutable score in scores {\n        score += 1\n    }\n    return scores.length()\n}\n\nmain :: function() int {\n    values := [1]\n    return bump(values)\n}\n", "E0915 main.pyco:2 `scores`\n"),
+        _one("a `&mutable` loop over a by-value loop's variable", "main :: function() int {\n    grid := [[1], [2]]\n    total := 0\n    for row in grid {\n        for &mutable cell in row {\n            cell += 1\n        }\n        total += row.length()\n    }\n    return total\n}\n", "E0915 main.pyco:5 `row`\n"),
+        _one("a `&mutable` loop over `this` in a plain method", "pile :: struct { cells []int }\n\npile.bump :: function() int {\n    for &mutable cell in this.cells {\n        cell += 1\n    }\n    return this.cells.length()\n}\n\nmain :: function() int {\n    p := pile{ .cells = [1] }\n    return p.bump()\n}\n", "E0915 main.pyco:4 `this.cells`\n"),
+        _one("a `&mutable` loop over a `&mutable` parameter's field", "pile :: struct { cells []int }\n\nbump :: function(&mutable p pile) {\n    for &mutable cell in p.cells {\n        cell += 1\n    }\n}\n\nmain :: function() int {\n    p := pile{ .cells = [1] }\n    bump(&mutable p)\n    return p.cells[0]\n}\n", ""),
+        _one("a `&mutable` loop over `this` in a mutable method", "pile :: struct { cells []int }\n\npile.bump :: mutable function() {\n    for &mutable cell in this.cells {\n        cell += 1\n    }\n}\n\nmain :: function() int {\n    p := pile{ .cells = [1] }\n    p.bump()\n    return p.cells[0]\n}\n", ""),
         _one("a scalar iterated", "main :: function() int {\n    for item in 5 {\n    }\n    return 0\n}\n", "E0907 main.pyco:2 `5`\n"),
         _one("split", "main :: function() []string {\n    text := \"a,b\"\n    return text.split(\",\")\n}\n", ""),
         _one("split by nothing", "main :: function() []string {\n    text := \"a,b\"\n    return text.split(\"\")\n}\n", "E1005 main.pyco:3 `\"\"`\n"),

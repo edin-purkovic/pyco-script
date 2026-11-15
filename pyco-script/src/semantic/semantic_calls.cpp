@@ -888,23 +888,6 @@ namespace pyco_script
             return true;
         }
 
-        // Whether a reference argument names an element: a postfix with an index among its suffixes (005/06 R4).
-        static bool _element_argument(const _context_t &context, uint32_t node)
-        {
-            if (_kind(context, node) != syntax::node_kind_t::postfix)
-            {
-                return false;
-            }
-            for (uint32_t index = 1; index < syntax::child_count(context.tree, node); index++)
-            {
-                if (_kind(context, syntax::child(context.tree, node, index)) == syntax::node_kind_t::bracket)
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
         // The variable a path starts at (11 "Exclusivity"): a name, or a name and the field selectors after it,
         // `player.position.x`; 0 for any other argument, which is a value of its own and overlaps nothing.
         static symbol_t _path_variable(_checker_t *checker, const _context_t &context, uint32_t node)
@@ -915,9 +898,10 @@ namespace pyco_script
                 uint32_t count = syntax::child_count(context.tree, node);
                 for (uint32_t index = 1; index < count; index++)
                 {
+                    // A field's plain selector, or an element's index (06 R4): `cells[i].height`.
                     uint32_t suffix = syntax::child(context.tree, node, index);
                     bool plain = _kind(context, suffix) == syntax::node_kind_t::selector && syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, suffix).first_token)) == syntax::token_kind_t::dot;
-                    if (!plain)
+                    if (!plain && _kind(context, suffix) != syntax::node_kind_t::bracket)
                     {
                         return {0};
                     }
@@ -935,7 +919,12 @@ namespace pyco_script
         {
             for (uint32_t index = 1; index < suffixes; index++)
             {
+                // A field's plain selector, or an element's index (06 R4): `grid[i].push(5)`.
                 uint32_t suffix = syntax::child(context.tree, node, index);
+                if (_kind(context, suffix) == syntax::node_kind_t::bracket)
+                {
+                    continue;
+                }
                 bool plain = _kind(context, suffix) == syntax::node_kind_t::selector && syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, suffix).first_token)) == syntax::token_kind_t::dot;
                 symbol_t field = plain ? core::at(&context.side->symbols, suffix) : symbol_t{0};
                 if (field._value == 0 || _row(checker, field).kind != symbol_kind_t::field)
@@ -946,20 +935,6 @@ namespace pyco_script
             symbol_t symbol = _base_variable(checker, context, syntax::child(context.tree, node, 0));
             symbol_kind_t kind = symbol._value != 0 ? _row(checker, symbol).kind : symbol_kind_t::none;
             return kind == symbol_kind_t::local || kind == symbol_kind_t::parameter || kind == symbol_kind_t::loop_variable || kind == symbol_kind_t::binding ? symbol : symbol_t{0};
-        }
-
-        // Whether a receiver, the suffixes of `node` before `suffixes`, passes through an element, `grid[0].push(5)`: a
-        // receiver written through an element is an element by reference, 06-3's (005/06 R4).
-        static bool _element_prefix(const _context_t &context, uint32_t node, uint32_t suffixes)
-        {
-            for (uint32_t index = 1; index < suffixes; index++)
-            {
-                if (_kind(context, syntax::child(context.tree, node, index)) == syntax::node_kind_t::bracket)
-                {
-                    return true;
-                }
-            }
-            return false;
         }
 
         // Whether a path's variable can be written through it: a local, or a `&mutable` parameter of the caller.
@@ -976,8 +951,12 @@ namespace pyco_script
             uint32_t count = _kind(context, node) == syntax::node_kind_t::postfix ? syntax::child_count(context.tree, node) : 0;
             for (uint32_t index = 1; index < count; index++)
             {
-                symbol_t field = core::at(&context.side->symbols, syntax::child(context.tree, node, index));
-                if (!core::push(&checker->held_fields, field._value != 0 ? field_index(checker->model, field) : UINT32_MAX))
+                // A field's index, or an element's step, every element of one array the same (11: two element accesses
+                // of one array always overlap).
+                uint32_t suffix = syntax::child(context.tree, node, index);
+                symbol_t field = core::at(&context.side->symbols, suffix);
+                uint32_t step = _kind(context, suffix) == syntax::node_kind_t::bracket ? _ELEMENT_STEP : field._value != 0 ? field_index(checker->model, field) : UINT32_MAX;
+                if (!core::push(&checker->held_fields, step))
                 {
                     _refused(checker);
                 }
@@ -994,8 +973,10 @@ namespace pyco_script
             _held_t path = {.variable = variable, .first_field = checker->held_fields.count, .field_count = 0, .node = base, .serial = serial, .mutable_reference = mutable_reference, .previous = 0};
             for (uint32_t index = 1; index < suffixes; index++)
             {
-                symbol_t field = core::at(&context.side->symbols, syntax::child(context.tree, node, index));
-                if (!core::push(&checker->held_fields, field._value != 0 ? field_index(checker->model, field) : UINT32_MAX))
+                uint32_t suffix = syntax::child(context.tree, node, index);
+                symbol_t field = core::at(&context.side->symbols, suffix);
+                uint32_t step = _kind(context, suffix) == syntax::node_kind_t::bracket ? _ELEMENT_STEP : field._value != 0 ? field_index(checker->model, field) : UINT32_MAX;
+                if (!core::push(&checker->held_fields, step))
                 {
                     _refused(checker);
                 }
@@ -1085,13 +1066,6 @@ namespace pyco_script
                 return false;
             }
             symbol_t variable = _path_variable(checker, context, inner);
-            if (variable._value == 0 && _element_argument(context, inner))
-            {
-                // An element by reference, `&mutable totals[0]`: 06-3's (005/06 R4), its parts checked.
-                _unsupported(checker, feature_t::element_references, context.file, _range(context, inner));
-                _expression(checker, context, inner, TYPE_NONE);
-                return false;
-            }
             if (variable._value == 0 || !_writable(checker, variable))
             {
                 _operand_t operand = _expression(checker, context, inner, TYPE_NONE);
@@ -1307,6 +1281,91 @@ namespace pyco_script
         static source::range_t _through(const _context_t &context, uint32_t node, uint32_t suffix)
         {
             return _span(_range(context, node), _range(context, syntax::child(context.tree, node, suffix)));
+        }
+
+        // The path a name or a postfix names (11 "Exclusivity"): its variable, a local, a parameter, a loop's or a
+        // pattern's binding or `this`, then each step after it, a field's index or _ELEMENT_STEP, into `steps`, up to
+        // the first suffix that is neither, its count in `*last` (the suffixes the path spans). 0 for no variable.
+        symbol_t _use_path(_checker_t *checker, const _context_t &context, uint32_t node, core::array_t<uint32_t> *steps, uint32_t *last)
+        {
+            uint32_t base = _kind(context, node) == syntax::node_kind_t::postfix ? syntax::child(context.tree, node, 0) : node;
+            *last = 0;
+            symbol_t variable = _base_variable(checker, context, base);
+            symbol_kind_t kind = variable._value != 0 ? _row(checker, variable).kind : symbol_kind_t::none;
+            if (kind != symbol_kind_t::local && kind != symbol_kind_t::parameter && kind != symbol_kind_t::loop_variable && kind != symbol_kind_t::binding)
+            {
+                return {0};
+            }
+            uint32_t count = _kind(context, node) == syntax::node_kind_t::postfix ? syntax::child_count(context.tree, node) : 0;
+            for (uint32_t index = 1; index < count; index++)
+            {
+                uint32_t suffix = syntax::child(context.tree, node, index);
+                uint32_t step = UINT32_MAX;
+                if (_kind(context, suffix) == syntax::node_kind_t::bracket)
+                {
+                    step = _ELEMENT_STEP;
+                }
+                else if (_kind(context, suffix) == syntax::node_kind_t::selector && syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, suffix).first_token)) == syntax::token_kind_t::dot)
+                {
+                    symbol_t field = core::at(&context.side->symbols, suffix);
+                    step = field._value != 0 && _row(checker, field).kind == symbol_kind_t::field ? field_index(checker->model, field) : UINT32_MAX;
+                }
+                if (step == UINT32_MAX)
+                {
+                    break;
+                }
+                if (!core::push(steps, step))
+                {
+                    _refused(checker);
+                    return {0};
+                }
+                *last = index;
+            }
+            return variable;
+        }
+
+        void _element_written(_checker_t *checker, symbol_t symbol)
+        {
+            for (uint32_t index = 0; index < checker->body.loop_holds.count; index++)
+            {
+                if (checker->body.loop_holds.data[index].element._value == symbol._value)
+                {
+                    _row(checker, symbol).uses++;
+                    return;
+                }
+            }
+        }
+
+        void _loop_use(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            _body_t &body = checker->body;
+            if (body.loop_holds.count == 0)
+            {
+                return;
+            }
+            uint32_t first = body.loop_steps.count;
+            uint32_t last = 0;
+            symbol_t variable = _use_path(checker, context, node, &body.loop_steps, &last);
+            uint32_t count = body.loop_steps.count - first;
+            const _loop_hold_t *clash = nullptr;
+            for (uint32_t index = 0; index < body.loop_holds.count && variable._value != 0 && clash == nullptr; index++)
+            {
+                const _loop_hold_t &hold = body.loop_holds.data[index];
+                bool overlaps = hold.variable._value == variable._value;
+                uint32_t shorter = hold.step_count < count ? hold.step_count : count;
+                for (uint32_t step = 0; step < shorter && overlaps; step++)
+                {
+                    overlaps = body.loop_steps.data[hold.first_step + step] == body.loop_steps.data[first + step];
+                }
+                clash = overlaps ? &hold : nullptr;
+            }
+            body.loop_steps.count = first;
+            if (clash != nullptr)
+            {
+                source::range_t at = last > 0 ? _through(context, node, last) : _range(context, _kind(context, node) == syntax::node_kind_t::postfix ? syntax::child(context.tree, node, 0) : node);
+                diagnostics::report(checker->diagnostics, code_t::e1101, at);
+                diagnostics::label(checker->diagnostics, _range(context, clash->subject), core::text("the reference loop holds it here"));
+            }
         }
 
         // A postfix whose callee is the built-in type `type`, at `callee_node`, with its first suffix at `callee`: a
@@ -1598,12 +1657,6 @@ namespace pyco_script
             _use(checker, method);
             bool mutable_method = _row(checker, method).flags & SYMBOL_MUTABLE;
             symbol_t variable = _prefix_variable(checker, context, node, index);
-            if (mutable_method && variable._value == 0 && _element_prefix(context, node, index))
-            {
-                _unsupported(checker, feature_t::element_references, context.file, _through(context, node, index - 1));
-                _suffix_parts(checker, context, node, index + 1);
-                return ERROR_OPERAND;
-            }
             if (mutable_method && (variable._value == 0 || !_writable(checker, variable)))
             {
                 source::range_t receiver = index > 1 ? _through(context, node, index - 1) : _range(context, syntax::child(context.tree, node, 0));
@@ -1861,12 +1914,6 @@ namespace pyco_script
             if (method->writes)
             {
                 variable = _prefix_variable(checker, context, node, index);
-                if (variable._value == 0 && _element_prefix(context, node, index))
-                {
-                    _unsupported(checker, feature_t::element_references, context.file, _through(context, node, index - 1));
-                    _suffix_parts(checker, context, node, index + 2);
-                    return ERROR_OPERAND;
-                }
                 if (variable._value == 0 || !_writable(checker, variable))
                 {
                     source::range_t receiver = index > 1 ? _through(context, node, index - 1) : _range(context, syntax::child(context.tree, node, 0));
@@ -2420,7 +2467,21 @@ namespace pyco_script
 
         // The callee a postfix names, by a name or a qualified name, `shapes.area`, whose selector then stands for it,
         // then what its suffixes make. Its frame, live across the arguments' checking, keeps the callee alone (K3).
+        static _operand_t _postfix_checked(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected);
+
+        // A postfix, then its path's use (E1101), its base's own check left to it, since only the whole path says what
+        // it overlaps: `pair.right` inside a loop over `pair.left` overlaps nothing.
         _operand_t _postfix(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
+        {
+            uint32_t saved = checker->body.path_checked;
+            checker->body.path_checked = syntax::child(context.tree, node, 0);
+            _operand_t result = _postfix_checked(checker, context, node, expected);
+            checker->body.path_checked = saved;
+            _loop_use(checker, context, node);
+            return result;
+        }
+
+        static _operand_t _postfix_checked(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
         {
             // A postfix's value has its own type, a conversion's, a limit's or a function's: `expected` is given only
             // to a case without its enum's name, `.circle(2.0)`, for E0702's fix (005/03 R1).

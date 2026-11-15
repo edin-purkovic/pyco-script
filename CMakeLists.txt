@@ -28,6 +28,11 @@ option(PYCO_SCRIPT_SANITIZE "Build with the address and undefined-behavior sanit
 option(PYCO_SCRIPT_VM_SWITCH_DISPATCH "Dispatch the VM by a switch, not computed goto (the debug-switch preset; always on MSVC)" OFF)
 option(PYCO_SCRIPT_COVERAGE "Instrument the library for coverage and count the VM's dispatches by code (the coverage preset)" OFF)
 option(PYCO_SCRIPT_FUZZ "Instrument the library's modules for the fuzzer of Pyco Script's own: 8-bit counters, the PC table and compares (the fuzz preset)" OFF)
+# A test case's wall-clock limit in seconds when `--case-seconds=N` is not given: the preset's, compiled into the test
+# runner by tests/CMakeLists.txt and benchmarks/CMakeLists.txt (a test's setting, never on the library's compile line:
+# AQ225), at least twice its slowest case alone on that preset (docs/claude/verification.md, "The case limit by
+# preset"; AQ220). The presets set it; 60 is dev's and release's.
+set(PYCO_SCRIPT_CASE_SECONDS 60 CACHE STRING "A test case's wall-clock limit in seconds without --case-seconds=N: the preset's, at least twice its slowest case alone (docs/claude/verification.md)")
 set(PYCO_SCRIPT_CONFIG_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/pyco-script/config" CACHE PATH
     "The directory holding pyco_script_config.h: point it at a copy of your own to change Pyco Script's constants")
 
@@ -362,13 +367,18 @@ if(PYCO_SCRIPT_BUILD_TESTS)
     # lldb, which every run of a test binary goes under (CLAUDE.md, AQ118), where macOS has it; elsewhere the runs are
     # plain and the entries that need a debugger are done by hand (docs/claude/verification.md). An entry that runs a
     # target of ours, a suite or a benchmark, runs it through the launcher, set before the targets are made, since it
-    # initializes their TEST_LAUNCHER; its 280 s are under the presets' ctest limit of 300, so a hang is the launcher's
-    # to end and to clean up after. An entry run by a script passes lldb to the script (tests/CMakeLists.txt).
+    # initializes their TEST_LAUNCHER; its seconds are twice the preset's case limit and 40 more, 280 at least (AQ220),
+    # under the presets' ctest limits (300; fuzz's 600), so a hang is the launcher's to end and to clean up after. An
+    # entry run by a script passes lldb to the script (tests/CMakeLists.txt).
     if(APPLE)
         find_program(PYCO_SCRIPT_LLDB lldb)
     endif()
+    math(EXPR PYCO_SCRIPT_SUITE_SECONDS "2 * ${PYCO_SCRIPT_CASE_SECONDS} + 40")
+    if(PYCO_SCRIPT_SUITE_SECONDS LESS 280)
+        set(PYCO_SCRIPT_SUITE_SECONDS 280)
+    endif()
     if(PYCO_SCRIPT_LLDB)
-        set(CMAKE_TEST_LAUNCHER "${CMAKE_COMMAND}" "-DDEBUGGER=${PYCO_SCRIPT_LLDB}" -DSECONDS=280 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/pyco_script_test_launcher.cmake" --)
+        set(CMAKE_TEST_LAUNCHER "${CMAKE_COMMAND}" "-DDEBUGGER=${PYCO_SCRIPT_LLDB}" -DSECONDS=${PYCO_SCRIPT_SUITE_SECONDS} -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/pyco_script_test_launcher.cmake" --)
     endif()
     add_subdirectory(tests)
     # The benchmarks against C++ (plans/003 11), whose runner is a suite of the test framework.

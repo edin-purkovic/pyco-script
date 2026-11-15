@@ -185,7 +185,7 @@ if [ "$(checks_passed $P1)" != yes ]; then
     : > $FLIGHT
     exit 1
 fi
-say "the checks passed: $(grep -E '  ctest: ' $P1 | sed 's/^[0-9-]* [0-9:]* *//' | tr '\n' ';')"
+say "the checks passed: $(grep -E '  ctest: ' $P1 | sed 's/^[0-9-]* [0-9:]* *//' | tr '\n' ';') cases nearing their limit: $(grep -c 'NEARING ITS LIMIT' $P1) (AQ220)"
 if [ $with_table = no ]; then
     say "crash reports (ours) after: $(ours)"
     say "RUN ENDED"

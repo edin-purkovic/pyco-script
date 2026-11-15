@@ -170,6 +170,19 @@ def worker_self_test():
              "2026-11-04 11:19:00 [worker 0] ROW WCH1 the watch (pass 1): ENDED BY THE ENGINE'S WATCHDOG: pyco-script-fuzzer: the raced target: input 218 passed its 200 ms bound of processor time, so the process ends (2 s)\n"]
     if load_only_keys(marks) != ["EA11", "WCH1"]:
         failures.append(f"the load-mark rows to rerun alone: {load_only_keys(marks)}, not EA11 and WCH1")
+    # AQ218: `suites:` narrows the passes under `rows:` too; without it every named row is in them.
+    had = {name: globals()[name] for name in ("only", "suites", "PASS_KEYS") if name in globals()}
+    try:
+        globals().update(only="rows:A1,B1", suites=["spec"], PASS_KEYS=None)
+        if not in_passes({"key": "A1", "suite": "spec"}) or in_passes({"key": "B1", "suite": "semantic"}):
+            failures.append("under suites:spec and rows:A1,B1, A1 of spec must be in the passes and B1 of semantic not")
+        globals()["suites"] = None
+        if not in_passes({"key": "B1", "suite": "semantic"}):
+            failures.append("under rows: alone every named row is in the passes")
+    finally:
+        for name in ("only", "suites", "PASS_KEYS"):
+            globals().pop(name, None)
+        globals().update(had)
     carried, sent = framework_groups(lines)
     if carried != {("pass1@debug", "ir"): ["A1"], ("pass1@debug", "semantic"): ["B1", "B2"], ("fuzz@sanitize", "spec"): ["C1"]} or sent != {("pass1@debug", "semantic"): ["B1", "B2"], ("fuzz@sanitize", "spec"): ["C1"]}:
         failures.append(f"the framework's groups: carried {carried}, sent back {sent}")
@@ -177,6 +190,17 @@ def worker_self_test():
         print(f"reversions self-test: FAILED: {failure}")
     print("reversions self-test: " + ("passed" if not failures else f"{len(failures)} failed"))
     return 1 if failures else 0
+
+# Whether a row is in the passes; its options (`only`, `suites`, `PASS_KEYS`) are read below, after this file's
+# self-test, which sets them itself.
+def in_passes(entry):
+    # Under `suites:` a row of another suite is not in the passes, whatever names it (AQ218); otherwise every named
+    # row is, and without `rows:` the selection's rows.
+    if suites is not None and entry["suite"] not in suites:
+        return False
+    if only is not None:
+        return True
+    return PASS_KEYS is None or entry["key"] in PASS_KEYS
 
 # `reversions.py self-test`: the carry's decision on entries made for it (carry.py), the workers' options, and the
 # groups' kill and the pause file (processes.py), nothing built or run.
@@ -199,8 +223,9 @@ nogenerator = "nogenerator" in sys.argv[3:]
 # `alone`: the machine is this run's alone (the other sessions holding), so a catch by load marks alone is recorded in
 # the store; otherwise such a catch is listed to rerun alone and not recorded (AQ78).
 alone = "alone" in sys.argv[3:]
-# `suites:<names>`: the passes and the sanitize rows run only those suites' rows, and the build rows carry; the column
-# still runs every verifier row, since it runs the spec binary.
+# `suites:<names>`: the passes run only those suites' rows, under `rows:` too (AQ218: before 005-06-3d's cut it
+# narrowed nothing beside `rows:`), the sanitize rows NM7s and C6s run only when their suite is named, and the build
+# rows carry; the column still runs every verifier row, since it runs the spec binary.
 suites = next((argument[7:].split(",") for argument in sys.argv[3:] if argument.startswith("suites:")), None)
 
 # The carry's options, as the usage above says; `carry:` and `from:` go to every worker too.
@@ -266,13 +291,8 @@ def choose(rows):
             chosen.add(key); reasons[key] = f"sampled for {name}, 1 of the {len(pool)} its last run caught"
     return chosen, reasons, sampled
 
-def in_passes(entry):
-    if only is not None:
-        return True
-    return PASS_KEYS is None or entry["key"] in PASS_KEYS
-
 BUILD_ROWS = ["RU5", "EVL", "DFL", "LAY1", "COL1", "MEM1", "BR4", "DT1", "LAY2", "BR5", "BR6", "FZN1", "FZC1", "BNS1", "DN1", "DN2", "MC1",
-              "ON1", "ON2", "ON3", "ON4", "ON5", "ON6", "ON7", "OL1", "OL2", "OL3", "OL4", "NM7s", "C6s"]
+              "ON1", "ON2", "ON3", "ON4", "ON5", "ON6", "ON7", "OL1", "OL2", "OL3", "OL4", "RZB1", "TLB1", "NM7s", "C6s"]
 
 # Whether a build row, or a sanitize row run beside them (NM7s, C6s), runs: named in `rows:`, or in a selection's
 # `build_rows`, or every one in a full table.
@@ -1475,6 +1495,15 @@ def main():
             build_row("OL4 a symbol of the old namespace needed by the API's last object", "pyco-script/src/api/api_calls.cpp", "#include \"api.h\"\n",
                       old_namespace + "    int planted_missing();\n}\n\nnamespace pyco_script\n{\n    namespace api\n    {\n        int planted_needing()\n        {\n            return PYCO_SCRIPT_PROBE_JOIN(py, co)::planted_missing();\n        }\n    }\n}\n",
                       "the library's old namespace")
+        # RZB1 (005-06-3d, RZ4 as it is held): an IR operation's entry taken out of codegen's closed table, a switch
+        # with no default, which the build refuses (-Wswitch under -Werror); as a suite's row it never built.
+        if build_row_runs("RZB1"):
+            build_row("RZB1 an operation's entry missing from codegen's closed table (R41)", "pyco-script/src/codegen/allocation.cpp", "            case ir::opcode_t::copy:\n", "",
+                      "enumeration value 'copy' not handled in switch", target="pyco_script", checked="the closed table's -Wswitch")
+        # TLB1 (AQ220): the preset's case limit not compiled into the runner, which test.h refuses to build without.
+        if build_row_runs("TLB1"):
+            build_row("TLB1 the preset's case limit not compiled into the runner (AQ220)", "tests/CMakeLists.txt", "add_compile_definitions(PYCO_SCRIPT_CASE_SECONDS=${PYCO_SCRIPT_CASE_SECONDS})\n", "",
+                      "PYCO_SCRIPT_CASE_SECONDS, the preset's case limit, must be defined", target="pyco-script-test", checked="test.h's #error")
         # The rows that run on another preset alone, sanitize's and debug-switch's, each after its suite's base there.
         for entry in (entry for entry in ROWS if entry["preset"] != "debug" and in_passes(entry)):
             processes.wait_while_paused(scratch, say)

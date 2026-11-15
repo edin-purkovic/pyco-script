@@ -168,6 +168,32 @@ static void _nested_overrun_kept(test::context_t *context)
 
 // ---- the cases ------------------------------------------------------------------------------------------------------
 
+// A case that spins 600 ms of its thread's processor time, past half a limit of 1 s, so the nested run says it is
+// nearing its limit (AQ220); with the limit at 2 s it is not.
+static void _nested_spins_600_ms(test::context_t *context)
+{
+    test::thread_clock_t clock = test::this_thread_clock();
+    uint64_t started = test::thread_nanoseconds(clock);
+    while (test::thread_nanoseconds(clock) - started < 600000000)
+    {
+    }
+    test::release_thread_clock(clock);
+    PYCO_SCRIPT_CHECK(context, true);
+}
+
+static void a_case_past_half_its_limit_is_said_nearing_it(test::context_t *context)
+{
+    static const test::case_t nested[] = {{"quick", _nested_pass}, {"spins", _nested_spins_600_ms}};
+    _capture_t capture = {};
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &capture, "--case-seconds=1", "--case-times"), 0);
+    PYCO_SCRIPT_CHECK(context, _contains(capture, "nested: the slowest case spins took 0."));
+    PYCO_SCRIPT_CHECK(context, _contains(capture, " s of its 1 s limit (NEARING ITS LIMIT: past half of it)\n"));
+    _capture_t roomy = {};
+    PYCO_SCRIPT_CHECK_EQUAL(context, _run_nested(nested, PYCO_SCRIPT_COUNT_OF(nested), &roomy, "--case-seconds=2", "--case-times"), 0);
+    PYCO_SCRIPT_CHECK(context, _contains(roomy, " s of its 2 s limit\n"));
+    PYCO_SCRIPT_CHECK(context, !_contains(roomy, "NEARING ITS LIMIT"));
+}
+
 static void passing_cases_exit_zero(test::context_t *context)
 {
     static const test::case_t nested[] = {{"first", _nested_pass}, {"second", _nested_pass}};
@@ -754,6 +780,7 @@ static void a_child_adds_to_its_parents_record(test::context_t *context)
 
 static const test::case_t CASES[] = {
     {"passing_cases_exit_zero", passing_cases_exit_zero},
+    {"a_case_past_half_its_limit_is_said_nearing_it", a_case_past_half_its_limit_is_said_nearing_it},
     {"failing_check_names_case_file_and_line", failing_check_names_case_file_and_line},
     {"failure_at_a_named_place_is_reported_there", failure_at_a_named_place_is_reported_there},
     {"failing_check_lets_the_case_continue", failing_check_lets_the_case_continue},

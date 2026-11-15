@@ -341,8 +341,9 @@ map, or for each value of a range ([04](04-statements.md#for)). Iterating anythi
   be the element itself. Its subject must be a variable, or a field or element of one; a reference loop over a
   temporary is an error (E0909). A `&mutable` loop writes its collection, so the collection must also be assignable,
   as a mutable method's receiver must be ([06](06-structs-and-methods.md#methods)): a local, a `&mutable` parameter, or
-  a field or element of one. Over a `&` or by-value parameter, a by-value or `&` loop's variable, a constant, or
-  `this` in a plain method, it is an error (E0915).
+  a field or element of one. Over a `&` or by-value parameter, a by-value or `&` loop's variable, a constant (a
+  module's constant included: it names a place, so E0909 does not apply, but one that can't be assigned), or `this` in
+  a plain method, it is an error (E0915).
 - **No write is ever lost.** Before a `&mutable` loop starts, the array is given storage of its own if it shares any,
   and each `item` is then the element in that storage. A write through `item` changes the array at once, so it stays
   however the loop ends: at its end, by `break`, by `continue` or by `return`. (The old engine's scripting language lost

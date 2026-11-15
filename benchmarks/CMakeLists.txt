@@ -4,6 +4,9 @@
 # benchmark at its ctest size, its result checked and never its time; `pyco-script-benchmark-tests --benchmark` runs the
 # full sizes and prints the table.
 
+# The preset's case limit, which the runner is built on as every suite is (AQ220, AQ225; tests/CMakeLists.txt).
+add_compile_definitions(PYCO_SCRIPT_CASE_SECONDS=${PYCO_SCRIPT_CASE_SECONDS})
+
 # The runner's own objects, its cases and the references, which the check reads; the test framework's are not its.
 add_library(pyco-script-benchmark-objects OBJECT
     runner/run_benchmarks.cpp

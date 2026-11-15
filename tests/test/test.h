@@ -193,9 +193,14 @@ namespace pyco_script
             bool growth; // a long-input case, timing a phase at growing sizes: `--without-growth` leaves it out
         };
 
-        // A case's wall-clock limit when `--case-seconds=N` is not given: at least 3 times the longest case on its
-        // slowest preset (plans/003 09), which at 003-09-2 was sources_stay_below_two_to_the_31 on `sanitize`, 7.2 s.
-        constexpr uint32_t CASE_SECONDS = 60;
+        // A case's wall-clock limit when `--case-seconds=N` is not given: the preset's, compiled in by CMake
+        // (PYCO_SCRIPT_CASE_SECONDS, CMakePresets.json), at least twice the slowest case alone on that preset, as
+        // docs/claude/verification.md sizes it (AQ220; from 003-09-2 one 60 served every preset, three times the
+        // slowest case then, until two fuzz-preset cases passed it at 005-06-3d).
+#ifndef PYCO_SCRIPT_CASE_SECONDS
+#error "PYCO_SCRIPT_CASE_SECONDS, the preset's case limit, must be defined (CMakeLists.txt, the tests)"
+#endif
+        constexpr uint32_t CASE_SECONDS = PYCO_SCRIPT_CASE_SECONDS;
 
         // A case's allocation limit when `--case-bytes=N` is not given: half again the highest resident peak of any
         // suite on any preset at 005-02-2b (1,991 MB, codegen's on sanitize), which bounds what a case holds of its

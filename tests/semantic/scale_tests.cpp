@@ -884,8 +884,10 @@ void optional_cycles_scale_linearly(test::context_t *context)
 void struct_cycles_scale_linearly(test::context_t *context)
 {
     // The same cycle by value (005/01 R1): each member's fields tested against the component in constant time, by
-    // Tarjan's marks, where a scan of the component per field took 38.6 times for 8 times the structs at 10,000.
-    _scales_linearly(context, "struct cycles", _phase_t::check, _write_struct_cycle, _cycle_ends_right, 10000);
+    // Tarjan's marks, where a scan of the component per field took 38.6 times for 8 times the structs at 10,000. At
+    // 06-3 the checks' other work a struct had grown so a scan gave 22.5 there, under the bound (CY1, 3c's table), so
+    // the ladder goes to 40,000, where the scan's share is four times as large.
+    _scales_linearly(context, "struct cycles", _phase_t::check, _write_struct_cycle, _cycle_ends_right, 40000);
 }
 
 // ---- enums and matches (plans/005-data 03 R13) ----------------------------------------------------------------------

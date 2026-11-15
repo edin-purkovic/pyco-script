@@ -125,6 +125,11 @@ void results_are_types_of_their_own(test::context_t *context)
         _one("an undeclared error in a type definition", "outcome :: int or problem\n\nmain :: function() int {\n    return 1\n}\n", "E0315 main.pyco:1 `problem`\n"),
         _one("several values, one missing", "f :: function() (int, int) or problem {\n    return 1, missing\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0315 main.pyco:1 `problem`\nE0202 main.pyco:2 `missing`\n"),
         _one("a struct holding itself through a result", "problem :: enum { bad, worse(code int) }\n\nnode :: struct { value int, next int or node }\n\nmain :: function() int {\n    return 0\n}\n", "E0603 main.pyco:3 `int or node`\n"),
+        // Its error a record laid out first (005-06-3d, RT12): `holder` is declared before `half` and passes 2^31 bytes
+        // only through its result's error, so the layouts' walk must reach `half` through it, or `holder` is left with
+        // no layout and E9915 is missed.
+        _one("a struct past its size through a result's error, declared first", "holder :: struct { r int or half, more [1000000000]uint8 }\n\nhalf :: struct { data [1500000000]uint8 }\n\nmain :: function() int {\n    return 0\n}\n",
+             "E9915 main.pyco:1 `holder`\n"),
         _one("fail", "problem :: enum { bad, worse(code int) }\n\nf :: function(n int) int or problem {\n    if n < 0 {\n        fail problem.worse(n)\n    }\n    return n\n}\n\nmain :: function() int {\n    return f(1) ?? 0\n}\n", ""),
         _one("fail of another type", "problem :: enum { bad, worse(code int) }\n\nf :: function() int or problem {\n    fail 1\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0316 main.pyco:4 `1`\n"),
         _one("fail outside a result", "f :: function() {\n    fail 1\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0809 main.pyco:2 `fail`\n"),

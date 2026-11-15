@@ -6,7 +6,10 @@
 # the source tree's and the build directory's roots written as fixed tokens (fingerprint_parts, below). An object is
 # paired by its path from the build directory, each `map:` (a substring of a before path and what it became, applied
 # in order) turning a before path into its after path, and a before symbol's name into its after name, as a rename
-# moves objects and renames symbols. Prints a line per object that differs, with the first differing instruction on
+# moves objects and renames symbols. A coverage build's mapping (AQ221): `__llvm_covmap` holds the filenames
+# zlib-compressed with their roots inside, read out here and compared as names with the roots as tokens, and each
+# `__llvm_covfun` record's hash of those untokenized filenames is zeroed, so the same code at two roots compares alike
+# on the coverage preset too. Prints a line per object that differs, with the first differing instruction on
 # each side and the function holding it, or, where the instructions are alike, the first differing part (a call's
 # target, a string, a constant), and every binary of `bin/` that links the object (by the build's own link lines, an
 # archive's members included), then each object found on one side alone, then a summary line: `compare_code: <preset>:
@@ -236,6 +239,67 @@ def _renamed(name, maps):
     return name
 
 
+def _covfun_without_filenames_refs(contents):
+    # LLVM's coverage function records (format version 6): NameRef (8 bytes), DataLen (4), FuncHash (8), FilenamesRef
+    # (8), then DataLen bytes of mapping, each record padded to 8 but the last. FilenamesRef is a hash of the
+    # untokenized filenames, so it is zeroed; the filenames are compared from `__llvm_covmap`. A section that does
+    # not read as records is left as it is, so it differs where it would.
+    out = bytearray(contents)
+    offset = 0
+    while offset < len(out):
+        if offset + 28 > len(out):
+            return contents
+        end = offset + 28 + struct.unpack_from("<I", out, offset + 8)[0]
+        if end > len(out):
+            return contents
+        out[offset + 20:offset + 28] = bytes(8)
+        offset = len(out) if end == len(out) else (end + 7) & ~7
+    return bytes(out)
+
+
+def _leb128(data, offset):
+    value = 0
+    shift = 0
+    while offset < len(data):
+        byte = data[offset]
+        offset += 1
+        value |= (byte & 0x7F) << shift
+        shift += 7
+        if byte < 0x80:
+            return value, offset
+    raise ValueError("an unterminated LEB128")
+
+
+def _covmap_part(name, contents, roots):
+    # The coverage mapping's header (NRecords, FilenamesSize, CoverageSize, Version, 4 bytes each), then the filenames:
+    # their count, the uncompressed and the compressed sizes (LEB128), and the blob, zlib-compressed when the compressed
+    # size is not 0; in it each filename is a LEB128 length and its bytes. The part holds the header's fields and the
+    # names with their roots as tokens, their lengths left out, so two roots of any lengths compare alike; None when the
+    # section does not read so, and then its raw bytes are compared.
+    import zlib
+    try:
+        n_records, filenames_size, coverage_size, version = struct.unpack_from("<IIII", contents, 0)
+        count, offset = _leb128(contents, 16)
+        uncompressed, offset = _leb128(contents, offset)
+        compressed, offset = _leb128(contents, offset)
+        blob = zlib.decompress(contents[offset:offset + compressed]) if compressed else contents[offset:offset + uncompressed]
+        # The section ends with the blob, then at most 7 zero bytes of alignment.
+        padding = contents[offset + (compressed or uncompressed):]
+        if len(blob) != uncompressed or len(padding) >= 8 or padding != bytes(len(padding)):
+            return None
+        names = []
+        at = 0
+        for _ in range(count):
+            length, at = _leb128(blob, at)
+            names.append(_rooted(blob[at:at + length], roots))
+            at += length
+        if at != len(blob):
+            return None
+    except (struct.error, ValueError, zlib.error):
+        return None
+    return ("covmap", *name, n_records, coverage_size, version, tuple(names))
+
+
 def fingerprint_parts(path, roots=(), maps=()):
     # The object as a list of parts, each a tuple, equal for two objects exactly when nothing a run can depend on
     # differs: each section (debug information left out), its relocations, and the external symbols.
@@ -294,7 +358,12 @@ def fingerprint_parts(path, roots=(), maps=()):
                 width = 8 if relocation["length"] == 3 else 4
                 contents[relocation["place"]:relocation["place"] + width] = bytes(width)
         name = (section["segment"], section["name"])
-        if section["kind"] in _ZEROFILL:
+        covmap = _covmap_part(name, bytes(contents), roots) if name == ("__LLVM_COV", "__llvm_covmap") else None
+        if name == ("__LLVM_COV", "__llvm_covfun"):
+            contents = bytearray(_covfun_without_filenames_refs(bytes(contents)))
+        if covmap is not None:
+            parts.append(covmap)
+        elif section["kind"] in _ZEROFILL:
             parts.append(("zerofill", *name, section["size"]))
         elif section["kind"] == _CSTRINGS:
             parts.append(("strings", *name, tuple(sorted(_rooted(bytes(contents), roots).split(b"\0")))))
@@ -450,13 +519,13 @@ def _object_self_test():
     failures = []
     directory = tempfile.mkdtemp(prefix="compare_code_self_test_")
 
-    def built(name, source, where=None):
+    def built(name, source, where=None, extra=()):
         folder = os.path.join(directory, where) if where else directory
         os.makedirs(folder, exist_ok=True)
         source_path = os.path.join(folder, name + ".c")
         open(source_path, "w").write(source)
         object_path = os.path.join(folder, name + ".o")
-        subprocess.run(["xcrun", "clang", "-c", "-O1", source_path, "-o", object_path], check=True, capture_output=True)
+        subprocess.run(["xcrun", "clang", "-c", "-O1", *extra, source_path, "-o", object_path], check=True, capture_output=True)
         return object_path
 
     swapped_source = "int %s(void) { return 1; } int %s(void) { return 2; }\n"
@@ -484,6 +553,22 @@ def _object_self_test():
         failures.append("the same source at two roots compared different")
     if fingerprint(short_object) == fingerprint(long_object):
         failures.append("two roots compared alike without their tokens, so the case shows nothing")
+    # AQ221: the same source built with the coverage mapping at two roots of one length is alike with the roots as
+    # tokens (the compressed filenames read out, the records' filenames hash zeroed), differs without them, and a
+    # function changed still differs.
+    coverage = ["-fprofile-instr-generate", "-fcoverage-mapping"]
+    covered = "int covered(int x) { if (x > %d) { return 1; } return 0; }\n"
+    root_a, root_b = os.path.join(directory, "cov_a"), os.path.join(directory, "cov_b")
+    cov_a, cov_b = built("covered", covered % 1, "cov_a", coverage), built("covered", covered % 1, "cov_b", coverage)
+    if not any(part[0] == "covmap" for part in fingerprint_parts(cov_a, [(root_a, "<SOURCE>")])):
+        failures.append("the coverage build's mapping did not read as a covmap part, so the case shows nothing")
+    if fingerprint(cov_a, [(root_a, "<SOURCE>")]) != fingerprint(cov_b, [(root_b, "<SOURCE>")]):
+        failures.append("the same source with the coverage mapping at two roots compared different")
+    if fingerprint(cov_a) == fingerprint(cov_b):
+        failures.append("two roots with the coverage mapping compared alike without their tokens, so the case shows nothing")
+    cov_changed = built("covered", covered % 2, "cov_c", coverage)
+    if fingerprint(cov_a, [(root_a, "<SOURCE>")]) == fingerprint(cov_changed, [(os.path.join(directory, "cov_c"), "<SOURCE>")]):
+        failures.append("a function changed under the coverage mapping compared alike")
     three = 'const char *a(void) { return "one"; } const char *b(void) { return "two"; } const char *c(void) { return "three"; }\n'
     numbered = built("numbered", three)
     data = open(numbered, "rb").read()

@@ -1,6 +1,11 @@
 # Pyco Script's test suites. Each folder is one suite, built as build/<preset>/bin/pyco-script-<suite>-tests, registered
 # with ctest, and built only after the dependency check has passed. How to run them: docs/claude/verification.md.
 
+# The preset's case limit, compiled into the test runner and everything built on test.h in this directory (AQ220): a
+# test's setting, so it is defined here and in benchmarks/, never on the library's compile line (AQ225). test.h refuses
+# to build without it.
+add_compile_definitions(PYCO_SCRIPT_CASE_SECONDS=${PYCO_SCRIPT_CASE_SECONDS})
+
 # pyco-script-test: the runner every suite is built on (test/test.h).
 add_library(pyco-script-test STATIC test/test.cpp)
 target_include_directories(pyco-script-test PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")

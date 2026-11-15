@@ -238,10 +238,15 @@ def unbuilt(previous, row, base, binary):
                 return False, f"dependency: {token}"
         if _shadows(held["depends"], base) != held["shadows"]:
             return False, f"a file named as a dependency of {item} added or removed"
-    objects = sorted(item for item, users in base["linked"].items() if binary in users)
-    if objects != sorted(previous.get("objects", {})):
-        return False, "the binary's objects differ"
-    for item in objects:
+    # The entry's objects are the members the binary loaded (carry.linked_objects, by the linker's map); the base's
+    # `linked` is every member of its archives (AQ85, above). So a stored object must be a member the base links, and
+    # alike there unless the edit recompiles it; a member the base has that the binary never loaded is no difference
+    # (AQ219: compared as equal sets, the skip was dead for every suite but one that loads every member).
+    objects = {item for item, users in base["linked"].items() if binary in users}
+    missing = sorted(item for item in previous.get("objects", {}) if item not in objects)
+    if missing:
+        return False, f"the binary's objects differ: {missing[0]} is no member the base links"
+    for item in sorted(previous.get("objects", {})):
         if item not in stored["recompiled"] and base["fingerprints"].get(item) != previous["objects"][item]:
             return False, f"objects: {item}"
     return True, "unbuilt"
@@ -324,6 +329,12 @@ def self_test():
     judged("another object's code changed", "objects: sub/CMakeFiles/t.dir/src/b.cpp.o", [("inc/other.h", "#pragma once\ninline int other(void) { return 7; }\n")])
     judged("another object's lines moved", "unbuilt", [("src/b.cpp", "\n\n" + files["src/b.cpp"])])
     judged("an older entry", "an entry with no build record", previous={"objects": entry["objects"]})
+    # AQ219: an entry whose objects are the members the binary loaded, fewer than the base's archives hold, skips; one
+    # naming an object the base does not link builds.
+    loaded_entry = {"objects": {"CMakeFiles/t.dir/src/a.cpp.o": entry["objects"]["CMakeFiles/t.dir/src/a.cpp.o"]}, "build": entry["build"]}
+    judged("the loaded members alone", "unbuilt", previous=loaded_entry)
+    stranger = {"objects": dict(entry["objects"], **{"CMakeFiles/t.dir/src/c.cpp.o": "0" * 64}), "build": entry["build"]}
+    judged("an object the base never links", "the binary's objects differ: CMakeFiles/t.dir/src/c.cpp.o is no member the base links", previous=stranger)
     # (a): a source that newly includes the edited header, its code unused by the base, so its base object is alike.
     judged("a new includer of the edited header", "recompiled: 1 differ, first sub/CMakeFiles/t.dir/src/b.cpp.o", [("src/b.cpp", '#include "inc/h.h"\n' + files["src/b.cpp"])])
     # (b): a dependency outside both roots and the toolchain's builds.

@@ -84,6 +84,9 @@ for preset in debug dev release sanitize debug-switch fuzz; do
         perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 1200 lldb --batch -o "process launch -X false" -k "bt 6" -k quit -- "build/$preset/bin/pyco-script-$suite-tests" --case-times ${extra[@]+"${extra[@]}"} < /dev/null > "$LOGS/$preset-$suite.log" 2>&1
         line=$(grep -E "^FAIL|pyco-script-$suite-tests: [0-9]+ cases|pyco-script-$suite-tests: peak memory |pyco-script-$suite-tests: 464|stop reason|PYCO_SCRIPT_ASSERT|past its" "$LOGS/$preset-$suite.log" | head -9 | tr '\n' ' ')
         echo "  $suite: $(lldb_verdict "$LOGS/$preset-$suite.log" "pyco-script-$suite-tests"): $line"
+        # A case past half the preset's limit, said by the runner under --case-times (AQ220), repeated here so a
+        # half's checks show it before a stage's presets find a case past the whole limit.
+        grep 'NEARING ITS LIMIT' "$LOGS/$preset-$suite.log" | sed "s/^/  $suite: /"
         reap "build/$preset/bin/pyco-script-$suite-tests"
     done
     if [ -n "${SUITES:-}" ] || [ "$preset" = "debug-switch" ]; then
@@ -115,5 +118,6 @@ else
     echo "coverage: configure or build failed: $(grep -m1 -E 'error:|CMake Error' "$LOGS/coverage-build.log" "$LOGS/coverage-configure.log")"
 fi
 give
+echo "cases nearing their limit: $(cat "$LOGS"/*-*.log 2>/dev/null | grep -c 'NEARING ITS LIMIT')"
 echo "crash reports after: $(ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -cE '^pyco-script-(runner|core|source|diagnostics|syntax|semantic|ir|bytecode|codegen|spec|vm|api|generator|benchmark|fuzzer|coverage-codes|dependency-check|column-check|config-override-check|float-tables)(-tests|-tests-switch)?-[0-9]{4}-')"
 echo "RUN ENDED"

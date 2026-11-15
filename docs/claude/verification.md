@@ -45,14 +45,35 @@ Exit codes: 0 when every selected case passed, 1 when one failed, 2 for a usage 
 table, a name or prefix that matches no case, `--without-growth` included, `--break-at=` or `--iterations=` without a
 number of 1 or more, or `--case-seconds=`, `--case-bytes=` or `--seed=` without a number).
 
-**Each case has a time limit,** `--case-seconds=N` seconds of wall-clock time, `CASE_SECONDS` (`tests/test/test.h`)
-unless given, and `--case-seconds=0` is none, as the long fuzz runs give it. A case past its limit can't be stopped in
+**Each case has a time limit,** `--case-seconds=N` seconds of wall-clock time, the preset's (`CASE_SECONDS` in
+`tests/test/test.h`, compiled in from `PYCO_SCRIPT_CASE_SECONDS`; the table below) unless given, and `--case-seconds=0`
+is none, as the long fuzz runs give it. A case past its limit can't be stopped in
 its own process, so a watchdog thread writes `FAIL <case>: past its N s limit` and `<program>: case <case> passed its
 time limit, so the run ends`, and ends the process with exit code 1. So a hang is caught in seconds and named, and the
 cases after it do not run. It never calls `abort()`, which writes a crash report outside a debugger. `--case-times`
 prints each case's wall-clock time after it, and the most it held at once of its allocator, `<program>: case <name>
 took S s, its peak N bytes`, from which the limits are chosen: each time at least 3 times the longest case under its
 run's conditions (plans/003 09).
+
+**The case limit by preset** (AQ220: at 005-06-3d's verification two fuzz-preset cases passed the 60 s that had served
+every preset since 003-09-2). A case's limit is a hang guard, so on every preset it is at least twice the slowest case's
+time alone on that preset, set per preset in `CMakePresets.json` (`PYCO_SCRIPT_CASE_SECONDS`, compiled into the runner
+as `CASE_SECONDS`) from a measurement; a suite's launcher under ctest gets twice the limit and 40 s more, 280 at least,
+under the preset's ctest timeout. Under `--case-times` the runner says its slowest case against the limit, and `NEARING
+ITS LIMIT` when it is past half, which presets.sh repeats under the suite's line and counts at its end, and verify.sh's
+checks line counts: so a half's checks (debug and sanitize) show a case nearing its limit before a stage's presets find
+one past the whole limit. A limit is resized on a measurement, never a check made smaller.
+
+| Preset | Limit | The slowest case alone, and when it was measured |
+| --- | --- | --- |
+| debug | 120 s | api's `a_refusal_anywhere_in_the_checker_ends_clean`, 36.4 s (005-06-3d's checks, 2026-11-15) |
+| dev | 60 s | the same, 12.4 s (3d's presets) |
+| release | 60 s | the same, 12.1 s (3d's presets) |
+| sanitize | 120 s | the same, 42.7 s (3d's checks) |
+| debug-switch | 120 s | the same, 36.6 s (3d's presets) |
+| fuzz | 240 s | the same, 90.6 s, and spec's `sources_fuzzed_by_coverage` 62.2 s (3d's rerun alone, `fuzz_cases.log`) |
+| coverage | 240 s | fuzz's, the instrumentation alike; its suites run under the coverage entry alone, unmeasured by case |
+| gcc | 120 s | debug's; unmeasured, the preset runs where gcc is |
 
 **Each case has an allocation limit,** `--case-bytes=N` bytes held at once of its allocator, `CASE_BYTES`
 (`tests/test/test.h`, 3 GiB) unless given, and `--case-bytes=0` is none. An allocation past it is refused, as one the

@@ -2140,20 +2140,9 @@ namespace pyco_script
                     open.count--;
                     continue;
                 }
-                // An empty optional's payload past CONSTANT_INLINE_BYTES (AQ181): a zero reference, which codegen
-                // writes as a zero run, never its zero value's nodes, which nothing reads.
-                if (references && current.next == OPTIONAL_PAYLOAD && semantic::is_optional(&model->types, held) &&
-                    semantic::constant(model, semantic::member(model, current.value, OPTIONAL_PRESENCE)).bits == 0)
-                {
-                    type_t optional = _lowered(model, ir, held);
-                    type_t payload = ir->fields.data[structure(ir, optional).first_field + OPTIONAL_PAYLOAD];
-                    if (is_structure(payload) && structure(ir, payload).bytes > CONSTANT_INLINE_BYTES)
-                    {
-                        _zero_leaves(builder, payload, out, references, &expanded);
-                        current.next++;
-                        continue;
-                    }
-                }
+                // An empty optional's payload past CONSTANT_INLINE_BYTES is its zero value, a record value all zero,
+                // which the branch below makes a zero reference (R35's lowering, (c)); AQ181's own branch for it was
+                // the same reference by another path, taken out at 005-06-3d (ZS2 retired).
                 semantic::value_t field = semantic::member(model, current.value, repeated ? 0 : current.next);
                 current.next++;
                 if (_record_value(model, field))

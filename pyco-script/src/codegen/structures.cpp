@@ -552,8 +552,9 @@ namespace pyco_script
                     top[3] = top[1] + structure.bytes; // no payload until its case's is walked
                 }
                 // An empty optional's value is all zero (04 R5): its leaves left out, its presence after them read
-                // first. Its bytes before the presence, past CONSTANT_INLINE_BYTES, are a zero run covering them
-                // exactly, the IR's zero reference's (AQ181); at most that, own zero bytes.
+                // first. Its bytes before the presence are own zero bytes, or, past CONSTANT_INLINE_BYTES, the zero run
+                // its IR zero reference gives (R35's lowering, (c)); AQ181's own run for them, the same run by another
+                // path, was taken out at 005-06-3d (ZS3 retired).
                 if (structure.kind == ir::structure_kind_t::optional && ordinal == 0 && ir->leaves.data[_own_leaf(walk, expanded + ir::leaf_count(ir, field_type))] == 0)
                 {
                     uint32_t leaves = ir::leaf_count(ir, field_type);
@@ -563,11 +564,6 @@ namespace pyco_script
                         walk.next++;
                     }
                     expanded += leaves;
-                    uint64_t value_bytes = state->field_offsets.data[structure.first_field + ir::OPTIONAL_PRESENCE];
-                    if (value_bytes > ir::CONSTANT_INLINE_BYTES)
-                    {
-                        kept = _add_reference(&walk, at, bytecode::MEMORY_CONSTANT_ZERO, static_cast<uint32_t>(value_bytes), value_bytes);
-                    }
                     continue;
                 }
                 if (held_here)

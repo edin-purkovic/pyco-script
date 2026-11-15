@@ -572,7 +572,8 @@ void an_example_past_the_interpreters_cap_fails(test::context_t *context)
 {
     // AQ198: an example whose run the interpreter's cap ends (interpreter::RUN_BYTES_MOST: a `reserve` of 300,000,000
     // `int`s asks 4 GiB of it) fails with one `internal` mismatch, as one whose VM run passes the VM's cap does, never
-    // passing unjudged.
+    // passing unjudged. The mismatch is the plain run's, which is judged first (005-06-3d, AY3): the optimized run's
+    // cap gives one `internal` mismatch too, so a count alone would pass a plain run passed on unjudged.
     static const char CHAPTER[] = "```pyco\nmain :: function() int {\n    values := []int{}\n    values.reserve(int64(300_000_000))   # expect trap out_of_memory\n    return values.length()\n}\n```\n";
     spec::specification_t specification = {};
     PYCO_SCRIPT_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
@@ -581,7 +582,8 @@ void an_example_past_the_interpreters_cap_fails(test::context_t *context)
     PYCO_SCRIPT_REQUIRE(context, spec::read_manifest(&manifest, &specification, core::text("tests/spec/unsupported.txt"), core::text("")) && manifest.problems.count == 0);
     spec::judgement_t judgement = {};
     PYCO_SCRIPT_REQUIRE(context, spec::judge(context->allocator, &specification, &manifest, 0, &judgement));
-    bool internal = judgement.comparison.mismatches.count == 1 && judgement.comparison.mismatches.data[0].kind == spec::mismatch_kind_t::internal;
+    bool internal = judgement.comparison.mismatches.count == 1 && judgement.comparison.mismatches.data[0].kind == spec::mismatch_kind_t::internal &&
+                    core::starts_with(core::view(&judgement.compiled.internal), core::text("the run passed the interpreter's cap"));
     if (judgement.verdict != spec::verdict_t::failed || !internal)
     {
         printf("an example past the interpreter's cap: verdict %u, %u mismatches\n", static_cast<uint32_t>(judgement.verdict), judgement.comparison.mismatches.count);

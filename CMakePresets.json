@@ -13,49 +13,49 @@
       "name": "debug",
       "inherits": "base",
       "displayName": "Debug: no optimization, asserts on",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "PYCO_SCRIPT_ASSERTS": "ON" }
+      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "120", "CMAKE_BUILD_TYPE": "Debug", "PYCO_SCRIPT_ASSERTS": "ON" }
     },
     {
       "name": "dev",
       "inherits": "base",
       "displayName": "Dev: optimized (-O2) with debug info, asserts on",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo", "PYCO_SCRIPT_ASSERTS": "ON" }
+      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "60", "CMAKE_BUILD_TYPE": "RelWithDebInfo", "PYCO_SCRIPT_ASSERTS": "ON" }
     },
     {
       "name": "release",
       "inherits": "base",
       "displayName": "Release: optimized (-O3), asserts off",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "PYCO_SCRIPT_ASSERTS": "OFF" }
+      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "60", "CMAKE_BUILD_TYPE": "Release", "PYCO_SCRIPT_ASSERTS": "OFF" }
     },
     {
       "name": "sanitize",
       "inherits": "base",
       "displayName": "Sanitize: address and undefined-behavior sanitizers at -O1, asserts on",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "PYCO_SCRIPT_ASSERTS": "ON", "PYCO_SCRIPT_SANITIZE": "ON" }
+      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "120", "CMAKE_BUILD_TYPE": "Debug", "PYCO_SCRIPT_ASSERTS": "ON", "PYCO_SCRIPT_SANITIZE": "ON" }
     },
     {
       "name": "fuzz",
       "inherits": "base",
       "displayName": "Fuzz: sanitize's build, the library's modules with the coverage instrumentation the fuzzer of Pyco Script's own reads",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "PYCO_SCRIPT_ASSERTS": "ON", "PYCO_SCRIPT_SANITIZE": "ON", "PYCO_SCRIPT_FUZZ": "ON" }
+      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "240", "CMAKE_BUILD_TYPE": "Debug", "PYCO_SCRIPT_ASSERTS": "ON", "PYCO_SCRIPT_SANITIZE": "ON", "PYCO_SCRIPT_FUZZ": "ON" }
     },
     {
       "name": "debug-switch",
       "inherits": "base",
       "displayName": "Debug with the VM dispatched by a switch: D8's fallback for a compiler without computed goto",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "PYCO_SCRIPT_ASSERTS": "ON", "PYCO_SCRIPT_VM_SWITCH_DISPATCH": "ON" }
+      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "120", "CMAKE_BUILD_TYPE": "Debug", "PYCO_SCRIPT_ASSERTS": "ON", "PYCO_SCRIPT_VM_SWITCH_DISPATCH": "ON" }
     },
     {
       "name": "coverage",
       "inherits": "base",
       "displayName": "Coverage: Debug with the library instrumented and the VM's dispatches counted by code (plans/003 10 R5)",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "PYCO_SCRIPT_ASSERTS": "ON", "PYCO_SCRIPT_COVERAGE": "ON" }
+      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "240", "CMAKE_BUILD_TYPE": "Debug", "PYCO_SCRIPT_ASSERTS": "ON", "PYCO_SCRIPT_COVERAGE": "ON" }
     },
     {
       "name": "gcc",
       "inherits": "base",
       "displayName": "gcc: Debug built with g++-15 (unverified: gcc is not installed here, see docs/claude/verification.md)",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "PYCO_SCRIPT_ASSERTS": "ON", "CMAKE_CXX_COMPILER": "g++-15" }
+      "cacheVariables": { "PYCO_SCRIPT_CASE_SECONDS": "120", "CMAKE_BUILD_TYPE": "Debug", "PYCO_SCRIPT_ASSERTS": "ON", "CMAKE_CXX_COMPILER": "g++-15" }
     }
   ],
   "buildPresets": [

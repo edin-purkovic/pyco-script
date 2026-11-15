@@ -578,6 +578,9 @@ program, so they trap at the same place at every optimization level:
   unused still runs. A comparison stops at the first pair that differs, that pair counted; arrays of two lengths count
   nothing, and a fixed array's own elements count nothing in a comparison, as a struct's fields count nothing, since
   that work is linear in bytes the frame already holds;
+- **the budget bounds iterations, calls and compared pairs, never time or the bytes a program moves:** a copy of a
+  string or an array, an append, and a fixed array's walk or comparison count no step, so their cost grows with the
+  data they touch under any budget. A host that must bound time interrupts the entry, as the last item says;
 - **a `sort` is charged `length() × ⌈log2(length())⌉` steps before it starts**, none under two elements, a fixed
   array's as a dynamic array's, since a sort's work passes its data's size: the budget and the interrupt are read
   then, before an element moves, so a sort that traps leaves its array as it was;

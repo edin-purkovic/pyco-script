@@ -981,6 +981,8 @@ namespace pyco_script
             uint32_t cases_run = 0;
             uint32_t checks = 0;
             uint32_t cases_failed = 0;
+            const char *slowest_name = nullptr;
+            uint64_t slowest_milliseconds = 0;
             for (uint32_t case_index = 0; case_index < case_count; case_index++)
             {
                 const case_t &entry = cases[case_index];
@@ -1014,6 +1016,11 @@ namespace pyco_script
                 if (case_times)
                 {
                     uint64_t taken = _milliseconds() - started;
+                    if (slowest_name == nullptr || taken > slowest_milliseconds)
+                    {
+                        slowest_name = entry.name;
+                        slowest_milliseconds = taken;
+                    }
                     snprintf(line, sizeof(line), "%s: case %s took %llu.%03llu s, its peak %llu bytes", program, entry.name, static_cast<unsigned long long>(taken / 1000), static_cast<unsigned long long>(taken % 1000),
                              static_cast<unsigned long long>(case_peak));
                     _write(output, line);
@@ -1044,6 +1051,26 @@ namespace pyco_script
             unsigned long long peak = _peak_memory();
             snprintf(line, sizeof(line), "%s: peak memory %llu MB (the process's resident peak)", program, (peak + (1u << 20) - 1) >> 20);
             _write(output, line);
+            // The slowest case against the limit, under --case-times (AQ220): a case past half its limit is said as
+            // NEARING ITS LIMIT, which presets.sh and verify.sh's checks repeat, so a half's checks show it before a
+            // stage's presets find a case past the whole limit (docs/claude/verification.md, "The case limit by
+            // preset").
+            if (case_times && slowest_name != nullptr)
+            {
+                unsigned long long slowest = slowest_milliseconds;
+                unsigned long long limit = case_seconds;
+                bool nearing = case_seconds > 0 && slowest_milliseconds * 2 > case_seconds * 1000;
+                if (case_seconds > 0)
+                {
+                    snprintf(line, sizeof(line), "%s: the slowest case %s took %llu.%03llu s of its %llu s limit%s", program, slowest_name, slowest / 1000, slowest % 1000, limit,
+                             nearing ? " (NEARING ITS LIMIT: past half of it)" : "");
+                }
+                else
+                {
+                    snprintf(line, sizeof(line), "%s: the slowest case %s took %llu.%03llu s, no limit given", program, slowest_name, slowest / 1000, slowest % 1000);
+                }
+                _write(output, line);
+            }
 #if PYCO_SCRIPT_COVERAGE
             _write_code_counts();
 #endif

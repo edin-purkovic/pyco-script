@@ -54,6 +54,16 @@ row("RX39 the interpreter's swap counted as one element (AQ206)", INT, '        
 row("RX40 the interpreter's last uncounted (AQ206)", INT, '                case ir::opcode_t::array_last:\n                    return stride;', '                case ir::opcode_t::array_last:\n                    return 0;', suite_name='vm')
 
 # ---- older rows whose code 06-3 moved: rewritten at their new sites, or retired where 06-3 made them moot ---------
+RETIRED["ZS2"] = ("moot since R35's lowering (c) (005-06-3d's probe): codegen's `held_here` writes an all-zero node past "
+                  "CONSTANT_INLINE_BYTES as a zero run covering it exactly, so the builder's zero reference for an empty "
+                  "optional's long payload and its zero value's nodes give the same block (empty_optionals_are_zero_runs's "
+                  "sizes and checks alike, alone and with ZS3's edit); ZS5's reason at 06-2b")
+RETIRED["ZS3"] = ("moot since R35's lowering (c) (005-06-3d's probe): the IR's zero reference reaches `held_here`, which writes "
+                  "the run, before the optional's own branch decides, so taking that branch's run out gives the same block "
+                  "(empty_optionals_are_zero_runs alike, alone and with ZS2's edit)")
+RETIRED["RZ4"] = ("moved to the build row RZB1 (005-06-3d): its edit takes an entry out of codegen's closed table, a switch "
+                  "with no default, which -Wswitch under -Werror refuses, so as a suite's row it never built (3c's table: BUILD "
+                  "FAILED in pass 1 and the generator's column)")
 RETIRED["DA3"] = ("moot since 005-06-3 (R4): a writing method through an element, `grid[0].push(5)`, is supported, so "
                   "`_element_prefix` and its element_references refusal are gone, and no receiver can tell E0609 from it")
 RETIRED["CL14"] = ("moot since 005-06-3 (R41's kept temporary, a loop over a literal): a cell's read in another block than "
@@ -154,3 +164,8 @@ RETIRED["RX52"] = ("moot since 005-06-3 (AQ204's payments made up front): every 
                    "refusal ends the row refused, so no state reaches the evaluator's stop on a spent count, which is removed; "
                    "the limit sweep in each_rows_unpaid_work_is_its_formula holds that in both oracles")
 row("RX65 every register live at every row, so a liveness too long refuses a valid program (R43)", BVR, '            return (set[register_index / 64] >> (register_index % 64) & 1) != 0;', '            return set != nullptr && register_index < FRAME_REGISTERS_MAXIMUM;', suite_name='vm')
+
+# ---- 005-06-3d's open items, in R25's half's first cut: AQ220's case limits by preset -------------------------------
+TST = 'tests/test/test.cpp'
+row("TL1 the runner's slowest case never said nearing its limit (AQ220)", TST, '                bool nearing = case_seconds > 0 && slowest_milliseconds * 2 > case_seconds * 1000;', '                bool nearing = false;', suite_name='runner')
+row("TL2 the runner's slowest case taken as its first, not its longest (AQ220)", TST, '                    if (slowest_name == nullptr || taken > slowest_milliseconds)', '                    if (slowest_name == nullptr)', suite_name='runner')

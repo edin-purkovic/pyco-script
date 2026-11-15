@@ -146,6 +146,11 @@ void arrays_are_fields_of_structs(test::context_t *context)
     const program_case_t PROGRAMS[] = {
         _one("fields with no default", "holder :: struct { items []int, names []string, grid [][]int }\n\nmain :: function() (holder, int) {\n    h := holder{}\n    h.items.push(1)\n    return h, h.items.length()\n}\n", ""),
         _one("a field with a default", "holder :: struct { items []int = [1, 2] }\n\nmain :: function() holder {\n    return holder{}\n}\n", ""),
+        // An array's element a record laid out first (005-06-3d, DA27): `holder`, declared before `half`, passes 2^31
+        // bytes by a field beside its array, so the layouts' walk must reach `half` through the array, whose layout
+        // has none while its element has none, or `holder` is left with no layout and E9915 is missed.
+        _one("a struct past its size beside an array of a record declared after it", "holder :: struct { cells []half, more [2147483647]uint8 }\n\nhalf :: struct { x int }\n\nmain :: function() int {\n    return 0\n}\n",
+             "E9915 main.pyco:1 `holder`\n"),
         _one("an optional array", "holder :: struct { maybe ?[]string }\n\nmain :: function() (?[]int, holder) {\n    return none, holder{}\n}\n", ""),
         // A cycle by value is E0603 alone, an array beside it on the cycle's records no `unsupported` (R25).
         _one("a cycle by value beside an array", "a :: struct { b b }\nb :: struct { a a, items []a }\n\nmain :: function() int {\n    return 0\n}\n", "E0603 main.pyco:1 `b`\n  label main.pyco:2 `a` in the cycle\n"),

@@ -180,151 +180,147 @@ namespace pyco_script
             return bits;
         }
 
-        // An array from its word, as the IR's interpreter gives one (005/06): each element's leaves gathered, its own
-        // arrays going to `elements` as they are met, a record element's by record_leaves, then the gathered leaves
-        // after them, its leaf their first there above its length (post-order).
-        static bool _array_leaves(const bytecode::verified_program_t *program, uint64_t word, core::array_t<uint64_t> *leaves, core::array_t<uint8_t> *text, core::array_t<uint64_t> *elements)
+        // A record's leaves as the IR's interpreter gives them, appended to `leaves`. A string's bytes into `text`,
+        // its leaf their first offset there above its length. An array's (005/06) each element's leaves gathered,
+        // its own arrays going to `elements` as they close, then the gathered leaves after them, its leaf their first
+        // there above its length (post-order). An optional's (005/04 R5) its payload's leaves, then its presence. An
+        // enum's (005/03 R9) its tag, then every case's payload, its tag's case from the union and every other zero.
+        // A fixed array's (005/06 R2) its elements' leaves in order.
+        //
+        // One loop over a walk of its own (06 R46: a type that holds an array of itself nests as deep as its data, so
+        // no walk over a value recurses). An entry is a record at its bytes and its next field, or an open array and
+        // its next element. An open array's elements' leaves are gathered in a scratch stack, each array's above its
+        // parent's, and its own leaf goes at the place it was met: in the scratch while another array is open, else
+        // in `leaves`.
+        struct _leaf_entry_t
         {
-            const bytecode::array_header_t *header = reinterpret_cast<const bytecode::array_header_t *>(static_cast<uintptr_t>(word));
-            uint32_t length = header == nullptr ? 0 : header->length;
-            uint32_t place = leaves->count;
-            core::array_t<uint64_t> gathered = {.allocator = elements->allocator};
-            bool kept = core::push(leaves, uint64_t{0});
-            for (uint32_t index = 0; index < length && kept; index++)
-            {
-                uint32_t element = header->element;
-                if (element < bytecode::TYPE_COUNT)
-                {
-                    bytecode::type_t scalar = static_cast<bytecode::type_t>(element);
-                    kept = core::push(&gathered, _scalar_bits(header->elements + uint64_t{index} * bytecode::scalar_layout(scalar).size, scalar));
-                    continue;
-                }
-                uint32_t held = element - bytecode::RECORD_BASE;
-                kept = record_leaves(program, held, header->elements + uint64_t{index} * bytecode::record_layout(program, held).size, &gathered, text, elements);
-            }
-            uint32_t first = elements->count;
-            for (uint32_t leaf = 0; leaf < gathered.count && kept; leaf++)
-            {
-                kept = core::push(elements, gathered.data[leaf]);
-            }
-            core::destroy(&gathered);
-            if (kept)
-            {
-                leaves->data[place] = uint64_t{first} << 32 | length;
-            }
-            return kept;
-        }
+            const bytecode::array_header_t *array; // an open array's, else nullptr
+            uint32_t record;                       // a record's
+            uint32_t field;                        // a record's next field, an array's next element
+            const uint8_t *at;                     // a record's bytes, nullptr for an inactive case's (its leaves zero)
+            uint32_t start;                        // an array's: its gathered leaves' first in the scratch
+            uint32_t place;                        // an array's: its own leaf's
+        };
 
         bool record_leaves(const bytecode::verified_program_t *program, uint32_t record, const uint8_t *bytes, core::array_t<uint64_t> *leaves, core::array_t<uint8_t> *text, core::array_t<uint64_t> *elements)
         {
             const bytecode::program_t *block = bytecode::program(program);
-            uint32_t records[bytecode::RECORD_DEPTH_MAXIMUM] = {};
-            uint32_t fields[bytecode::RECORD_DEPTH_MAXIMUM] = {};
-            uint64_t bases[bytecode::RECORD_DEPTH_MAXIMUM] = {};
-            bool zeros[bytecode::RECORD_DEPTH_MAXIMUM] = {}; // an enum's case other than its tag's, all zero as the IR holds it
-            uint32_t depth = 1;
-            records[0] = record;
-            while (depth > 0)
+            core::array_t<_leaf_entry_t> walk = {.allocator = elements->allocator};
+            core::array_t<uint64_t> scratch = {.allocator = elements->allocator};
+            uint32_t arrays = 0; // the arrays open, whose leaves go to the scratch
+            bool kept = core::push(&walk, _leaf_entry_t{.array = nullptr, .record = record, .field = 0, .at = bytes, .start = 0, .place = 0});
+            while (kept && walk.count > 0)
             {
-                uint32_t held = records[depth - 1];
+                _leaf_entry_t top = walk.data[walk.count - 1];
+                core::array_t<uint64_t> *into = arrays > 0 ? &scratch : leaves;
+                if (top.array != nullptr)
+                {
+                    if (top.field == top.array->length)
+                    {
+                        // Closed: its gathered leaves to `elements`, its own leaf at its place.
+                        uint32_t first = elements->count;
+                        for (uint32_t leaf = top.start; leaf < scratch.count && kept; leaf++)
+                        {
+                            kept = core::push(elements, scratch.data[leaf]);
+                        }
+                        scratch.count = top.start;
+                        walk.count--;
+                        arrays--;
+                        (arrays > 0 ? &scratch : leaves)->data[top.place] = uint64_t{first} << 32 | top.array->length;
+                        continue;
+                    }
+                    walk.data[walk.count - 1].field++;
+                    uint32_t element = top.array->element;
+                    if (element < bytecode::TYPE_COUNT)
+                    {
+                        bytecode::type_t scalar = static_cast<bytecode::type_t>(element);
+                        kept = core::push(&scratch, _scalar_bits(top.array->elements + uint64_t{top.field} * bytecode::scalar_layout(scalar).size, scalar));
+                        continue;
+                    }
+                    uint32_t held = element - bytecode::RECORD_BASE;
+                    kept = core::push(&walk, _leaf_entry_t{.array = nullptr, .record = held, .field = 0, .at = top.array->elements + uint64_t{top.field} * bytecode::record_layout(program, held).size, .start = 0, .place = 0});
+                    continue;
+                }
+                uint32_t held = top.record;
+                const uint8_t *base = top.at;
                 bytecode::record_t row = bytecode::record(block, held);
                 core::view_t<const uint32_t> types = row.fields;
                 if (row.kind == bytecode::record_kind_t::string)
                 {
                     // Its word the VM's header's address, or 0 for "", as an inactive case's is.
+                    walk.count--;
                     uint64_t word = 0;
-                    if (!zeros[depth - 1])
+                    if (base != nullptr)
                     {
-                        memcpy(&word, bytes + bases[depth - 1], sizeof(word));
+                        memcpy(&word, base, sizeof(word));
                     }
                     const bytecode::string_header_t *header = reinterpret_cast<const bytecode::string_header_t *>(static_cast<uintptr_t>(word));
                     uint32_t length = header == nullptr ? 0 : header->length;
                     uint32_t offset = text->count;
-                    if (!core::resize(text, offset + length) || !core::push(leaves, uint64_t{offset} << 32 | length))
-                    {
-                        return false;
-                    }
-                    if (length > 0)
+                    kept = core::resize(text, offset + length) && core::push(into, uint64_t{offset} << 32 | length);
+                    if (kept && length > 0)
                     {
                         memcpy(text->data + offset, header + 1, length);
                     }
-                    depth--;
                     continue;
                 }
                 if (row.kind == bytecode::record_kind_t::array)
                 {
                     // Its word the VM's header's address, or 0 for the empty array, as an inactive case's is.
+                    walk.count--;
                     uint64_t word = 0;
-                    if (!zeros[depth - 1])
+                    if (base != nullptr)
                     {
-                        memcpy(&word, bytes + bases[depth - 1], sizeof(word));
+                        memcpy(&word, base, sizeof(word));
                     }
-                    if (!_array_leaves(program, word, leaves, text, elements))
+                    const bytecode::array_header_t *header = reinterpret_cast<const bytecode::array_header_t *>(static_cast<uintptr_t>(word));
+                    uint32_t place = into->count;
+                    kept = core::push(into, uint64_t{elements->count} << 32); // the empty array's leaf as it stands
+                    if (kept && header != nullptr && header->length > 0)
                     {
-                        return false;
+                        kept = core::push(&walk, _leaf_entry_t{.array = header, .record = 0, .field = 0, .at = nullptr, .start = scratch.count, .place = place});
+                        arrays += kept ? 1 : 0;
                     }
-                    depth--;
                     continue;
                 }
-                if (row.kind == bytecode::record_kind_t::optional && fields[depth - 1] == types.count)
+                if (row.kind == bytecode::record_kind_t::optional && top.field == types.count)
                 {
-                    // An optional as the IR holds it (005/04 R5): its payload's leaves, then its presence.
-                    fields[depth - 1]++;
-                    if (!core::push(leaves, zeros[depth - 1] ? uint64_t{0} : uint64_t{bytes[bases[depth - 1] + bytecode::presence_offset(program, held)]}))
-                    {
-                        return false;
-                    }
+                    walk.data[walk.count - 1].field++;
+                    kept = core::push(into, base == nullptr ? uint64_t{0} : uint64_t{base[bytecode::presence_offset(program, held)]});
                     continue;
                 }
-                // A fixed array as the IR holds it (005/06 R2): its elements' leaves in order, each its one field's
-                // type at its multiple of the element's size.
                 bool fixed = row.kind == bytecode::record_kind_t::fixed;
-                if (fields[depth - 1] >= (fixed ? row.length : types.count))
+                if (top.field >= (fixed ? row.length : types.count))
                 {
-                    depth--;
+                    walk.count--;
                     continue;
                 }
-                uint32_t field = fields[depth - 1]++;
+                uint32_t field = top.field;
+                walk.data[walk.count - 1].field++;
                 uint32_t type = types.data[fixed ? 0 : field];
                 uint64_t stride = type < bytecode::TYPE_COUNT ? bytecode::scalar_layout(static_cast<bytecode::type_t>(type)).size : bytecode::record_layout(program, type - bytecode::RECORD_BASE).size;
-                uint64_t at = bases[depth - 1] + (fixed ? uint64_t{field} * stride : bytecode::field_offset(program, held, field));
+                const uint8_t *at = base == nullptr ? nullptr : base + (fixed ? uint64_t{field} * stride : bytecode::field_offset(program, held, field));
                 if (row.kind == bytecode::record_kind_t::enumeration)
                 {
-                    // An enum as the IR holds it (005/03 R9): its tag, then every case's payload, its tag's case from
-                    // the union and every other zero.
                     uint32_t tag = 0;
-                    if (!zeros[depth - 1])
+                    if (base != nullptr)
                     {
-                        memcpy(&tag, bytes + bases[depth - 1], sizeof(tag));
+                        memcpy(&tag, base, sizeof(tag));
                     }
-                    if (field == 0 && !core::push(leaves, uint64_t{tag}))
-                    {
-                        return false;
-                    }
-                    PYCO_SCRIPT_ASSERT(depth < bytecode::RECORD_DEPTH_MAXIMUM, "a verified record at most RECORD_DEPTH_MAXIMUM deep");
-                    records[depth] = type - bytecode::RECORD_BASE;
-                    fields[depth] = 0;
-                    bases[depth] = at;
-                    zeros[depth] = zeros[depth - 1] || field != tag;
-                    depth++;
+                    kept = (field != 0 || core::push(into, uint64_t{tag})) &&
+                           core::push(&walk, _leaf_entry_t{.array = nullptr, .record = type - bytecode::RECORD_BASE, .field = 0, .at = field == tag ? at : nullptr, .start = 0, .place = 0});
                     continue;
                 }
                 if (type >= bytecode::TYPE_COUNT)
                 {
-                    PYCO_SCRIPT_ASSERT(depth < bytecode::RECORD_DEPTH_MAXIMUM, "a verified record at most RECORD_DEPTH_MAXIMUM deep");
-                    records[depth] = type - bytecode::RECORD_BASE;
-                    fields[depth] = 0;
-                    bases[depth] = at;
-                    zeros[depth] = zeros[depth - 1];
-                    depth++;
+                    kept = core::push(&walk, _leaf_entry_t{.array = nullptr, .record = type - bytecode::RECORD_BASE, .field = 0, .at = at, .start = 0, .place = 0});
                     continue;
                 }
-                if (!core::push(leaves, zeros[depth - 1] ? uint64_t{0} : _scalar_bits(bytes + at, static_cast<bytecode::type_t>(type))))
-                {
-                    return false;
-                }
+                kept = core::push(into, at == nullptr ? uint64_t{0} : _scalar_bits(at, static_cast<bytecode::type_t>(type)));
             }
-            return true;
+            core::destroy(&scratch);
+            core::destroy(&walk);
+            return kept;
         }
 
         bool entry_arguments(const bytecode::program_t *program, uint32_t entry, core::array_t<uint64_t> *arguments)

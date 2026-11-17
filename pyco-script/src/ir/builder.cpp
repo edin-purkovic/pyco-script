@@ -310,7 +310,11 @@ namespace pyco_script
                     uint32_t waiting = UINT32_MAX;
                     bool strings = row.kind == structure_kind_t::string || row.kind == structure_kind_t::array;
                     bool arrays = row.kind == structure_kind_t::array;
-                    for (uint32_t field = 0; field < row.field_count && waiting == UINT32_MAX; field++)
+                    bool array_row = row.kind == structure_kind_t::array;
+                    // An array's one field, its element, is elsewhere: the row waits on nothing and reads nothing of
+                    // it, so a type that holds an array of itself (06 R25) is counted and laid out in one pass, the
+                    // array a word one level deep. (AQ170: waiting on the element ran round the cycle.)
+                    for (uint32_t field = 0; field < row.field_count && waiting == UINT32_MAX && !array_row; field++)
                     {
                         type_t type = ir->fields.data[row.first_field + field];
                         uint32_t held = is_structure(type) ? type._value - TYPE_COUNT : UINT32_MAX;
@@ -322,6 +326,9 @@ namespace pyco_script
                     }
                     if (waiting != UINT32_MAX)
                     {
+                        // Each structure waits on a held one at most once a walk, so the stack never passes the table:
+                        // a walk that does has gone round a cycle (AQ170), which R25's array row cannot.
+                        PYCO_SCRIPT_ASSERT(pending.count <= ir->structures.count, "the structures' walk within the table (06 R25: an array waits on nothing)");
                         kept = core::push(&pending, waiting);
                         continue;
                     }
@@ -332,12 +339,11 @@ namespace pyco_script
                     row.arrays = arrays;
                     // Its layout by 20's rules, as codegen's records place it (codegen/structures.cpp): a struct's or
                     // a payload's its fields', an enum's its tag and the union of its payloads, an optional's its
-                    // payload and presence, a string's and an array's one word, an array a level deeper than its
-                    // element.
+                    // payload and presence, a string's and an array's one word, one level deep (R25).
                     core::clear(&laid);
                     bool enumeration = row.kind == structure_kind_t::enumeration;
                     bool optional = row.kind == structure_kind_t::optional;
-                    for (uint32_t field = enumeration ? 1 : 0; field < (optional ? 1 : row.field_count) && kept; field++)
+                    for (uint32_t field = enumeration ? 1 : 0; field < (optional ? 1 : row.field_count) && kept && !array_row; field++)
                     {
                         type_t type = ir->fields.data[row.first_field + field];
                         const structure_t *held = is_structure(type) ? &ir->structures.data[type._value - TYPE_COUNT] : nullptr;
@@ -356,15 +362,11 @@ namespace pyco_script
                     {
                         layout = bytecode::lay_out_optional(laid.data[0], nullptr);
                     }
-                    else if (row.kind == structure_kind_t::array)
-                    {
-                        layout.depth = laid.data[0].depth + 1;
-                    }
                     else if (row.kind == structure_kind_t::fixed)
                     {
                         layout = bytecode::lay_out_fixed(laid.data[0], row.length);
                     }
-                    else if (row.kind != structure_kind_t::string)
+                    else if (row.kind != structure_kind_t::string && !array_row)
                     {
                         layout = bytecode::lay_out({.data = laid.data, .count = laid.count}, nullptr);
                     }
@@ -756,6 +758,9 @@ namespace pyco_script
             core::array_t<_element_variable_t> element_variables; // the reference loops' scalar elements, innermost last
             core::array_t<_deferred_argument_t> deferred_arguments; // the open calls' element arguments, a stack
             core::array_t<value_t> deferred_indexes;
+            // Each element slot's binding, its first `element_reference`, or UINT32_MAX: the chain meets_chain walks
+            // when the builder decides a source's copy (AQ232), as the IR verifier's table is.
+            core::array_t<uint32_t> element_bindings;
             core::array_t<_element_store_t> write_back_elements; // beside `write_backs`, a scalar element's, else none
             core::array_t<type_t> call_types;          // a call's results' types, used as a stack
         };
@@ -1458,6 +1463,18 @@ namespace pyco_script
                 return UINT32_MAX;
             }
             core::at(&function->blocks, builder->current).instruction_count++;
+            if (opcode == opcode_t::element_reference && place_count > 0)
+            {
+                uint32_t slot = places[0].slot;
+                while (builder->element_bindings.count <= slot && !_stopped(builder))
+                {
+                    _push(builder, &builder->element_bindings, UINT32_MAX);
+                }
+                if (!_stopped(builder) && builder->element_bindings.data[slot] == UINT32_MAX)
+                {
+                    builder->element_bindings.data[slot] = instruction;
+                }
+            }
             _limit(builder, operand_count + indices);
             return instruction;
         }
@@ -2449,8 +2466,8 @@ namespace pyco_script
         // Whether `value` holds, anywhere, an array of some element whose type is past CONSTANT_INLINE_BYTES (005/06
         // R36), memoised per value, so the model's shared values are each looked at once. An empty one is not wide
         // (AQ180 (a)): it holds no element's bytes, so it is a program array as any, and a default holding one stays
-        // one constant. Its recursion follows the value's type's nesting, which E9918 bounds at 64 levels, an array's
-        // element a level.
+        // one constant. Its recursion follows the value's own nesting, which its literal bounds: a type that holds an
+        // array of itself nests no deeper than the constant written (06 R25).
         static bool _holds_wide(_builder_t *builder, semantic::value_t value)
         {
             if (const uint32_t *known = core::find(&builder->wide_values, value._value))
@@ -2999,11 +3016,22 @@ namespace pyco_script
             }
         }
 
+        // A text type being built, on `_text_type`'s stack: its key's value until its row is made (06 R25).
+        constexpr uint32_t _TEXT_OPEN = UINT32_MAX - 1;
+
         static uint32_t _built_text(const _builder_t *builder, const _text_item_t &item)
         {
             const uint32_t *found = core::find(&builder->ir->_by_text, _text_key(item.kind, item.of));
             return found ? *found : UINT32_MAX;
         }
+
+        // An array text type made before its element's, which is filled in once made (06 R25: a type that holds an
+        // array of itself names its own text type through the array's).
+        struct _text_fill_t
+        {
+            uint32_t index; // the array's text type
+            _text_item_t element;
+        };
 
         // A symbol's name as its source writes it, appended to the program's text names, its module's dotted path and
         // a `.` before it when `qualified` and the module is not the root's (10).
@@ -3031,7 +3059,7 @@ namespace pyco_script
         }
 
         // An item's text type, its children built: its kind, its name, its value's IR type and its children's.
-        static void _build_text(_builder_t *builder, const _text_item_t &item)
+        static void _build_text(_builder_t *builder, const _text_item_t &item, core::array_t<_text_fill_t> *fills)
         {
             const semantic::model_t *model = builder->model;
             const semantic::type_table_t *types = &model->types;
@@ -3135,6 +3163,14 @@ namespace pyco_script
                 else
                 {
                     uint32_t built = _built_text(builder, _text_child_item(builder, item, at));
+                    if (built == _TEXT_OPEN)
+                    {
+                        // An array's element still being built below it on the stack, a type that holds an array of
+                        // itself (06 R25): the child filled in once the element's row is made.
+                        PYCO_SCRIPT_ASSERT(made.kind == text_kind_t::array, "a text type's children built before it, but an array's element");
+                        _push(builder, fills, _text_fill_t{.index = ir->text_types.count, .element = _text_child_item(builder, item, at)});
+                        built = 0;
+                    }
                     PYCO_SCRIPT_ASSERT(built != UINT32_MAX, "a text type's children built before it");
                     child.text_type = built;
                 }
@@ -3156,21 +3192,27 @@ namespace pyco_script
         }
 
         // The text type of a checker's type (005/05 R25), built once for the program with every type it holds first, on
-        // a stack of the items open (K3), so no nesting of types recurses.
+        // a stack of the items open (K3), so no nesting of types recurses. An item on the stack is marked open in
+        // `_by_text`, so a type that holds an array of itself (06 R25) is pushed once: the array's row is then made
+        // before its element's, its child filled in once the element's row is (`_text_fill_t`).
         static uint32_t _text_type(_builder_t *builder, semantic::type_t type)
         {
+            program_t *ir = builder->ir;
             _text_item_t root = {.kind = _text_item_kind_t::type, .of = type._value, .expanded = false};
             uint32_t found = _built_text(builder, root);
             if (found != UINT32_MAX)
             {
+                PYCO_SCRIPT_ASSERT(found != _TEXT_OPEN, "a text type asked for while being built");
                 return found;
             }
             core::array_t<_text_item_t> open = {.allocator = builder->allocator};
+            core::array_t<_text_fill_t> fills = {.allocator = builder->allocator};
             _push(builder, &open, root);
             while (open.count > 0 && !_stopped(builder))
             {
                 _text_item_t top = open.data[open.count - 1];
-                if (_built_text(builder, top) != UINT32_MAX)
+                uint32_t built = _built_text(builder, top);
+                if (built != UINT32_MAX && built != _TEXT_OPEN)
                 {
                     open.count--;
                     continue;
@@ -3178,6 +3220,10 @@ namespace pyco_script
                 if (!top.expanded)
                 {
                     open.data[open.count - 1].expanded = true;
+                    if (!core::insert(&ir->_by_text, _text_key(top.kind, top.of), _TEXT_OPEN))
+                    {
+                        _refused(builder);
+                    }
                     uint32_t count = _text_child_count(builder, top);
                     for (uint32_t at = 0; at < count && !_stopped(builder); at++)
                     {
@@ -3189,10 +3235,17 @@ namespace pyco_script
                     }
                     continue;
                 }
-                _build_text(builder, top);
+                _build_text(builder, top, &fills);
                 open.count--;
             }
+            for (uint32_t fill = 0; fill < fills.count && !_stopped(builder); fill++)
+            {
+                uint32_t element = _built_text(builder, fills.data[fill].element);
+                PYCO_SCRIPT_ASSERT(element != UINT32_MAX && element != _TEXT_OPEN, "an array's element's text type, made on the walk that made the array's");
+                ir->text_children.data[ir->text_types.data[fills.data[fill].index].first_child].text_type = element;
+            }
             core::destroy(&open);
+            core::destroy(&fills);
             return _stopped(builder) ? 0 : _built_text(builder, root);
         }
 
@@ -5712,6 +5765,75 @@ namespace pyco_script
             return _lowered(builder->model, builder->ir, optional);
         }
 
+        // The place a written path roots at, `node` before suffix `end` (06 R25, AQ232): its variable's, through
+        // parentheses, then each field's, up to its first element, `*element` set when it meets one. The path past an
+        // element goes on in element slots its binding makes later, which no source evaluated before can be in, so
+        // this root and the places its own slot's binding chain reaches are all of a destination's chain a source can
+        // meet. A path from anything but a variable roots nowhere: its head is a temporary of its own.
+        static _place_t _written_root(_builder_t *builder, uint32_t node, uint32_t end, bool *element)
+        {
+            *element = false;
+            switch (_kind(builder, node))
+            {
+            case node_kind_t::parenthesized:
+            {
+                uint32_t inner = _child(builder, node, 0);
+                return _written_root(builder, inner, _kind(builder, inner) == node_kind_t::postfix ? _count(builder, inner) : 0, element);
+            }
+            case node_kind_t::name:
+            case node_kind_t::receiver:
+            {
+                uint32_t slot = _structure_slot(builder, _symbol(builder, node));
+                return slot == 0 ? _no_place(builder) : _place_t{.slot = slot, .first = builder->path.count, .count = 0};
+            }
+            case node_kind_t::postfix:
+                break;
+            default:
+                return _no_place(builder);
+            }
+            uint32_t head = _child(builder, node, 0);
+            _place_t place = _written_root(builder, head, _kind(builder, head) == node_kind_t::postfix ? _count(builder, head) : 0, element);
+            for (uint32_t index = 1; index < end && place.slot != 0 && !*element && !_stopped(builder); index++)
+            {
+                uint32_t suffix = _child(builder, node, index);
+                if (_kind(builder, suffix) == node_kind_t::bracket)
+                {
+                    *element = true;
+                    break;
+                }
+                semantic::symbol_t field = _symbol(builder, suffix);
+                if (_kind(builder, suffix) != node_kind_t::selector || field._value == 0 || semantic::symbol(builder->model, field).kind != semantic::symbol_kind_t::field)
+                {
+                    return _no_place(builder);
+                }
+                place = _field_of(builder, place, semantic::field_index(builder->model, field));
+            }
+            return place;
+        }
+
+        static core::view_t<const uint32_t> _path_view(const _builder_t *builder, _place_t place)
+        {
+            return {.data = place.count == 0 ? nullptr : builder->path.data + place.first, .count = place.count};
+        }
+
+        // A by-value record source written into an array, or into a place inside one, copied to a temporary first when
+        // its place meets the destination's chain from `root` (06 R25, AQ227, AQ232): by ir::meets_chain, the IR
+        // verifier's own test, so the two cannot disagree, whatever road the source's place came by (a parenthesis, a
+        // conversion that costs nothing). The copy is made where the source's place is, before any binding of the
+        // destination's elements, under whose writable pin the IR refuses a copy of the holder; a source that meets
+        // nothing stays in place.
+        static _place_t _apart_from(_builder_t *builder, _place_t source, _place_t root, type_t type, source::range_t range)
+        {
+            if (_stopped(builder) || builder->current == NO_BLOCK || source.slot == 0 || root.slot == 0 ||
+                !meets_chain(builder->function, source.slot, _path_view(builder, source), root.slot, _path_view(builder, root), {.data = builder->element_bindings.data, .count = builder->element_bindings.count}))
+            {
+                return source;
+            }
+            _place_t copied = _temporary(builder, type);
+            _copy(builder, copied, source, range);
+            return copied;
+        }
+
         // A method's receiver through an element, bound once every argument is evaluated (11, AQ207): its indexes,
         // from `first_index` in `deferred_indexes`, evaluated before them in order. Bound for writing when the method
         // writes.
@@ -5771,7 +5893,8 @@ namespace pyco_script
                 uint32_t argument = _argument_node(builder, _child(builder, arguments, 0));
                 if (is_structure(element))
                 {
-                    _place_t pushed = _place(builder, argument);
+                    bool element_step = false;
+                    _place_t pushed = _apart_from(builder, _place(builder, argument), _written_root(builder, node, end - 2, &element_step), element, range);
                     _place_t places[2] = {through ? _bound_receiver(builder, node, end - 2, first_index, writes) : place, pushed};
                     _emit_places(builder, opcode_t::array_push_record, nullptr, 0, nullptr, 0, 0, range, places, 2);
                 }
@@ -5825,7 +5948,8 @@ namespace pyco_script
                 operands[operand_count++] = _value(builder, argument_nodes[0]);
                 if (record)
                 {
-                    places[place_count++] = _place(builder, argument_nodes[1]);
+                    bool element_step = false;
+                    places[place_count++] = _apart_from(builder, _place(builder, argument_nodes[1]), _written_root(builder, node, end - 2, &element_step), element, range);
                 }
                 else
                 {
@@ -6497,13 +6621,18 @@ namespace pyco_script
         }
 
         // One value of several, for its target: a struct's kept from the values after it (005/01 R5), a scalar's as
-        // it is.
-        static void _push_value(_builder_t *builder, uint32_t node, bool several)
+        // it is. A struct's written into a place inside an array's storage, its target through an element or its
+        // root an element slot, is copied first when it meets the target's chain (AQ232: `_apart_from`).
+        static void _push_value(_builder_t *builder, uint32_t node, bool several, uint32_t target)
         {
             type_t type = _type(builder, node);
             if (is_structure(type))
             {
                 _place_t place = _place(builder, node);
+                bool element_step = false;
+                _place_t root = target == 0 ? _no_place(builder) : _written_root(builder, target, _kind(builder, target) == node_kind_t::postfix ? _count(builder, target) : 0, &element_step);
+                bool inside = element_step || (root.slot != 0 && root.slot < builder->function->slots.count && builder->function->slots.data[root.slot].kind == slot_kind_t::element);
+                place = inside ? _apart_from(builder, place, root, type, _range(builder, node)) : place;
                 _push(builder, &builder->places, several ? _kept(builder, place, type, _range(builder, node)) : place);
                 _push(builder, &builder->scratch, value_t{0});
                 return;
@@ -6537,7 +6666,7 @@ namespace pyco_script
             uint32_t places = builder->places.count;
             for (uint32_t index = 0; index < count && !_stopped(builder); index++)
             {
-                _push_value(builder, _child(builder, expressions, index), count > 1);
+                _push_value(builder, _child(builder, expressions, index), count > 1, index < targets ? _child(builder, names, index) : 0);
             }
             for (uint32_t index = 0; index < targets && index < count && !_stopped(builder); index++)
             {
@@ -7557,6 +7686,7 @@ namespace pyco_script
             core::destroy(&builder->element_variables);
             core::destroy(&builder->deferred_arguments);
             core::destroy(&builder->deferred_indexes);
+            core::destroy(&builder->element_bindings);
             core::destroy(&builder->write_back_elements);
             core::destroy(&builder->call_types);
         }
@@ -7768,6 +7898,7 @@ namespace pyco_script
                 .element_variables = {.allocator = allocator},
                 .deferred_arguments = {.allocator = allocator},
                 .deferred_indexes = {.allocator = allocator},
+                .element_bindings = {.allocator = allocator},
                 .write_back_elements = {.allocator = allocator},
                 .call_types = {.allocator = allocator},
             };

@@ -29,6 +29,7 @@ void the_dictionary_is_the_token_tables(pyco_script::test::context_t *context);
 void a_merge_keeps_what_adds_coverage(pyco_script::test::context_t *context);
 void a_corpus_file_reads_back(pyco_script::test::context_t *context);
 void the_slowest_input_is_written_beside_the_corpus(pyco_script::test::context_t *context);
+void a_run_is_its_seed_whatever_the_clock(pyco_script::test::context_t *context);
 void the_corpus_merges_at_its_bytes(pyco_script::test::context_t *context);
 void a_failure_signature_names_one_failure(pyco_script::test::context_t *context);
 void a_sleeping_input_is_not_ended(pyco_script::test::context_t *context);

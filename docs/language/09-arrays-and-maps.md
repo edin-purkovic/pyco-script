@@ -25,6 +25,9 @@ storage until one side changes it. Any type can be an element, and any hashable 
   on itself through a length is a cycle of constants (E0210).
 - **The empty containers** are default values ([06](06-structs-and-methods.md#default-values)): `[]int{}`,
   `[4]float{}` (four zeros), `[string: int]{}`.
+- **An array's element may be the type that holds it** ([06](06-structs-and-methods.md#struct-definitions)): `[]node`
+  inside `node` makes a tree. The array is one word wherever it stands and counts one level of nesting whatever its
+  element, so `[][][]int` nests no deeper than `[]int` does.
 - Literals of constants are constant expressions: `PRIMES :: [2, 3, 5, 7]`.
 
 ```pyco

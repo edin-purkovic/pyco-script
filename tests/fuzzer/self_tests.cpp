@@ -490,6 +490,52 @@ namespace
     }
 } // namespace
 
+// A planted processor clock (AQ235): read twice an input, as it starts and ends. Steady, every input takes one unit,
+// so none after the first is the slowest; rising, each input takes one unit more than the one before, so every one is
+// the slowest so far.
+struct _schedule_t
+{
+    uint64_t now;
+    uint32_t reads;
+    bool rising;
+};
+
+static uint64_t _planted_clock(void *data)
+{
+    _schedule_t *schedule = static_cast<_schedule_t *>(data);
+    uint32_t input = schedule->reads / 2;
+    bool ending = schedule->reads % 2 == 1;
+    schedule->reads++;
+    schedule->now += !ending ? 0 : (schedule->rising ? 1 + uint64_t{input} : 1);
+    return schedule->now;
+}
+
+void a_run_is_its_seed_whatever_the_clock(test::context_t *context)
+{
+    // AQ235: a run is a function of its seed and its binary (R17), not of which inputs the clock makes the slowest.
+    // The planted target on one seed under the two planted clocks above ends with the same inputs, the same corpus
+    // and the same digest. The slowest input's copy reaches the library's allocator; made before the input's coverage
+    // was read, under the rising clock it counted as coverage the steady one never saw, on the fuzz preset, whose
+    // library is instrumented. Elsewhere there is no coverage, and the two runs are alike by construction.
+    const uint8_t blank[8] = {};
+    const fuzzer::seed_t seed_list[] = {{.data = blank, .size = sizeof(blank)}};
+    fuzzer::result_t results[2] = {};
+    for (uint32_t which = 0; which < 2; which++)
+    {
+        _schedule_t schedule = {.now = 1, .reads = 0, .rising = which == 1};
+        fuzzer::options_t options = _options(_MAGIC, 2, _MAGIC.inputs, true, true, false);
+        options.processor_nanoseconds = _planted_clock;
+        options.clock_data = &schedule;
+        PYCO_SCRIPT_REQUIRE(context, fuzzer::run(context->allocator, _MAGIC.target, nullptr, {seed_list, 1}, options, &results[which]));
+    }
+    bool alike = results[0].inputs == results[1].inputs && results[0].corpus == results[1].corpus && results[0].failed == results[1].failed && results[0].found_at == results[1].found_at && results[0].digest == results[1].digest;
+    printf("pyco-script-fuzzer-tests: a run of seed 2 under a steady clock and a rising one: found at %u and %u, %u and %u inputs, corpora %u and %u, digests %llu and %llu\n", results[0].found_at, results[1].found_at, results[0].inputs,
+           results[1].inputs, results[0].corpus, results[1].corpus, static_cast<unsigned long long>(results[0].digest), static_cast<unsigned long long>(results[1].digest));
+    PYCO_SCRIPT_CHECK(context, alike);
+    core::destroy(&results[0].failing);
+    core::destroy(&results[1].failing);
+}
+
 void the_slowest_input_is_written_beside_the_corpus(test::context_t *context)
 {
     // AQ177: the corpus keeps only what adds coverage, so a run's slowest input is written beside it as

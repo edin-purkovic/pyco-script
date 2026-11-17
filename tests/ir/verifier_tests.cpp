@@ -856,3 +856,76 @@ void the_verifier_holds_an_elements_pin(test::context_t *context)
         }
     }
 }
+
+// The first `opcode` whose access `access` is a whole slot: turned onto the array's own holder, the slot the array
+// access of the same instruction starts at, as a whole slot (06 R25, AQ227: the source made the destination's root).
+static bool _source_onto_holder(ir::function_t *function, ir::opcode_t opcode, uint32_t array_access, uint32_t source_access)
+{
+    for (uint32_t index = 0; index < function->instructions.count; index++)
+    {
+        const ir::instruction_t &row = function->instructions.data[index];
+        if (row.opcode != opcode || source_access >= row.access_count)
+        {
+            continue;
+        }
+        ir::access_t &source = function->accesses.data[row.first_access + source_access];
+        const ir::access_t &array = function->accesses.data[row.first_access + array_access];
+        source = {.slot = array.slot, .first_index = array.first_index, .index_count = 0};
+        return true;
+    }
+    return false;
+}
+
+void the_verifier_refuses_a_record_from_its_arrays_holder(test::context_t *context)
+{
+    // 06 R25, AQ227: a record pushed, stored or inserted into an array from a place that holds the array's word is
+    // refused, the storage else holding itself. Each program verifies as built, since the builder copies such a source
+    // to a temporary (the checker's mark); each source access then turned back onto the array's own holder, the
+    // instruction's array slot whole, fails naming the rule. The chain case: the array inside an element slot, its
+    // holder the slot the element was bound in.
+    static const char RULE[] = "a record stored, pushed or inserted into an array from a place that holds the array's word";
+    struct row_t
+    {
+        const char *name;
+        const char *text;
+        ir::opcode_t opcode;
+        uint32_t array_access;
+        uint32_t source_access;
+    };
+    static const row_t ROWS[] = {
+        {"a push of the tree into its children", "node :: struct { value int, children []node }\n\nmain :: function() int {\n    tree := node{ .value = 1 }\n    tree.children.push(tree)\n    return tree.children.length()\n}\n",
+         ir::opcode_t::array_push_record, 0, 1},
+        {"a store of the tree into its element", "node :: struct { value int, children []node }\n\nmain :: function() int {\n    tree := node{ .value = 1 }\n    tree.children.push(node{})\n    tree.children[0] = tree\n    return tree.children.length()\n}\n",
+         ir::opcode_t::array_store_record, 0, 1},
+        {"an insert of the tree into its children", "node :: struct { value int, children []node }\n\nmain :: function() int {\n    tree := node{ .value = 1 }\n    tree.children.insert(0, tree)\n    return tree.children.length()\n}\n",
+         ir::opcode_t::array_insert, 0, 1},
+    };
+    for (const row_t &row : ROWS)
+    {
+        for (uint32_t trial = 0; trial < 2; trial++)
+        {
+            built_program_t built = {};
+            build_text(context->allocator, row.text, &built);
+            if (!built.built || built.ir.functions.count == 0)
+            {
+                printf("%s: not built (compiled %d): %.*s\n", row.name, built.compiled ? 1 : 0, static_cast<int>(built.violation.bytes.count), built.violation.bytes.data);
+                PYCO_SCRIPT_CHECK(context, false);
+                destroy(&built);
+                break;
+            }
+            ir::function_t *main = &built.ir.functions.data[built.ir.functions.count - 1];
+            bool changed = trial == 0 || _source_onto_holder(main, row.opcode, row.array_access, row.source_access);
+            core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+            ir::verified_t verified = ir::verify(&built.ir, built.ir.functions.count - 1, &message);
+            uint32_t at = 0;
+            bool held = changed && (trial == 0 ? verified == ir::verified_t::held : verified == ir::verified_t::violated && core::find(core::view(&message), core::text(RULE), &at));
+            if (!held)
+            {
+                printf("%s, %s: changed %d, verified %u: %.*s\n", row.name, trial == 0 ? "as built" : "the source onto the holder", changed ? 1 : 0, static_cast<uint32_t>(verified), static_cast<int>(message.bytes.count), reinterpret_cast<const char *>(message.bytes.data));
+            }
+            PYCO_SCRIPT_CHECK(context, held);
+            core::destroy(&message.bytes);
+            destroy(&built);
+        }
+    }
+}

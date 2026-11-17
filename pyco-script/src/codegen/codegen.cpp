@@ -91,11 +91,13 @@ namespace pyco_script
             core::destroy(&state->constant_indices);
             core::destroy(&state->array_indices);
             core::destroy(&state->record_stack);
+            core::destroy(&state->record_fills);
             core::destroy(&state->record_words);
             core::destroy(&state->record_layouts);
             core::destroy(&state->constant_bytes);
             core::destroy(&state->text_forms);
             core::destroy(&state->text_stack);
+            core::destroy(&state->text_fills);
             core::destroy(&state->text_children);
         }
 
@@ -208,11 +210,13 @@ namespace pyco_script
                     .array_indices = {.allocator = allocator},
                     .records_past = false,
                     .record_stack = {.allocator = allocator},
+                    .record_fills = {.allocator = allocator},
                     .record_words = {.allocator = allocator},
                     .record_layouts = {.allocator = allocator},
                     .constant_bytes = {.allocator = allocator},
                     .text_forms = {.allocator = allocator},
                     .text_stack = {.allocator = allocator},
+                    .text_fills = {.allocator = allocator},
                     .text_children = {.allocator = allocator}};
         }
 

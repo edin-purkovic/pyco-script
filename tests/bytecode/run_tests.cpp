@@ -47,6 +47,8 @@ static const test::case_t CASES[] = {
     {"memory_rules_hold_on_their_own_programs", memory_rules_hold_on_their_own_programs},
     {"field_references_hold_their_rules", field_references_hold_their_rules},
     {"an_elements_pins_hold", an_elements_pins_hold},
+    {"array_records_name_any_record_but_a_cycle_of_arrays_alone", array_records_name_any_record_but_a_cycle_of_arrays_alone},
+    {"a_record_pushed_from_its_arrays_holder_is_refused", a_record_pushed_from_its_arrays_holder_is_refused},
     {"verifying_pins_is_linear", verifying_pins_is_linear, true},
     {"the_pins_cost_at_the_top", the_pins_cost_at_the_top, true},
     {"struct_constant_nodes_are_held", struct_constant_nodes_are_held},

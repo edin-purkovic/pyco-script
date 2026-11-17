@@ -1707,7 +1707,8 @@ static const _rule_case_t TEXT_CASES[] = {
 
 static const bytecode::rule_t MEMORY_PROGRAM_RULES[] = {bytecode::rule_t::record_size,      bytecode::rule_t::record_depth, bytecode::rule_t::argument_reference, bytecode::rule_t::slot_unwritten,
                                                         bytecode::rule_t::result_unwritten, bytecode::rule_t::field_offset, bytecode::rule_t::reference_targets,  bytecode::rule_t::field_result,
-                                                        bytecode::rule_t::element_pinned, bytecode::rule_t::element_writable, bytecode::rule_t::argument_overlap}; // the last three by an_elements_pins_hold
+                                                        bytecode::rule_t::element_pinned, bytecode::rule_t::element_writable, bytecode::rule_t::argument_overlap, // the three by an_elements_pins_hold
+                                                        bytecode::rule_t::record_source_meets_destination}; // a_record_pushed_from_its_arrays_holder_is_refused (06 R25, AQ227)
 
 static const _rule_case_t STRUCT_CASES[] = {
     {"a record's fields not where the previous ended", bytecode::rule_t::record_extent, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _record_fields_shifted},
@@ -4905,5 +4906,118 @@ void the_pins_cost_at_the_top(test::context_t *context)
             least = run == 0 || seconds < least ? seconds : least;
         }
         printf("pyco-script-bytecode-tests: the calls at the top, 120 reference arguments %u deep over 32000 rows: %.3f s\n", shape.depth, least);
+    }
+}
+
+void array_records_name_any_record_but_a_cycle_of_arrays_alone(test::context_t *context)
+{
+    // 06 R25: an array record's element names any record, a later one included, since a type that holds an array of
+    // itself puts the array's record before its element's, while a struct's field still names an earlier record; and
+    // a cycle of array records alone, an array of itself or two arrays of each other, is refused (record_field), since
+    // no source type makes one and such a record would have no value to lay out. The hand builder names earlier
+    // records alone, so a later element is written into the block's words after it is built.
+    const uint32_t int32 = static_cast<uint32_t>(bytecode::type_t::int32);
+    const uint32_t INT_FIELD[] = {int32};
+    const uint32_t NODE[] = {int32, bytecode::RECORD_BASE + 0};
+    const uint32_t LATER[] = {int32};
+    struct trial_t
+    {
+        const char *name;
+        const hand_record_t *records;
+        uint32_t count;
+        uint32_t patched_field; // the record field word rewritten, or UINT32_MAX
+        uint32_t patched_to;
+        bool accepted;
+    };
+    // []node before node: record 0 the array, its element record 1 once patched; record 1 the struct {int32, []node}.
+    const hand_record_t TREE[] = {{{INT_FIELD, 1}, bytecode::record_kind_t::array}, {{NODE, 2}}};
+    // An array of itself: record 0's element record 0.
+    const hand_record_t SELF[] = {{{INT_FIELD, 1}, bytecode::record_kind_t::array}};
+    // Two arrays of each other: record 1's element record 0 as built, record 0's patched to record 1.
+    const hand_record_t PAIR[] = {{{INT_FIELD, 1}, bytecode::record_kind_t::array}, {{NODE + 1, 1}, bytecode::record_kind_t::array}};
+    // A struct naming a later record: record 0 {int32} patched to name record 1.
+    const hand_record_t STRUCT_LATER[] = {{{LATER, 1}}, {{INT_FIELD, 1}}};
+    const trial_t TRIALS[] = {
+        {"an array before the struct that holds it", TREE, 2, 0, bytecode::RECORD_BASE + 1, true},
+        {"an array of itself", SELF, 1, 0, bytecode::RECORD_BASE + 0, false},
+        {"two arrays of each other", PAIR, 2, 0, bytecode::RECORD_BASE + 1, false},
+        {"a struct naming a later record", STRUCT_LATER, 2, 0, bytecode::RECORD_BASE + 1, false},
+    };
+    const instruction_t code[] = {{.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}};
+    for (const trial_t &trial : TRIALS)
+    {
+        const hand_memory_t memory = {{trial.records, trial.count}, {}, {}, {}, {}, {}};
+        const hand_function_t plain = {.name = "main", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 0, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {code, 1}, .name_range = {},
+                                        .modes = {}, .slots = {}, .memory_size = 0, .counted_first = 0, .counted_count = 0};
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &plain, 1, false, &program, &memory));
+        _section<uint32_t>(&program, bytecode::_section_t::record_fields)[trial.patched_field] = trial.patched_to;
+        bytecode::rejection_t rejection = {};
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
+        bool held = trial.accepted ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::record_field;
+        if (!held)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: verified %u, %.*s at function %u, offset %u\n", trial.name, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        bytecode::destroy(&program);
+    }
+}
+
+void a_record_pushed_from_its_arrays_holder_is_refused(test::context_t *context)
+{
+    // 06 R25, AQ227: with `node { value int32, children []node }` as records 0 (the array, its element patched to
+    // record 1) and 1, a push into a node's `children` of that node itself, the array's word inside the source's
+    // bytes, is refused (record_source_meets_destination), as are a store into its element 0 and an insert of the
+    // node; a push or a store of another node's slot, a place apart from the array's, is accepted.
+    const uint32_t int32 = static_cast<uint32_t>(bytecode::type_t::int32);
+    const uint32_t ONE_FIELD[] = {int32};
+    const uint32_t NODE[] = {int32, bytecode::RECORD_BASE + 0};
+    const hand_record_t RECORDS[] = {{{ONE_FIELD, 1}, bytecode::record_kind_t::array}, {{NODE, 2}}};
+    const hand_memory_t MEMORY = {{RECORDS, 2}, {}, {}, {}, {}, {}};
+    const bytecode::slot_t SLOTS[] = {{bytecode::slot_kind_t::memory, 1, 0}, {bytecode::slot_kind_t::memory, 1, 16}};
+    struct trial_t
+    {
+        const char *name;
+        instruction_t writing;
+        bool accepted;
+    };
+    // r0 the node in slot 0, r1 its children's word, r2 the node in slot 1, r3 the index 0 and r4 element 0 of r1.
+    const trial_t TRIALS[] = {
+        {"the node pushed into its own children", {.opcode = opcode_t::array_push_record, .a = 1, .b = 0, .c = 0, .d = 0, .word = 1u << 8}, false},
+        {"another node pushed into them", {.opcode = opcode_t::array_push_record, .a = 1, .b = 2, .c = 0, .d = 0, .word = 1u << 8}, true},
+        {"the node stored into its own element", {.opcode = opcode_t::array_store_record, .a = 0, .b = 1, .c = 3, .d = 0, .word = 1u << 8}, false},
+        {"another node stored into its element", {.opcode = opcode_t::array_store_record, .a = 2, .b = 1, .c = 3, .d = 0, .word = 1u << 8}, true},
+        {"the node inserted into its own children", {.opcode = opcode_t::array_insert_record, .a = 1, .b = 0, .c = 3, .d = 0, .word = 1u << 8}, false},
+    };
+    for (const trial_t &trial : TRIALS)
+    {
+        const instruction_t code[] = {
+            {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+            {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+            {.opcode = opcode_t::address_of, .a = 2, .b = 0, .c = 0, .d = 0, .word = 16},
+            {.opcode = opcode_t::zero, .a = 2, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+            {.opcode = opcode_t::address_field, .a = 1, .b = 0, .c = 0, .d = 0, .word = 8},
+            {.opcode = opcode_t::load_immediate, .a = 3, .b = static_cast<uint8_t>(bytecode::type_t::int32), .c = 0, .d = 0, .word = 0},
+            {.opcode = opcode_t::array_push_record, .a = 1, .b = 2, .c = 0, .d = 0, .word = 1u << 8}, // one element, so a store at 0 is in bounds at run time
+            trial.writing,
+            {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        };
+        const hand_function_t main_function = {.name = "main", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 4, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {code, 9},
+                                                .name_range = {}, .modes = {}, .slots = {SLOTS, 2}, .memory_size = 32, .counted_first = 0, .counted_count = 2};
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &main_function, 1, false, &program, &MEMORY));
+        _section<uint32_t>(&program, bytecode::_section_t::record_fields)[0] = bytecode::RECORD_BASE + 1; // the array's element, record 1, after the builder's check of earlier records
+        bytecode::rejection_t rejection = {};
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
+        bool held = trial.accepted ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::record_source_meets_destination;
+        if (!held)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: verified %u, %.*s at function %u, offset %u\n", trial.name, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        bytecode::destroy(&program);
     }
 }

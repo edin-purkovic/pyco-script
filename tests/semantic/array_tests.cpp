@@ -95,6 +95,19 @@ void array_methods_and_loops_are_checked(test::context_t *context)
         _one("an order", "main :: function() bool {\n    a := [1, 2]\n    return a < a\n}\n", "E0302 main.pyco:3 `a < a`\n"),
         _one("a by-value loop", "main :: function() int {\n    total := 0\n    for value in [10, 20] {\n        total += value\n    }\n    for index, value in [\"a\", \"bc\"] {\n        total += index + value.length()\n    }\n    return total\n}\n", ""),
         _one("a loop variable written", "main :: function() int {\n    for value in [10, 20] {\n        value = 1\n    }\n    return 0\n}\n", "E0408 main.pyco:3 `value`\n"),
+        // A `&mutable` loop's element written, whole or through a path, changes its collection (09): a use, no W0202
+        // (AQ229); one neither written nor read is W0201 still.
+        _one("a `&mutable` loop's element written through a field", "point :: struct { x int }\n\nmain :: function() int {\n    cells := [point{}]\n    for &mutable cell in cells {\n        cell.x += 1\n    }\n    return cells.length()\n}\n", ""),
+        _one("a `&mutable` loop's element written through an element", "main :: function() int {\n    grid := [[1]]\n    for &mutable row in grid {\n        row[0] = 2\n    }\n    return grid.length()\n}\n", ""),
+        _one("a `&mutable` loop's element changed by a mutable method", "counter :: struct { n int }\n\ncounter.bump :: mutable function() {\n    this.n += 1\n}\n\nmain :: function() int {\n    counters := [counter{}]\n    for &mutable held in counters {\n        held.bump()\n    }\n    return counters.length()\n}\n", ""),
+        _one("a `&mutable` loop's element written whole", "main :: function() int {\n    values := [1]\n    for &mutable value in values {\n        value *= 2\n    }\n    return values.length()\n}\n", ""),
+        _one("nested `&mutable` loops' elements written through fields", "point :: struct { x int }\n\nmain :: function() int {\n    grid := [[point{}]]\n    for &mutable row in grid {\n        for &mutable cell in row {\n            cell.x += 1\n        }\n    }\n    return grid.length()\n}\n", ""),
+        _one("a `&mutable` loop's element neither written nor read", "main :: function() int {\n    values := [1]\n    for &mutable value in values {\n    }\n    return values.length()\n}\n", "W0201 main.pyco:3 `value`\n"),
+        // An element a reference loop binds given the array's holder would put a word naming the storage inside it
+        // (AQ227): the holder overlaps the collection, so naming it in the body is E1101, and no shape of the
+        // assignment reaches the storage.
+        _one("a `&mutable` loop's element given the array's holder", "node :: struct { value int, children []node }\n\nmain :: function() int {\n    tree := node{}\n    tree.children.push(node{})\n    for &mutable child in tree.children {\n        child = tree\n    }\n    return tree.children.length()\n}\n",
+             "E1101 main.pyco:7 `tree`\n  label main.pyco:6 `tree.children` the reference loop holds it here\n"),
         // A `&mutable` loop's collection assignable (E0915, AQ210), as a mutable method's receiver is: over a by-value
         // parameter, a `&` one, a by-value loop's variable and `this` in a plain method refused; over a `&mutable`
         // parameter's field and `this` in a mutable method allowed.
@@ -139,51 +152,94 @@ void arrays_are_fields_of_structs(test::context_t *context)
 {
     // 06 and 09: a struct's field of an array type, with no default its type's, the empty array, as `T{}` and an empty
     // optional's value take it (AQ166, AQ168: the checker had no default or zero for an array, so the field and the
-    // struct were erroneous with nothing reported, and `?[]T`'s `none` the error type); and R3's depth, an array a
-    // level more than its element, so a chain of structs each holding an array of the one before is E9918 at the
-    // first to reach 65, s<n> being 2n + 1 deep, written in order and in reverse, so a holder comes before the struct
-    // its array holds and is laid out after it all the same.
+    // struct were erroneous with nothing reported, and `?[]T`'s `none` the error type); and R3's depth as R25 amended
+    // it, an array one level whatever its element, so a chain of structs each holding an array of the one before is
+    // 2 deep at every link and compiles at any length, written in order and in reverse, while a chain by value with
+    // an array of its top inside its bottom is E9918 at the link that reaches 65 by value alone.
     const program_case_t PROGRAMS[] = {
         _one("fields with no default", "holder :: struct { items []int, names []string, grid [][]int }\n\nmain :: function() (holder, int) {\n    h := holder{}\n    h.items.push(1)\n    return h, h.items.length()\n}\n", ""),
         _one("a field with a default", "holder :: struct { items []int = [1, 2] }\n\nmain :: function() holder {\n    return holder{}\n}\n", ""),
-        // An array's element a record laid out first (005-06-3d, DA27): `holder`, declared before `half`, passes 2^31
-        // bytes by a field beside its array, so the layouts' walk must reach `half` through the array, whose layout
-        // has none while its element has none, or `holder` is left with no layout and E9915 is missed.
+        // A struct past its size beside an array of a record declared after it (005-06-3d, DA27): `holder`, declared
+        // before `half`, passes 2^31 bytes by a field beside its array; at R25 the array is a word whatever its
+        // element, so `holder` is laid out, and reported, whether `half` is laid out yet or not.
         _one("a struct past its size beside an array of a record declared after it", "holder :: struct { cells []half, more [2147483647]uint8 }\n\nhalf :: struct { x int }\n\nmain :: function() int {\n    return 0\n}\n",
              "E9915 main.pyco:1 `holder`\n"),
         _one("an optional array", "holder :: struct { maybe ?[]string }\n\nmain :: function() (?[]int, holder) {\n    return none, holder{}\n}\n", ""),
-        // A cycle by value is E0603 alone, an array beside it on the cycle's records no `unsupported` (R25).
+        // A cycle by value is E0603 alone, an array beside it on the cycle's records legal (R25).
         _one("a cycle by value beside an array", "a :: struct { b b }\nb :: struct { a a, items []a }\n\nmain :: function() int {\n    return 0\n}\n", "E0603 main.pyco:1 `b`\n  label main.pyco:2 `a` in the cycle\n"),
         _one("an array of structs holding arrays", "named :: struct { tags []string }\n\nmain :: function() []named {\n    people := []named{}\n    people.push(named { .tags = [\"a\"] })\n    return people\n}\n", ""),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
-    uint32_t deepest = (bytecode::RECORD_DEPTH_MAXIMUM - 1) / 2; // s31, 63 deep, compiles; s32 is 65
-    for (uint32_t trial = 0; trial < 4; trial++)
+    // Trials 0 and 1: s<n> holds `[]s<n-1>`, 100 links, in order and in reverse: every link 2 deep, compiles. Trials 2
+    // to 4: s<n> holds s<n-1> by value and s0 holds `[]s<last>`, a cycle through the array: s<n> is n + 2 deep, so
+    // s62 compiles at 64 and s63 is E9918 at 65, at s63's line, written in order (line 64) and in reverse (line 1).
+    for (uint32_t trial = 0; trial < 5; trial++)
     {
-        uint32_t last = deepest + trial % 2;
-        bool reversed = trial >= 2;
+        bool by_value = trial >= 2;
+        uint32_t last = by_value ? bytecode::RECORD_DEPTH_MAXIMUM - 2 + (trial >= 3 ? 1 : 0) : 100;
+        bool reversed = trial == 1 || trial == 4;
         core::string_builder_t chain = {.bytes = {.allocator = context->allocator}};
         bool chained = true;
         for (uint32_t written = 0; written <= last && chained; written++)
         {
             uint32_t level = reversed ? last - written : written;
-            chained = level == 0 ? core::append(&chain, core::text("s0 :: struct { x int }\n")) : core::append_byte(&chain, 's') && core::append_unsigned(&chain, level) && core::append(&chain, core::text(" :: struct { held []s")) && core::append_unsigned(&chain, level - 1) && core::append(&chain, core::text(" }\n"));
+            if (level == 0)
+            {
+                chained = core::append(&chain, core::text("s0 :: struct { x int")) && (!by_value || (core::append(&chain, core::text(", back []s")) && core::append_unsigned(&chain, last))) && core::append(&chain, core::text(" }\n"));
+                continue;
+            }
+            chained = core::append_byte(&chain, 's') && core::append_unsigned(&chain, level) && core::append(&chain, core::text(by_value ? " :: struct { held s" : " :: struct { held []s")) && core::append_unsigned(&chain, level - 1) && core::append(&chain, core::text(" }\n"));
         }
-        chained = chained && core::append(&chain, core::text("\nmain :: function() int {\n    deep := s")) && core::append_unsigned(&chain, last) && core::append(&chain, core::text("{}\n    return deep.held.length()\n}\n")) && core::append_byte(&chain, '\0');
+        chained = chained && core::append(&chain, core::text(by_value ? "\nmain :: function() s" : "\nmain :: function() int {\n    deep := s")) && core::append_unsigned(&chain, last) &&
+                  core::append(&chain, core::text(by_value ? " {\n    return s" : "{}\n    return deep.held.length()\n}\n")) && (!by_value || (core::append_unsigned(&chain, last) && core::append(&chain, core::text("{}\n}\n")))) && core::append_byte(&chain, '\0');
         PYCO_SCRIPT_REQUIRE(context, chained);
         const program_file_t chain_files[] = {{"main.pyco", chain.bytes.data}};
         compiled_program_t nested = {};
         compile_program(context->allocator, context->allocator, chain_files, 1, "main", &nested);
         char listing[64] = "";
-        if (last > deepest)
+        if (trial >= 3)
         {
             snprintf(listing, sizeof listing, "E9918 main.pyco:%u `s%u`\n", reversed ? 1 : last + 1, last);
         }
-        const char *NAMES[4] = {"arrays of structs 63 deep", "arrays of structs past 64 deep", "arrays of structs 63 deep, in reverse", "arrays of structs past 64 deep, in reverse"};
+        const char *NAMES[5] = {"arrays of structs 100 long", "arrays of structs 100 long, in reverse", "structs 64 deep around an array of the top", "structs past 64 deep around an array of the top", "structs past 64 deep around an array of the top, in reverse"};
         PYCO_SCRIPT_CHECK(context, lists_as(context, &nested, listing, NAMES[trial]));
         destroy_program(&nested);
         core::destroy(&chain.bytes);
     }
+}
+
+void types_may_hold_arrays_of_themselves(test::context_t *context)
+{
+    // 06 R25 (AQ170): a struct or an enum may hold an array of itself, directly, through another record, through an
+    // optional, a fixed array or a result, or under an alias or a distinct type over the array, since the array holds
+    // its elements elsewhere: no cycle by value, the array one level of depth, the default an empty array. E0603 stays
+    // for a cycle by value, through an optional or a fixed array (06).
+    const program_case_t PROGRAMS[] = {
+        _one("a tree built and read", "node :: struct { value int, children []node }\n\nmain :: function() int {\n    tree := node{}\n    tree.children.push(node{ .value = 1 })\n    tree.children[0].children.push(node{ .value = 2 })\n    return tree.children[0].children[0].value\n}\n", ""),
+        _one("two structs through arrays", "a :: struct { bs []b }\nb :: struct { holders []a }\n\nmain :: function() int {\n    x := a{}\n    x.bs.push(b{})\n    x.bs[0].holders.push(x)\n    return x.bs[0].holders[0].bs.length()\n}\n", ""),
+        _one("a cycle through an enum and a struct", "expr :: enum { leaf(value int), sum(terms []expr) }\nholder :: struct { e expr, more []holder }\n\nmain :: function() holder {\n    return holder{}\n}\n", ""),
+        _one("around optionals, fixed arrays and results", "fault :: enum { bad }\nnode :: struct { kids []?node, maybe ?[]node, pairs [2][]node, tried []node or fault }\n\nmain :: function() node {\n    return node{}\n}\n", ""),
+        _one("an alias and a distinct type over the array", "nodes :: []node\nfamily :: distinct nodes\nnode :: struct { value int, children nodes, kin family }\n\nmain :: function() int {\n    tree := node{}\n    tree.children.push(node{})\n    return tree.children.length() + nodes(tree.kin).length()\n}\n", ""),
+        _one("a fixed array of itself stays E0603", "node :: struct { next [1]node }\n\nmain :: function() int {\n    return 0\n}\n", "E0603 main.pyco:1 `[1]node`\n"),
+        _one("an optional of itself stays E0603", "node :: struct { value int, next ?node }\n\nmain :: function() int {\n    return 0\n}\n", "E0603 main.pyco:1 `?node`\n"),
+        _one("a cycle by value closed through an array elsewhere", "a :: struct { b b, more []a }\nb :: struct { a a }\n\nmain :: function() int {\n    return 0\n}\n", "E0603 main.pyco:1 `b`\n  label main.pyco:2 `a` in the cycle\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+    // A type 100 arrays deep with no cycle, `[][]...int`, each array one level: 101 deep by the old count, 2 by R25's.
+    core::string_builder_t deep = {.bytes = {.allocator = context->allocator}};
+    bool written = core::append(&deep, core::text("holder :: struct { grid "));
+    for (uint32_t level = 0; level < 100 && written; level++)
+    {
+        written = core::append(&deep, core::text("[]"));
+    }
+    written = written && core::append(&deep, core::text("int }\n\nmain :: function() holder {\n    return holder{}\n}\n")) && core::append_byte(&deep, '\0');
+    PYCO_SCRIPT_REQUIRE(context, written);
+    const program_file_t deep_files[] = {{"main.pyco", deep.bytes.data}};
+    compiled_program_t nested = {};
+    compile_program(context->allocator, context->allocator, deep_files, 1, "main", &nested);
+    PYCO_SCRIPT_CHECK(context, lists_as(context, &nested, "", "100 arrays deep"));
+    destroy_program(&nested);
+    core::destroy(&deep.bytes);
 }
 
 void fixed_arrays_are_checked(test::context_t *context)

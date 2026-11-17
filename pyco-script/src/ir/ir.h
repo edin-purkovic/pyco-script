@@ -700,6 +700,15 @@ namespace pyco_script
         // The type an access reaches through its path, and the scalars before it in its slot; TYPE_NONE for a path that
         // leaves its type, which the verifier reports.
         type_t access_type(const program_t *program, const function_t *function, const access_t &access, uint32_t *leaf);
+        // Whether two places meet (06 R25): one slot, and one's path of fields a prefix of the other's.
+        bool paths_meet(uint32_t first_slot, core::view_t<const uint32_t> first_path, uint32_t second_slot, core::view_t<const uint32_t> second_path);
+        // Whether a record source's place meets the chain of places a writing row's destination lies in (06 R25,
+        // AQ227, AQ232): the destination's own place, then, while that place is inside an element slot, the access the
+        // slot's binding bound it in, each by paths_meet. `binding` holds each element slot's binding, its first
+        // `element_reference`, or UINT32_MAX. The IR verifier refuses a writing row whose source meets its array's
+        // chain, and the builder copies such a source to a temporary first by this same test, so they cannot disagree.
+        // Each hop leaves an element slot for the slot it was bound in, so the walk is the bindings' depth.
+        bool meets_chain(const function_t *function, uint32_t source_slot, core::view_t<const uint32_t> source_path, uint32_t slot, core::view_t<const uint32_t> path, core::view_t<const uint32_t> binding);
 
         // ---- verifying (ir_verifier.cpp) ----------------------------------------------------------------------------
 

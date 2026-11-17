@@ -425,6 +425,51 @@ namespace pyco_script
             return is_structure(type) ? structure(program, type).leaves : 1;
         }
 
+        bool paths_meet(uint32_t first_slot, core::view_t<const uint32_t> first_path, uint32_t second_slot, core::view_t<const uint32_t> second_path)
+        {
+            if (first_slot != second_slot)
+            {
+                return false;
+            }
+            uint32_t shorter = first_path.count < second_path.count ? first_path.count : second_path.count;
+            for (uint32_t index = 0; index < shorter; index++)
+            {
+                if (first_path.data[index] != second_path.data[index])
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        bool meets_chain(const function_t *function, uint32_t source_slot, core::view_t<const uint32_t> source_path, uint32_t slot, core::view_t<const uint32_t> path, core::view_t<const uint32_t> binding)
+        {
+            for (uint32_t hops = 0; hops <= function->slots.count; hops++)
+            {
+                if (paths_meet(source_slot, source_path, slot, path))
+                {
+                    return true;
+                }
+                if (slot >= function->slots.count || function->slots.data[slot].kind != slot_kind_t::element || slot >= binding.count || binding.data[slot] >= function->instructions.count)
+                {
+                    return false;
+                }
+                const instruction_t &bound = function->instructions.data[binding.data[slot]];
+                if (bound.access_count < 2 || uint64_t{bound.first_access} + 2 > function->accesses.count)
+                {
+                    return false; // a binding out of range: the verifier's own range checks fail the function
+                }
+                const access_t &at = function->accesses.data[bound.first_access + 1];
+                if (uint64_t{at.first_index} + at.index_count > function->path.count)
+                {
+                    return false;
+                }
+                slot = at.slot;
+                path = {.data = function->path.data + at.first_index, .count = at.index_count};
+            }
+            return false;
+        }
+
         type_t access_type(const program_t *program, const function_t *function, const access_t &access, uint32_t *leaf)
         {
             *leaf = 0;

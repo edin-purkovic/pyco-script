@@ -300,6 +300,7 @@ namespace pyco_script
         constexpr uint32_t SYMBOL_TYPE = 1u << 2;      // it names a type, supported or not, so `name :: it` is an alias
         constexpr uint32_t SYMBOL_MUTABLE = 1u << 3;   // a `mutable function` method, which may change `this` (06)
         constexpr uint32_t SYMBOL_RECEIVER = 1u << 4;  // a method's `this`: the parameter right after its method's symbol
+        constexpr uint32_t SYMBOL_ELEMENT = 1u << 5;   // a `&mutable` loop's element, whose writes change its collection (09)
 
         // A value: an index into the model's constants, 0 for none.
         struct value_t

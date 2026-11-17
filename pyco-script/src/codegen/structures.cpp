@@ -1,6 +1,8 @@
 // codegen/structures.cpp - the program's structs in bytecode (plans/005-data 01 R6, R17): each IR struct type's record,
-// made on demand with every record it holds before it, so the records come in containment order; its layout and its
-// fields' offsets by the runtime's one layout routine, which the loader lays the records out with again; a struct
+// made on demand with every record it holds by value before it, so the records come in containment order, but an
+// array's record before its element's where the element has none yet (06 R25: a type that holds an array of itself
+// closes its cycle through the array), the element set into it once made; its layout and its fields' offsets by the
+// runtime's one layout routine, which the loader lays the records out with again; a struct
 // constant's bytes, laid out by its record with its padding zero (AQ67); the signatures' bytecode forms (01-2 design
 // §2); and a function's slots, declared in the order the verifier numbers them. Nothing recurses (K3): the records'
 // containment and a constant's leaves are walked with explicit stacks.
@@ -31,8 +33,14 @@ namespace pyco_script
                 return true;
             }
             // The struct and every struct it holds by value without a record yet, each made once all its fields'
-            // records are: a field's record always comes before its own (R6).
+            // records are: a field's record always comes before its own (R6). An array's record waits on nothing (06
+            // R25): it is made as soon as it is reached, its element's word 0 when the element has no record yet, the
+            // element then made next and set into it (`record_fills`); so the walk follows by-value edges alone, which
+            // the checker holds acyclic, and a type that holds an array of itself, whatever stands between the array
+            // and the struct (an optional, an enum, a fixed array), ends at the array, whose record comes first, as
+            // the verifier allows an array's alone.
             core::clear(&state->record_stack);
+            core::clear(&state->record_fills);
             if (!core::push(&state->record_stack, index))
             {
                 return false;
@@ -46,6 +54,31 @@ namespace pyco_script
                     continue;
                 }
                 const ir::structure_t &row = ir->structures.data[top];
+                if (row.kind == ir::structure_kind_t::array)
+                {
+                    // One word, a level deep whatever its element, as lay_out_records places an array (005/06 R1, R25);
+                    // its one field, its element, no place in it.
+                    ir::type_t element = ir->fields.data[row.first_field];
+                    bool later = ir::is_structure(element) && state->structure_records.data[_structure_index(element)] == _NONE;
+                    uint32_t word = later ? 0 : (ir::is_structure(element) ? bytecode::RECORD_BASE + state->structure_records.data[_structure_index(element)] : static_cast<uint32_t>(type_of(element)));
+                    uint32_t added = 0;
+                    bytecode::built_t built = bytecode::add_record(state->builder, bytecode::record_kind_t::array, {.data = &word, .count = 1}, &added);
+                    if (built != bytecode::built_t::kept)
+                    {
+                        state->records_past = built == bytecode::built_t::limited;
+                        return false;
+                    }
+                    state->structure_records.data[top] = added;
+                    state->structure_layouts.data[top] = {.size = 8, .alignment = 8, .depth = 1};
+                    state->field_offsets.data[row.first_field] = 0;
+                    PYCO_SCRIPT_ASSERT(ir->structures.data[top].bytes == 8 && ir->structures.data[top].alignment == 8, "the IR's layout of an array, codegen's");
+                    state->record_stack.count--;
+                    if (later && (!core::push(&state->record_fills, uint64_t{added} << 32 | _structure_index(element)) || !core::push(&state->record_stack, _structure_index(element))))
+                    {
+                        return false;
+                    }
+                    continue;
+                }
                 bool pending = false;
                 for (uint32_t field = 0; field < row.field_count && !pending; field++)
                 {
@@ -53,6 +86,10 @@ namespace pyco_script
                     if (ir::is_structure(field_type) && state->structure_records.data[_structure_index(field_type)] == _NONE)
                     {
                         pending = true;
+                        // A struct is pushed at most once by a field, since the edges followed are by value and
+                        // acyclic, and at most once by each array made before it, so the stack never passes twice the
+                        // table: a walk that does has gone round a cycle.
+                        PYCO_SCRIPT_ASSERT(state->record_stack.count <= 2 * ir->structures.count + 1, "the records' walk within twice the table (06 R25: an array waits on no element)");
                         if (!core::push(&state->record_stack, _structure_index(field_type)))
                         {
                             return false;
@@ -82,12 +119,10 @@ namespace pyco_script
                 }
                 uint32_t added = 0;
                 bool string = row.kind == ir::structure_kind_t::string;
-                bool array = row.kind == ir::structure_kind_t::array;
                 bool fixed = row.kind == ir::structure_kind_t::fixed;
                 bytecode::record_kind_t kind = enumeration ? bytecode::record_kind_t::enumeration
                                                : optional  ? bytecode::record_kind_t::optional
                                                : string    ? bytecode::record_kind_t::string
-                                               : array     ? bytecode::record_kind_t::array
                                                            : bytecode::record_kind_t::structure;
                 // A fixed array's record (005/06 R2): its element's type word and its length.
                 bytecode::built_t built = fixed ? bytecode::add_fixed_record(state->builder, state->record_words.data[0], row.length, &added)
@@ -115,13 +150,6 @@ namespace pyco_script
                     // One word, as the loader's lay_out_records places a string (005/05 R1).
                     state->structure_layouts.data[top] = {.size = 8, .alignment = 8, .depth = 1};
                 }
-                else if (array)
-                {
-                    // One word, a level deeper than its element, as lay_out_records places an array (005/06 R1); its
-                    // one field, its element, no place in it.
-                    state->structure_layouts.data[top] = {.size = 8, .alignment = 8, .depth = state->record_layouts.data[0].depth + 1};
-                    state->field_offsets.data[row.first_field] = 0;
-                }
                 else if (fixed)
                 {
                     // Its elements from 0, as lay_out_records places a fixed array (005/06 R2); its one field, its
@@ -145,6 +173,13 @@ namespace pyco_script
                 // R36).
                 PYCO_SCRIPT_ASSERT(state->structure_layouts.data[top].size == ir->structures.data[top].bytes && state->structure_layouts.data[top].alignment == ir->structures.data[top].alignment, "the IR's layout of a structure, codegen's");
                 state->record_stack.count--;
+            }
+            // The arrays made before their elements' records, each filled with its element's now (R25).
+            for (uint32_t fill = 0; fill < state->record_fills.count; fill++)
+            {
+                uint32_t element = state->structure_records.data[static_cast<uint32_t>(state->record_fills.data[fill])];
+                PYCO_SCRIPT_ASSERT(element != _NONE, "an array's element's record, made on the walk that made the array's");
+                bytecode::set_array_element(state->builder, static_cast<uint32_t>(state->record_fills.data[fill] >> 32), bytecode::RECORD_BASE + element);
             }
             *record = state->structure_records.data[index];
             return true;
@@ -204,8 +239,12 @@ namespace pyco_script
                 *form = state->text_forms.data[text];
                 return true;
             }
-            // The type and every type it names without a form yet, each made once all its children's are.
+            // The type and every type it names without a form yet, each made once all its children's are; an array
+            // type's form waits on nothing (06 R25): made as soon as it is reached, its child's form 0 when the element
+            // has none yet, the element's made next and set into it (`text_fills`), since an array form's element may
+            // be a later form, so a type that holds an array of itself ends at the array.
             core::clear(&state->text_stack);
+            core::clear(&state->text_fills);
             if (!core::push(&state->text_stack, text))
             {
                 return false;
@@ -219,6 +258,9 @@ namespace pyco_script
                     continue;
                 }
                 const ir::text_type_t &row = ir::text_type(ir, top);
+                bool array = row.kind == ir::text_kind_t::array;
+                uint32_t element = array ? ir::text_child(ir, row, 0).text_type : 0;
+                bool later = array && state->text_forms.data[element] == _NONE;
                 bool pending = false;
                 bool distinct = row.kind == ir::text_kind_t::distinct;
                 if (distinct && state->text_forms.data[row.base] == _NONE)
@@ -229,12 +271,19 @@ namespace pyco_script
                         return false;
                     }
                 }
-                for (uint32_t child = 0; child < row.child_count && row.kind != ir::text_kind_t::enumeration; child++)
+                for (uint32_t child = 0; child < row.child_count && row.kind != ir::text_kind_t::enumeration && !array && !pending; child++)
                 {
                     uint32_t named = ir::text_child(ir, row, child).text_type;
                     if (state->text_forms.data[named] == _NONE)
                     {
                         pending = true;
+                        // Its first child without a form alone, as the records' walk takes a field, so the stack is a
+                        // chain, each type waiting on the one above it, which by-value children keep acyclic; an array
+                        // made pushes its element, which is made before anything below it resumes. So a type is on
+                        // the stack at most once in the chain and once as an array's element, never past twice the
+                        // table (AQ233: pushing every such child at once let a struct of 16 fields of one type pass
+                        // it with no cycle).
+                        PYCO_SCRIPT_ASSERT(state->text_stack.count <= 2 * ir->text_types.count + 1, "the forms' walk within twice the table (06 R25: an array waits on no element)");
                         if (!core::push(&state->text_stack, named))
                         {
                             return false;
@@ -267,7 +316,7 @@ namespace pyco_script
                 {
                     const ir::text_child_t &held = ir::text_child(ir, row, child);
                     bytecode::text_child_input_t made = {.name = ir::text_name(ir, held.name_first, held.name_length), .form = 0, .value = held.value};
-                    made.form = row.kind == ir::text_kind_t::enumeration ? 0 : state->text_forms.data[held.text_type];
+                    made.form = row.kind == ir::text_kind_t::enumeration || later ? 0 : state->text_forms.data[held.text_type];
                     if (!core::push(&state->text_children, made))
                     {
                         return false;
@@ -282,6 +331,17 @@ namespace pyco_script
                 }
                 state->text_forms.data[top] = added;
                 state->text_stack.count--;
+                if (later && (!core::push(&state->text_fills, uint64_t{added} << 32 | element) || !core::push(&state->text_stack, element)))
+                {
+                    return false;
+                }
+            }
+            // The array forms made before their elements' forms, each filled with its element's now (R25).
+            for (uint32_t fill = 0; fill < state->text_fills.count; fill++)
+            {
+                uint32_t made = state->text_forms.data[static_cast<uint32_t>(state->text_fills.data[fill])];
+                PYCO_SCRIPT_ASSERT(made != _NONE, "an array's element's form, made on the walk that made the array's");
+                bytecode::set_text_child_form(state->builder, static_cast<uint32_t>(state->text_fills.data[fill] >> 32), 0, made);
             }
             *form = state->text_forms.data[text];
             return true;

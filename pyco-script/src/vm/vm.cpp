@@ -751,11 +751,11 @@ namespace pyco_script
             return nullptr;
         }
 
-        // An entry of the counting walk, 16 bytes: a record at `at`, its next field `next`; or a storage being
-        // released, `at` its header, its next element `next`, `type` its element's type with _WALK_STORAGE set. A level
-        // of nesting takes at most two, a record and a storage's elements, so the walk is 2 * RECORD_DEPTH_MAXIMUM + 1
-        // entries, about 2 KiB, never allocated (R3) and under a stack probe's page (R26: 06-1's 32-byte entries made
-        // every count probe 4 KiB of stack).
+        // An entry of the counting walk, 16 bytes: a record at `at`, its next field `next`; or, as a walk's first entry
+        // alone, a storage being released, `at` its header, `type` its element's type with _WALK_STORAGE set. A level
+        // of a record's nesting takes one entry, a dynamic array a leaf (06 R25), so the walk is RECORD_DEPTH_MAXIMUM
+        // + 1 entries, about 1 KiB, never allocated (R3) and under a stack probe's page (R26: 06-1's 32-byte entries
+        // made every count probe 4 KiB of stack).
         struct _count_entry_t
         {
             uint8_t *at;
@@ -764,38 +764,60 @@ namespace pyco_script
         };
 
         constexpr uint32_t _WALK_STORAGE = 1u << 31;
-        constexpr uint32_t _COUNT_WALK = 2 * bytecode::RECORD_DEPTH_MAXIMUM + 1;
+        constexpr uint32_t _RECORD_WALK = bytecode::RECORD_DEPTH_MAXIMUM + 1;
+        constexpr uint32_t _COUNT_WALK = 2 * bytecode::RECORD_DEPTH_MAXIMUM + 1; // the equality walk's fixed entries
         static_assert(sizeof(_count_entry_t) == 16, "a walk entry of 16 bytes");
 
         // The counts a record holds, walked from `first`: its counted fields as `==` walks a record, an optional's
         // value only when present, since an empty one's is zero, an enum's case's payload by its tag, and a storage's
-        // elements when its last count is released.
+        // elements when its last count is released. A storage whose last count a walk releases is not walked in place
+        // but queued through its header's `owner` word, free at count 0, and taken up once the record's walk is done,
+        // its elements each walked as a record and the storage then freed (06 R25): so the stack holds one record's
+        // nesting, a dynamic array a leaf word, and a tree of any depth is released flat, in time its storages bound.
         static void _walk_counts(const context_t *context, _count_entry_t first, _counting_t counting)
         {
             const bytecode::verified_program_t *verified = context->program;
             const bytecode::program_t *program = bytecode::program(verified);
-            _count_entry_t walk[_COUNT_WALK];
+            _count_entry_t walk[_RECORD_WALK];
             uint32_t depth = 0;
-            walk[depth++] = first;
-            while (depth > 0)
+            bytecode::array_header_t *queue = nullptr;   // the storages released, each to walk and free
+            bytecode::array_header_t *storage = nullptr; // the one whose elements are being walked
+            uint32_t next = 0;                           // its next element
+            if (first.type & _WALK_STORAGE)
             {
-                _count_entry_t &top = walk[depth - 1];
-                if (top.type & _WALK_STORAGE)
+                storage = reinterpret_cast<bytecode::array_header_t *>(first.at);
+                storage->owner = nullptr;
+            }
+            else
+            {
+                walk[depth++] = first;
+            }
+            for (;;)
+            {
+                if (depth == 0)
                 {
-                    // A storage's counted elements, released one by one, then the storage freed.
-                    auto *storage = reinterpret_cast<bytecode::array_header_t *>(top.at);
-                    uint32_t element = top.type & ~_WALK_STORAGE;
-                    if (top.next < storage->length)
+                    if (storage != nullptr && next < storage->length)
                     {
-                        uint32_t which = top.next++;
-                        PYCO_SCRIPT_ASSERT(depth < _COUNT_WALK, "a walk within its nesting");
-                        walk[depth++] = {.at = storage->elements + which * _stride(verified, element), .type = element - bytecode::RECORD_BASE, .next = 0};
+                        uint32_t which = next++;
+                        walk[depth++] = {.at = storage->elements + which * _stride(verified, storage->element), .type = storage->element - bytecode::RECORD_BASE, .next = 0};
                         continue;
                     }
-                    _free_storage(context, storage);
-                    depth--;
+                    if (storage != nullptr)
+                    {
+                        _free_storage(context, storage); // its `owner` null again, as a storage's is
+                        storage = nullptr;
+                    }
+                    if (queue == nullptr)
+                    {
+                        return;
+                    }
+                    storage = queue;
+                    queue = storage->owner;
+                    storage->owner = nullptr;
+                    next = 0;
                     continue;
                 }
+                _count_entry_t &top = walk[depth - 1];
                 bytecode::record_t row = bytecode::record(program, top.type);
                 if (row.kind == bytecode::record_kind_t::string)
                 {
@@ -805,11 +827,12 @@ namespace pyco_script
                 }
                 if (row.kind == bytecode::record_kind_t::array)
                 {
+                    // A storage released to 0 with counted elements, queued; `_count_array` has freed any other.
                     bytecode::array_header_t *released = _count_array(context, top.at, counting);
                     if (released != nullptr)
                     {
-                        top = {.at = reinterpret_cast<uint8_t *>(released), .type = released->element | _WALK_STORAGE, .next = 0};
-                        continue;
+                        released->owner = queue;
+                        queue = released;
                     }
                     depth--;
                     continue;
@@ -844,8 +867,30 @@ namespace pyco_script
                     continue;
                 }
                 uint64_t at = fixed ? uint64_t{field} * _stride(verified, type) : bytecode::field_offset(verified, top.type, field);
-                PYCO_SCRIPT_ASSERT(depth < _COUNT_WALK, "a walk within its nesting");
+                PYCO_SCRIPT_ASSERT(depth < _RECORD_WALK, "a walk within its nesting (record_depth)");
                 walk[depth++] = {.at = top.at + at, .type = type - bytecode::RECORD_BASE, .next = 0};
+            }
+        }
+
+        // A storage held across a slot's release and let go after it (06 R25, R29's order): the slot a record is copied
+        // into may be the last holder of the storage the record is copied out of, as `tree = tree.children[0]` is, so
+        // the storage's count is raised before the slot is released and lowered after the copy, which frees it, its
+        // other elements with it, when the slot held it last. A program's array has no count to raise.
+        static void _hold_storage(bytecode::array_header_t *header)
+        {
+            if (header->count != bytecode::ARRAY_PROGRAMS)
+            {
+                header->count++;
+            }
+        }
+
+        static void _drop_storage(const context_t *context, bytecode::array_header_t *header)
+        {
+            uint64_t word = reinterpret_cast<uintptr_t>(header);
+            bytecode::array_header_t *released = _count_array(context, reinterpret_cast<uint8_t *>(&word), _counting_t::release);
+            if (released != nullptr)
+            {
+                _walk_counts(context, {.at = reinterpret_cast<uint8_t *>(released), .type = released->element | _WALK_STORAGE, .next = 0}, _counting_t::release);
             }
         }
 
@@ -924,6 +969,9 @@ namespace pyco_script
             uint64_t grown = capacity < 4 ? 4 : capacity;
             while (grown < minimum)
             {
+                // A room past R1's bound is refused before the doubling, so it never passes the bound: a refusal put
+                // back fails here at once, not at a case's time limit (AQ223: AM20 ran to its limit).
+                PYCO_SCRIPT_ASSERT(grown <= bytecode::ARRAY_LENGTH_MAXIMUM, "a storage's room within R1's bound (AQ223)");
                 grown *= 2;
             }
             return grown;
@@ -1518,10 +1566,15 @@ namespace pyco_script
                 return bytecode::trap_t::index_out_of_bounds;
             }
             uint64_t size = bytecode::record_layout(context->program, record).size;
-            uint8_t *element = _array(from)->elements + index * size;
+            bytecode::array_header_t *header = _array(from);
+            uint8_t *element = header->elements + index * size;
+            // R29's order (06 R25): the element retained, the storage held, the slot released, the copy, the storage
+            // let go, since the slot may have held the storage last (`tree = tree.children[0]`).
             _count_record(context, record, element, _counting_t::retain);
+            _hold_storage(header);
             _count_record(context, record, to, _counting_t::release);
             memcpy(to, element, size);
+            _drop_storage(context, header);
             return bytecode::trap_t::none;
         }
 
@@ -1560,7 +1613,8 @@ namespace pyco_script
             return bytecode::trap_t::none;
         }
 
-        // The last element moved out, its counts with it.
+        // The last element moved out, its counts with it; the storage held across the slot's release (R29's order, 06
+        // R25: `tree = tree.children.pop()`), let go after the copy.
         static bytecode::trap_t _pop_element(const context_t *context, uint8_t *to, uint8_t *slot, uint32_t record)
         {
             uint32_t length = _array_length(_word_at(slot));
@@ -1575,8 +1629,10 @@ namespace pyco_script
             }
             uint64_t size = bytecode::record_layout(context->program, record).size;
             header->length = length - 1;
+            _hold_storage(header);
             _count_record(context, record, to, _counting_t::release);
             memcpy(to, header->elements + uint64_t{header->length} * size, size);
+            _drop_storage(context, header);
             return bytecode::trap_t::none;
         }
 
@@ -1665,8 +1721,10 @@ namespace pyco_script
 
         // An entry of the equality walk, 24 bytes: two records, `next` the next field; or two arrays' elements, `type`
         // their type with _WALK_ELEMENTS set, `next` how many are left, `left` and `right` the next pair, each side its
-        // own bytes, since an array's elements are in storage of their own. The walk is _COUNT_WALK entries, about
-        // 3 KiB, under a stack probe's page (R26).
+        // own bytes, since an array's elements are in storage of their own. The walk's first _COUNT_WALK entries are
+        // on the stack, about 3 KiB, under a stack probe's page (R26); a walk that outgrows them, a type that holds an
+        // array of itself (06 R25), goes on in entries from the run's allocator, the same entries in the same order, so
+        // 06's order and step counts stand, and a refusal ends the compare `out_of_memory`.
         struct _equal_entry_t
         {
             const uint8_t *left;
@@ -1674,6 +1732,46 @@ namespace pyco_script
             uint32_t type;
             uint32_t next;
         };
+
+        struct _equal_walk_t
+        {
+            _equal_entry_t fixed[_COUNT_WALK];
+            _equal_entry_t *entries; // `fixed`, or the allocator's
+            uint32_t count;
+            uint32_t capacity;
+        };
+
+        // The walk one entry taller; false when the allocator refused.
+        static bool _equal_push(const context_t *context, _equal_walk_t *walk, const _equal_entry_t &entry)
+        {
+            if (walk->count == walk->capacity)
+            {
+                uint32_t capacity = walk->capacity * 2;
+                auto *grown = static_cast<_equal_entry_t *>(core::allocate(context->run_allocator, sizeof(_equal_entry_t) * capacity, alignof(_equal_entry_t)));
+                if (grown == nullptr)
+                {
+                    return false;
+                }
+                memcpy(grown, walk->entries, sizeof(_equal_entry_t) * walk->count);
+                if (walk->entries != walk->fixed)
+                {
+                    core::free(context->run_allocator, walk->entries, sizeof(_equal_entry_t) * walk->capacity, alignof(_equal_entry_t));
+                }
+                walk->entries = grown;
+                walk->capacity = capacity;
+            }
+            walk->entries[walk->count++] = entry;
+            return true;
+        }
+
+        static void _equal_done(const context_t *context, _equal_walk_t *walk)
+        {
+            if (walk->entries != walk->fixed)
+            {
+                core::free(context->run_allocator, walk->entries, sizeof(_equal_entry_t) * walk->capacity, alignof(_equal_entry_t));
+            }
+        }
+
 
         constexpr uint32_t _WALK_ELEMENTS = 1u << 31;
         // A dynamic array's elements, each pair one step (R33); a fixed array's own count nothing (R35), its frame
@@ -1683,35 +1781,35 @@ namespace pyco_script
 
         static inline bool _interrupted(const context_t *context);
 
-        // What `==` found (R33): equal, unequal, or the budget spent or an interrupt met at an element pair.
+        // What `==` found (R33): equal, unequal, the budget spent or an interrupt met at an element pair, or the walk's
+        // entries refused by the allocator (06 R25: `out_of_memory`).
         enum class _equality_t : uint8_t
         {
             equal,
             unequal,
             exhausted,
+            refused,
         };
 
         // Two records' equality, walked depth first in field and element order, stopping at the first difference: each
         // pair of a dynamic array's elements it reaches spends one of the run's steps, the differing pair included,
         // the budget and the interrupt read there as the `step` row reads them (R33), so a walk ends within one pair of
-        // an interrupt however long its arrays. Arrays of two lengths count nothing.
-        static _equality_t _records_equal(const context_t *context, uint32_t record, const uint8_t *left, const uint8_t *right, uint64_t *steps, uint64_t budget)
+        // an interrupt however long its arrays. Arrays of two lengths count nothing, and two arrays sharing one storage
+        // are walked as any two are (11: each pair a step, whatever the storage, so no count depends on what shares).
+        static _equality_t _equal_walk(const context_t *context, _equal_walk_t *walk, uint64_t *steps, uint64_t budget)
         {
             const bytecode::verified_program_t *verified = context->program;
             const bytecode::program_t *program = bytecode::program(verified);
-            _equal_entry_t walk[_COUNT_WALK];
-            uint32_t depth = 0;
-            walk[depth++] = {.left = left, .right = right, .type = record, .next = 0};
-            while (depth > 0)
+            while (walk->count > 0)
             {
-                _equal_entry_t &top = walk[depth - 1];
+                _equal_entry_t &top = walk->entries[walk->count - 1];
                 if (top.type & _WALK_ELEMENTS)
                 {
                     // Two arrays of one length, element by element (plans/005-data 06 R10): no shortcut by their words
                     // or their storage, since an element may be a NaN, which equals nothing (the auditor's addition).
                     if (top.next == 0)
                     {
-                        depth--;
+                        walk->count--;
                         continue;
                     }
                     if ((top.type & _WALK_COUNTED) != 0 && (++*steps > budget || _interrupted(context))) [[unlikely]]
@@ -1733,8 +1831,10 @@ namespace pyco_script
                         }
                         continue;
                     }
-                    PYCO_SCRIPT_ASSERT(depth < _COUNT_WALK, "a walk within its nesting");
-                    walk[depth++] = {.left = first, .right = second, .type = element - bytecode::RECORD_BASE, .next = 0};
+                    if (!_equal_push(context, walk, {.left = first, .right = second, .type = element - bytecode::RECORD_BASE, .next = 0}))
+                    {
+                        return _equality_t::refused;
+                    }
                     continue;
                 }
                 if (bytecode::record_plain(verified, top.type))
@@ -1743,7 +1843,7 @@ namespace pyco_script
                     {
                         return _equality_t::unequal;
                     }
-                    depth--;
+                    walk->count--;
                     continue;
                 }
                 bytecode::record_t row = bytecode::record(program, top.type);
@@ -1754,7 +1854,7 @@ namespace pyco_script
                     {
                         return _equality_t::unequal;
                     }
-                    depth--;
+                    walk->count--;
                     continue;
                 }
                 if (row.kind == bytecode::record_kind_t::array)
@@ -1767,7 +1867,7 @@ namespace pyco_script
                     }
                     if (_array_length(first) == 0)
                     {
-                        depth--;
+                        walk->count--;
                         continue;
                     }
                     top = {.left = _array(first)->elements, .right = _array(second)->elements, .type = row.fields.data[0] | _WALK_ELEMENTS | _WALK_COUNTED, .next = _array_length(first)};
@@ -1782,7 +1882,7 @@ namespace pyco_script
                 core::view_t<const uint32_t> fields = row.fields;
                 if (top.next == fields.count)
                 {
-                    depth--;
+                    walk->count--;
                     continue;
                 }
                 if (row.kind == bytecode::record_kind_t::optional)
@@ -1795,7 +1895,7 @@ namespace pyco_script
                     }
                     if (top.left[presence] == 0)
                     {
-                        depth--;
+                        walk->count--;
                         continue;
                     }
                     top = {.left = top.left, .right = top.right, .type = fields.data[0] - bytecode::RECORD_BASE, .next = 0};
@@ -1825,10 +1925,22 @@ namespace pyco_script
                     }
                     continue;
                 }
-                PYCO_SCRIPT_ASSERT(depth < _COUNT_WALK, "a walk within its nesting");
-                walk[depth++] = {.left = top.left + at, .right = top.right + at, .type = type - bytecode::RECORD_BASE, .next = 0};
+                if (!_equal_push(context, walk, {.left = top.left + at, .right = top.right + at, .type = type - bytecode::RECORD_BASE, .next = 0}))
+                {
+                    return _equality_t::refused;
+                }
             }
             return _equality_t::equal;
+        }
+
+        static _equality_t _records_equal(const context_t *context, uint32_t record, const uint8_t *left, const uint8_t *right, uint64_t *steps, uint64_t budget)
+        {
+            _equal_walk_t walk = {.fixed = {}, .entries = nullptr, .count = 0, .capacity = _COUNT_WALK};
+            walk.entries = walk.fixed;
+            walk.entries[walk.count++] = {.left = left, .right = right, .type = record, .next = 0};
+            _equality_t equality = _equal_walk(context, &walk, steps, budget);
+            _equal_done(context, &walk);
+            return equality;
         }
 
         // ---- 09's other methods (005/06-2c) -------------------------------------------------------------------------
@@ -1920,13 +2032,16 @@ namespace pyco_script
         }
 
         // `last`'s `?T`, of `record`, written whole at `to`: the last element and its presence, or `none`, the element
-        // retained before what `to` held is released.
-        static void _write_last(const context_t *context, uint8_t *to, uint32_t record, const _elements_t &elements)
+        // retained and the array's storage (`word`'s) held before what `to` held is released, and let go after the copy
+        // (R29's order, 06 R25).
+        static void _write_last(const context_t *context, uint8_t *to, uint32_t record, uint64_t word)
         {
+            _elements_t elements = _dynamic_elements(context, word);
             uint8_t *last = elements.length > 0 ? elements.at + uint64_t{elements.length - 1} * elements.stride : nullptr;
             if (last != nullptr)
             {
                 _count_elements(context, elements.element, last, 1, _counting_t::retain);
+                _hold_storage(_array(word));
             }
             _count_record(context, record, to, _counting_t::release);
             memset(to, 0, static_cast<size_t>(bytecode::record_layout(context->program, record).size));
@@ -1934,6 +2049,7 @@ namespace pyco_script
             {
                 memcpy(to, last, static_cast<size_t>(elements.stride));
                 to[bytecode::presence_offset(context->program, record)] = 1;
+                _drop_storage(context, _array(word));
             }
         }
 
@@ -2084,7 +2200,7 @@ namespace pyco_script
             switch (method)
             {
             case bytecode::array_method_t::last:
-                _write_last(context, reinterpret_cast<uint8_t *>(registers[a]), second >> 8, _dynamic_elements(context, _word_at(reinterpret_cast<const uint8_t *>(registers[b]))));
+                _write_last(context, reinterpret_cast<uint8_t *>(registers[a]), second >> 8, _word_at(reinterpret_cast<const uint8_t *>(registers[b])));
                 return bytecode::trap_t::none;
             case bytecode::array_method_t::contains:
             case bytecode::array_method_t::index_of:
@@ -2096,6 +2212,10 @@ namespace pyco_script
                 if (equality == _equality_t::exhausted)
                 {
                     return bytecode::trap_t::budget_exhausted;
+                }
+                if (equality == _equality_t::refused)
+                {
+                    return bytecode::trap_t::out_of_memory;
                 }
                 if (method == bytecode::array_method_t::contains)
                 {
@@ -2182,10 +2302,16 @@ namespace pyco_script
                 }
                 else
                 {
-                    // Moved out, its counts with it.
+                    // Moved out, its counts with it; the storage held across the slot's release and let go once the
+                    // rest is closed up (R29's order, 06 R25: `tree = tree.children.remove(0)`).
                     uint8_t *to = reinterpret_cast<uint8_t *>(registers[a]);
+                    _hold_storage(header);
                     _count_record(context, elements.element - bytecode::RECORD_BASE, to, _counting_t::release);
                     memcpy(to, at, static_cast<size_t>(elements.stride));
+                    memmove(at, at + elements.stride, static_cast<size_t>((elements.length - index - 1) * elements.stride));
+                    header->length = elements.length - 1;
+                    _drop_storage(context, header);
+                    return bytecode::trap_t::none;
                 }
                 memmove(at, at + elements.stride, static_cast<size_t>((elements.length - index - 1) * elements.stride));
                 header->length = elements.length - 1;
@@ -2283,6 +2409,10 @@ namespace pyco_script
                 if (equality == _equality_t::exhausted)
                 {
                     return bytecode::trap_t::budget_exhausted;
+                }
+                if (equality == _equality_t::refused)
+                {
+                    return bytecode::trap_t::out_of_memory;
                 }
                 if (opcode == opcode_t::fixed_contains)
                 {
@@ -3057,13 +3187,18 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_memory_compare(format, page, result, operands, evaluation, kind, other)                                                                                 \
     {                                                                                                                                                                             \
         _check<format_t::memory_compare, page_t::extended, type_class_t::none>(net, pc, registers);                                                                               \
-        uint64_t counted = steps;                                                                                                                                                 \
-        _equality_t found = _records_equal(context, pc[1] >> 8, reinterpret_cast<const uint8_t *>(registers[_b(word)]),                                                          \
-                                           reinterpret_cast<const uint8_t *>(registers[_c<format_t::memory_compare, page_t::extended>(word, pc)]), &counted, budget);            \
-        steps = counted;                                                                                                                                                          \
+        _counted_equality_t compared = _records_equal_counted(context, pc[1] >> 8, reinterpret_cast<const uint8_t *>(registers[_b(word)]),                                       \
+                                                              reinterpret_cast<const uint8_t *>(registers[_c<format_t::memory_compare, page_t::extended>(word, pc)]), steps, budget);\
+        steps = compared.steps;                                                                                                                                                  \
+        _equality_t found = compared.equality;                                                                                                                                   \
         if (found == _equality_t::exhausted) [[unlikely]]                                                                                                                         \
         {                                                                                                                                                                         \
             goto _budget_trapped;                                                                                                                                                 \
+        }                                                                                                                                                                         \
+        if (found == _equality_t::refused) [[unlikely]]                                                                                                                           \
+        {                                                                                                                                                                         \
+            trap = bytecode::trap_t::out_of_memory;                                                                                                                               \
+            goto _trapped;                                                                                                                                                        \
         }                                                                                                                                                                         \
         registers[_a(word)] = (found == _equality_t::equal) == ((word >> 24) == bytecode::code_of(opcode_t::equal_records)) ? 1 : 0;                                            \
         pc += _WORDS<format_t::memory_compare, page_t::extended>;                                                                                                                 \
@@ -3412,9 +3547,9 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_array_call(format, page, result, operands, evaluation, kind, other)                         \
     {                                                                                                                  \
         _check<format_t::array_call, page_t::extended, type_class_t::none>(net, pc, registers);                       \
-        uint64_t counted = steps;                                                                                      \
-        trap = _array_call(context, registers, word, pc[1], &counted, budget);                                         \
-        steps = counted;                                                                                               \
+        _counted_trap_t called = _array_call_counted(context, registers, word, pc[1], steps, budget);                  \
+        trap = called.trap;                                                                                            \
+        steps = called.steps;                                                                                          \
         if (trap != bytecode::trap_t::none) [[unlikely]]                                                               \
         {                                                                                                              \
             if (trap == bytecode::trap_t::budget_exhausted)                                                            \
@@ -3458,9 +3593,9 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_fixed_method(format, page, result, operands, evaluation, kind, other)                       \
     {                                                                                                                  \
         _check<format_t::fixed_method, page_t::extended, type_class_t::none>(net, pc, registers);                     \
-        uint64_t counted = steps;                                                                                      \
-        trap = _fixed_method(context, registers, _fixed_opcode(word >> 24), _a(word), _b(word), static_cast<uint8_t>(pc[1]), pc[1] >> 8, &counted, budget); \
-        steps = counted;                                                                                               \
+        _counted_trap_t called = _fixed_method_counted(context, registers, _fixed_opcode(word >> 24), _a(word), _b(word), static_cast<uint8_t>(pc[1]), pc[1] >> 8, steps, budget);\
+        trap = called.trap;                                                                                            \
+        steps = called.steps;                                                                                          \
         if (trap != bytecode::trap_t::none) [[unlikely]]                                                               \
         {                                                                                                              \
             if (trap == bytecode::trap_t::budget_exhausted)                                                            \
@@ -3496,6 +3631,46 @@ namespace pyco_script
     }
 
         // The run of the entry frame the context's first record holds, its registers set, to its return or a trap.
+        // The rows that count out of line (R40, AQ237): the record compare, `array_call` and a fixed array's method
+        // each call an entry declared out of line, passing the count and the budget by value and taking back its trap
+        // or equality and the count reached, two words in registers; the entry counts in a local of its own through
+        // the helper. So no address of anything the dispatch loop holds is taken, and the compiler has no choice to
+        // make about the entry: the `step` row's count keeps its register and every row its own dispatch on every
+        // preset, whatever it does with the helper (the dispatch check, tools/verification/dispatch_check.py). An
+        // attribute on a helper the loop passed `counted` to by address held one preset and lost the other (AQ234).
+        struct _counted_trap_t
+        {
+            bytecode::trap_t trap;
+            uint64_t steps;
+        };
+
+        struct _counted_equality_t
+        {
+            _equality_t equality;
+            uint64_t steps;
+        };
+
+        PYCO_SCRIPT_NOINLINE static _counted_equality_t _records_equal_counted(const context_t *context, uint32_t record, const uint8_t *left, const uint8_t *right, uint64_t steps, uint64_t budget)
+        {
+            uint64_t counted = steps;
+            _equality_t equality = _records_equal(context, record, left, right, &counted, budget);
+            return {equality, counted};
+        }
+
+        PYCO_SCRIPT_NOINLINE static _counted_trap_t _array_call_counted(const context_t *context, uint64_t *registers, uint32_t word, uint32_t second, uint64_t steps, uint64_t budget)
+        {
+            uint64_t counted = steps;
+            bytecode::trap_t trap = _array_call(context, registers, word, second, &counted, budget);
+            return {trap, counted};
+        }
+
+        PYCO_SCRIPT_NOINLINE static _counted_trap_t _fixed_method_counted(const context_t *context, uint64_t *registers, opcode_t opcode, uint8_t a, uint8_t b, uint8_t c, uint32_t record, uint64_t steps, uint64_t budget)
+        {
+            uint64_t counted = steps;
+            bytecode::trap_t trap = _fixed_method(context, registers, opcode, a, b, c, record, &counted, budget);
+            return {trap, counted};
+        }
+
         static ran_t _execute(context_t *context, const bytecode::program_t *program, uint64_t *results)
         {
 #if !PYCO_SCRIPT_VM_SWITCH_DISPATCH

@@ -22,7 +22,7 @@ PYCO_SCRIPT_RULE(padding, "a byte between the sections, or after the last, is no
 // ---- the records, in containment order, and the struct constants (plans/005-data 01 R6, R12, R17; 03 R9, C6) -------
 PYCO_SCRIPT_RULE(record_extent, "a record's fields are not where the previous record's ended, or the fields hold more than the records'")
 PYCO_SCRIPT_RULE(record_kind, "a record is of no kind")
-PYCO_SCRIPT_RULE(record_field, "a record's field is of no scalar type and no earlier record, an enum's case is of a scalar type, a string's record has a field, or an array's record has not one")
+PYCO_SCRIPT_RULE(record_field, "a record's field is of no scalar type and no earlier record, an array's element of no scalar type and no record or on a cycle of array records alone, an enum's case is of a scalar type, a string's record has a field, or an array's record has not one")
 PYCO_SCRIPT_RULE(record_case, "an enum's record has no case or more than 65,535, a case's payload is an enum's, an optional's, a string's or an array's record, or a payload is listed by another case or another enum too")
 PYCO_SCRIPT_RULE(record_size, "a record's size reaches 2^31 bytes")
 PYCO_SCRIPT_RULE(record_depth, "a record nests more than 64 deep")
@@ -38,7 +38,7 @@ PYCO_SCRIPT_RULE(text_form_kind, "a text form is of no kind")
 PYCO_SCRIPT_RULE(text_form_name, "a text form's name, or a child's, is not where the previous one ended in the names, is not valid UTF-8, is empty where its kind has one or not where it has none, or the names hold more than the forms'")
 PYCO_SCRIPT_RULE(text_form_operand, "a text form's operand is not of its kind: a scalar's a scalar type, an enumeration's an integer type, a string's, a struct's, a payload's, an enum's, an optional's or an array's form a record of its kind, a result's an enum's record of two cases, a distinct type's an earlier form that is no payload's")
 PYCO_SCRIPT_RULE(text_form_children, "a text form's children are not where the previous form's ended, or the children hold more than the forms', or they are not one for each of its record's fields or cases, one for an optional or an array, two for a result, none for a scalar, a string or a distinct type, and at most 65,535 cases for an enumeration")
-PYCO_SCRIPT_RULE(text_form_child, "a child's form is not an earlier one of its field's type, a case's not a payload form of its case's payload record, an optional's not of its payload's one field's type, or a payload form stands as a field's; an enumeration's case has a form or a value not canonical for its tag's type, or another kind's child has a value")
+PYCO_SCRIPT_RULE(text_form_child, "a child's form is not an earlier one of its field's type (an array form's element any form of its element's type), a case's not a payload form of its case's payload record, an optional's not of its payload's one field's type, or a payload form stands as a field's; an enumeration's case has a form or a value not canonical for its tag's type, or another kind's child has a value")
 PYCO_SCRIPT_RULE(text_format, "a format names no text form or a payload's, has a flag or a letter the format does not define, or a precision without its flag, or a part its form does not suit: padding or a width but for an integer's or a float's scalar form, a precision or `e` but for a float's, `x` or `b` but for an integer's")
 
 // ---- each function's record, its ranges in order, each where the previous function's ended (R12) -------------------
@@ -114,6 +114,7 @@ PYCO_SCRIPT_RULE(field_result, "a call passes a reference to a field as a result
 PYCO_SCRIPT_RULE(element_pinned, "an instruction writes, moves or passes by `&mutable` a place a live element reference pins, or copies, retains or passes by `&` one a live writable element reference pins")
 PYCO_SCRIPT_RULE(element_writable, "a writable element reference is made into a place a live element reference pins")
 PYCO_SCRIPT_RULE(argument_overlap, "a call passes a writable reference argument that overlaps another of its reference arguments, as one place, one inside the other, or two elements of one array")
+PYCO_SCRIPT_RULE(record_source_meets_destination, "a record is pushed, stored or inserted into an array from a place that holds the array's word, or a word of a storage the array lies in, so the array's storage would hold itself (06 R25)")
 
 // ---- each function's debug entries, with the block's flag (R12) -----------------------------------------------------
 PYCO_SCRIPT_RULE(debug_order, "a function's debug entries are not in strictly increasing order of their offsets")

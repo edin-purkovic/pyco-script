@@ -116,6 +116,7 @@ void array_methods_hold_their_rules(pyco_script::test::context_t *context);
 void array_elements_and_slices_are_checked(pyco_script::test::context_t *context);
 void array_methods_and_loops_are_checked(pyco_script::test::context_t *context);
 void arrays_are_fields_of_structs(pyco_script::test::context_t *context);
+void types_may_hold_arrays_of_themselves(pyco_script::test::context_t *context);
 void fixed_arrays_are_checked(pyco_script::test::context_t *context);
 void fixed_lengths_resolve_across_modules_and_chains(pyco_script::test::context_t *context);
 void alias_roads_count_at_their_depth(pyco_script::test::context_t *context);

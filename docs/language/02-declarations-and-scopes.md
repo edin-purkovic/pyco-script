@@ -386,7 +386,9 @@ and a module that has any error reports no warnings.
 - **W0201** a local that is never read and never assigned after its declaration. A local constant and a loop variable
   are locals here.
 - **W0202** a local that is assigned after its declaration but never read. The warning is at the declaration. `=`,
-  `op=`, `++` and `--` write a local and never read it, so a counter that is only ever incremented is W0202.
+  `op=`, `++` and `--` write a local and never read it, so a counter that is only ever incremented is W0202. A
+  `&mutable` loop's variable written, whole or through a path, changes its collection
+  ([09](09-arrays-and-maps.md#iteration)), so the write is a use: no W0202.
 - **W0203** a module-level definition, not exported ([17](17-modules.md#export)), that nothing in the module uses. An
   entry point the host registers counts as used ([20](20-the-host.md#entry-points)); the example runner registers
   `main`. Uses from definitions that are unused themselves don't count, so a function that only calls itself is

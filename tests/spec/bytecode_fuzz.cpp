@@ -140,7 +140,7 @@ struct _change_t
     uint32_t optional_kind; // an optional's mutation's: which of the five, from 1 (005/04 R10)
     uint32_t string_kind;   // a string's mutation's: which of the six, from 1 (005/05 R10, 06 R41)
     uint32_t text_kind;     // a text form's mutation's: which of the nine, from 1 (005/05 R27)
-    uint32_t array_kind;    // an array's mutation's: which of the six, from 1 (005/06 R15, R41)
+    uint32_t array_kind;    // an array's mutation's: which of the seven, from 1 (005/06 R15, R41, R25)
     uint32_t element_kind;  // an element reference's mutation's: which of the seventeen, from 1 (005/06 R43)
 };
 
@@ -148,7 +148,7 @@ constexpr uint32_t _ENUM_KINDS = 5;
 constexpr uint32_t _OPTIONAL_KINDS = 5;
 constexpr uint32_t _STRING_KINDS = 6;
 constexpr uint32_t _TEXT_KINDS = 9;
-constexpr uint32_t _ARRAY_KINDS = 6;
+constexpr uint32_t _ARRAY_KINDS = 7;
 constexpr uint32_t _ELEMENT_KINDS = 17;
 
 // The block's 32-bit word at byte `offset`, read and written through memcpy, as the block's alignment may not hold.
@@ -944,12 +944,14 @@ static bool _has_array(const bytecode::program_t *program)
     return false;
 }
 
-// An array's mutation (plans/005-data 06 R15), one of six, the first five refused: a program array's length one past
+static bool _push_from_holder(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change);
+
+// An array's mutation (plans/005-data 06 R15), one of seven, the first five refused: a program array's length one past
 // its bytes (array_pool); a scalar row's element type another scalar's (reference_record); a record row's record one
 // past its element's (refused by the first rule it reaches); an array slot's `address_of` made a frame load of its
-// word as a uint64 (memory_access); a push's value made the array's own reference (reference_read); and an array
-// slot's `address_of` made a program constant's cell (R41, `_address_made_a_cell`). False when the block has nothing
-// of the kind drawn.
+// word as a uint64 (memory_access); a push's value made the array's own reference (reference_read); an array slot's
+// `address_of` made a program constant's cell (R41, `_address_made_a_cell`); and a record push's source made the
+// array's holder (R25, `_push_from_holder`). False when the block has nothing of the kind drawn.
 static bool _mutate_array(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change)
 {
     uint32_t kind = change->array_kind > 0 ? change->array_kind - 1 : test::below(random, _ARRAY_KINDS); // aimed, or drawn here
@@ -957,6 +959,10 @@ static bool _mutate_array(const bytecode::program_t *program, uint8_t *block, te
     if (kind == 5)
     {
         return _address_made_a_cell(program, block, random, bytecode::record_kind_t::array, change);
+    }
+    if (kind == 6)
+    {
+        return _push_from_holder(program, block, random, change);
     }
     uint32_t found = 0;
     uint32_t offset = 0;
@@ -1940,6 +1946,98 @@ static bool _is_target(const bytecode::program_t *program, uint32_t function, co
         }
     }
     return false;
+}
+
+// The array mutation's seventh kind (06 R25, AQ227): a record push whose array is a field of a struct, `a` made by
+// `address_field` from a base register, gets that base register as its source `b`, so the struct is pushed into its
+// own array, which record_source_meets_destination refuses. The rows are walked in code order, each register's last
+// writer and, for an `address_field`'s, its base and the base's writer as they stood, a call clearing what it
+// clobbers. The base must be unwritten from its writer to the push and the rows between no jump's target, so on the
+// one path in its state at the push is its writer's. The rule is `expected` when the base's writer is an `address_of`
+// of a memory slot of the pushed record, the one case its type rules pass; any other is refused by the first rule its
+// change reaches. False when the block has no candidate.
+static bool _push_from_holder(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change)
+{
+    struct written_t
+    {
+        uint32_t row;      // the row that last wrote the register, or _NONE (a parameter, or not yet written)
+        uint32_t base;     // an `address_field`'s: its base register, or _NONE
+        uint32_t base_row; // an `address_field`'s: its base's writer as it stood
+    };
+    core::array_t<uint32_t> offsets = {.allocator = HEAP};
+    uint32_t found = 0;
+    uint32_t chosen_offset = 0;
+    uint8_t chosen_base = 0;
+    bool chosen_expects = false;
+    for (uint32_t function = 0; function < bytecode::function_count(program); function++)
+    {
+        bytecode::function_t shown = bytecode::function(program, function);
+        if (!_offsets(shown, &offsets) || offsets.count > _AIMED_ROWS) // a function longer is passed over, as _aim_element's
+        {
+            continue;
+        }
+        written_t registers[256];
+        for (written_t &held : registers)
+        {
+            held = {.row = _NONE, .base = _NONE, .base_row = _NONE};
+        }
+        for (uint32_t row = 0; row < offsets.count; row++)
+        {
+            instruction_t held = {};
+            uint32_t words = 0;
+            PYCO_SCRIPT_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[row], &held, &words));
+            if (held.opcode == bytecode::opcode_t::array_push_record && registers[held.a].base != _NONE)
+            {
+                uint32_t base = registers[held.a].base;
+                uint32_t from = registers[held.a].base_row;
+                bool unwritten = registers[base].row == from;
+                // Straight from the base's writer (or the function's entry) to the push: no row after it a target.
+                bool straight = unwritten;
+                for (uint32_t between = from == _NONE ? 0 : from + 1; between <= row && straight; between++)
+                {
+                    straight = !_is_target(program, function, &offsets, offsets.data[between]);
+                }
+                if (straight && test::below(random, ++found) == 0)
+                {
+                    chosen_offset = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(shown.code.data + offsets.data[row]) - program->block);
+                    chosen_base = static_cast<uint8_t>(base);
+                    chosen_expects = false;
+                    if (from != _NONE)
+                    {
+                        instruction_t writer = {};
+                        PYCO_SCRIPT_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[from], &writer, &words));
+                        chosen_expects = writer.opcode == bytecode::opcode_t::address_of && _slot_record_at(shown, writer.word) == (held.word >> 8);
+                    }
+                }
+            }
+            bytecode::registers_t touched = {};
+            bytecode::registers_of(held, &touched);
+            written_t made = {.row = row, .base = _NONE, .base_row = _NONE};
+            if (held.opcode == bytecode::opcode_t::address_field)
+            {
+                made.base = held.b;
+                made.base_row = registers[held.b].row;
+            }
+            for (uint32_t write = 0; write < touched.write_count; write++)
+            {
+                registers[touched.writes[write]] = made;
+            }
+            for (uint32_t clobbered = touched.clobber < 0 ? 256u : static_cast<uint32_t>(touched.clobber); clobbered < 256; clobbered++)
+            {
+                registers[clobbered] = {.row = row, .base = _NONE, .base_row = _NONE};
+            }
+        }
+    }
+    core::destroy(&offsets);
+    if (found == 0)
+    {
+        return false;
+    }
+    _set_byte(block, chosen_offset, 2, chosen_base, change);
+    change->expects = chosen_expects;
+    change->rejects = !chosen_expects;
+    change->expected = bytecode::rule_t::record_source_meets_destination;
+    return true;
 }
 
 // Two adjacent instructions of one block swapped: of one size, neither a branch, a call, a return or a trap, at most
@@ -3819,6 +3917,13 @@ void bytecode_survives_mutated_programs(test::context_t *context)
             core::string_view_t anchor = chosen.example == _STRUCT_SEED ? core::text("a hand-built struct program") : specification.examples.data[chosen.example].anchor;
             printf("the bytecode fuzz, seed %llu, iteration %u: example %u (#%.*s), %s, %s at byte %u, 0x%llx to 0x%llx: %s\n", static_cast<unsigned long long>(seed), step, chosen.example, static_cast<int>(anchor.length), anchor.data,
                    chosen.optimized ? "optimized" : "at O0", _MUTATION_NAMES[static_cast<uint32_t>(change.mutation)], change.offset, static_cast<unsigned long long>(change.before), static_cast<unsigned long long>(change.after), what);
+            // The mutant as it stands, so a finding's block is read from the log, not rebuilt from its seed.
+            core::string_builder_t listing = {.bytes = {.allocator = context->allocator}};
+            if (bytecode::disassemble(bytecode::program(&verified_program), nullptr, &listing))
+            {
+                printf("%.*s\n", static_cast<int>(listing.bytes.count), reinterpret_cast<const char *>(listing.bytes.data));
+            }
+            core::destroy(&listing.bytes);
             sound = false;
         }
         core::destroy(&difference.bytes);
@@ -3859,8 +3964,8 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     {
         PYCO_SCRIPT_CHECK(context, text_kinds[kind] > 0);
     }
-    printf("pyco-script-spec-tests: the bytecode fuzz's array mutations (005/06 R15): an array's length %u, a row's element type %u, a record row's record %u, a word loaded as a scalar %u, a pushed value its array's reference %u, an address made a constant's cell %u\n",
-           array_kinds[0], array_kinds[1], array_kinds[2], array_kinds[3], array_kinds[4], array_kinds[5]);
+    printf("pyco-script-spec-tests: the bytecode fuzz's array mutations (005/06 R15): an array's length %u, a row's element type %u, a record row's record %u, a word loaded as a scalar %u, a pushed value its array's reference %u, an address made a constant's cell %u, a record pushed from its array's holder %u\n",
+           array_kinds[0], array_kinds[1], array_kinds[2], array_kinds[3], array_kinds[4], array_kinds[5], array_kinds[6]);
     printf("pyco-script-spec-tests: the bytecode fuzz's element mutations (005/06 R43): a place retargeted %u, a mode flipped %u, a record one past %u, an index made its array's %u; aimed: a push on the base %u, a store "
            "of its word %u, a copy of it under a writable reference %u, a call passing it `&mutable` %u, a pop %u, a push on the outer array %u, a writable reference under a read one %u, the base `&mutable` beside its "
            "element %u, a store of the struct holding it %u, a result's address on an argument's %u, a write inside a fixed array under its element's reference %u, a case of the payload holding it %u, an element of a constant's cell %u\n",

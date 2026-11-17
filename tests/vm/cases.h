@@ -51,6 +51,7 @@ void every_row_says_what_it_retains(pyco_script::test::context_t *context);
 void retaining_rows_are_the_irs_copies(pyco_script::test::context_t *context);
 void an_element_is_written_through_its_reference(pyco_script::test::context_t *context);
 void a_spent_count_ends_the_run_at_its_walk(pyco_script::test::context_t *context);
+void a_deep_comparison_refused_ends_out_of_memory(pyco_script::test::context_t *context);
 // R43: every pair of references 09 and 11 allow, through a local, a field and a `&mutable` parameter, verified and run
 // alike at both levels; each overlapping one refused by the checker.
 void allowed_element_pairs_verify_and_run_alike(pyco_script::test::context_t *context);
@@ -96,6 +97,7 @@ void debug_builds_poison_a_new_frame(pyco_script::test::context_t *context);
 
 // stack_tests.cpp: the C++ stack a run takes, constant in the script's depth, and fib(30)'s time, printed.
 void the_cpp_stack_is_constant_in_the_depth(pyco_script::test::context_t *context);
+void a_deep_trees_walks_take_a_stack_constant_in_its_depth(pyco_script::test::context_t *context);
 void fib_30_is_timed(pyco_script::test::context_t *context);
 void an_entry_is_timed(pyco_script::test::context_t *context);
 

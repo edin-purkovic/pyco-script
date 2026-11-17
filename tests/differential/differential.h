@@ -96,8 +96,8 @@ namespace pyco_script
 
         // A struct's scalars in field order from its bytes, laid out by its record in `program`, appended to `leaves`,
         // each its field's canonical bits, as the IR's interpreter holds them: an enum's tag and then every case's
-        // payload, all but its tag's case zero (005/03 R9); the records' walk on a stack of RECORD_DEPTH_MAXIMUM levels
-        // (R21, K3). A string's bytes go into `text`, its leaf their first offset there above its length, as the IR's
+        // payload, all but its tag's case zero (005/03 R9); one loop over a walk of its own, as deep as the data
+        // (06 R46). A string's bytes go into `text`, its leaf their first offset there above its length, as the IR's
         // interpreter gives one (005/05); an array's elements' leaves go into `elements`, together, after each
         // element's own arrays, its leaf their first there above its length (005/06). False when the allocator refused.
         [[nodiscard]] bool record_leaves(const bytecode::verified_program_t *program, uint32_t record, const uint8_t *bytes, core::array_t<uint64_t> *leaves, core::array_t<uint8_t> *text, core::array_t<uint64_t> *elements);

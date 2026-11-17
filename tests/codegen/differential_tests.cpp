@@ -1060,3 +1060,212 @@ void array_methods_run_alike_on_bytecode(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, runs_alike(context, FIXED_SORTED, {.recursion_limit = 64, .step_budget = budget}, "a fixed sort near its budget"));
     }
 }
+
+void sources_meeting_their_destination_by_any_road_run_alike(test::context_t *context)
+{
+    // AQ232: the builder copies a by-value source to a temporary first when its place meets the destination's chain,
+    // by the IR verifier's own test (ir::meets_chain), whatever road the place came by: in parentheses, through a
+    // distinct type's conversion, through two of them, a field of the holder, into an array, into an element and into
+    // an element's field, by a push, a store, an insert and an assignment. Each three ways at O0 and optimized, and
+    // its results held.
+    struct program_row_t
+    {
+        const char *name;
+        const char *text;
+        const char *expected;
+    };
+    static const program_row_t PROGRAMS[] = {
+        {"the holder in parentheses, pushed and stored",
+         "node :: struct { value int, children []node }\n\nmain :: function() (int, int, int, int) {\n    tree := node{ .value = 1 }\n    tree.children.push((tree))\n    tree.children[0] = (tree)\n"
+         "    return tree.children.length(), tree.children[0].children.length(), tree.children[0].children[0].children.length(), tree.children[0].value\n}\n",
+         "returned 1, 1, 0, 1"},
+        {"the holder through a distinct type's conversion",
+         "node :: struct { value int, children []node }\n\nbranch :: distinct node\n\nmain :: function() (int, int, int) {\n    held := branch(node{ .value = 1 })\n    held.children.push(node{ .value = 2 })\n"
+         "    held.children.push(node(held))\n    return held.children.length(), held.children[1].children.length(), held.children[1].children[0].children.length()\n}\n",
+         "returned 2, 1, 0"},
+        {"the holder through two distinct types, pushed, stored and inserted",
+         "node :: struct { value int, children []node }\n\ninner :: distinct node\n\nouter :: distinct inner\n\nmain :: function() (int, int, int, int) {\n    held := outer(inner(node{ .value = 1 }))\n"
+         "    held.children.push(node{ .value = 2 })\n    held.children.push(node(inner(held)))\n    held.children[0] = node(inner(held))\n    held.children.insert(0, node(inner(held)))\n"
+         "    return held.children.length(), held.children[0].children.length(), held.children[1].children.length(), held.children[2].children.length()\n}\n",
+         "returned 3, 2, 2, 1"},
+        {"a field of the holder in parentheses, into an element's array and an element's field",
+         "a :: struct { n int, bs []b }\n\nb :: struct { m int, holders []a, leader a }\n\nwrap :: struct { x a }\n\nmain :: function() (int, int, int, int) {\n    w := wrap{ .x = a{ .n = 1 } }\n    w.x.bs.push(b{ .m = 2 })\n"
+         "    w.x.bs[0].holders.push((w.x))\n    w.x.bs.insert(0, b{ .m = 3 })\n    w.x.bs[1].leader = (w.x)\n    return w.x.bs.length(), w.x.bs[1].holders.length(), w.x.bs[1].leader.bs.length(), w.x.bs[0].m\n}\n",
+         "returned 2, 1, 2, 3"},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
+        PYCO_SCRIPT_CHECK(context, runs_as(context, PROGRAMS[index].text, PROGRAMS[index].expected, PROGRAMS[index].name));
+    }
+}
+
+void text_forms_of_many_fields_of_one_type_run_alike(test::context_t *context)
+{
+    // AQ233: a struct of six fields of one type, that type holding four of another, written as text when none of their
+    // forms is made yet, the struct holding an array of itself too: codegen's forms' walk takes one child without a
+    // form at a time, so its stack stays a chain; pushing every such child at once passed twice the table with no
+    // cycle (the generator's seed 11441546643379430105 on `sanitize`). Three ways at O0 and optimized, and its result.
+    static const char TEXT[] = "q :: struct { n int = 1 }\n\np :: struct { a q, b q, c q, d q }\n\nw :: struct { a p, b p, c p, d p, e p, f p, kids []w }\n\n"
+                               "main :: function() (int, string) {\n    value := w{}\n    text := \"{value}\"\n    return text.length(), text[0 ..< 60]\n}\n";
+    PYCO_SCRIPT_CHECK(context, runs_alike(context, TEXT, "many fields of one type as text"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, TEXT, "returned 541, \"w { .a = p { .a = q { .n = 1 }, .b = q { .n = 1 }, .c = q { \"", "many fields of one type as text"));
+}
+
+void deep_trees_run_alike(test::context_t *context)
+{
+    // 06 R46: a type that holds an array of itself nests as deep as its data, and no walk over a value recurses, the
+    // VM's and both oracles': a tree 100,000 deep built, copied, compared with its copy and with a changed one, walked
+    // down by assignment and dropped; returned whole, so each run's outcome walks it; written as text; a slice of it
+    // kept past its owner; released by a trap. Then an expression tree evaluated by a recursive function with `match`
+    // and written as text; a constant tree, its array a program array, copied out and pushed; and a type 100 arrays
+    // deep. Each three ways at O0 and optimized, each run ending with nothing live, and its results held by runs_as.
+    struct program_row_t
+    {
+        const char *name;
+        const char *text;
+        const char *expected; // what the IR's run returns, held by runs_as, or null for a value too large to write
+    };
+    static const char DEEP[] = "node :: struct { value int, children []node }\n\nbuild :: function(depth int) node {\n    tree := node{ .value = -1 }\n    for index in 0 ..< depth {\n"
+                               "        outer := node{ .value = index }\n        outer.children.push(tree)\n        tree = outer\n    }\n    return tree\n}\n\n";
+    static const program_row_t PROGRAMS[] = {
+        {"a tree 100,000 deep built, copied, compared, walked and dropped",
+         "main :: function() (int, bool, bool, int) {\n    tree := build(100000)\n    copy := tree\n    same := tree == copy\n    copy.children[0].children[0].value = 7\n    differs := tree == copy\n"
+         "    depth := 0\n    at := tree\n    while at.children.length() > 0 {\n        at = at.children[0]\n        depth++\n    }\n    return depth, same, differs, at.value\n}\n",
+         "returned 100000, true, false, -1"},
+        {"a tree 100,000 deep returned whole", "main :: function() node {\n    return build(100000)\n}\n", nullptr},
+        {"a tree 100,000 deep written as text",
+         "main :: function() (int, string) {\n    tree := build(100000)\n    text := \"{tree}\"\n    return text.length(), text[0 ..< 60]\n}\n",
+         "returned 3888932, \"node { .value = 99999, .children = [node { .value = 99998, .\""},
+        {"a slice of a deep tree kept past its owner",
+         "main :: function() (int, int) {\n    tree := build(100000)\n    part := tree.children[0 ..< 1]\n    tree = node{}\n    return part[0].value, part[0].children[0].value\n}\n", "returned 99998, 99997"},
+        {"a deep tree released by a trap", "main :: function() int {\n    tree := build(100000)\n    at := 1\n    return tree.children[at].value\n}\n", "trapped with index_out_of_bounds at 16:12"},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
+    {
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        PYCO_SCRIPT_REQUIRE(context, core::append(&text, core::text(DEEP)) && core::append(&text, core::text(PROGRAMS[index].text)) && core::append_byte(&text, '\0'));
+        // Building is about 10 steps a level and each walk 1 a pair, far under this budget.
+        interpreter::limits_t limits = {.recursion_limit = 200, .step_budget = 100000000};
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, text.bytes.data, limits, PROGRAMS[index].name));
+        PYCO_SCRIPT_CHECK(context, PROGRAMS[index].expected == nullptr || runs_as(context, text.bytes.data, limits, PROGRAMS[index].expected, PROGRAMS[index].name));
+        core::destroy(&text);
+    }
+    static const char EXPRESSION[] = "expr :: enum { number(value int), sum(terms []expr), product(terms []expr) }\n\nevaluate :: function(e expr) int {\n    match e {\n        .number(value) => return value\n"
+                                     "        .sum(terms) => {\n            total := 0\n            for term in terms {\n                total += evaluate(term)\n            }\n            return total\n        }\n"
+                                     "        .product(terms) => {\n            total := 1\n            for term in terms {\n                total *= evaluate(term)\n            }\n            return total\n        }\n    }\n}\n\n"
+                                     "main :: function() (int, string) {\n    inner := expr.sum([expr.number(2), expr.number(3)])\n    whole := expr.sum([expr.product([inner, expr.number(4)]), expr.sum([]expr{}), expr.number(1)])\n"
+                                     "    return evaluate(whole), \"{whole}\"\n}\n";
+    PYCO_SCRIPT_CHECK(context, runs_alike(context, EXPRESSION, "an expression tree evaluated by a recursive function with match"));
+    // A constant of the type whose literal is not empty (R46, 18): its array a program array, copied out and pushed.
+    static const char ROOTED[] = "node :: struct { value int, children []node }\n\nROOT :: node{ .value = 1, .children = [node{ .value = 2 }] }\n\n"
+                                 "main :: function() (int, int, int) {\n    tree := ROOT\n    tree.children.push(ROOT)\n    return ROOT.children.length(), tree.children.length(), tree.children[1].children[0].value\n}\n";
+    PYCO_SCRIPT_CHECK(context, runs_alike(context, ROOTED, "a constant tree"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, ROOTED, "returned 1, 2, 2", "a constant tree"));
+    // A type 100 arrays deep with no cycle, which E9918 counts as 2 levels since R25: a literal of it built at run
+    // time, copied, an element written in the copy, compared, written as text and released.
+    core::string_builder_t nested = {.bytes = {.allocator = context->allocator}};
+    core::string_builder_t expected = {.bytes = {.allocator = context->allocator}};
+    bool made = core::append(&nested, core::text("main :: function() (bool, bool, string) {\n    seven := 7\n    deep := "));
+    for (uint32_t level = 0; level < 100 && made; level++)
+    {
+        made = core::append_byte(&nested, '[');
+    }
+    made = made && core::append(&nested, core::text("seven"));
+    for (uint32_t level = 0; level < 100 && made; level++)
+    {
+        made = core::append_byte(&nested, ']');
+    }
+    made = made && core::append(&nested, core::text("\n    copy := deep\n    same := copy == deep\n    copy"));
+    for (uint32_t level = 0; level < 99 && made; level++)
+    {
+        made = core::append(&nested, core::text("[0]"));
+    }
+    made = made && core::append(&nested, core::text("[0] = 8\n    return same, copy == deep, \"{deep}\"\n}\n")) && core::append_byte(&nested, '\0');
+    made = made && core::append(&expected, core::text("returned true, false, \""));
+    for (uint32_t level = 0; level < 100 && made; level++)
+    {
+        made = core::append_byte(&expected, '[');
+    }
+    made = made && core::append(&expected, core::text("7"));
+    for (uint32_t level = 0; level < 100 && made; level++)
+    {
+        made = core::append_byte(&expected, ']');
+    }
+    made = made && core::append(&expected, core::text("\"")) && core::append_byte(&expected, '\0');
+    PYCO_SCRIPT_REQUIRE(context, made);
+    PYCO_SCRIPT_CHECK(context, runs_alike(context, nested.bytes.data, "a type 100 arrays deep"));
+    PYCO_SCRIPT_CHECK(context, runs_as(context, nested.bytes.data, expected.bytes.data, "a type 100 arrays deep"));
+    core::destroy(&nested);
+    core::destroy(&expected);
+    PYCO_SCRIPT_CHECK(context, runs_as(context, EXPRESSION, "returned 21, \"expr.sum([expr.product([expr.sum([expr.number(2), expr.number(3)]), expr.number(4)]), expr.sum([]expr{}), expr.number(1)])\"",
+                                       "an expression tree evaluated by a recursive function with match"));
+}
+
+void types_holding_arrays_of_themselves_run_alike(test::context_t *context)
+{
+    // 06 R25 on bytecode three ways at O0 and optimized: a struct holding an array of itself built by `push` and read
+    // two and three deep; a cycle of two structs through arrays; 092's shape, the tree assigned its own child, popped
+    // child and removed child (R29's order: the storage held across the slot's release); `last` and `==` of trees,
+    // equal, unequal and sharing one storage; `contains` and `index_of` on `[]node`; a reference loop over the children
+    // pushing into each; a tree's text form; and trees released at a scope's end, by assignment and at the run's end,
+    // which the evaluator's leak check holds.
+    struct program_row_t
+    {
+        const char *name;
+        const char *text;
+    };
+    static const program_row_t PROGRAMS[] = {
+        {"a tree built and read three deep",
+         "node :: struct { value int, children []node }\n\nmain :: function() (int, int, int) {\n    tree := node{ .value = 1 }\n    tree.children.push(node{ .value = 2 })\n    tree.children[0].children.push(node{ .value = 3 })\n"
+         "    tree.children.push(node{ .value = 4 })\n    return tree.children[0].children[0].value, tree.children.length(), tree.children[1].value\n}\n"},
+        {"two structs through arrays, and the tree pushed into its own children",
+         "a :: struct { n int, bs []b }\nb :: struct { m int, holders []a }\n\nmain :: function() (int, int, int) {\n    x := a{ .n = 1 }\n    x.bs.push(b{ .m = 2 })\n    inner := a{ .n = 5 }\n    inner.bs.push(b{ .m = 6 })\n    x.bs[0].holders.push(inner)\n    x.bs[0].holders[0].n = 7\n"
+         "    x.bs.push(x.bs[0])\n    return x.bs[0].holders[0].n + x.n, x.bs[0].holders[0].bs.length(), x.bs[1].m\n}\n"},
+        // AQ226, AQ227: a by-value source that is a path meeting the destination's is copied first, so the storage
+        // never holds itself (the reading cut's interpreter leak check showed the shape); each run ends with nothing
+        // live.
+        {"the tree pushed into and stored into its own children",
+         "node :: struct { value int, children []node }\n\nmain :: function() (int, int, int) {\n    tree := node{ .value = 1 }\n    tree.children.push(node{ .value = 2 })\n    tree.children.push(tree)\n    tree.children[0] = tree\n"
+         "    tree.children.insert(0, tree)\n    return tree.children.length(), tree.children[2].children.length(), tree.children[1].children[0].value\n}\n"},
+        {"the tree pushed through an element receiver, a field and a mutable parameter",
+         "a :: struct { n int, bs []b }\nb :: struct { m int, holders []a }\nwrap :: struct { x a }\n\nfill :: function(&mutable t a) {\n    t.bs[0].holders.push(t)\n    t.bs[0].holders[0].bs[0].holders.push(t.bs[0].holders[0])\n}\n\n"
+         "main :: function() (int, int, int) {\n    x := a{ .n = 1 }\n    x.bs.push(b{ .m = 2 })\n    x.bs[0].holders.push(x)\n    w := wrap{ .x = x }\n    w.x.bs[0].holders.push(w.x)\n    fill(&mutable x)\n"
+         "    return x.bs[0].holders.length(), w.x.bs[0].holders.length(), x.bs[0].holders[0].bs[0].holders.length()\n}\n"},
+        {"the tree assigned its own child",
+         "node :: struct { value int, children []node }\n\nmain :: function() (int, int) {\n    tree := node{ .value = 1 }\n    tree.children.push(node{ .value = 2 })\n    tree.children[0].children.push(node{ .value = 3 })\n"
+         "    tree = tree.children[0]\n    return tree.value, tree.children[0].value\n}\n"},
+        {"the tree assigned its own popped child",
+         "node :: struct { value int, children []node }\n\nmain :: function() (int, int) {\n    tree := node{ .value = 1 }\n    tree.children.push(node{ .value = 2 })\n    tree.children[0].children.push(node{ .value = 3 })\n"
+         "    tree = tree.children.pop()\n    return tree.value, tree.children.length()\n}\n"},
+        {"the tree assigned its own removed child",
+         "node :: struct { value int, children []node }\n\nmain :: function() (int, int) {\n    tree := node{ .value = 1 }\n    tree.children.push(node{ .value = 2 })\n    tree.children.push(node{ .value = 5 })\n"
+         "    tree.children[0].children.push(node{ .value = 3 })\n    tree = tree.children.remove(0)\n    return tree.value, tree.children[0].value\n}\n"},
+        {"last and the children of a child",
+         "node :: struct { value int, children []node }\n\nmain :: function() (int, int) {\n    tree := node{ .value = 1 }\n    tree.children.push(node{ .value = 2 })\n    tree.children.push(node{ .value = 3 })\n"
+         "    tree.children[1].children.push(node{ .value = 4 })\n    kid := tree.children.last() ?? node{}\n    none_of := kid.children[0].children.last() ?? node{ .value = -1 }\n    return kid.children[0].value, none_of.value\n}\n"},
+        {"equality of trees, and of a tree with itself",
+         "node :: struct { value int, children []node }\n\nmake :: function(v int) node {\n    tree := node{ .value = v }\n    tree.children.push(node{ .value = v + 1 })\n    tree.children[0].children.push(node{ .value = v + 2 })\n    return tree\n}\n\n"
+         "main :: function() (bool, bool, bool, bool) {\n    one := make(1)\n    two := make(1)\n    three := make(2)\n    same := one\n    two.children[0].children.push(node{})\n    return one == same, one == three, one == two, one.children == same.children\n}\n"},
+        {"contains and index_of on a tree's children",
+         "node :: struct { value int, children []node }\n\nmain :: function() (bool, bool, int, int) {\n    tree := node{}\n    tree.children.push(node{ .value = 2 })\n    tree.children.push(node{ .value = 3 })\n    tree.children[1].children.push(node{ .value = 4 })\n"
+         "    probe := node{ .value = 3 }\n    probe.children.push(node{ .value = 4 })\n    return tree.children.contains(node{ .value = 2 }), tree.children.contains(node{ .value = 4 }), tree.children.index_of(probe) ?? -1, tree.children.index_of(node{ .value = 9 }) ?? -1\n}\n"},
+        {"a reference loop over the children pushing into each",
+         "node :: struct { value int, children []node }\n\nmain :: function() (int, int) {\n    tree := node{ .value = 1 }\n    tree.children.push(node{ .value = 2 })\n    tree.children.push(node{ .value = 3 })\n"
+         "    for &mutable child in tree.children {\n        child.children.push(node{ .value = child.value * 10 })\n    }\n    total := 0\n    for child in tree.children {\n        for grand in child.children {\n            total += grand.value\n        }\n    }\n"
+         "    return total, tree.children[1].children.length()\n}\n"},
+        {"a tree's text form",
+         "node :: struct { value int, children []node }\n\nmain :: function() (int, string) {\n    tree := node{ .value = 1 }\n    tree.children.push(node{ .value = 2 })\n    tree.children[0].children.push(node{ .value = 3 })\n"
+         "    text := \"{tree}\"\n    return text.length(), \"{tree.children[0].children}\"\n}\n"},
+        {"a tree of floats with a NaN compared with itself",
+         "fnode :: struct { value float, children []fnode }\n\nmain :: function() (bool, bool, bool) {\n    zero := 0.0\n    tree := fnode{ .value = 1.0 }\n    tree.children.push(fnode{ .value = zero / zero })\n    same := tree\n"
+         "    plain := fnode{ .value = 2.0 }\n    plain.children.push(fnode{ .value = 3.0 })\n    copy := plain\n    return tree == same, tree.children == same.children, plain == copy\n}\n"},
+        {"trees released at a scope's end, by assignment and at the run's end",
+         "node :: struct { value int, children []node }\n\nmake :: function(depth int) node {\n    tree := node{ .value = depth }\n    if depth > 0 {\n        tree.children.push(make(depth - 1))\n        tree.children.push(make(depth - 1))\n    }\n    return tree\n}\n\n"
+         "main :: function() (int, int) {\n    kept := make(3)\n    count := 0\n    {\n        dropped := make(4)\n        count += dropped.children.length()\n    }\n    kept = make(2)\n    kept = kept.children[0]\n    return count, kept.value\n}\n"},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
+    }
+}

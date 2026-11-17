@@ -678,13 +678,6 @@ static const _unsupported_t UNSUPPORTED[] = {
     {"X :: helper\nhelper :: function() int {\n    return 1\n}", "function_values", "helper"},
     {"X :: min", "function_values", "min"},
     {"X :: bit_cast(1.0)", "generics", "bit_cast(1.0)"},
-    // A type that holds an array of itself (06 R25, AQ170), directly or through another record, a struct's or an
-    // enum's, at its first field in program order on the cycle.
-    {"node :: struct { value int, children []node }", "recursive_arrays", "[]node"},
-    {"a :: struct { items []b }\nb :: struct { x int, back a }", "recursive_arrays", "[]b"},
-    {"b :: struct { x int, back a }\na :: struct { items []b }", "recursive_arrays", "a"},
-    {"tree :: enum { leaf, branch(children []tree) }", "recursive_arrays", "[]tree"},
-    {"tree :: enum { leaf, branch(children ?[]tree) }\nholder :: struct { t tree }", "recursive_arrays", "?[]tree"},
 };
 
 void unsupported_names_the_first_feature_met(test::context_t *context)

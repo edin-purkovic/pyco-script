@@ -60,6 +60,10 @@ escape: without a garbage collector, nothing can hold one past the call it belon
 Floats inside them keep their IEEE meaning, so a struct holding a NaN is unequal to itself, and `a != b` is always
 `!(a == b)`. Interface values and function values have no `==`, nor has a type holding one; using it is an error
 (E0302) whose label names the field that blocks it. Ordering (`<` and the rest) exists only on scalars and strings.
+Two arrays that share one storage are compared as any two are, each pair a step, so no count depends on what shares
+what. A comparison of values nested deeper than the implementation's record depth
+([06](06-structs-and-methods.md#struct-definitions)), a tree of a type that holds an array of itself, takes memory
+from the host's limit as it walks, and ends `out_of_memory` where that is refused.
 
 ## Exclusivity
 

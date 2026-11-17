@@ -169,3 +169,131 @@ row("RX65 every register live at every row, so a liveness too long refuses a val
 TST = 'tests/test/test.cpp'
 row("TL1 the runner's slowest case never said nearing its limit (AQ220)", TST, '                bool nearing = case_seconds > 0 && slowest_milliseconds * 2 > case_seconds * 1000;', '                bool nearing = false;', suite_name='runner')
 row("TL2 the runner's slowest case taken as its first, not its longest (AQ220)", TST, '                    if (slowest_name == nullptr || taken > slowest_milliseconds)', '                    if (slowest_name == nullptr)', suite_name='runner')
+
+# ---- 06 R25 (AQ170), R25's half: a type that holds an array of itself ------------------------------------------------
+# Each caught by a FAIL, an assert or a verifier's rejection at once, never by a time limit alone (AQ223): the checker's
+# cases by the semantic suite, the block's by the bytecode suite's hand records, the IR's and codegen's walks by their
+# bound asserts under the codegen suite's tree programs, and the VM's copy-out order by the same programs on sanitize.
+DEC = 'pyco-script/src/semantic/declarations.cpp'
+BVR25 = 'pyco-script/src/bytecode/bytecode_verifier.cpp'
+IRB = 'pyco-script/src/ir/builder.cpp'
+CGS = 'pyco-script/src/codegen/structures.cpp'
+VMC = 'pyco-script/src/vm/vm.cpp'
+row("TR1 the shape walk opens a dynamic array's element by value, a cycle through an array E0603 again (R25)", DEC,
+    '                    *leaf = item.added + 1 > *leaf ? item.added + 1 : *leaf;',
+    '                    kept = core::push(stack, _shape_item_t{.file = item.file, .node = syntax::child(context.tree, item.node, 0), .added = item.added + 1});')
+row("TR2 a dynamic array counted as no level of depth, E9918 a level late (R25)", DEC,
+    '                    *leaf = item.added + 1 > *leaf ? item.added + 1 : *leaf;',
+    '                    *leaf = item.added > *leaf ? item.added : *leaf;')
+row("TR3 the block's array record held to an earlier element, a tree's block refused (R25)", BVR25,
+    '                    uint32_t limit = array ? verifier->record_count : record;',
+    '                    uint32_t limit = record;', suite_name='bytecode')
+row("TR4 a cycle of array records alone accepted (R25)", BVR25,
+    '                if (verifier->chain_marks.data[at] == 1)',
+    '                if (verifier->chain_marks.data[at] == 3)', suite_name='bytecode')
+row("TR5 the IR's array row waiting on its element, AQ170's runaway round the cycle (R25)", IRB,
+    '                    for (uint32_t field = 0; field < row.field_count && waiting == UINT32_MAX && !array_row; field++)',
+    '                    for (uint32_t field = 0; field < row.field_count && waiting == UINT32_MAX; field++)', suite_name='codegen')
+row("TR6 codegen's array record made after its element, round the cycle (R25)", CGS,
+    '                if (row.kind == ir::structure_kind_t::array)',
+    '                if (row.kind == ir::structure_kind_t::array && !ir::is_structure(ir->fields.data[row.first_field]))', suite_name='codegen')
+row("TR7 codegen's array form made after its element's, round the cycle (R25)", CGS,
+    '                bool later = array && state->text_forms.data[element] == _NONE;',
+    '                bool later = false; array = false;', suite_name='codegen')
+row("TR8s the copy-out rows with no hold on the storage, the tree's old storage freed under the copy (R29, R25)", VMC,
+    '            if (header->count != bytecode::ARRAY_PROGRAMS)',
+    '            if (false)', suite_name='codegen', preset='sanitize')
+row("TR9s a queued storage freed with its queue link still in its owner word (R25)", VMC,
+    '                    storage->owner = nullptr;',
+    '                    storage->owner = storage->owner;', suite_name='codegen', preset='sanitize')
+row("TR10 a shortcut by a shared storage word put back into `==`, the pairs uncharged (R46, 11)", VMC,
+    '                    if (_array_length(first) != _array_length(second))',
+    '                    if (first == second) { walk->count--; continue; } if (_array_length(first) != _array_length(second))', suite_name='vm')
+
+# ---- R25 moved these rows' anchors: each rewritten to the code as it stands, or retired where the design made it moot.
+RETIRED["DA27"] = ("moot since R25 (005-06-4): an array's element is held by no edge of containment by design, the array a word; "
+                   "the IR's runaway it guarded (AQ170) is TR5's bound assert")
+RETIRED["DA28"] = ("superseded by TR1 (005-06-4, R25): the shape walk opening an array's element by value, a tree E0603 again")
+RETIRED["DA29"] = ("moot since R25 (005-06-4): no walk follows an edge through an array, and a holder is laid out whether its "
+                   "element is yet or not; the laid-out walk has no edge to drop")
+RETIRED["DA30"] = ("moot since R25 (005-06-4): a cycle through an array is no cycle of containment, and the branch that took "
+                   "it for one by value is gone; TR1 and TR2 hold the checker's array rules")
+RETIRED["FX37"] = ("moot since R25 (005-06-4): a shape walk's roads are by value alone, one a symbol, so there is no road "
+                   "elsewhere to mark alike; AQ189's depth test (`deeper`) stands as it was")
+row('RT12 a result held by value outside containment (E0603)', DEC, '                    kept = core::push(pending, result_error(types, held));\n', '                    kept = true;\n', suite_name='semantic', rewritten=True)
+row("FX31 a fixed array adding no depth by its shape (R34's assert)", DEC,
+    '                    kept = core::push(stack, _shape_item_t{.file = item.file, .node = syntax::child(context.tree, item.node, 1), .added = item.added + 1});',
+    '                    kept = core::push(stack, _shape_item_t{.file = item.file, .node = syntax::child(context.tree, item.node, 1), .added = item.added});', suite_name='semantic', rewritten=True)
+row("VQ1 a record holding itself accepted (record_field)", BVR25, "(type < RECORD_BASE || type - RECORD_BASE >= limit)", "(type < RECORD_BASE || type - RECORD_BASE > limit)", suite_name="bytecode", rewritten=True)
+row("VQ47 a record field typed between the scalars and the records accepted (record_field)", BVR25,
+    "(type < RECORD_BASE || type - RECORD_BASE >= limit)", "(type >= RECORD_BASE && type - RECORD_BASE >= limit)", suite_name="bytecode", rewritten=True)
+row("VQ47r a record field typed between the scalars and the records accepted, on release", BVR25,
+    "(type < RECORD_BASE || type - RECORD_BASE >= limit)", "(type >= RECORD_BASE && type - RECORD_BASE >= limit)", suite_name="bytecode", preset="release", rewritten=True)
+row("WK4 the interpreter's comparison spending no step (R33)", 'tests/interpreter/interpreter.cpp',
+    '                    if (++*steps > budget)\n                    {\n                        *exhausted = true;', '                    if (false && ++*steps > budget)\n                    {\n                        *exhausted = true;', suite_name='ir', rewritten=True)
+row("WK5 the evaluator's comparison spending no step (R33)", 'tests/evaluator/evaluator.cpp',
+    '                    if (++*machine->steps > machine->step_budget)\n                    {\n                        machine->exhausted = true;', '                    if (false)\n                    {\n                        machine->exhausted = true;', suite_name='codegen', rewritten=True)
+row("DA17 an array's room grown by its need alone (R5)", VMC,
+    '            uint64_t grown = capacity < 4 ? 4 : capacity;\n            while (grown < minimum)\n            {\n                // A room past R1\'s bound is refused before the doubling, so it never passes the bound: a refusal put\n                // back fails here at once, not at a case\'s time limit (AQ223: AM20 ran to its limit).\n                PYCO_SCRIPT_ASSERT(grown <= bytecode::ARRAY_LENGTH_MAXIMUM, "a storage\'s room within R1\'s bound (AQ223)");\n                grown *= 2;\n            }\n            return grown;\n',
+    '            uint64_t grown = capacity < 4 ? 4 : capacity;\n            return grown < minimum ? minimum : grown;\n', suite_name='vm', rewritten=True)
+
+# ---- R25's whole cut (005-06-4): R46's deep-tree rows, AQ227's rules and builder temporary, AQ228, AQ229 ------
+TXW = 'pyco-script/src/bytecode/text_writer.cpp'
+row("DA14 the interpreter's outcome an array's length alone", 'tests/interpreter/interpreter.cpp',
+    '                        (arrays > 0 ? &scratch : out)->data[top.place] = (uint64_t{first} << 32) | top.count;\n',
+    '                        (arrays > 0 ? &scratch : out)->data[top.place] = (uint64_t{first} * 0) | top.count;\n', suite_name='ir', rewritten=True)
+row("TR11 the deep compare's refusal told as the budget's (R46, 06 R25)", VMC,
+    '        if (found == _equality_t::refused) [[unlikely]]                                                                                                                           \\\n        {                                                                                                                                                                         \\\n            trap = bytecode::trap_t::out_of_memory;                                                                                                                               \\',
+    '        if (found == _equality_t::refused) [[unlikely]]                                                                                                                           \\\n        {                                                                                                                                                                         \\\n            trap = bytecode::trap_t::budget_exhausted;                                                                                                                               \\', suite_name='vm')
+row("TR12 the text writer's stack held to its own entries, a deep tree's text refused (R46)", TXW,
+    'auto *grown = static_cast<_open_t *>(core::allocate(writer->out->bytes.allocator, sizeof(_open_t) * capacity, alignof(_open_t)));',
+    'auto *grown = static_cast<_open_t *>(nullptr);', suite_name='codegen')
+row("TR13 the release walk recursing into each storage it releases, a deep tree's release past the stack (R46)", VMC,
+    '                    if (released != nullptr)\n                    {\n                        released->owner = queue;\n                        queue = released;\n                    }',
+    '                    if (released != nullptr)\n                    {\n                        _walk_counts(context, {.at = reinterpret_cast<uint8_t *>(released), .type = released->element | _WALK_STORAGE, .next = 0}, counting);\n                    }', suite_name='codegen')
+row("TR14 the IR verifier's holder rule never meeting, a record pushed from its array's holder kept (AQ227)", IRV,
+    '            return meets_chain(function, source.slot,',
+    '            return false && meets_chain(function, source.slot,', suite_name='ir')
+row("TR15 the builder's copy of a source meeting its destination's chain never made (AQ226, AQ227, AQ232)", IRB,
+    '            _place_t copied = _temporary(builder, type);\n            _copy(builder, copied, source, range);\n            return copied;\n        }',
+    '            _place_t copied = _temporary(builder, type);\n            _copy(builder, copied, source, range);\n            return source;\n        }', suite_name='codegen')
+row("TR16s the layout pass reading an array's later element's plainness (AQ228)", BVR25,
+    '                    if (row.kind == record_kind_t::array)\n                    {\n                        continue;\n                    }\n                    uint32_t type = row.fields.data[field];',
+    '                    if (false)\n                    {\n                        continue;\n                    }\n                    uint32_t type = row.fields.data[field];', suite_name='codegen', preset='sanitize')
+row("TR17 a `&mutable` loop's element written warned W0202 again (AQ229)", BOD,
+    '_row(checker, _lookup(checker, context, _name(context, name_node))).flags |= SYMBOL_ELEMENT;',
+    '_row(checker, _lookup(checker, context, _name(context, name_node))).flags |= 0;', suite_name='semantic')
+row("TR18 the bytecode verifier's holder rule never meeting, a record pushed from its array's holder accepted (AQ227)", BVR25,
+    '                if (_places_meet(from, _place_of(verifier, record, at)))\n                {\n                    return true;\n                }',
+    '                if (_places_meet(from, _place_of(verifier, record, at)))\n                {\n                    return false;\n                }', suite_name='bytecode')
+row("TR19 the forms' walk pushing every child without a form at once, past its bound with no cycle (AQ233)", 'pyco-script/src/codegen/structures.cpp',
+    'child < row.child_count && row.kind != ir::text_kind_t::enumeration && !array && !pending; child++)',
+    'child < row.child_count && row.kind != ir::text_kind_t::enumeration && !array; child++)', suite_name='codegen')
+# AQ232 moved two of the builder's older rows' lines: each rewritten to the code as it stands, its edit as before.
+row("BU19 each target assigned as its value is", IRB,
+    '                _push_value(builder, _child(builder, expressions, index), count > 1, index < targets ? _child(builder, names, index) : 0);\n            }\n',
+    '                _push_value(builder, _child(builder, expressions, index), count > 1, index < targets ? _child(builder, names, index) : 0);\n                if (index < targets)\n                {\n                    _assign(builder, _child(builder, names, index), core::at(&builder->scratch, base + index), core::at(&builder->places, places + index));\n                }\n            }\n', suite_name="ir", rewritten=True)
+row("D2 a refused instruction's index returned", IRB,
+    '            if (_stopped(builder))\n            {\n                // A push refused, here or before: the instruction may not be there for a caller to read.\n                return UINT32_MAX;\n            }\n            core::at(&function->blocks, builder->current).instruction_count++;\n',
+    '            if (!_stopped(builder))\n            {\n                core::at(&function->blocks, builder->current).instruction_count++;\n            }\n', suite_name="ir", rewritten=True)
+# AQ234 and AQ235, found by 005-06-4c's presets.
+row("TR20 the slowest input copied before its coverage is read, a run the clock decides (AQ235)", 'tests/fuzzer/engine.cpp',
+    '                state->slowest_processor = state->slowest_pending ? processor_taken : state->slowest_processor;\n',
+    '                state->slowest_processor = state->slowest_pending ? processor_taken : state->slowest_processor;\n                _keep_slowest(state, data, size);\n', suite_name='fuzzer', preset='fuzz')
+row("TR21 the counting rows' entries inlined into the dispatch loop, `steps` off its register on dev (AQ234, AQ237)", VMC,
+    '        PYCO_SCRIPT_NOINLINE static _counted_trap_t _array_call_counted(',
+    '        PYCO_SCRIPT_INLINE static _counted_trap_t _array_call_counted(', suite_name='vm', preset='dev', ctest='pyco-script-dispatch-check',
+    also=[(VMC, '        PYCO_SCRIPT_NOINLINE static _counted_equality_t _records_equal_counted(', '        PYCO_SCRIPT_INLINE static _counted_equality_t _records_equal_counted('), (VMC, '        PYCO_SCRIPT_NOINLINE static _counted_trap_t _fixed_method_counted(', '        PYCO_SCRIPT_INLINE static _counted_trap_t _fixed_method_counted(')])
+row("TR22 the counting rows' entries and their helpers forced into the dispatch loop, `steps` off its register on release (AQ237)", VMC,
+    '        PYCO_SCRIPT_NOINLINE static _counted_trap_t _array_call_counted(',
+    '        PYCO_SCRIPT_INLINE static _counted_trap_t _array_call_counted(', suite_name='vm', preset='release', ctest='pyco-script-dispatch-check',
+    also=[(VMC, '        PYCO_SCRIPT_NOINLINE static _counted_equality_t _records_equal_counted(', '        PYCO_SCRIPT_INLINE static _counted_equality_t _records_equal_counted('), (VMC, '        PYCO_SCRIPT_NOINLINE static _counted_trap_t _fixed_method_counted(', '        PYCO_SCRIPT_INLINE static _counted_trap_t _fixed_method_counted('), (VMC, '        static _equality_t _records_equal(', '        PYCO_SCRIPT_INLINE static _equality_t _records_equal('), (VMC, '        static bytecode::trap_t _array_call(', '        PYCO_SCRIPT_INLINE static bytecode::trap_t _array_call('), (VMC, '        static bytecode::trap_t _fixed_method(', '        PYCO_SCRIPT_INLINE static bytecode::trap_t _fixed_method('),
+          (VMC, '        static _equality_t _equal_walk(', '        PYCO_SCRIPT_NOINLINE static _equality_t _equal_walk(')])
+row("SW2 the slowest input's bytes kept from the first input, not the slowest (AQ177)", 'tests/fuzzer/engine.cpp',
+    '                state->slowest_pending = processor_taken > state->slowest_processor;\n',
+    '                state->slowest_pending = state->slowest_input.count == 0;\n', suite_name='fuzzer', rewritten=True)
+# AQ237 moved AQ194's row's line: the row's helper reached through its entry now; rewritten to the count's address
+# given to the helper again, as AX1 means, the entry still named so -Wunused-function passes (AQ240).
+row("AX1 the step count's address given to a body again (AQ194)", VMC,
+    '        _counted_trap_t called = _array_call_counted(context, registers, word, pc[1], steps, budget);                  \\',
+    '        trap = _array_call(context, registers, word, pc[1], &steps, budget); _counted_trap_t called = {trap, steps}; static_cast<void>(&_array_call_counted);\\', suite_name='vm', preset='release', ctest='pyco-script-dispatch-check', rewritten=True)

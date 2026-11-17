@@ -545,6 +545,14 @@ namespace pyco_script
             return _add_record(builder, record_kind_t::fixed, {.data = &element, .count = 1}, length, index);
         }
 
+        void set_array_element(builder_t *builder, uint32_t record, uint32_t element)
+        {
+            uint32_t count = builder->records.count / _RECORD_WORDS;
+            PYCO_SCRIPT_ASSERT(record < count && static_cast<record_kind_t>(builder->records.data[_RECORD_WORDS * record + 2]) == record_kind_t::array, "an array record of the program");
+            PYCO_SCRIPT_ASSERT(element < TYPE_COUNT || (element >= RECORD_BASE && element - RECORD_BASE < count), "an array's element a scalar type or a record of the program");
+            builder->record_fields.data[builder->records.data[_RECORD_WORDS * record]] = element;
+        }
+
         bool add_slot(builder_t *builder, const slot_t &slot)
         {
             _function_record_t *record = _open(builder);
@@ -808,6 +816,12 @@ namespace pyco_script
             }
             *index = count;
             return built_t::kept;
+        }
+
+        void set_text_child_form(builder_t *builder, uint32_t form, uint32_t child, uint32_t child_form)
+        {
+            PYCO_SCRIPT_ASSERT(form < builder->text_forms.count && child < builder->text_forms.data[form].child_count && child_form < builder->text_forms.count, "a text form's child, and a form of the program");
+            builder->text_children.data[builder->text_forms.data[form].first_child + child].form = child_form;
         }
 
         built_t add_text_format(builder_t *builder, uint32_t form, const core::format_specifier_t &specifier, uint32_t *index)

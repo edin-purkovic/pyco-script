@@ -1334,7 +1334,7 @@ void each_rows_unpaid_work_is_its_formula(test::context_t *context)
         {"an element inserted at the front", "f :: function(n int) int {\n    a := [n, 2, 3, 4, 5]\n    a.insert(0, 9)\n    return a.length()\n}" PYCO_SCRIPT_MAIN, 1, 100, 152}, // five `int`s moved, 20 bytes, 40 as the interpreter's leaves; and its counted leaves, 16 and 24 bytes, weighted 4 (AQ204)
         {"an element removed at the front", "f :: function(n int) int {\n    a := [n, 2, 3, 4, 5]\n    _ = a.remove(0)\n    return a.length()\n}" PYCO_SCRIPT_MAIN, 1, 96, 144}, // four `int`s moved, 16 bytes, 32 as leaves; and its counted leaves, 16 and 24 bytes, weighted 4 (AQ204)
         {"a fixed array filled and searched", "f :: function(n int) int {\n    a := [8]int{}\n    a[1] = n\n    return if a.contains(n) then 1 else 0\n}" PYCO_SCRIPT_MAIN, 1, 576, 4224}, // the frame's [8]int and its zero, 32 each, 64 as leaves, and its search walked, weighted 16 and 64
-        {"strings sorted", "f :: function(n int) int {\n    a := [\"ccc{n}\", \"bb\", \"a\"]\n    a.sort()\n    return a[0].length()\n}" PYCO_SCRIPT_MAIN, 1, 500, 779}, // each comparison's shorter string, the evaluator's insertion and core's merge comparing other pairs; and its counted leaves, 128 and 168 bytes, weighted 4 (AQ204)
+        {"strings sorted", "f :: function(n int) int {\n    a := [\"ccc{n}\", \"bb\", \"a\"]\n    a.sort()\n    return a[0].length()\n}" PYCO_SCRIPT_MAIN, 1, 436, 779}, // each comparison's shorter string, the evaluator's insertion and core's merge comparing other pairs; and its counted leaves, 128 and 168 bytes, weighted 4 (AQ204)
         {"a record element copied out", "s :: struct { a int64, b int64 }\n\nf :: function(n int) int {\n    a := [s{ .a = int64(n) }, s{}]\n    x := a[0]\n    return int(x.a)\n}" PYCO_SCRIPT_MAIN, 1, 176, 240}, // the element copied out 16, 16 as leaves; and its counted leaves, 16 and 24 bytes, weighted 4 (AQ204)
         {"an array cleared", "f :: function(n int) int {\n    a := [n, 2, 3, 4]\n    a.clear()\n    return a.length()\n}" PYCO_SCRIPT_MAIN, 1, 80, 112}, // a scalar array's clear walks nothing (AQ204); the array's word zeroed and released, its counted leaves, 16 and 24 bytes, weighted 4
         {"a fixed array reversed", "f :: function(n int) int {\n    a := [4]int{}\n    a[0] = n\n    b := a.reversed()\n    return b[3]\n}" PYCO_SCRIPT_MAIN, 1, 64, 128}, // the [4]int reversed 16, 32 as leaves, beside its frame and zero
@@ -1353,17 +1353,17 @@ void each_rows_unpaid_work_is_its_formula(test::context_t *context)
         {"record elements stored, pushed and popped", "s :: struct { a int64, b int64 }\n\nf :: function(n int) int {\n    a := [s{ .a = int64(n) }]\n    a[0] = s{ .a = 3 }\n    a.push(s{ .b = 4 })\n    x := a.pop()\n    return int(x.b)\n}" PYCO_SCRIPT_MAIN, 1, 208, 288}, // two pushes, a store and a pop, each the element's 16 bytes, 2 leaves; and its counted leaves, 16 and 24 bytes, weighted 4 (AQ204)
         {"a record removed", "s :: struct { a int64, b int64 }\n\nf :: function(n int) int {\n    a := [s{ .a = int64(n) }, s{}]\n    x := a.remove(0)\n    return int(x.a)\n}" PYCO_SCRIPT_MAIN, 1, 192, 256}, // the element after the index moved and the removed one moved out, 32 bytes, 4 leaves; and its counted leaves, 16 and 24 bytes, weighted 4 (AQ204)
         {"a string pair inside a record's compare", "s :: struct { name string, a int64 }\n\nf :: function(n int) int {\n    x := s{ .name = \"abcd{n}\" }\n    y := s{ .name = \"abcd{n}\" }\n    return if x == y then 1 else 0\n}" PYCO_SCRIPT_MAIN, 1, 717, 1781}, // the record's 16 bytes walked, weighted 16 and 64, and its strings' shorter 5 bytes; and its counted leaves, 80 and 152 bytes, weighted 4 (AQ204)
-        {"strings' array searched", "f :: function(n int) int {\n    a := [\"ab{n}\", \"cd{n}\"]\n    return if a.contains(\"cd{n}\") then 1 else 0\n}" PYCO_SCRIPT_MAIN, 1, 726, 1734}, // two pairs, each a string's record of 8 walked and its 3 bytes compared; and its counted leaves, 112 and 152 bytes, weighted 4 (AQ204)
+        {"strings' array searched", "f :: function(n int) int {\n    a := [\"ab{n}\", \"cd{n}\"]\n    return if a.contains(\"cd{n}\") then 1 else 0\n}" PYCO_SCRIPT_MAIN, 1, 630, 1734}, // two pairs, each a string's record of 8 walked and its 3 bytes compared; and its counted leaves, 112 and 152 bytes, weighted 4 (AQ204)
         {"records' array searched", "s :: struct { a int64, b int64 }\n\nf :: function(n int) int {\n    a := [s{ .a = 9 }, s{ .a = int64(n) }]\n    return if a.contains(s{ .a = int64(n) }) then 1 else 0\n}" PYCO_SCRIPT_MAIN, 1, 736, 2400}, // two pairs, each the record's 16 bytes walked, weighted 16 and 64; and its counted leaves, 24 and 48 bytes, weighted 4 (AQ204)
         {"a compare under a dynamic array", "s :: struct { items []int, a int64 }\n\nf :: function(n int) int {\n    x := s{ .items = [n, 2, 3] }\n    y := s{ .items = [n, 2, 3] }\n    return if x == y then 1 else 0\n}" PYCO_SCRIPT_MAIN, 1, 712, 1776}, // the record's 16 bytes walked; its arrays' pairs are steps; and its counted leaves, 80 and 152 bytes, weighted 4 (AQ204)
-        {"a string split", "f :: function(n int) int {\n    x := \"a,b,c{n}\"\n    return x.split(\",\").length()\n}" PYCO_SCRIPT_MAIN, 1, 244, 264}, // the evaluator's scans, 2 x (6 - 1 + 1) x 1 (AQ203); the interpreter's are linear, its pieces an allocation; and its counted leaves, 72 and 56 bytes, weighted 4 (AQ204)
+        {"a string split", "f :: function(n int) int {\n    x := \"a,b,c{n}\"\n    return x.split(\",\").length()\n}" PYCO_SCRIPT_MAIN, 1, 212, 264}, // the evaluator's scans, 2 x (6 - 1 + 1) x 1 (AQ203); the interpreter's are linear, its pieces an allocation; and its counted leaves, 40 and 56 bytes, weighted 4 (AQ204; an array's bound its word alone since 06 R25)
         // A record of strings copied, then a trap no payment precedes, and then a scalar returned instead: every limit
         // short of the count ends `unpaid` at the copy's walk, never at the trap with the copy's strings uncounted.
         {"a record of strings copied, then a trap", "s :: struct { a string, b string }\n\nf :: function(n int) int {\n    x := s{ .a = \"ab{n}\", .b = \"cd{n}\" }\n    y := x\n    assert(n == 0)\n    return y.a.length()\n}" PYCO_SCRIPT_MAIN, 1, 320, 576},
         {"a record of strings copied, then a scalar returned", "s :: struct { a string, b string }\n\nf :: function(n int) int {\n    x := s{ .a = \"ab{n}\", .b = \"cd{n}\" }\n    y := x\n    return n + y.b.length()\n}" PYCO_SCRIPT_MAIN, 1, 488, 816},
         // AQ204: the `counted` class, a record's counted leaves walked to retain or release them.
         {"a struct of strings copied", "s :: struct { a string, b string }\n\nf :: function(n int) int {\n    x := s{ .a = \"ab{n}\" }\n    y := x\n    return y.a.length()\n}" PYCO_SCRIPT_MAIN, 1, 408, 632}, // the struct's 16 counted bytes zeroed, moved and released, its string's 8 copied and moved, in the `counted` class (AQ204), weighted 4 and 4
-        {"a string array cleared", "f :: function(n int) int {\n    a := [\"ab{n}\", \"cd\"]\n    a.clear()\n    return a.length()\n}" PYCO_SCRIPT_MAIN, 1, 408, 544}, // each string's 8 counted bytes retained, released at the clear and at the second push's growth, weighted 4
+        {"a string array cleared", "f :: function(n int) int {\n    a := [\"ab{n}\", \"cd\"]\n    a.clear()\n    return a.length()\n}" PYCO_SCRIPT_MAIN, 1, 344, 544}, // each string's 8 counted bytes retained, released at the clear and at the second push's growth, weighted 4
         {"a fixed array of strings zeroed", "f :: function(n int) int {\n    a := [4]string{}\n    a[0] = \"x{n}\"\n    a = [4]string{}\n    return a[0].length()\n}" PYCO_SCRIPT_MAIN, 1, 992, 1480}, // the [4]string's 32 counted bytes zeroed, moved and released, its element's 8 stored and loaded, weighted 4
     };
 #undef PYCO_SCRIPT_MAIN
@@ -1671,6 +1671,51 @@ void a_spent_count_ends_the_run_at_its_walk(test::context_t *context)
     evaluator::destroy(&outcome);
     bytecode::destroy(&program);
     destroy(&built);
+}
+
+void a_deep_comparison_refused_ends_out_of_memory(test::context_t *context)
+{
+    // 06 R25, R46: `==` of two trees 1,000 deep, sharing one storage, walks past its own stack's entries into the run
+    // allocator's. With that first spill refused the compare ends `out_of_memory`, never `budget_exhausted`, and the
+    // trap's release leaves nothing live; with it allowed the trees are equal. `built` makes the same allocations up to
+    // the compare and none after, so its count places the spill.
+    const char *text = "node :: struct { value int, children []node }\n\nbuild :: function(depth int) node {\n    tree := node{ .value = -1 }\n    for index in 0 ..< depth {\n        outer := node{ .value = index }\n"
+                       "        outer.children.push(tree)\n        tree = outer\n    }\n    return tree\n}\n\nbuilt :: function(depth int) bool {\n    a := build(depth)\n    b := a\n    return a.value == b.value\n}\n\n"
+                       "compared :: function(depth int) bool {\n    a := build(depth)\n    b := a\n    return a == b\n}\n\nmain :: function() bool {\n    return compared(3) && built(3)\n}\n";
+    for (uint32_t optimized = 0; optimized < 2; optimized++)
+    {
+        built_program_t built = {};
+        bytecode::verified_program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, generate_text(context, text, optimized == 1, false, &built, &program));
+        uint32_t building = function_named(&program, "built");
+        uint32_t comparing = function_named(&program, "compared");
+        PYCO_SCRIPT_REQUIRE(context, building != UINT32_MAX && comparing != UINT32_MAX);
+        const uint64_t depth[1] = {1000};
+        vm::context_t machine = {};
+        PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 64, .step_budget = 1000000, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+        core::tracking_allocator_t counting = {.parent = context->allocator};
+        uint64_t result = 0;
+        bool held = vm::run(&machine, &program, building, {depth, 1}, &result, core::allocator_of(&counting)) == vm::ran_t::returned && result == 1 && core::live_count(&counting) == 0;
+        uint64_t before = core::allocation_count(&counting);
+        core::tracking_allocator_t whole = {.parent = context->allocator};
+        held = held && vm::run(&machine, &program, comparing, {depth, 1}, &result, core::allocator_of(&whole)) == vm::ran_t::returned && result == 1 && core::allocation_count(&whole) > before && core::live_count(&whole) == 0;
+        core::tracking_allocator_t refusing = {.parent = context->allocator, .fail_at = before + 1};
+        vm::ran_t ran = vm::run(&machine, &program, comparing, {depth, 1}, &result, core::allocator_of(&refusing));
+        held = held && ran == vm::ran_t::trapped && machine.trap == bytecode::trap_t::out_of_memory && core::live_count(&refusing) == 0;
+        if (!held)
+        {
+            printf("a deep comparison refused, %s: %llu allocations to the compare, %llu with it; refused: ran %u, trap %u, %u live\n", optimized == 1 ? "optimized" : "at O0", static_cast<unsigned long long>(before),
+                   static_cast<unsigned long long>(core::allocation_count(&whole)), static_cast<uint32_t>(ran), static_cast<uint32_t>(machine.trap), core::live_count(&refusing));
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        refusing.fail_at = 0;
+        core::destroy(&refusing);
+        core::destroy(&whole);
+        core::destroy(&counting);
+        vm::destroy(&machine);
+        bytecode::destroy(&program);
+        destroy(&built);
+    }
 }
 
 void allowed_element_pairs_verify_and_run_alike(test::context_t *context)

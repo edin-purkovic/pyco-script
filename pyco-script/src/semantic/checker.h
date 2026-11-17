@@ -302,9 +302,9 @@ namespace pyco_script
             core::array_t<uint32_t> shape_marks;
             uint32_t shape_walks;
             core::array_t<uint32_t> shape_depths;
-            // A field's shape walk's roads through an alias or a distinct type (AQ189): for each, two to a symbol (by
-            // value, then elsewhere), the walk's number and the most levels above it the walk has followed it at, so
-            // a deeper road is followed again and a cycle or a diamond of names ends.
+            // A field's shape walk's roads through an alias or a distinct type (AQ189): for each symbol, the walk's
+            // number and the most levels above it the walk has followed it at, so a deeper road is followed again and
+            // a cycle or a diamond of names ends.
             core::array_t<uint32_t> shape_road_walks;
             core::array_t<uint32_t> shape_road_added;
             // Compile-time evaluation's limits on folding (18, R38, AQ182): the bytes of strings and the elements of

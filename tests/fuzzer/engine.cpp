@@ -328,6 +328,8 @@ namespace pyco_script
                 uint64_t slowest_processor; // its processor nanoseconds on `clock`, the time the bound is held to
                 core::array_t<uint8_t> slowest_input; // the input of slowest_processor, written beside the corpus (AQ177)
                 bool slowest_kept;                    // false once a copy of it was refused
+                bool slowest_pending;                 // the input just run is the slowest so far, copied once its
+                                                      // coverage is read (`_keep_slowest`, AQ235)
                 test::thread_clock_t clock; // the thread inputs run on, run()'s caller
                 _mapped_t mapped;
                 _watch_t *watch;
@@ -374,13 +376,37 @@ namespace pyco_script
                 return core::push(&state->entries, entry);
             }
 
+            // The input just run kept as the slowest so far, once its coverage is read (AQ235): the copy runs the
+            // library's own allocator, which is instrumented, and whether it runs is the clock's, so made before the
+            // read it counted as the input's coverage and two processes of one seed kept different corpora.
+            void _keep_slowest(_state_t *state, const uint8_t *data, size_t size)
+            {
+                if (!state->slowest_pending)
+                {
+                    return;
+                }
+                state->slowest_pending = false;
+                core::clear(&state->slowest_input);
+                state->slowest_kept = core::reserve(&state->slowest_input, static_cast<uint32_t>(size));
+                for (size_t at = 0; at < size && state->slowest_kept; at++)
+                {
+                    state->slowest_kept = core::push(&state->slowest_input, data[at]);
+                }
+            }
+
+            // The processor clock the slowest input is told by: the options' planted one, or the input thread's.
+            uint64_t _processor_now(const _state_t *state)
+            {
+                return state->options->processor_nanoseconds != nullptr ? state->options->processor_nanoseconds(state->options->clock_data) : test::thread_nanoseconds(state->clock);
+            }
+
             // One input run: the counters cleared, the input written to the mapped file, the watchdog told, the
             // target's verdict.
             bool _run_one(_state_t *state, const uint8_t *data, size_t size)
             {
                 clear_counters();
                 _write_mapped(&state->mapped, data, size);
-                uint64_t processor_started = test::thread_nanoseconds(state->clock);
+                uint64_t processor_started = _processor_now(state);
                 if (state->watch)
                 {
                     core::store_relaxed(&state->watch->index, state->inputs);
@@ -393,18 +419,10 @@ namespace pyco_script
                 trace_compares(false);
                 uint64_t taken = test::wall_nanoseconds() - started;
                 state->slowest = taken > state->slowest ? taken : state->slowest;
-                uint64_t processor_ended = test::thread_nanoseconds(state->clock);
+                uint64_t processor_ended = _processor_now(state);
                 uint64_t processor_taken = processor_started > 0 && processor_ended > processor_started ? processor_ended - processor_started : 0;
-                if (processor_taken > state->slowest_processor)
-                {
-                    state->slowest_processor = processor_taken;
-                    core::clear(&state->slowest_input);
-                    state->slowest_kept = core::reserve(&state->slowest_input, static_cast<uint32_t>(size));
-                    for (size_t at = 0; at < size && state->slowest_kept; at++)
-                    {
-                        state->slowest_kept = core::push(&state->slowest_input, data[at]);
-                    }
-                }
+                state->slowest_pending = processor_taken > state->slowest_processor;
+                state->slowest_processor = state->slowest_pending ? processor_taken : state->slowest_processor;
                 if (state->watch)
                 {
                     core::store_relaxed(&state->watch->running, 0u);
@@ -720,6 +738,7 @@ namespace pyco_script
                     const _entry_t &entry = state->entries.data[index];
                     PYCO_SCRIPT_UNUSED(_run_one(state, state->bytes.data + entry.first, entry.size));
                     PYCO_SCRIPT_UNUSED(_new_bits(&state->seen));
+                    _keep_slowest(state, state->bytes.data + entry.first, entry.size);
                 }
                 return true;
             }
@@ -787,6 +806,7 @@ namespace pyco_script
                               .slowest_processor = 0,
                               .slowest_input = {.allocator = allocator},
                               .slowest_kept = true,
+                              .slowest_pending = false,
                               .clock = test::this_thread_clock(),
                               .mapped = {},
                               .watch = nullptr};
@@ -818,6 +838,7 @@ namespace pyco_script
                 size_t size = seed.size < capacity ? seed.size : capacity;
                 bool ran = _run_one(&state, seed.data, size);
                 uint32_t added = _new_bits(&state.seen);
+                _keep_slowest(&state, seed.data, size);
                 if (!ran)
                 {
                     result->failed = true;
@@ -855,6 +876,7 @@ namespace pyco_script
                 }
                 bool ran = _run_one(&state, state.input.data, state.input.count);
                 uint32_t added = _new_bits(&state.seen);
+                _keep_slowest(&state, state.input.data, state.input.count);
                 if (!ran)
                 {
                     result->failed = true;

@@ -65,6 +65,45 @@ void the_cpp_stack_is_constant_in_the_depth(test::context_t *context)
     destroy(&built);
 }
 
+// A tree `depth` deep (06 R25), built by pushing each tree into a new one, then compared with its copy, written as
+// text and dropped: its text's length when the copy is equal.
+static const char TREE[] = "node :: struct { value int, children []node }\n\nbuild :: function(depth int) node {\n    tree := node{ .value = -1 }\n    for index in 0 ..< depth {\n"
+                           "        outer := node{ .value = index }\n        outer.children.push(tree)\n        tree = outer\n    }\n    return tree\n}\n\n"
+                           "dropped :: function(depth int) int {\n    tree := build(depth)\n    copy := tree\n    text := \"{tree}\"\n    return if tree == copy then text.length() else -1\n}\n\n"
+                           "main :: function() int {\n    return dropped(3)\n}\n";
+
+void a_deep_trees_walks_take_a_stack_constant_in_its_depth(test::context_t *context)
+{
+    // R46's measurement: a tree 10, 1,000 and 1,000,000 deep built, compared with its copy, written as text and
+    // dropped, each run on a painted stack of 1 MiB: the release, `==` and the text writer each keep their walk's
+    // first entries on the stack and the rest on the heap, so the deepest takes what the shallowest does, within one
+    // growth of a walk's entries, where a walk that recursed by the data would pass the stack. Each figure is printed
+    // for the stage to record.
+    built_program_t built = {};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, generate_text(context, TREE, false, false, &built, &program));
+    uint32_t dropped = function_named(&program, "dropped");
+    PYCO_SCRIPT_REQUIRE(context, dropped != UINT32_MAX);
+    const uint64_t depths[] = {10, 1000, 1000000};
+    const uint64_t lengths[] = {392, 36932, 39888932}; // `node { .value = I, .children = [` and `] }` a level
+    size_t used[3] = {};
+    bool held = true;
+    for (uint32_t at = 0; at < 3; at++)
+    {
+        vm::context_t machine = {};
+        PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+        _stack_run_t run = {.machine = &machine, .program = &program, .function = dropped, .argument = depths[at], .result = 0, .ran = vm::ran_t::trapped};
+        used[at] = _stack_used(&run);
+        held = held && used[at] > 0 && run.result == lengths[at];
+        vm::destroy(&machine);
+    }
+    printf("the VM's stack for a tree built, compared, written and dropped: %zu bytes 10 deep, %zu 1,000 deep, %zu 1,000,000 deep\n", used[0], used[1], used[2]);
+    PYCO_SCRIPT_CHECK(context, held);
+    PYCO_SCRIPT_CHECK(context, used[1] <= used[0] + 1024 && used[2] <= used[0] + 1024);
+    bytecode::destroy(&program);
+    destroy(&built);
+}
+
 static const char NOTHING[] = "nothing :: function() int {\n    return 0\n}\n\nmain :: function() int {\n    return nothing()\n}\n";
 
 // R5 (plans/003 11): the VM's entry alone, a function that returns 0 run through vm::run, Pyco Script's float

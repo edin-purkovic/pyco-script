@@ -37,6 +37,7 @@ static const test::case_t CASES[] = {
     {"a_merge_keeps_what_adds_coverage", a_merge_keeps_what_adds_coverage, false},
     {"a_corpus_file_reads_back", a_corpus_file_reads_back, false},
     {"the_slowest_input_is_written_beside_the_corpus", the_slowest_input_is_written_beside_the_corpus, false},
+    {"a_run_is_its_seed_whatever_the_clock", a_run_is_its_seed_whatever_the_clock, false},
     {"the_corpus_merges_at_its_bytes", the_corpus_merges_at_its_bytes, false},
     {"a_failure_signature_names_one_failure", a_failure_signature_names_one_failure, false},
     {"a_sleeping_input_is_not_ended", a_sleeping_input_is_not_ended, false},

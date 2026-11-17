@@ -58,10 +58,14 @@ namespace pyco_script
             core::array_t<uint32_t> stack;
             core::array_t<uint32_t> first_child;
             core::array_t<uint32_t> children;
+            // Each element slot's binding instruction, or UINT32_MAX (06 R25, AQ227): the chain of a place inside an
+            // element's storage runs through it to the array the element was bound in.
+            core::array_t<uint32_t> binding;
         };
 
         static void _destroy(_verifier_t *verifier)
         {
+            core::destroy(&verifier->binding);
             core::destroy(&verifier->first_predecessor);
             core::destroy(&verifier->predecessors);
             core::destroy(&verifier->preorder);
@@ -587,6 +591,23 @@ namespace pyco_script
             return true;
         }
 
+        static const char _SOURCE_MEETS_ARRAY[] = "a record stored, pushed or inserted into an array from a place that holds the array's word, or a word of a storage the array lies in, so the array's storage would hold itself (06 R25)";
+
+        // Whether a writing row's record source meets its array's chain of places (06 R25, AQ227): ir::meets_chain, the
+        // test the builder copies such a source by (AQ232), each access held within the function's path first.
+        static bool _source_meets_array(const _verifier_t *verifier, const instruction_t &row, uint32_t array_index, uint32_t source_index)
+        {
+            const function_t *function = verifier->function;
+            const access_t &source = function->accesses.data[row.first_access + source_index];
+            const access_t &array = function->accesses.data[row.first_access + array_index];
+            if (uint64_t{source.first_index} + source.index_count > function->path.count || uint64_t{array.first_index} + array.index_count > function->path.count)
+            {
+                return false; // an access out of range: its own range check fails the function
+            }
+            return meets_chain(function, source.slot, {.data = function->path.data + source.first_index, .count = source.index_count}, array.slot, {.data = function->path.data + array.first_index, .count = array.index_count},
+                               {.data = verifier->binding.data, .count = verifier->binding.count});
+        }
+
         // A fixed array's operation (005/06 R2): its fixed access a fixed array's, its index any integer type, its
         // element a scalar for a load's result or a store's value, or for a record's the slot its other access names,
         // of the element's record. Its writes: a store's the fixed array, a record load's its element slot.
@@ -668,6 +689,17 @@ namespace pyco_script
             if (!is_array(program, array))
             {
                 return _fail(verifier, row.block, instruction, "an array's operation reaches no array");
+            }
+            // A record stored, pushed or inserted from an access that meets the array's own, or the access of a storage
+            // the array lies in, one a prefix of the other (06 R25, AQ227): the row makes the array's storage its own
+            // first and then copies its source in, so such a source, the storage's one holder, would put a word naming
+            // the storage inside it. The builder copies such a source to a temporary (the checker's mark), so a built
+            // program never has one.
+            // (`array_insert`'s record is checked with its method.)
+            bool records_in = form == form_t::array_record_store || form == form_t::array_record_push;
+            if (records_in && _source_meets_array(verifier, row, array_access, 1 - array_access))
+            {
+                return _fail(verifier, row.block, instruction, _SOURCE_MEETS_ARRAY);
             }
             type_t element = array_element(program, array);
             bool held = true;
@@ -827,6 +859,11 @@ namespace pyco_script
             if (!held)
             {
                 return _fail(verifier, row.block, instruction, "an array's method's element, index, value, result or other slot is not of the types its method holds");
+            }
+            // A record inserted from a place meeting the array's chain (06 R25, AQ227), as a push's or a store's is.
+            if (opcode == opcode_t::array_insert && record && row.access_count == 2 && _source_meets_array(verifier, row, 0, 1))
+            {
+                return _fail(verifier, row.block, instruction, _SOURCE_MEETS_ARRAY);
             }
             // The accesses it writes: the array a writing method changes, and the destination it writes whole.
             bool writes = _changes_its_array(opcode);
@@ -2490,6 +2527,7 @@ namespace pyco_script
                 .stack = {.allocator = allocator},
                 .first_child = {.allocator = allocator},
                 .children = {.allocator = allocator},
+                .binding = {.allocator = allocator},
             };
             if (!checked->built)
             {
@@ -2497,6 +2535,28 @@ namespace pyco_script
                 return verified_t::violated;
             }
             bool kept = _check_values(&verifier) && _check_blocks(&verifier) && _check_slots(&verifier);
+            // Each element slot's binding, the first `element_reference` naming it (the pins hold it to one, AQ208).
+            kept = kept && core::resize(&verifier.binding, checked->slots.count);
+            for (uint32_t slot = 0; slot < checked->slots.count && kept; slot++)
+            {
+                verifier.binding.data[slot] = UINT32_MAX;
+            }
+            for (uint32_t instruction = 0; instruction < checked->instructions.count && kept; instruction++)
+            {
+                const instruction_t &row = checked->instructions.data[instruction];
+                if (operation_info(row.opcode).form == form_t::element_reference && row.access_count > 1 && row.first_access + 1 < checked->accesses.count)
+                {
+                    uint32_t slot = checked->accesses.data[row.first_access].slot;
+                    if (slot < verifier.binding.count && verifier.binding.data[slot] == UINT32_MAX)
+                    {
+                        verifier.binding.data[slot] = instruction;
+                    }
+                }
+            }
+            if (!kept)
+            {
+                verifier.refused = true;
+            }
             for (uint32_t instruction = 0; instruction < checked->instructions.count && kept; instruction++)
             {
                 kept = _check_ranges(&verifier, instruction) && _check_types(&verifier, instruction);

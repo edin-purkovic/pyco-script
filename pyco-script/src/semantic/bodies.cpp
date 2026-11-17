@@ -1662,6 +1662,12 @@ namespace pyco_script
                         // but its body is checked as one, so its writes are no E0408.
                         bool written = array && (_node(context, node).flags & syntax::NODE_MUTABLE) != 0 && binding + 1 == names;
                         _declare(checker, context, name_node, _local_row(context, written ? symbol_kind_t::local : symbol_kind_t::loop_variable, node, name_node, {.type = own, .value = {0}}), 0);
+                        if (written && !checker->refused)
+                        {
+                            // Its writes, whole or through a path, change the collection (09), so they are uses of it
+                            // (02's W0202, AQ229).
+                            _row(checker, _lookup(checker, context, _name(context, name_node))).flags |= SYMBOL_ELEMENT;
+                        }
                         if (array && reference && binding + 1 == names && checker->body.loop_holds.count > holds)
                         {
                             checker->body.loop_holds.data[checker->body.loop_holds.count - 1].element = _lookup(checker, context, _name(context, name_node));

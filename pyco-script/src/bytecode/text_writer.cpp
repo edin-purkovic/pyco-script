@@ -42,8 +42,12 @@ namespace pyco_script
             uint64_t limit;
             bool too_long;
             // The open values, one a record's nesting level and one for the value written: a distinct type opens none.
-            _open_t open[RECORD_DEPTH_MAXIMUM + 1];
+            // The first RECORD_DEPTH_MAXIMUM + 1 are here; a value deeper, a type that holds an array of itself (06
+            // R25), goes on in entries from the builder's allocator, a refusal ending the write `refused`.
+            _open_t fixed[RECORD_DEPTH_MAXIMUM + 1];
+            _open_t *open;
             uint32_t depth;
+            uint32_t capacity;
         };
 
         static bool _fits(_writer_t *writer)
@@ -158,7 +162,22 @@ namespace pyco_script
 
         static bool _push(_writer_t *writer, const _open_t &open)
         {
-            PYCO_SCRIPT_ASSERT(writer->depth < PYCO_SCRIPT_COUNT_OF(writer->open), "a value's nesting within RECORD_DEPTH_MAXIMUM (record_depth)");
+            if (writer->depth == writer->capacity)
+            {
+                uint32_t capacity = writer->capacity * 2;
+                auto *grown = static_cast<_open_t *>(core::allocate(writer->out->bytes.allocator, sizeof(_open_t) * capacity, alignof(_open_t)));
+                if (grown == nullptr)
+                {
+                    return false;
+                }
+                memcpy(grown, writer->open, sizeof(_open_t) * writer->depth);
+                if (writer->open != writer->fixed)
+                {
+                    core::free(writer->out->bytes.allocator, writer->open, sizeof(_open_t) * writer->capacity, alignof(_open_t));
+                }
+                writer->open = grown;
+                writer->capacity = capacity;
+            }
             writer->open[writer->depth++] = open;
             return true;
         }
@@ -334,7 +353,8 @@ namespace pyco_script
             const text_format_t &held = text_format_at(program, format);
             core::format_specifier_t specifier = text_specifier(held);
             uint32_t count_before = out->bytes.count;
-            _writer_t writer = {.out = out, .verified = verified, .program = program, .limit = limit, .too_long = false, .open = {}, .depth = 0};
+            _writer_t writer = {.out = out, .verified = verified, .program = program, .limit = limit, .too_long = false, .fixed = {}, .open = nullptr, .depth = 0, .capacity = RECORD_DEPTH_MAXIMUM + 1};
+            writer.open = writer.fixed;
             bool written = _write_value(&writer, held.form, nullptr, value, true, &specifier);
             while (written && writer.depth > 0)
             {
@@ -372,6 +392,10 @@ namespace pyco_script
                 }
                 const uint8_t *at = top.base + field_offset(verified, top.record, index);
                 written = written && _write_value(&writer, child.form, at, 0, false, nullptr);
+            }
+            if (writer.open != writer.fixed)
+            {
+                core::free(out->bytes.allocator, writer.open, sizeof(_open_t) * writer.capacity, alignof(_open_t));
             }
             if (written)
             {

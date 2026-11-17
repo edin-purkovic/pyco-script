@@ -311,6 +311,10 @@ namespace pyco_script
                                   // and of `f_R`'s records (005/06-2c)
             array_reference_loop, // `for &x in v` or `for &mutable x in v`, the body never naming `v` (06-3, E1101)
             element_argument,     // `f(&mutable v[0])`, `f(v[0])` to a `&`, or a receiver `v[0].f()`, guarded (06-3)
+            tree_built,           // `t_N`, a struct holding an array of itself, built, pushed into its own children
+                                  // and inserted, copied, a deep leaf written, compared, searched, as text (06 R25)
+            tree_walked,          // a chain of `t_N` built in a loop, then walked down by `kids[0]`, `pop()`, `remove(0)`
+                                  // or `last()`, the walk's start compared and written as text (06 R25, R29's order)
             count,
         };
 

@@ -122,6 +122,85 @@ def load_only_keys(lines):
 
 # The workers' part of the self-test (AQ90): a worker started as the table starts one gets the table's `held:`, and a
 # held worker waits for its file and no other's; a table given no `held:` holds none.
+# The two pure parts of the end line's waste (AQ222), above the self-test, which calls them.
+def _waste(records):
+    # A phase's own waste, for the time account (AQ222): the rows its store gave (carried), those carried without a
+    # build (unbuilt) and those built only to compare (a carried result after a build the carry could not skip: AQ219's
+    # dead skip showed in no account), the rows run whose result an earlier table held (the store had them, yet they
+    # ran), each with their seconds from the workers' records; and the catches by load marks alone (AQ78), by key, to
+    # rerun alone. A record without seconds, an older table's, counts as 0 s.
+    carried = [record for record in records if record["result"].startswith("CARRIED from ")]
+    unbuilt = [record for record in carried if "; unbuilt): " in record["result"]]
+    compared = [record for record in carried if "; unbuilt): " not in record["result"]]
+    held = [record for record in records if record.get("held") and not record["result"].startswith(("CARRIED from ", "NOT RUN"))]
+    loaded = sorted(record["key"] for record in records if carry.load_only(record["result"]))
+
+    def seconds(rows):
+        return f"{sum(float(row.get('seconds', 0)) for row in rows):.0f} s"
+
+    return (f"{len(carried)} carried, {len(unbuilt)} of them unbuilt, {len(compared)} built only to compare ({seconds(compared)}); "
+            f"{len(held)} run whose result an earlier table held ({seconds(held)}); load marks alone: {', '.join(loaded) or 'none'}")
+
+def _rows_left(records, keys):
+    done = {record["key"] for record in records}
+    return [key for key in keys if key not in done]
+
+# AQ230: a resume reads only what the stopped run wrote on these bytes. `_identity` is what a table runs on, which a
+# fresh start writes into its scratch and a resume holds to: every file of the source tree by its path and bytes (its
+# build, snapshot, audit and git directories left out), the rows file's bytes, and the arguments that choose what runs.
+# `_fresh_scratch` removes every pass-1, column and stopped file an earlier table left there, before a worker starts.
+# `_stopped_records` reads a phase's result files, `<prefix>_stopped.jsonl` an earlier resume wrote among them (so a
+# second resume keeps the first stopped run's rows), passing over a line a worker killed in its write left torn, and
+# writes the stopped file whole.
+_IDENTITY_FILE = "identity.txt"
+
+def _identity(tree, rows_file, arguments):
+    import hashlib
+    digest = hashlib.sha256()
+    for root, dirs, files in os.walk(tree):
+        dirs[:] = sorted(name for name in dirs if not (root == tree and name in ("build", "snapshots", "audit", ".git")))
+        for name in sorted(files):
+            path = os.path.join(root, name)
+            digest.update(os.path.relpath(path, tree).encode("utf-8") + b"\0")
+            with open(path, "rb") as held:
+                digest.update(hashlib.sha256(held.read()).digest())
+    with open(rows_file, "rb") as held:
+        digest.update(hashlib.sha256(held.read()).digest())
+    digest.update(json.dumps(arguments).encode("utf-8"))
+    return digest.hexdigest()
+
+def _fresh_scratch(directory, identity):
+    gone = 0
+    for name in os.listdir(directory):
+        if name.endswith(".jsonl") and name.startswith(("pass1_", "fuzz_", "generator_")):
+            os.remove(os.path.join(directory, name))
+            gone += 1
+    with open(os.path.join(directory, _IDENTITY_FILE), "w", encoding="utf-8") as kept:
+        kept.write(identity + "\n")
+    return gone
+
+def _resumable(directory, identity):
+    path = os.path.join(directory, _IDENTITY_FILE)
+    return os.path.exists(path) and open(path, encoding="utf-8").read().strip() == identity
+
+def _stopped_records(directory, prefix):
+    records = {}
+    torn = {}
+    for name in sorted(os.listdir(directory)):
+        if name.startswith(prefix + "_") and name.endswith(".jsonl"):
+            for line in open(os.path.join(directory, name), encoding="utf-8", errors="replace"):
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    torn[name] = torn.get(name, 0) + 1
+                    continue
+                if "key" in record:
+                    records[record["key"]] = record
+    with open(os.path.join(directory, f"{prefix}_stopped.jsonl"), "w", encoding="utf-8") as kept:
+        for record in records.values():
+            kept.write(json.dumps(record) + "\n")
+    return list(records.values()), torn
+
 def worker_self_test():
     import tempfile
     failures = []
@@ -183,6 +262,51 @@ def worker_self_test():
         for name in ("only", "suites", "PASS_KEYS"):
             globals().pop(name, None)
         globals().update(had)
+    # AQ222: the end line's waste from the workers' records, and a stopped phase's rows left.
+    records = [{"key": "A1", "result": "CARRIED from t (alike; unbuilt): FAIL x", "seconds": 0.5, "held": True},
+               {"key": "A2", "result": "CARRIED from t (alike): FAIL x", "seconds": 30.0, "held": True},
+               {"key": "A3", "result": "FAIL x pyco-script-ir-tests: 1 failed (12 s)", "seconds": 12.0, "held": True},
+               {"key": "A4", "result": "pyco-script-ir-tests: 0 failed (9 s)", "seconds": 9.0, "held": False},
+               {"key": "A5", "result": "NOT RUN: the harness failed in this row: x", "seconds": 1.0, "held": True},
+               {"key": "A6", "result": "pyco-script-ir-tests: 0 failed (3 s)"}]
+    waste = _waste(records)
+    if not waste.startswith("2 carried, 1 of them unbuilt, 1 built only to compare (30 s); 1 run whose result an earlier table held (12 s); load marks alone: none"):
+        failures.append(f"the waste line: {waste}")
+    if _rows_left(records, ["A1", "A3", "B1", "A6", "B2"]) != ["B1", "B2"]:
+        failures.append(f"the rows left after a stopped phase: {_rows_left(records, ['A1', 'A3', 'B1', 'A6', 'B2'])}")
+    # AQ230: a fresh start leaves none of an earlier table's results; a resume holds to the tree and the arguments; a
+    # torn line is passed over, and a second resume keeps the first stopped run's rows.
+    directory = tempfile.mkdtemp(prefix="reversions_self_test_")
+    try:
+        tree = os.path.join(directory, "tree")
+        held = os.path.join(directory, "scratch")
+        os.makedirs(tree)
+        os.makedirs(held)
+        rows_file = os.path.join(directory, "rows.py")
+        for path, text in ((os.path.join(tree, "a.cpp"), "one"), (rows_file, "rows")):
+            with open(path, "w", encoding="utf-8") as written:
+                written.write(text)
+        for name in ("fuzz_0.jsonl", "pass1_1.jsonl", "generator_2.jsonl", "pass1_stopped.jsonl"):
+            with open(os.path.join(held, name), "w", encoding="utf-8") as written:
+                written.write('{"key": "OLD", "result": "FAIL x"}\n')
+        identity = _identity(tree, rows_file, [1])
+        if _fresh_scratch(held, identity) != 4 or any(name.endswith(".jsonl") for name in os.listdir(held)):
+            failures.append("a fresh start must remove the four result files an earlier table left")
+        if not _resumable(held, identity) or _resumable(held, _identity(tree, rows_file, [2])):
+            failures.append("a resume must be allowed on the same identity and refused on other arguments")
+        with open(os.path.join(tree, "a.cpp"), "w", encoding="utf-8") as written:
+            written.write("two")
+        if _resumable(held, _identity(tree, rows_file, [1])):
+            failures.append("a resume must be refused on another tree")
+        with open(os.path.join(held, "pass1_stopped.jsonl"), "w", encoding="utf-8") as written:
+            written.write('{"key": "A1", "result": "FAIL x"}\n')
+        with open(os.path.join(held, "pass1_0.jsonl"), "w", encoding="utf-8") as written:
+            written.write('{"key": "A2", "result": "FAIL y"}\n{"key": "A3", "res')
+        stopped, torn = _stopped_records(held, "pass1")
+        if sorted(record["key"] for record in stopped) != ["A1", "A2"] or torn != {"pass1_0.jsonl": 1} or _stopped_records(held, "pass1")[0] != stopped:
+            failures.append(f"a resume's records: {stopped}, torn {torn}")
+    finally:
+        shutil.rmtree(directory)
     carried, sent = framework_groups(lines)
     if carried != {("pass1@debug", "ir"): ["A1"], ("pass1@debug", "semantic"): ["B1", "B2"], ("fuzz@sanitize", "spec"): ["C1"]} or sent != {("pass1@debug", "semantic"): ["B1", "B2"], ("fuzz@sanitize", "spec"): ["C1"]}:
         failures.append(f"the framework's groups: carried {carried}, sent back {sent}")
@@ -214,7 +338,8 @@ trial = "trial" in sys.argv[3:]
 # `preflight`: the preflight alone, then the run ends: verify.sh's first check (004-01b: its gate built and ran debug
 # for four minutes before a preflight that failed in a second).
 preflight_only = "preflight" in sys.argv[3:]
-# `resume`: pass 1's results are those its workers wrote, on the same bytes, and the table goes on from the column.
+# `resume` (AQ222): a table whose main process stopped goes on from its workers' entries: each phase's finished rows are
+# those its workers wrote, on the same bytes, and the rows left run; a phase its workers finished stands as written.
 resume = "resume" in sys.argv[3:]
 # `nofuzz`: the fuzz column carries, the spec binary it runs unchanged since its last run.
 nofuzz = "nofuzz" in sys.argv[3:]
@@ -1008,9 +1133,10 @@ def worker(k, n):
     for entry in (entry for entry in ROWS if entry["preset"] == "debug" and in_passes(entry)):
         if not steady(k, "pass1", keys) or not claimed("pass1", entry["key"]):
             continue
+        started = time.time()
         result = guarded(lambda: run_row(entry, growth=False))
         say(f"ROW {entry['name']} (pass 1): {result}")
-        results.write(json.dumps({"key": entry["key"], "result": result}) + "\n")
+        results.write(json.dumps(_result_record(entry, "pass1@debug", result, started)) + "\n")
         results.flush()
     return 0
 
@@ -1050,9 +1176,10 @@ def generator_worker(k, n):
     for entry in (entry for entry in ROWS if generator_row(entry)):
         if not steady(k, "generator", keys) or not claimed("generator", entry["key"]):
             continue
+        started = time.time()
         result = guarded(lambda: run_generator_row(entry))
         say(f"ROW {entry['name']} (generator): {result}")
-        results.write(json.dumps({"key": entry["key"], "result": result}) + "\n")
+        results.write(json.dumps(_result_record(entry, "generator@sanitize", result, started)) + "\n")
         results.flush()
     return 0
 
@@ -1101,9 +1228,10 @@ def fuzz_worker(k, n):
     for entry in (entry for entry in ROWS if verifier_row(entry)):
         if not steady(k, "fuzz", keys) or not claimed("fuzz", entry["key"]):
             continue
+        started = time.time()
         result = guarded(lambda: run_fuzz_row(entry))
         say(f"ROW {entry['name']} (fuzz): {result}")
-        results.write(json.dumps({"key": entry["key"], "result": result}) + "\n")
+        results.write(json.dumps(_result_record(entry, "fuzz@sanitize", result, started)) + "\n")
         results.flush()
     return 0
 
@@ -1129,13 +1257,47 @@ def run_fuzz_row(entry):
         time.sleep(1)
         open(entry["path"], "w", encoding="utf-8").write(original)
 
-def _carried(results):
-    # How many of a phase's results its store gave, and how many of those without a build; and the catches by load
-    # marks alone (AQ78), by key, to rerun alone.
-    results = dict(results)
-    carried = [result for result in results.values() if result.startswith("CARRIED from ")]
-    loaded = sorted(key for key, result in results.items() if carry.load_only(result))
-    return f"{len(carried)} carried, {sum(1 for result in carried if '; unbuilt): ' in result)} of them unbuilt; load marks alone: {', '.join(loaded) or 'none'}"
+# A worker's record of a row: its result, its seconds, and whether the store held an entry for it (`held`), so the
+# phase's end line can give its own waste (AQ222).
+def _result_record(entry, kind, result, started):
+    return {"key": entry["key"], "result": result, "seconds": round(time.time() - started, 1), "held": PREVIOUS is not None and (entry["key"], kind) in PREVIOUS}
+
+# A phase's result files, `<prefix>_<k>.jsonl`, read into their records and the results by key; a worker's base that
+# failed said.
+def _read_results(prefix, count, phase):
+    records = []
+    for k in range(count):
+        path = os.path.join(scratch, f"{prefix}_{k}.jsonl")
+        if not os.path.exists(path):
+            continue  # a held worker that never joined, or one that died before its file (AQ84, AQ92): its rows are said as unrun
+        for line in open(path):
+            record = json.loads(line)
+            if "key" in record:
+                records.append(record)
+            elif record.get("base") == "failed":
+                say(f"{phase} worker {k}'s base failed: {phase} is not whole")
+    return records
+
+# AQ222: a phase that stopped part way resumes from its workers' whole entries. Under `resume`, every result file the
+# stopped run's workers left is read (their records kept in `<prefix>_stopped.jsonl`, since the new workers write the
+# files afresh), the rows they finished are claimed for no worker, so the new workers take the rows left, and the dead
+# workers' carry entries stay in their carry_*.jsonl files, merged at the end as any worker's are. The rows left are
+# `_rows_left`'s; none left, and the phase's results are the stopped run's as they stand.
+#
+# AQ230: the stopped runs' own records alone. A fresh start removes every result file a table before it left in the
+# scratch (`_fresh_scratch`), and a resume refuses a tree other than the one the stopped run began on (`_identity`).
+# `<prefix>_stopped.jsonl`, an earlier resume's, is read too, so a second resume keeps the first stopped run's rows, and
+# is written whole; a line a worker killed in its write left torn is passed over, said.
+def _stopped_results(prefix, phase, keys):
+    records, torn = _stopped_records(scratch, prefix)
+    for name, count in sorted(torn.items()):
+        say(f"{phase} resumes past {count} torn line{'s' if count > 1 else ''} of {name}, a worker's write cut off")
+    shutil.rmtree(_claims(phase), ignore_errors=True)
+    for record in records:
+        claimed(phase, record["key"])
+    left = _rows_left(records, keys)
+    say(f"{phase} resumes: {len(records)} rows as the stopped run's workers wrote them, {len(left)} left to run" + ("" if left else " (none: the phase stands as written)"))
+    return records, left
 
 def load_only_rows():
     return load_only_keys(open(log_path, encoding="utf-8", errors="replace"))
@@ -1204,15 +1366,29 @@ def main():
     os.chdir(here)
     ROWS.clear()
     CARRIED.clear()
-    # Each phase's claims start empty (a resumed table keeps pass 1's, whose workers do not run again).
+    # AQ230: a resume only on the tree, rows, seed and arguments the stopped run began with; a fresh start clears what
+    # an earlier table left.
+    identity = _identity(source, ROWS_FILE, [SEED, only, suites, selection_path, nofuzz, nogenerator])
+    if resume and not _resumable(scratch, identity):
+        say("the resume is refused: the scratch's table began on another tree, rows file, seed or arguments, or wrote no identity (AQ230)")
+        say("RUN ENDED")
+        sys.exit(1)
+    if not resume:
+        gone = _fresh_scratch(scratch, identity)
+        if gone:
+            say(f"a fresh start: {gone} result files an earlier table left in the scratch removed (AQ230)")
+    # Each phase's claims start empty; a resumed table keeps a stopped phase's finished rows claimed (AQ222).
+    pass1_keys = _row_keys(lambda entry: entry["preset"] == "debug" and in_passes(entry))
+    stopped, left = _stopped_results("pass1", "pass1", pass1_keys) if resume else ([], pass1_keys)
+    whole = resume and not left
     for phase in ("fuzz", "generator") if resume else ("pass1", "fuzz", "generator"):
         shutil.rmtree(_claims(phase), ignore_errors=True)
     # Pass 1's size, which verify.sh reads to decide whether a second worker is worth its base build (AQ148 (b)).
-    if not resume:
-        say(f"pass 1 begins: {len(_row_keys(lambda entry: entry['preset'] == 'debug' and in_passes(entry)))} rows")
+    if not whole:
+        say(f"pass 1 begins: {len(left)} rows")
     workers = []
     give_slot()
-    for k in range(0 if resume else WORKERS):
+    for k in range(0 if whole else WORKERS):
         command = [sys.executable, "-I", os.path.abspath(__file__), source, scratch, f"worker:{k}/{WORKERS}"] + ([only] if only else []) + ([f"suites:{','.join(suites)}"] if suites else []) + ([f"select:{selection_path}"] if selection_path else []) + PASSED_ON
         workers.append(subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=open(os.path.join(scratch, f"worker{k}.err"), "w"), stdin=subprocess.DEVNULL, start_new_session=True))
     try:
@@ -1226,18 +1402,9 @@ def main():
         if process.returncode != 0:
             lines = open(os.path.join(scratch, f"worker{k}.err"), encoding="utf-8", errors="replace").read().strip().split("\n")
             say(f"worker {k} ended with status {process.returncode}: {lines[-1] if lines else ''}")
-    first = {}
-    for k in range(WORKERS):
-        # A held worker that never joined, or one the resume does not have, left no file (AQ84).
-        if not os.path.exists(os.path.join(scratch, f"pass1_{k}.jsonl")):
-            continue
-        for line in open(os.path.join(scratch, f"pass1_{k}.jsonl")):
-            record = json.loads(line)
-            if "base" in record:
-                say(f"worker {k}'s base failed: pass 1 is not whole")
-                continue
-            first[record["key"]] = record["result"]
-    say(f"pass 1 ended: {len(first)} rows, {sum(1 for result in first.values() if caught(result))} caught; {_carried(first.items())}" + (" (as its workers wrote them before the resume)" if resume else ""))
+    records = stopped + ([] if whole else _read_results("pass1", WORKERS, "pass 1"))
+    first = {record["key"]: record["result"] for record in records}
+    say(f"pass 1 ended: {len(first)} rows, {sum(1 for result in first.values() if caught(result))} caught; {_waste(records)}" + (f" ({len(stopped)} as the stopped run's workers wrote them)" if resume else ""))
     unrun("pass 1", _row_keys(lambda entry: entry["preset"] == "debug" and in_passes(entry)), first)
     # The rows files read some trees' files by relative paths: the source tree's, read alone.
     os.chdir(source)
@@ -1266,10 +1433,12 @@ def main():
         say(f"crash reports after: {reports()}")
         say("RUN ENDED")
         return
-    # The fuzz column (R23), on 3 workers.
+    # The fuzz column (R23), on 3 workers; a stopped one resumed from its workers' entries (AQ222).
+    fuzz_stopped, fuzz_left = _stopped_results("fuzz", "fuzz", _row_keys(verifier_row)) if resume and not nofuzz else ([], None)
+    fuzz_whole = nofuzz or (resume and not fuzz_left)
     columns = []
     give_slot()
-    for k in range(0 if nofuzz else WORKERS):
+    for k in range(0 if fuzz_whole else WORKERS):
         command = [sys.executable, "-I", os.path.abspath(__file__), source, scratch, f"fuzz:{k}/{WORKERS}"] + ([only] if only else []) + ([f"suites:{','.join(suites)}"] if suites else []) + ([f"select:{selection_path}"] if selection_path else []) + PASSED_ON
         columns.append(subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=open(os.path.join(scratch, f"fuzz{k}.err"), "w"), stdin=subprocess.DEVNULL, start_new_session=True))
     try:
@@ -1278,23 +1447,17 @@ def main():
         for process in columns:
             processes.kill_group(process.pid, signal.SIGTERM)
         raise
-    column = {}
-    for k in range(0 if nofuzz else WORKERS):
-        if not os.path.exists(os.path.join(scratch, f"fuzz_{k}.jsonl")):
-            continue  # a worker that died before its file (AQ92): its rows are said below
-        for line in open(os.path.join(scratch, f"fuzz_{k}.jsonl")):
-            record = json.loads(line)
-            if "key" in record:
-                column[record["key"]] = record["result"]
-            elif record.get("base") == "failed":
-                say(f"fuzz worker {k}'s base failed: the column is not whole")
-    say("the fuzz column carries: its spec binary is unchanged since its last run" if nofuzz else f"the fuzz column ended: {len(column)} rows, {sum(1 for result in column.values() if caught(result))} caught; {_carried(column.items())}")
+    column_records = fuzz_stopped + ([] if fuzz_whole else _read_results("fuzz", WORKERS, "the fuzz column"))
+    column = {record["key"]: record["result"] for record in column_records}
+    say("the fuzz column carries: its spec binary is unchanged since its last run" if nofuzz else f"the fuzz column ended: {len(column)} rows, {sum(1 for result in column.values() if caught(result))} caught; {_waste(column_records)}")
     if not nofuzz:
         unrun("the fuzz column", _row_keys(verifier_row), column)
-    # The generator's column (10 R11), on 3 workers.
+    # The generator's column (10 R11), on 3 workers; a stopped one resumed from its workers' entries (AQ222).
+    generator_stopped, generator_left = _stopped_results("generator", "generator", _row_keys(generator_row)) if resume and not nogenerator else ([], None)
+    generator_whole = nogenerator or (resume and not generator_left)
     generators = []
     give_slot()
-    for k in range(0 if nogenerator else WORKERS):
+    for k in range(0 if generator_whole else WORKERS):
         command = [sys.executable, "-I", os.path.abspath(__file__), source, scratch, f"generator:{k}/{WORKERS}"] + ([only] if only else []) + ([f"select:{selection_path}"] if selection_path else []) + PASSED_ON
         generators.append(subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=open(os.path.join(scratch, f"generator{k}.err"), "w"), stdin=subprocess.DEVNULL, start_new_session=True))
     try:
@@ -1303,17 +1466,9 @@ def main():
         for process in generators:
             processes.kill_group(process.pid, signal.SIGTERM)
         raise
-    generator_column = {}
-    for k in range(0 if nogenerator else WORKERS):
-        if not os.path.exists(os.path.join(scratch, f"generator_{k}.jsonl")):
-            continue  # a worker that died before its file (AQ92): its rows are said below
-        for line in open(os.path.join(scratch, f"generator_{k}.jsonl")):
-            record = json.loads(line)
-            if "key" in record:
-                generator_column[record["key"]] = record["result"]
-            elif record.get("base") == "failed":
-                say(f"generator worker {k}'s base failed: the column is not whole")
-    say("the generator's column carries" if nogenerator else f"the generator's column ended: {len(generator_column)} rows, {sum(1 for result in generator_column.values() if caught(result))} caught; {_carried(generator_column.items())}")
+    generator_records = generator_stopped + ([] if generator_whole else _read_results("generator", WORKERS, "the generator's column"))
+    generator_column = {record["key"]: record["result"] for record in generator_records}
+    say("the generator's column carries" if nogenerator else f"the generator's column ended: {len(generator_column)} rows, {sum(1 for result in generator_column.values() if caught(result))} caught; {_waste(generator_records)}")
     if not nogenerator:
         unrun("the generator's column", _row_keys(generator_row), generator_column)
     # Pass 2, one row at a time: every cost row, and every row pass 1 ran and did not catch.

@@ -32,6 +32,13 @@ name is in snake_case, like every type's.
   at the first field in program order that is on the cycle, with a label at each other struct's field in it, so
   `a :: struct { b b_type }` beside `b_type :: struct { a a }` is one error. `[]node` and `[string: node]` hold their
   elements elsewhere and are allowed.
+- **A struct may hold an array of itself**: `node :: struct { value int, children []node }` is a tree, and so is a
+  cycle of structs or enums closed through an array (`a :: struct { bs []b }` with `b :: struct { as_well []a }`),
+  through an optional of one (`?[]node`, `[]?node`), a fixed array of one, a result, or an alias or a distinct type over
+  the array. The array is one word wherever it stands, its elements elsewhere, so the struct's size and its nesting
+  depth ([99](#struct-definitions), E9918) count the array as one level whatever its element, and the default `node{}`
+  is finite: its array is empty. A tree's copy is O(1) ([11](11-values-and-references.md)), its release, its `==` and
+  its text form walk its elements, and a tree of any depth is released without recursion.
 - **Layout.** A struct's fields are laid out as C lays out a struct of the same fields: in declaration order, each at
   its type's alignment, with the size rounded up to the largest alignment, and a struct of no fields one byte, as in
   C++. A host can therefore declare the same struct
@@ -91,6 +98,30 @@ second_part :: struct { back first_part }
 main :: function() int {
     return 1
 }
+```
+
+```pyco
+node :: struct { value int, children []node }
+
+depth :: function(tree node) int {
+    deepest := 0
+    for child in tree.children {
+        below := depth(child)
+        if below > deepest {
+            deepest = below
+        }
+    }
+    return deepest + 1
+}
+
+main :: function() int {
+    tree := node{ .value = 1 }
+    tree.children.push(node{ .value = 2 })
+    tree.children[0].children.push(node{ .value = 3 })
+    tree.children.push(node{ .value = 4 })
+    return depth(tree) * 100 + tree.children[0].children[0].value * 10 + tree.children.length()
+}
+# expect: 332
 ```
 
 ```pyco

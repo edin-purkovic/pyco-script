@@ -286,6 +286,7 @@ static const test::case_t CASES[] = {
     {"array_elements_and_slices_are_checked", array_elements_and_slices_are_checked},
     {"array_methods_and_loops_are_checked", array_methods_and_loops_are_checked},
     {"arrays_are_fields_of_structs", arrays_are_fields_of_structs},
+    {"types_may_hold_arrays_of_themselves", types_may_hold_arrays_of_themselves},
     {"fixed_arrays_are_checked", fixed_arrays_are_checked},
     {"fixed_lengths_resolve_across_modules_and_chains", fixed_lengths_resolve_across_modules_and_chains},
     {"alias_roads_count_at_their_depth", alias_roads_count_at_their_depth},

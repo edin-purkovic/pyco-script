@@ -519,7 +519,8 @@ namespace pyco_script
                 case symbol_kind_t::local:
                 case symbol_kind_t::local_constant:
                 case symbol_kind_t::loop_variable:
-                    if (row.uses == 0 && !_exempt(checker, row))
+                    // A `&mutable` loop's element written is used: its writes change the collection (09, AQ229).
+                    if (row.uses == 0 && !((row.flags & SYMBOL_ELEMENT) != 0 && row.writes > 0) && !_exempt(checker, row))
                     {
                         _warn(checker, row.writes == 0 ? code_t::w0201 : code_t::w0202, row, range);
                     }

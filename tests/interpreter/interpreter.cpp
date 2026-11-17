@@ -240,9 +240,11 @@ namespace pyco_script
             }
         }
 
-        // An array's count down; at 0 a slice frees its header and lets go of its owner, and an array releases its
-        // elements and frees itself. Recursive, a level an array's nesting, which E9918 bounds.
-        static void _release_array(const _machine_t *machine, uint64_t leaf)
+        // An array's count down; at 0 a slice frees its header and lets go of its owner (owners never chain), a storage
+        // whose elements hold nothing counted is freed, and one whose elements do is queued through its `owner` word,
+        // free at count 0, for `_drain_released` to walk and free once the leaves in hand are done (06 R25): so the
+        // oracle too releases a tree of any depth in no native recursion, as the VM does.
+        static void _release_word(const _machine_t *machine, uint64_t leaf, _array_t **queue)
         {
             if (leaf == 0 || _array(leaf)->count == _PROGRAMS || --_array(leaf)->count != 0)
             {
@@ -253,17 +255,45 @@ namespace pyco_script
             {
                 _array_t *owner = array->owner;
                 core::free(machine->allocator, array, static_cast<size_t>(_array_bytes(array)), alignof(_array_t));
-                _release_array(machine, reinterpret_cast<uintptr_t>(owner));
+                if (owner->count == _PROGRAMS || --owner->count != 0)
+                {
+                    return;
+                }
+                array = owner;
+            }
+            if (ir::is_structure(array->element) && ir::holds_strings(machine->program, array->element) && array->length > 0)
+            {
+                array->owner = *queue;
+                *queue = array;
                 return;
             }
-            if (ir::is_structure(array->element))
-            {
-                for (uint32_t index = 0; index < array->length; index++)
-                {
-                    _release_all(machine, array->element, _elements(array) + uint64_t{index} * array->stride);
-                }
-            }
             core::free(machine->allocator, array, static_cast<size_t>(_array_bytes(array)), alignof(_array_t));
+        }
+
+        static void _release_all_into(const _machine_t *machine, ir::type_t type, const uint64_t *leaves, _array_t **queue);
+
+        // The queued storages, each one's elements released as records, which may queue more, then freed, its `owner`
+        // null again as a storage's is before its bytes are read or freed.
+        static void _drain_released(const _machine_t *machine, _array_t **queue)
+        {
+            while (*queue != nullptr)
+            {
+                _array_t *storage = *queue;
+                *queue = storage->owner;
+                storage->owner = nullptr;
+                for (uint32_t index = 0; index < storage->length; index++)
+                {
+                    _release_all_into(machine, storage->element, _elements(storage) + uint64_t{index} * storage->stride, queue);
+                }
+                core::free(machine->allocator, storage, static_cast<size_t>(_array_bytes(storage)), alignof(_array_t));
+            }
+        }
+
+        static void _release_array(const _machine_t *machine, uint64_t leaf)
+        {
+            _array_t *queue = nullptr;
+            _release_word(machine, leaf, &queue);
+            _drain_released(machine, &queue);
         }
 
         static void _retain_all(const _machine_t *machine, ir::type_t type, const uint64_t *leaves)
@@ -283,7 +313,7 @@ namespace pyco_script
             }
         }
 
-        static void _release_all(const _machine_t *machine, ir::type_t type, const uint64_t *leaves)
+        static void _release_all_into(const _machine_t *machine, ir::type_t type, const uint64_t *leaves, _array_t **queue)
         {
             core::view_t<const uint32_t> counted = _strings_of(machine, type);
             for (uint32_t index = 0; index < counted.count; index++)
@@ -291,13 +321,20 @@ namespace pyco_script
                 uint64_t leaf = leaves[counted.data[index] >> 1];
                 if ((counted.data[index] & 1) != 0)
                 {
-                    _release_array(machine, leaf);
+                    _release_word(machine, leaf, queue);
                 }
                 else
                 {
                     _release(machine, leaf);
                 }
             }
+        }
+
+        static void _release_all(const _machine_t *machine, ir::type_t type, const uint64_t *leaves)
+        {
+            _array_t *queue = nullptr;
+            _release_all_into(machine, type, leaves, &queue);
+            _drain_released(machine, &queue);
         }
 
         // A struct constant's own leaves, its type's less its references', which the oracle reads within, asserted
@@ -399,6 +436,8 @@ namespace pyco_script
             uint64_t wanted = room > length ? room : length;
             while (capacity < wanted)
             {
+                // Refused before the doubling past R1's bound, so a refusal put back fails at once (AQ223).
+                PYCO_SCRIPT_ASSERT(capacity <= _ARRAY_LIMIT, "a storage's room within R1's bound (AQ223)");
                 capacity *= 2;
             }
             if (room > _ARRAY_LIMIT || capacity > _ARRAY_LIMIT)
@@ -540,11 +579,17 @@ namespace pyco_script
         // nothing (R35).
         static bool _equal_records(_machine_t *machine, ir::type_t type, const uint64_t *left, const uint64_t *right, uint64_t *steps, uint64_t budget, bool *equal, bool *exhausted)
         {
+            // A record open, its next field and its first leaf on each side; or, `elements` set, two arrays' elements
+            // of `type`, `count` of them, `next` the next pair (06 R25: an element's record is opened above its array,
+            // never by a nested walk, so a type that holds an array of itself compares at any depth).
             struct open_t
             {
                 ir::type_t type;
                 uint32_t next;
-                uint32_t leaf; // its first, from `left` and `right`
+                uint32_t count;
+                bool elements;
+                const uint64_t *left;
+                const uint64_t *right;
             };
             const ir::program_t *program = machine->program;
             // AQ201: the record's own leaves, before its walk; each string pair's shorter length below, and a nested
@@ -554,69 +599,87 @@ namespace pyco_script
                 return false;
             }
             core::array_t<open_t> open = {.allocator = machine->allocator};
-            bool kept = core::push(&open, {.type = type, .next = 0, .leaf = 0});
+            bool kept = core::push(&open, {.type = type, .next = 0, .count = 0, .elements = false, .left = left, .right = right});
             *equal = true;
             while (kept && open.count > 0 && *equal)
             {
                 open_t &top = open.data[open.count - 1];
+                if (top.elements)
+                {
+                    // Element by element, each pair a step (R33), in the VM's order.
+                    if (top.next == top.count)
+                    {
+                        open.count--;
+                        continue;
+                    }
+                    if (++*steps > budget)
+                    {
+                        *exhausted = true;
+                        *equal = false;
+                        break;
+                    }
+                    ir::type_t element = top.type;
+                    uint32_t stride = ir::is_structure(element) ? ir::leaf_count(program, element) : 1;
+                    const uint64_t *one = top.left + uint64_t{top.next} * stride;
+                    const uint64_t *other = top.right + uint64_t{top.next} * stride;
+                    top.next++;
+                    if (ir::is_structure(element))
+                    {
+                        kept = _pay(machine, unpaid_class_t::walked, sizeof(uint64_t) * uint64_t{ir::leaf_count(program, element)}) &&
+                               core::push(&open, {.type = element, .next = 0, .count = 0, .elements = false, .left = one, .right = other});
+                        continue;
+                    }
+                    uint64_t bits[2] = {*one, *other};
+                    uint64_t result = 0;
+                    PYCO_SCRIPT_UNUSED(core::evaluate(core::operation_t::equal, ir::scalar_kind(element), ir::scalar_kind(element), {.data = bits, .count = 2}, &result));
+                    *equal = result != 0;
+                    continue;
+                }
                 const ir::structure_t &row = ir::structure(program, top.type);
+                const uint64_t *base_left = top.left;
+                const uint64_t *base_right = top.right;
                 if (row.kind == ir::structure_kind_t::string)
                 {
-                    uint32_t lengths[2] = {_length(left[top.leaf]), _length(right[top.leaf])};
+                    uint32_t lengths[2] = {_length(base_left[0]), _length(base_right[0])};
                     kept = _pay(machine, unpaid_class_t::copied, lengths[0] < lengths[1] ? lengths[0] : lengths[1]);
-                    *equal = kept && _order(left[top.leaf], right[top.leaf]) == 0;
+                    *equal = kept && _order(base_left[0], base_right[0]) == 0;
                     open.count--;
                     continue;
                 }
                 if (row.kind == ir::structure_kind_t::array)
                 {
-                    // Element by element, never by their leaves alone, since an element may be a NaN (005/06 R10).
+                    // By their lengths, then element by element, never by their leaves alone, since an element may be
+                    // a NaN (005/06 R10), two arrays of one storage as any two (11: each pair a step).
                     open.count--;
-                    uint64_t first = left[top.leaf];
-                    uint64_t second = right[top.leaf];
-                    *equal = _array_length(first) == _array_length(second);
+                    uint64_t first = base_left[0];
+                    uint64_t second = base_right[0];
                     ir::type_t element = program->fields.data[row.first_field];
-                    for (uint32_t index = 0; index < _array_length(first) && *equal && kept; index++)
+                    *equal = _array_length(first) == _array_length(second);
+                    if (*equal && _array_length(first) > 0)
                     {
-                        if (++*steps > budget)
-                        {
-                            *exhausted = true;
-                            *equal = false;
-                            break;
-                        }
-                        const uint64_t *one = _elements(_array(first)) + uint64_t{index} * _array(first)->stride;
-                        const uint64_t *other = _elements(_array(second)) + uint64_t{index} * _array(second)->stride;
-                        if (ir::is_structure(element))
-                        {
-                            kept = _equal_records(machine, element, one, other, steps, budget, equal, exhausted);
-                            continue;
-                        }
-                        uint64_t bits[2] = {*one, *other};
-                        uint64_t result = 0;
-                        PYCO_SCRIPT_UNUSED(core::evaluate(core::operation_t::equal, ir::scalar_kind(element), ir::scalar_kind(element), {.data = bits, .count = 2}, &result));
-                        *equal = result != 0;
+                        kept = core::push(&open, {.type = element, .next = 0, .count = _array_length(first), .elements = true, .left = _elements(_array(first)), .right = _elements(_array(second))});
                     }
                     continue;
                 }
                 if (top.next == 0 && row.kind == ir::structure_kind_t::optional)
                 {
                     // Its presence, then its value only where both have one.
-                    uint32_t presence = top.leaf + program->field_leaves.data[row.first_field + ir::OPTIONAL_PRESENCE];
-                    *equal = left[presence] == right[presence];
-                    if (left[presence] == 0 || !*equal)
+                    uint32_t presence = program->field_leaves.data[row.first_field + ir::OPTIONAL_PRESENCE];
+                    *equal = base_left[presence] == base_right[presence];
+                    if (base_left[presence] == 0 || !*equal)
                     {
                         open.count--;
                         continue;
                     }
                     top.next = row.field_count - 1; // its value alone, below
                     ir::type_t value = program->fields.data[row.first_field + ir::OPTIONAL_PAYLOAD];
-                    uint32_t at = top.leaf + program->field_leaves.data[row.first_field + ir::OPTIONAL_PAYLOAD];
+                    uint32_t at = program->field_leaves.data[row.first_field + ir::OPTIONAL_PAYLOAD];
                     if (ir::is_structure(value))
                     {
-                        kept = core::push(&open, {.type = value, .next = 0, .leaf = at});
+                        kept = core::push(&open, {.type = value, .next = 0, .count = 0, .elements = false, .left = base_left + at, .right = base_right + at});
                         continue;
                     }
-                    uint64_t bits[2] = {left[at], right[at]};
+                    uint64_t bits[2] = {base_left[at], base_right[at]};
                     uint64_t result = 0;
                     PYCO_SCRIPT_UNUSED(core::evaluate(core::operation_t::equal, ir::scalar_kind(value), ir::scalar_kind(value), {.data = bits, .count = 2}, &result)); // equality never traps
                     *equal = result != 0;
@@ -633,13 +696,13 @@ namespace pyco_script
                 uint32_t field = top.next++;
                 ir::type_t field_type = program->fields.data[row.first_field + (fixed ? 0 : field)];
                 uint32_t stride = ir::is_structure(field_type) ? ir::leaf_count(program, field_type) : 1;
-                uint32_t at = top.leaf + (fixed ? field * stride : program->field_leaves.data[row.first_field + field]);
+                uint32_t at = fixed ? field * stride : program->field_leaves.data[row.first_field + field];
                 if (ir::is_structure(field_type))
                 {
-                    kept = core::push(&open, {.type = field_type, .next = 0, .leaf = at});
+                    kept = core::push(&open, {.type = field_type, .next = 0, .count = 0, .elements = false, .left = base_left + at, .right = base_right + at});
                     continue;
                 }
-                uint64_t bits[2] = {left[at], right[at]};
+                uint64_t bits[2] = {base_left[at], base_right[at]};
                 uint64_t result = 0;
                 PYCO_SCRIPT_UNUSED(core::evaluate(core::operation_t::equal, ir::scalar_kind(field_type), ir::scalar_kind(field_type), {.data = bits, .count = 2}, &result));
                 *equal = result != 0;
@@ -1819,150 +1882,200 @@ namespace pyco_script
             return program->field_leaves.data[ir::structure(program, type).first_field + index];
         }
 
-        // A value of text type `index`, at leaf `at` of the machine's (`bits` a scalar's at the top), its distinct
-        // types around it a loop's, and its fields' nesting a recursion the checker's E9918 bounds at 64 levels.
-        static bool _text_value(_text_writer_t *writer, uint32_t index, uint32_t at, uint64_t bits, bool top, bool direct, const core::format_specifier_t *specifier)
+        // A container of a value's text form left open while its children are written (06 R46: a type that holds an
+        // array of itself nests as deep as its data, so the writer keeps its open containers on a stack of its own
+        // and never recurses): a structure's fields by name, an enum's payload's positionally, or an array's or a
+        // fixed array's elements, each at its multiple of the stride in the leaves it reads. Once its children are
+        // written come its closer and the `)`s of what wrapped it, its distinct types and an optional's `some(`.
+        enum class _text_open_kind_t : uint8_t
         {
-            const ir::program_t *program = writer->program;
-            uint32_t closings = 0;
-            const ir::text_type_t *type = &ir::text_type(program, index);
-            while (type->kind == ir::text_kind_t::distinct)
-            {
-                if (!_text_name(writer, type->name_first, type->name_length) || !_text_write(writer, core::text("(")))
-                {
-                    return false;
-                }
-                closings++;
-                direct = false;
-                specifier = nullptr;
-                type = &ir::text_type(program, type->base);
-            }
+            named,
+            positional,
+            elements,
+        };
+
+        struct _text_open_t
+        {
+            _text_open_kind_t kind;
+            const ir::text_type_t *type; // a structure's or a payload's, its children's text types
+            const uint64_t *leaves;      // the leaves its children are read from: an array's own, else its parent's
+            uint32_t at;                 // its first leaf there
+            uint32_t element;            // an array's or a fixed array's element text type
+            uint32_t stride;             // an array's or a fixed array's
+            uint32_t next;               // the next child
+            uint32_t count;              // its children
+            uint32_t closings;           // the `)`s after its closer
+        };
+
+        static bool _text_close(_text_writer_t *writer, uint32_t closings)
+        {
             bool written = true;
-            switch (type->kind)
-            {
-            case ir::text_kind_t::scalar:
-                written = _text_scalar(writer, type->type, top ? bits : writer->leaves[at], specifier);
-                break;
-            case ir::text_kind_t::enumeration:
-            {
-                uint64_t value = top ? bits : writer->leaves[at];
-                bool named = false;
-                for (uint32_t which = 0; which < type->child_count && !named; which++)
-                {
-                    const ir::text_child_t &child = ir::text_child(program, *type, which);
-                    if (child.value == value)
-                    {
-                        written = _text_name(writer, type->name_first, type->name_length) && _text_write(writer, core::text(".")) && _text_name(writer, child.name_first, child.name_length);
-                        named = true;
-                    }
-                }
-                written = named ? written : _text_scalar(writer, type->type, value, nullptr);
-                break;
-            }
-            case ir::text_kind_t::string:
-                written = _text_string(writer, writer->leaves[at], direct);
-                break;
-            case ir::text_kind_t::structure:
-                written = _text_name(writer, type->name_first, type->name_length) && _text_write(writer, type->child_count == 0 ? core::text(" {}") : core::text(" { "));
-                for (uint32_t field = 0; field < type->child_count && written; field++)
-                {
-                    const ir::text_child_t &child = ir::text_child(program, *type, field);
-                    written = (field == 0 || _text_write(writer, core::text(", "))) && _text_write(writer, core::text(".")) && _text_name(writer, child.name_first, child.name_length) && _text_write(writer, core::text(" = ")) &&
-                              _text_value(writer, child.text_type, at + _field_leaf(program, type->type, field), 0, false, false, nullptr);
-                }
-                written = written && (type->child_count == 0 || _text_write(writer, core::text(" }")));
-                break;
-            case ir::text_kind_t::cases:
-            case ir::text_kind_t::result:
-            {
-                // The tag at the enum's first leaf, then its case's payload's fields, positionally.
-                uint64_t tag = writer->leaves[at];
-                PYCO_SCRIPT_ASSERT(tag < type->child_count, "an enum's tag one of its cases");
-                const ir::text_child_t &chosen = ir::text_child(program, *type, static_cast<uint32_t>(tag));
-                const ir::text_type_t &payload = ir::text_type(program, chosen.text_type);
-                uint32_t base = at + _field_leaf(program, type->type, 1 + static_cast<uint32_t>(tag));
-                bool result = type->kind == ir::text_kind_t::result;
-                written = result ? _text_write(writer, tag == 0 ? core::text("ok(") : core::text("failed("))
-                                 : _text_name(writer, type->name_first, type->name_length) && _text_write(writer, core::text(".")) && _text_name(writer, chosen.name_first, chosen.name_length);
-                if (!result && payload.child_count == 0)
-                {
-                    break;
-                }
-                written = written && (result || _text_write(writer, core::text("(")));
-                for (uint32_t field = 0; field < payload.child_count && written; field++)
-                {
-                    const ir::text_child_t &child = ir::text_child(program, payload, field);
-                    written = (field == 0 || _text_write(writer, core::text(", "))) && _text_value(writer, child.text_type, base + _field_leaf(program, payload.type, field), 0, false, false, nullptr);
-                }
-                written = written && _text_write(writer, core::text(")"));
-                break;
-            }
-            case ir::text_kind_t::optional:
-            {
-                if (writer->leaves[at + _field_leaf(program, type->type, ir::OPTIONAL_PRESENCE)] == 0)
-                {
-                    written = _text_write(writer, core::text("none"));
-                    break;
-                }
-                uint32_t value = at + _field_leaf(program, type->type, ir::OPTIONAL_PAYLOAD);
-                uint32_t child = ir::text_child(program, *type, 0).text_type;
-                bool nested = ir::text_type(program, child).kind == ir::text_kind_t::optional;
-                written = (!nested || _text_write(writer, core::text("some("))) && _text_value(writer, child, value, 0, false, false, nullptr) && (!nested || _text_write(writer, core::text(")")));
-                break;
-            }
-            case ir::text_kind_t::array:
-            {
-                // `[a, b]` by its element's text type, each element read from the array's own leaves; the empty array
-                // with its type, `[]int{}` (005/06 R12).
-                uint64_t leaf = writer->leaves[at];
-                if (_array_length(leaf) == 0)
-                {
-                    written = _text_name(writer, type->name_first, type->name_length) && _text_write(writer, core::text("{}"));
-                    break;
-                }
-                uint32_t child = ir::text_child(program, *type, 0).text_type;
-                _array_t *array = _array(leaf);
-                const uint64_t *saved = writer->leaves;
-                written = _text_write(writer, core::text("["));
-                for (uint32_t element = 0; element < array->length && written; element++)
-                {
-                    writer->leaves = _elements(array);
-                    written = (element == 0 || _text_write(writer, core::text(", "))) && _text_value(writer, child, element * array->stride, 0, false, false, nullptr);
-                }
-                writer->leaves = saved;
-                written = written && _text_write(writer, core::text("]"));
-                break;
-            }
-            case ir::text_kind_t::fixed:
-            {
-                // `[a, b]` as an array's, its elements' leaves in place after one another; of length 0 its type,
-                // `[0]int{}` (005/06 R12).
-                uint32_t length = ir::structure(program, type->type).length;
-                if (length == 0)
-                {
-                    written = _text_name(writer, type->name_first, type->name_length) && _text_write(writer, core::text("{}"));
-                    break;
-                }
-                uint32_t child = ir::text_child(program, *type, 0).text_type;
-                ir::type_t element = ir::fixed_element(program, type->type);
-                uint32_t stride = ir::is_structure(element) ? ir::leaf_count(program, element) : 1;
-                written = _text_write(writer, core::text("["));
-                for (uint32_t which = 0; which < length && written; which++)
-                {
-                    written = (which == 0 || _text_write(writer, core::text(", "))) && _text_value(writer, child, at + which * stride, 0, false, false, nullptr);
-                }
-                written = written && _text_write(writer, core::text("]"));
-                break;
-            }
-            case ir::text_kind_t::payload:
-            case ir::text_kind_t::distinct:
-                PYCO_SCRIPT_ASSERT(false, "a value's text type");
-                return false;
-            }
             for (uint32_t closing = 0; closing < closings && written; closing++)
             {
                 written = _text_write(writer, core::text(")"));
             }
+            return written;
+        }
+
+        // Begins a value of text type `index` at leaf `at` of `leaves` (`bits` a scalar's at the top), `closings` the
+        // `)`s owed once it is written: its distinct types written as their names and `(`, then a leaf written whole
+        // with its `)`s, or its container written up to its first child and pushed onto `open`. An optional's value
+        // is begun in the same loop.
+        static bool _text_begin(_text_writer_t *writer, core::array_t<_text_open_t> *open, uint32_t index, const uint64_t *leaves, uint32_t at, uint64_t bits, bool top, bool direct, const core::format_specifier_t *specifier, uint32_t closings)
+        {
+            const ir::program_t *program = writer->program;
+            for (;;)
+            {
+                const ir::text_type_t *type = &ir::text_type(program, index);
+                while (type->kind == ir::text_kind_t::distinct)
+                {
+                    if (!_text_name(writer, type->name_first, type->name_length) || !_text_write(writer, core::text("(")))
+                    {
+                        return false;
+                    }
+                    closings++;
+                    direct = false;
+                    specifier = nullptr;
+                    type = &ir::text_type(program, type->base);
+                }
+                switch (type->kind)
+                {
+                case ir::text_kind_t::scalar:
+                    return _text_scalar(writer, type->type, top ? bits : leaves[at], specifier) && _text_close(writer, closings);
+                case ir::text_kind_t::enumeration:
+                {
+                    uint64_t value = top ? bits : leaves[at];
+                    for (uint32_t which = 0; which < type->child_count; which++)
+                    {
+                        const ir::text_child_t &child = ir::text_child(program, *type, which);
+                        if (child.value == value)
+                        {
+                            return _text_name(writer, type->name_first, type->name_length) && _text_write(writer, core::text(".")) && _text_name(writer, child.name_first, child.name_length) && _text_close(writer, closings);
+                        }
+                    }
+                    return _text_scalar(writer, type->type, value, nullptr) && _text_close(writer, closings);
+                }
+                case ir::text_kind_t::string:
+                    return _text_string(writer, leaves[at], direct) && _text_close(writer, closings);
+                case ir::text_kind_t::structure:
+                {
+                    bool written = _text_name(writer, type->name_first, type->name_length) && _text_write(writer, type->child_count == 0 ? core::text(" {}") : core::text(" { "));
+                    if (type->child_count == 0)
+                    {
+                        return written && _text_close(writer, closings);
+                    }
+                    return written && core::push(open, _text_open_t{.kind = _text_open_kind_t::named, .type = type, .leaves = leaves, .at = at, .element = 0, .stride = 0, .next = 0, .count = type->child_count, .closings = closings});
+                }
+                case ir::text_kind_t::cases:
+                case ir::text_kind_t::result:
+                {
+                    // The tag at the enum's first leaf, then its case's payload's fields, positionally.
+                    uint64_t tag = leaves[at];
+                    PYCO_SCRIPT_ASSERT(tag < type->child_count, "an enum's tag one of its cases");
+                    const ir::text_child_t &chosen = ir::text_child(program, *type, static_cast<uint32_t>(tag));
+                    const ir::text_type_t *payload = &ir::text_type(program, chosen.text_type);
+                    uint32_t base = at + _field_leaf(program, type->type, 1 + static_cast<uint32_t>(tag));
+                    bool result = type->kind == ir::text_kind_t::result;
+                    bool written = result ? _text_write(writer, tag == 0 ? core::text("ok(") : core::text("failed("))
+                                          : _text_name(writer, type->name_first, type->name_length) && _text_write(writer, core::text(".")) && _text_name(writer, chosen.name_first, chosen.name_length);
+                    if (!result && payload->child_count == 0)
+                    {
+                        return written && _text_close(writer, closings);
+                    }
+                    written = written && (result || _text_write(writer, core::text("(")));
+                    return written && core::push(open, _text_open_t{.kind = _text_open_kind_t::positional, .type = payload, .leaves = leaves, .at = base, .element = 0, .stride = 0, .next = 0, .count = payload->child_count, .closings = closings});
+                }
+                case ir::text_kind_t::optional:
+                {
+                    if (leaves[at + _field_leaf(program, type->type, ir::OPTIONAL_PRESENCE)] == 0)
+                    {
+                        return _text_write(writer, core::text("none")) && _text_close(writer, closings);
+                    }
+                    uint32_t child = ir::text_child(program, *type, 0).text_type;
+                    if (ir::text_type(program, child).kind == ir::text_kind_t::optional)
+                    {
+                        if (!_text_write(writer, core::text("some(")))
+                        {
+                            return false;
+                        }
+                        closings++;
+                    }
+                    // Its value, begun here.
+                    at = at + _field_leaf(program, type->type, ir::OPTIONAL_PAYLOAD);
+                    index = child;
+                    bits = 0;
+                    top = false;
+                    direct = false;
+                    specifier = nullptr;
+                    continue;
+                }
+                case ir::text_kind_t::array:
+                {
+                    // `[a, b]` by its element's text type, each element read from the array's own leaves; the empty
+                    // array with its type, `[]int{}` (005/06 R12).
+                    uint64_t leaf = leaves[at];
+                    if (_array_length(leaf) == 0)
+                    {
+                        return _text_name(writer, type->name_first, type->name_length) && _text_write(writer, core::text("{}")) && _text_close(writer, closings);
+                    }
+                    _array_t *array = _array(leaf);
+                    return _text_write(writer, core::text("[")) &&
+                           core::push(open, _text_open_t{.kind = _text_open_kind_t::elements, .type = type, .leaves = _elements(array), .at = 0, .element = ir::text_child(program, *type, 0).text_type, .stride = array->stride, .next = 0, .count = array->length, .closings = closings});
+                }
+                case ir::text_kind_t::fixed:
+                {
+                    // `[a, b]` as an array's, its elements' leaves in place after one another; of length 0 its type,
+                    // `[0]int{}` (005/06 R12).
+                    uint32_t length = ir::structure(program, type->type).length;
+                    if (length == 0)
+                    {
+                        return _text_name(writer, type->name_first, type->name_length) && _text_write(writer, core::text("{}")) && _text_close(writer, closings);
+                    }
+                    ir::type_t element = ir::fixed_element(program, type->type);
+                    uint32_t stride = ir::is_structure(element) ? ir::leaf_count(program, element) : 1;
+                    return _text_write(writer, core::text("[")) &&
+                           core::push(open, _text_open_t{.kind = _text_open_kind_t::elements, .type = type, .leaves = leaves, .at = at, .element = ir::text_child(program, *type, 0).text_type, .stride = stride, .next = 0, .count = length, .closings = closings});
+                }
+                case ir::text_kind_t::payload:
+                case ir::text_kind_t::distinct:
+                    PYCO_SCRIPT_ASSERT(false, "a value's text type");
+                    return false;
+                }
+                return false;
+            }
+        }
+
+        // A value of text type `index` (see _text_begin), at leaf `at` of the writer's leaves: a loop over its open
+        // containers, the top one's next child begun above it, or, its children written, its closer and its `)`s.
+        // The stack is bounded by the text's limit, since every container writes a byte as it opens.
+        static bool _text_value(_text_writer_t *writer, uint32_t index, uint32_t at, uint64_t bits, bool top, bool direct, const core::format_specifier_t *specifier)
+        {
+            const ir::program_t *program = writer->program;
+            core::array_t<_text_open_t> open = {.allocator = writer->out->bytes.allocator};
+            bool written = _text_begin(writer, &open, index, writer->leaves, at, bits, top, direct, specifier, 0);
+            while (written && open.count > 0)
+            {
+                _text_open_t container = open.data[open.count - 1];
+                if (container.next == container.count)
+                {
+                    open.count--;
+                    core::string_view_t closer = container.kind == _text_open_kind_t::elements ? core::text("]") : (container.kind == _text_open_kind_t::named ? core::text(" }") : core::text(")"));
+                    written = _text_write(writer, closer) && _text_close(writer, container.closings);
+                    continue;
+                }
+                uint32_t which = container.next;
+                open.data[open.count - 1].next++;
+                written = which == 0 || _text_write(writer, core::text(", "));
+                if (container.kind == _text_open_kind_t::elements)
+                {
+                    written = written && _text_begin(writer, &open, container.element, container.leaves, container.at + which * container.stride, 0, false, false, nullptr, 0);
+                    continue;
+                }
+                const ir::text_child_t &child = ir::text_child(program, *container.type, which);
+                written = written && (container.kind != _text_open_kind_t::named || (_text_write(writer, core::text(".")) && _text_name(writer, child.name_first, child.name_length) && _text_write(writer, core::text(" = "))));
+                written = written && _text_begin(writer, &open, child.text_type, container.leaves, container.at + _field_leaf(program, container.type->type, which), 0, false, false, nullptr, 0);
+            }
+            core::destroy(&open);
             return written;
         }
 
@@ -2034,29 +2147,87 @@ namespace pyco_script
         }
 
         // A value's leaves as an outcome holds them, appended to `out`: a scalar's bits; a string's bytes into the
-        // outcome's text, its leaf their first offset there above its length (005/05); an array's elements' leaves into
-        // the outcome's elements, together, after each element's own arrays, its leaf their first there above its
-        // length (005/06), so once for each level of its type's nesting.
+        // outcome's text, its leaf their first offset there above its length (005/05); an array's elements' leaves
+        // into the outcome's elements, together, after each element's own arrays, its leaf their first there above
+        // its length (005/06, post-order, as the evaluator writes it).
+        //
+        // One loop over a walk of its own (06 R46: a type that holds an array of itself nests as deep as its data, so
+        // no walk over a value recurses). An entry is a value's leaves and its next leaf, or an open array and its
+        // next element. An open array's elements' leaves are gathered in a scratch stack, each array's above its
+        // parent's, and its own leaf goes at the place it was met: in the scratch while another array is open, else
+        // in `out`.
+        struct _leaf_entry_t
+        {
+            _array_t *array;                      // an open array's, else nullptr
+            const uint64_t *leaves;               // a value's
+            core::view_t<const uint32_t> counted; // a value's strings and arrays, by leaf
+            uint32_t leaf;                        // a value's next leaf, an array's next element
+            uint32_t next;                        // a value's next entry of `counted`
+            uint32_t count;                       // a value's leaves, an array's length
+            uint32_t start;                       // an array's: its gathered leaves' first in the scratch
+            uint32_t place;                       // an array's: its own leaf's
+        };
+
+        static _leaf_entry_t _value_entry(const _machine_t *machine, ir::type_t type, const uint64_t *leaves)
+        {
+            bool structure = ir::is_structure(type);
+            return _leaf_entry_t{.array = nullptr,
+                                 .leaves = leaves,
+                                 .counted = structure ? _strings_of(machine, type) : core::view_t<const uint32_t>{.data = nullptr, .count = 0},
+                                 .leaf = 0,
+                                 .next = 0,
+                                 .count = structure ? ir::leaf_count(machine->program, type) : 1,
+                                 .start = 0,
+                                 .place = 0};
+        }
+
         static bool _outcome_leaves(const _machine_t *machine, ir::type_t type, const uint64_t *leaves, outcome_t *outcome, core::array_t<uint64_t> *out)
         {
-            core::view_t<const uint32_t> counted = ir::is_structure(type) ? _strings_of(machine, type) : core::view_t<const uint32_t>{.data = nullptr, .count = 0};
-            uint32_t next = 0;
-            uint32_t count = ir::is_structure(type) ? ir::leaf_count(machine->program, type) : 1;
-            for (uint32_t leaf = 0; leaf < count; leaf++)
+            core::array_t<_leaf_entry_t> walk = {.allocator = outcome->allocator};
+            core::array_t<uint64_t> scratch = {.allocator = outcome->allocator};
+            uint32_t arrays = 0; // the arrays open, whose leaves go to the scratch
+            bool kept = core::push(&walk, _value_entry(machine, type, leaves));
+            while (kept && walk.count > 0)
             {
-                uint64_t bits = leaves[leaf];
-                bool string = next < counted.count && (counted.data[next] >> 1) == leaf && (counted.data[next] & 1) == 0;
-                bool array = next < counted.count && (counted.data[next] >> 1) == leaf && (counted.data[next] & 1) != 0;
-                next += string || array ? 1 : 0;
+                _leaf_entry_t top = walk.data[walk.count - 1];
+                core::array_t<uint64_t> *into = arrays > 0 ? &scratch : out;
+                if (top.array != nullptr)
+                {
+                    if (top.leaf == top.count)
+                    {
+                        // Closed: its gathered leaves to the elements, its own leaf at its place.
+                        uint32_t first = outcome->elements.count;
+                        for (uint32_t at = top.start; at < scratch.count && kept; at++)
+                        {
+                            kept = core::push(&outcome->elements, scratch.data[at]);
+                        }
+                        scratch.count = top.start;
+                        walk.count--;
+                        arrays--;
+                        (arrays > 0 ? &scratch : out)->data[top.place] = (uint64_t{first} << 32) | top.count;
+                        continue;
+                    }
+                    walk.data[walk.count - 1].leaf++;
+                    kept = core::push(&walk, _value_entry(machine, top.array->element, _elements(top.array) + uint64_t{top.leaf} * top.array->stride));
+                    continue;
+                }
+                if (top.leaf == top.count)
+                {
+                    walk.count--;
+                    continue;
+                }
+                uint32_t leaf = top.leaf;
+                uint64_t bits = top.leaves[leaf];
+                bool string = top.next < top.counted.count && (top.counted.data[top.next] >> 1) == leaf && (top.counted.data[top.next] & 1) == 0;
+                bool array = top.next < top.counted.count && (top.counted.data[top.next] >> 1) == leaf && (top.counted.data[top.next] & 1) != 0;
+                walk.data[walk.count - 1].leaf++;
+                walk.data[walk.count - 1].next += string || array ? 1 : 0;
                 if (string)
                 {
                     uint32_t length = _length(bits);
                     uint32_t offset = outcome->text.count;
-                    if (!core::resize(&outcome->text, offset + length) || !core::push(out, (uint64_t{offset} << 32) | length))
-                    {
-                        return false;
-                    }
-                    if (length > 0)
+                    kept = core::resize(&outcome->text, offset + length) && core::push(into, (uint64_t{offset} << 32) | length);
+                    if (kept && length > 0)
                     {
                         memcpy(outcome->text.data + offset, _bytes(bits), length);
                     }
@@ -2064,36 +2235,21 @@ namespace pyco_script
                 }
                 if (!array)
                 {
-                    if (!core::push(out, bits))
-                    {
-                        return false;
-                    }
+                    kept = core::push(into, bits);
                     continue;
                 }
-                // Each element's leaves gathered, its own arrays going to the elements as they are met, then the
-                // gathered leaves after them, its leaf their first there (post-order, as the evaluator writes it).
                 uint32_t length = _array_length(bits);
-                _array_t *held = length > 0 ? _array(bits) : nullptr;
-                uint32_t place = out->count;
-                core::array_t<uint64_t> gathered = {.allocator = outcome->allocator};
-                bool kept = core::push(out, uint64_t{0});
-                for (uint32_t which = 0; which < length && kept; which++)
+                uint32_t place = into->count;
+                kept = core::push(into, uint64_t{outcome->elements.count} << 32); // the empty array's leaf as it stands
+                if (kept && length > 0)
                 {
-                    kept = _outcome_leaves(machine, held->element, _elements(held) + uint64_t{which} * held->stride, outcome, &gathered);
+                    kept = core::push(&walk, _leaf_entry_t{.array = _array(bits), .leaves = nullptr, .counted = {.data = nullptr, .count = 0}, .leaf = 0, .next = 0, .count = length, .start = scratch.count, .place = place});
+                    arrays += kept ? 1 : 0;
                 }
-                uint32_t first = outcome->elements.count;
-                for (uint32_t at = 0; at < gathered.count && kept; at++)
-                {
-                    kept = core::push(&outcome->elements, gathered.data[at]);
-                }
-                core::destroy(&gathered);
-                if (!kept)
-                {
-                    return false;
-                }
-                out->data[place] = (uint64_t{first} << 32) | length;
             }
-            return true;
+            core::destroy(&scratch);
+            core::destroy(&walk);
+            return kept;
         }
 
         unpaid_t unpaid_of(ir::form_t form)

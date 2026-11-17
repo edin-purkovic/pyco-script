@@ -153,6 +153,9 @@ namespace pyco_script
             core::array_t<layout_t> layouts;
             // Each record's: whether it is a string or holds one (plans/005-data 05 R4).
             core::array_t<bool> counted;
+            // Each array record's mark on the walk of the chains of array records (06 R25): 0 not reached, 1 on the
+            // chain being followed, 2 followed to its end.
+            core::array_t<uint8_t> chain_marks;
             core::array_t<uint64_t> offsets;
             // Each record's enum, the one record of that kind listing it as a case's payload, or NO_RECORD (C6).
             core::array_t<uint32_t> payload_enumerations;
@@ -906,15 +909,16 @@ namespace pyco_script
             return true;
         }
 
-        // The records, each where the previous ended, of a kind, each field a scalar or an earlier record, an enum's
+        // The records, each where the previous ended, of a kind, each field a scalar or an earlier record, but an
+        // array's element any record, a later one included, with no cycle of array records alone (06 R25), an enum's
         // each an earlier struct's, its cases' payloads, from 1 to CASES_MAXIMUM, none listed by another case or enum
         // (plans/005-data 03 C6), an optional's one such payload, its value, listed by no other (plans/005-data 04 R5);
-        // laid out below 2^31 bytes and nested at most RECORD_DEPTH_MAXIMUM deep (R21), each
-        // record's depth its fields' and one; then the struct constants, each of a record, its size, at the next
-        // multiple of 8 with zeros between, its fields canonical and its padding zero (AQ67).
+        // laid out below 2^31 bytes and nested at most RECORD_DEPTH_MAXIMUM deep (R21), each record's depth its
+        // fields' and one, an array's one whatever its element; then the struct constants, each of a record, its size,
+        // at the next multiple of 8 with zeros between, its fields canonical and its padding zero (AQ67).
         static bool _check_memory_records(_verifier_t *verifier)
         {
-            if (!core::resize(&verifier->payload_enumerations, verifier->record_count) || !core::resize(&verifier->counted, verifier->record_count))
+            if (!core::resize(&verifier->payload_enumerations, verifier->record_count) || !core::resize(&verifier->counted, verifier->record_count) || !core::resize(&verifier->chain_marks, verifier->record_count))
             {
                 verifier->refused = true;
                 return false;
@@ -939,15 +943,22 @@ namespace pyco_script
                 {
                     return _rejected(verifier, rule_t::record_field, NO_FUNCTION, NO_OFFSET);
                 }
-                verifier->counted.data[record] = _is_string(verifier, record) || _is_array(verifier, record);
+                bool array = _is_array(verifier, record);
+                verifier->counted.data[record] = _is_string(verifier, record) || array;
+                verifier->chain_marks.data[record] = 0;
                 for (uint32_t field = 0; field < fields.count; field++)
                 {
                     uint32_t type = fields.data[field];
-                    if ((type >= TYPE_COUNT || enumeration || optional) && (type < RECORD_BASE || type - RECORD_BASE >= record))
+                    // A struct's, an enum's and an optional's field names a scalar or an earlier record; an array's
+                    // element names any record, a later one included (06 R25): the array's layout is its word whatever
+                    // its element, so the layouts stay one pass in record order, and a type that holds an array of
+                    // itself is a cycle of records through the array. An array is counted whatever its element.
+                    uint32_t limit = array ? verifier->record_count : record;
+                    if ((type >= TYPE_COUNT || enumeration || optional) && (type < RECORD_BASE || type - RECORD_BASE >= limit))
                     {
                         return _rejected(verifier, rule_t::record_field, NO_FUNCTION, NO_OFFSET);
                     }
-                    verifier->counted.data[record] = verifier->counted.data[record] || (type >= RECORD_BASE && verifier->counted.data[type - RECORD_BASE]);
+                    verifier->counted.data[record] = verifier->counted.data[record] || (type >= RECORD_BASE && !array && verifier->counted.data[type - RECORD_BASE]);
                 }
                 if (!enumeration && !optional)
                 {
@@ -970,6 +981,28 @@ namespace pyco_script
             if (expected != verifier->record_field_count)
             {
                 return _rejected(verifier, rule_t::record_extent, NO_FUNCTION, NO_OFFSET);
+            }
+            // Every cycle of records passes a struct's, an enum's or an optional's record (06 R25): no source type
+            // makes an array of itself with no record between, and such a record would have no value to lay out. From
+            // each array record the chain of array records through their elements is followed once, a mark a record
+            // (on the chain being followed, or followed before), so the check is linear in the records: a chain that
+            // meets its own mark is a cycle of arrays alone.
+            for (uint32_t record = 0; record < verifier->record_count; record++)
+            {
+                uint32_t at = record;
+                while (verifier->chain_marks.data[at] == 0 && _is_array(verifier, at) && _fields_of(verifier, at).data[0] >= RECORD_BASE)
+                {
+                    verifier->chain_marks.data[at] = 1;
+                    at = _fields_of(verifier, at).data[0] - RECORD_BASE;
+                }
+                if (verifier->chain_marks.data[at] == 1)
+                {
+                    return _rejected(verifier, rule_t::record_field, NO_FUNCTION, NO_OFFSET);
+                }
+                for (at = record; verifier->chain_marks.data[at] == 1; at = _fields_of(verifier, at).data[0] - RECORD_BASE)
+                {
+                    verifier->chain_marks.data[at] = 2; // an array record with a record element, by the mark's rule
+                }
             }
             // Scratch sized exactly (R19): a layout a record, an offset a field, and two words a nesting level, which
             // record_depth bounds.
@@ -1154,6 +1187,8 @@ namespace pyco_script
         }
 
         // A child of a checked form, its `field`th: of its field's type, its case's payload, or its optional's value.
+        // An array form's element may be any form, a later one included (06 R25); its type is held to its record's
+        // element once every form's type is known (`_check_text_forms`).
         static bool _check_text_child(const _verifier_t *verifier, uint32_t index, const text_form_t &form, const text_child_t &child, uint32_t field)
         {
             if (form.kind == text_kind_t::enumeration)
@@ -1161,7 +1196,15 @@ namespace pyco_script
                 uint64_t bits = uint64_t{child.value_high} << 32 | child.value_low;
                 return child.form == 0 && is_canonical(static_cast<type_t>(form.operand), bits);
             }
-            if (child.value_low != 0 || child.value_high != 0 || child.form >= index)
+            if (child.value_low != 0 || child.value_high != 0)
+            {
+                return false;
+            }
+            if (form.kind == text_kind_t::array)
+            {
+                return child.form < verifier->text_form_count && verifier->text_forms[child.form].kind != text_kind_t::payload;
+            }
+            if (child.form >= index)
             {
                 return false;
             }
@@ -1282,6 +1325,16 @@ namespace pyco_script
             if (names != verifier->text_names_size)
             {
                 return _rejected(verifier, rule_t::text_form_name, NO_FUNCTION, NO_OFFSET);
+            }
+            // An array form's element's type, held to its record's element now that every form's type is known, since
+            // the child may be a later form (06 R25).
+            for (uint32_t index = 0; index < verifier->text_form_count; index++)
+            {
+                const text_form_t &form = verifier->text_forms[index];
+                if (form.kind == text_kind_t::array && verifier->text_types.data[verifier->text_children[form.first_child].form] != verifier->record_fields[verifier->record_words[_RECORD_WORDS * form.operand]])
+                {
+                    return _rejected(verifier, rule_t::text_form_child, NO_FUNCTION, NO_OFFSET);
+                }
             }
             for (uint32_t index = 0; index < verifier->text_format_count; index++)
             {
@@ -3836,6 +3889,7 @@ namespace pyco_script
 
         static bool _chains_meet(const _verifier_t *verifier, const _function_record_t &record, uint32_t first, uint32_t second);
         static bool _arguments_meet(_verifier_t *verifier, uint32_t index, const uint32_t *targets, const uint8_t *writable, uint32_t count, bool *overlap);
+        static bool _source_meets_destination(const _verifier_t *verifier, const _function_record_t &record, _state_t array, _state_t source);
 
         // An instruction's reads held to the states the dataflow reached (R17, R25): each read's unset rule first, in
         // its operands' order, then its type rules, a read's set within the type its row reads it as.
@@ -4302,6 +4356,12 @@ namespace pyco_script
                         case format_t::fixed_record_fill:
                             // A fill writes every element whole, releasing what each held, so its array is read too
                             // (005/06 R35): written first, by the frame's zeroing or a `zero`.
+                            // A push's array is `a` and its source `b`; a store's array is `b` and its source `a`.
+                            if ((format == format_t::array_record_push && _source_meets_destination(verifier, record, frame[instruction.a], frame[instruction.b])) ||
+                                (format == format_t::array_record_put && _source_meets_destination(verifier, record, frame[instruction.b], frame[instruction.a])))
+                            {
+                                return _rejected(verifier, rule_t::record_source_meets_destination, index, at);
+                            }
                             reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
                             reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
                             break;
@@ -4354,6 +4414,10 @@ namespace pyco_script
                             reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
                             if (instruction.opcode == opcode_t::array_insert_record)
                             {
+                                if (_source_meets_destination(verifier, record, frame[instruction.a], frame[instruction.b]))
+                                {
+                                    return _rejected(verifier, rule_t::record_source_meets_destination, index, at);
+                                }
                                 reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
                             }
                             break;
@@ -4519,6 +4583,32 @@ namespace pyco_script
                     {
                         return true;
                     }
+                }
+            }
+            return false;
+        }
+
+        // A record pushed, stored or inserted into an array from a place that holds the array's word, or a word of a
+        // storage the array lies in (06 R25, AQ227): the row makes the array's storage its own first, so such a source
+        // is the storage's one holder, and the copy would put a word naming the storage inside it, a storage reaching
+        // itself. Any other source is apart from the chain, or shares a storage the row copies first, so nothing it
+        // holds is the destination. The array's chain is walked place by place, each against the source's bytes.
+        static bool _source_meets_destination(const _verifier_t *verifier, const _function_record_t &record, _state_t array, _state_t source)
+        {
+            if (!_is_reference(array) || !_is_reference(source))
+            {
+                return false;
+            }
+            _place_t from = _place_of(verifier, record, _target_of(source));
+            if (from.root == _CONSTANT_SLOT)
+            {
+                return false;
+            }
+            for (uint32_t at = _target_of(array); at != UINT32_MAX; at = _chain_next(verifier, record, at))
+            {
+                if (_places_meet(from, _place_of(verifier, record, at)))
+                {
+                    return true;
                 }
             }
             return false;
@@ -5378,6 +5468,7 @@ namespace pyco_script
                 .text_types = {.allocator = allocator},
                 .layouts = {.allocator = allocator},
                 .counted = {.allocator = allocator},
+                .chain_marks = {.allocator = allocator},
                 .payload_enumerations = {.allocator = allocator},
                 .offsets = {.allocator = allocator},
                 .walk = {.allocator = allocator},
@@ -5427,6 +5518,7 @@ namespace pyco_script
             core::destroy(&verifier.text_types);
             core::destroy(&verifier.layouts);
             core::destroy(&verifier.counted);
+            core::destroy(&verifier.chain_marks);
             core::destroy(&verifier.payload_enumerations);
             core::destroy(&verifier.offsets);
             core::destroy(&verifier.walk);
@@ -5710,6 +5802,14 @@ namespace pyco_script
                 bool kept = true;
                 for (uint32_t field = 0; field < row.fields.count; field++, at++)
                 {
+                    offsets[at] = static_cast<uint32_t>(wide[at]);
+                    // An array's element may name a later record (06 R25, AQ228), whose entries this pass has not
+                    // written yet; an array is a word, never plain, so nothing of its element is read, as the layout
+                    // pass reads nothing of it.
+                    if (row.kind == record_kind_t::array)
+                    {
+                        continue;
+                    }
                     uint32_t type = row.fields.data[field];
                     bool scalar = type < TYPE_COUNT;
                     kept = kept && (scalar ? !is_float(static_cast<type_t>(type)) : plain[type - RECORD_BASE]);
@@ -5717,7 +5817,6 @@ namespace pyco_script
                     // A fixed array's one field stands for its length's elements, packed by its element's size (06 R2).
                     total += enumeration ? 0 : (row.kind == record_kind_t::fixed ? size * row.length : size);
                     largest = size > largest ? size : largest;
-                    offsets[at] = static_cast<uint32_t>(wide[at]);
                     if (enumeration || optional)
                     {
                         enumerations[type - RECORD_BASE] = index;

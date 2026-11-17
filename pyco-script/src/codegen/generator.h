@@ -328,6 +328,7 @@ namespace pyco_script
             core::array_t<uint32_t> array_indices;     // an IR array's index among the program's arrays, or _NONE (005/06)
             bool records_past;                         // more records than the encoding names (RECORDS_MAXIMUM)
             core::array_t<uint32_t> record_stack;      // the records' and a constant's walks
+            core::array_t<uint64_t> record_fills;      // an array record (high) whose element's record (low, an IR struct) comes later (06 R25)
             core::array_t<uint32_t> record_words;
             core::array_t<bytecode::layout_t> record_layouts;
             core::array_t<uint8_t> constant_bytes;
@@ -335,6 +336,7 @@ namespace pyco_script
             // forms it names, as a record is.
             core::array_t<uint32_t> text_forms; // an IR text type's form, or _NONE
             core::array_t<uint32_t> text_stack;
+            core::array_t<uint64_t> text_fills; // an array form (high) whose element's form (low, an IR text type) comes later (06 R25)
             core::array_t<bytecode::text_child_input_t> text_children;
 
             // The check's scratch.

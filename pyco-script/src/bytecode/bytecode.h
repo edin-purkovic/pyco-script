@@ -1268,6 +1268,9 @@ namespace pyco_script
         // Adds a fixed array's record (005/06 R2): `element` a scalar type or RECORD_BASE plus an earlier record's
         // index, and `length` its elements. Limited past RECORDS_MAXIMUM.
         [[nodiscard]] built_t add_fixed_record(builder_t *builder, uint32_t element, uint32_t length, uint32_t *index);
+        // Sets an array record's element (06 R25): a scalar type or RECORD_BASE plus any record's index, a later one
+        // included, so a type that holds an array of itself names its record through an array record made before it.
+        void set_array_element(builder_t *builder, uint32_t record, uint32_t element);
         // Declares a slot of the open function, in the order the function's slots are numbered.
         [[nodiscard]] bool add_slot(builder_t *builder, const slot_t &slot);
         // A struct constant of `record`, a node (06 R36): its own bytes and its references, three words each, as
@@ -1292,6 +1295,8 @@ namespace pyco_script
         // Adds a text form (R25) of `kind`, `name`, `operand` and `children`, after every form it names, and gives its
         // index. Limited past TEXT_FORMS_MAXIMUM.
         [[nodiscard]] built_t add_text_form(builder_t *builder, text_kind_t kind, core::string_view_t name, uint32_t operand, core::view_t<const text_child_input_t> children, uint32_t *index);
+        // Sets a text form's child's form (06 R25): an array form's element may be any form, a later one included.
+        void set_text_child_form(builder_t *builder, uint32_t form, uint32_t child, uint32_t child_form);
         // The format of `form` and `specifier` (R27), interned by both, and its index. Limited past TEXT_FORMS_MAXIMUM.
         [[nodiscard]] built_t add_text_format(builder_t *builder, uint32_t form, const core::format_specifier_t &specifier, uint32_t *index);
         // Ends the open function with its frame's size in registers, its memory's in bytes, and its counted slots, a

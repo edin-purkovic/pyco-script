@@ -156,9 +156,9 @@ namespace pyco_script
                 }
                 if (row.kind == record_kind_t::array)
                 {
-                    // A word that points at its header, a level deeper than its element (plans/005-data 06 R1, E9918).
-                    uint32_t element = row.fields.data[0];
-                    layouts[index] = {.size = 8, .alignment = 8, .depth = (element < TYPE_COUNT ? 0 : layouts[element - RECORD_BASE].depth) + 1};
+                    // A word that points at its header, one level deep whatever its element (plans/005-data 06 R1,
+                    // R25, E9918): the element may be a later record, a type that holds an array of itself.
+                    layouts[index] = {.size = 8, .alignment = 8, .depth = 1};
                     offsets[at++] = 0;
                     continue;
                 }

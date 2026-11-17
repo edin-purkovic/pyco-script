@@ -129,7 +129,7 @@ namespace pyco_script
                                                        "holder locals", "holder literals", "field array methods", "field array stores",
                                                        "arrays into optionals", "typed slice bounds", "range steps", "wide structs", "wide enums", "wide optionals", "wide arrays",
                                                        "fixed locals", "fixed comparisons", "fixed fields", "fixed fills", "fixed slices", "fixed empties", "array methods", "array searches", "fixed methods",
-                                                       "array reference loops", "element arguments"};
+                                                       "array reference loops", "element arguments", "trees built", "trees walked"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -321,6 +321,8 @@ namespace pyco_script
             uint32_t holder_fields[3]; // its fields' numbers: its `[]int`, its `[][]int`, and its `?[]int` or 0
             uint32_t wide[_WIDE_NAMES]; // the root's wide family (005/06 R36), with FEATURE_STRUCTS, each name's number or 0
             uint32_t fixed[_FIXED_NAMES]; // the root's fixed family (005/06-2b), with FEATURE_ARRAYS and FEATURE_STRUCTS
+            uint32_t tree_number;       // the root's tree, `t_N :: struct { v int, kids []t_N }` (06 R25), with
+                                        // FEATURE_ARRAYS and FEATURE_STRUCTS, or 0
             uint64_t unbudgeted;        // the wide family's bytes, its declarations' and its statements', outside the budget
             bool kept;                // false once an allocator refused
         };
@@ -2994,6 +2996,24 @@ namespace pyco_script
                 _write(state, field == 0 && _below(state, 3) == 0 ? " = [7, 8]" : "");
             }
             _write(state, " }\n\n");
+        }
+
+        // The tree (06 R25), with FEATURE_ARRAYS and FEATURE_STRUCTS: `t_N :: struct { v int, kids []t_N }`, a struct
+        // holding an array of itself, kept out of the structs the other productions walk, so only `_tree_statement`
+        // writes it; outside the budget, as the wide family is.
+        static void _write_tree(_state_t *state)
+        {
+            state->tree_number = 0;
+            if (!_has(state, FEATURE_ARRAYS) || !_has(state, FEATURE_STRUCTS))
+            {
+                return;
+            }
+            uint64_t before = state->out.bytes.count;
+            state->tree_number = _name(state);
+            _write_name(state, "t_", state->tree_number);
+            _write_name(state, " :: struct { v int, kids []t_", state->tree_number);
+            _write(state, " }\n\n");
+            state->unbudgeted += state->out.bytes.count - before;
         }
 
         // A literal's digits, from 1 to 99: a wide struct's leaves are not zero, so its node holds them.
@@ -5704,6 +5724,143 @@ namespace pyco_script
             return true;
         }
 
+        // Whether the tree may be written where the generator is: in the root's file, outside a twin.
+        static bool _tree_here(const _state_t *state)
+        {
+            return state->tree_number != 0 && state->module == 0 && state->twin == _twin_mode_t::none;
+        }
+
+        // `t_N{ .v = x }` of an `int` expression drawn.
+        static void _write_tree_value(_state_t *state)
+        {
+            _write_name(state, "t_", state->tree_number);
+            _write(state, "{ .v = ");
+            _expression(state, ir::TYPE_INT32, 0);
+            _write(state, " }");
+        }
+
+        // A tree's statement (06 R25), in a block of its own, folded into an `int` local:
+        // - built: a tree given a child, pushed into that child's children and the child inserted before itself (each
+        //   source meeting its destination, so copied first: AQ227), copied, a leaf three deep written in the copy, the
+        //   two compared, the first's children searched for the copy's, and its text measured;
+        // - walked: a chain 1 to 40 deep built by pushing each tree into a new one, then walked down to its leaf by
+        //   `kids[0]`, `pop()`, `remove(0)` or `last() ?? t_N{}` (R29's order: the storage held across the slot's
+        //   release), the chain's start, kept, compared with the leaf and its text measured.
+        // False when there is no `int` local to fold into.
+        static bool _tree_statement(_state_t *state)
+        {
+            _variable_t sink = {};
+            if (!_pick_variable(state, ir::TYPE_INT32, true, &sink))
+            {
+                return false;
+            }
+            uint64_t before = state->out.bytes.count;
+            _write(state, "{\n");
+            state->indent++;
+            if (_below(state, 2) == 0)
+            {
+                uint32_t tree = _wide_local(state);
+                _write_tree_value(state);
+                _write(state, "\n");
+                _write_indent(state);
+                _write_name(state, "v_", tree);
+                _write(state, ".kids.push(");
+                _write_tree_value(state);
+                _write(state, ")\n");
+                _write_indent(state);
+                _write_name(state, "v_", tree);
+                _write_name(state, ".kids[0].kids.push(v_", tree);
+                _write(state, ")\n");
+                _write_indent(state);
+                _write_name(state, "v_", tree);
+                _write_name(state, ".kids.insert(0, v_", tree);
+                _write(state, ".kids[0])\n");
+                uint32_t copy = _wide_local(state);
+                _write_name(state, "v_", tree);
+                _write(state, "\n");
+                _write_indent(state);
+                _write_name(state, "v_", copy);
+                _write(state, ".kids[1].kids[0].kids[0].v = ");
+                _expression(state, ir::TYPE_INT32, 0);
+                _write(state, "\n");
+                _write_indent(state);
+                _write_name(state, "v_", sink.number);
+                _write_name(state, " = v_", sink.number);
+                _write_name(state, " ^ (if v_", tree);
+                _write_name(state, " == v_", copy);
+                _write_name(state, " then 1 else 0) ^ v_", tree);
+                _write_name(state, ".kids[1].kids[0].kids[0].v ^ (v_", tree);
+                _write_name(state, ".kids.index_of(v_", copy);
+                _write_name(state, ".kids[1]) ?? -1) ^ \"{v_", tree);
+                _write(state, "}\".length()\n");
+                _count(state, construct_t::tree_built);
+            }
+            else
+            {
+                uint32_t chain = _wide_local(state);
+                _write_tree_value(state);
+                _write(state, "\n");
+                uint32_t index = _name(state);
+                _write_indent(state);
+                _write_name(state, "for v_", index);
+                _write(state, " in 0 ..< ");
+                _write_unsigned(state, 1 + _below(state, 40));
+                _write(state, " {\n");
+                state->indent++;
+                uint32_t outer = _wide_local(state);
+                _write_name(state, "t_", state->tree_number);
+                _write_name(state, "{ .v = v_", index);
+                _write(state, " }\n");
+                _write_indent(state);
+                _write_name(state, "v_", outer);
+                _write_name(state, ".kids.push(v_", chain);
+                _write(state, ")\n");
+                _write_indent(state);
+                _write_name(state, "v_", chain);
+                _write_name(state, " = v_", outer);
+                _write(state, "\n");
+                state->indent--;
+                _write_indent(state);
+                _write(state, "}\n");
+                uint32_t start = _wide_local(state);
+                _write_name(state, "v_", chain);
+                _write(state, "\n");
+                _write_indent(state);
+                _write_name(state, "while v_", chain);
+                _write(state, ".kids.length() > 0 {\n");
+                state->indent++;
+                _write_indent(state);
+                _write_name(state, "v_", chain);
+                _write_name(state, " = v_", chain);
+                static const char *const STEPS[] = {".kids[0]", ".kids.pop()", ".kids.remove(0)", ".kids.last() ?? t_"};
+                uint32_t step = _below(state, 4);
+                _write(state, STEPS[step]);
+                if (step == 3)
+                {
+                    _write_unsigned(state, state->tree_number);
+                    _write(state, "{}");
+                }
+                _write(state, "\n");
+                state->indent--;
+                _write_indent(state);
+                _write(state, "}\n");
+                _write_indent(state);
+                _write_name(state, "v_", sink.number);
+                _write_name(state, " = v_", sink.number);
+                _write_name(state, " ^ v_", chain);
+                _write_name(state, ".v ^ (if v_", start);
+                _write_name(state, " == v_", chain);
+                _write_name(state, " then 1 else 0) ^ \"{v_", start);
+                _write(state, "}\".length()\n");
+                _count(state, construct_t::tree_walked);
+            }
+            state->indent--;
+            _write_indent(state);
+            _write(state, "}");
+            state->unbudgeted += state->out.bytes.count - before; // outside the budget, as its declaration is
+            return true;
+        }
+
         static void _statement(_state_t *state, uint32_t depth)
         {
             _write_indent(state);
@@ -5717,7 +5874,9 @@ namespace pyco_script
             bool wide = !strings && !arrays && _wide_here(state) && _below(state, 12) == 0;
             // A fixed statement likewise, where the fixed family is (005/06-2b).
             bool fixed = !strings && !arrays && !wide && _fixed_here(state) && _below(state, 12) == 0;
-            uint32_t pick = strings || arrays || wide || fixed ? 0 : _below(state, 20);
+            // A tree's likewise, where the tree is (06 R25).
+            bool tree = !strings && !arrays && !wide && !fixed && _tree_here(state) && _below(state, 12) == 0;
+            uint32_t pick = strings || arrays || wide || fixed || tree ? 0 : _below(state, 20);
             bool deep = depth >= state->options.statement_depth || _spent(state);
             if (strings)
             {
@@ -5733,7 +5892,10 @@ namespace pyco_script
             else if (fixed && _fixed_statement(state))
             {
             }
-            else if (wide || fixed)
+            else if (tree && _tree_statement(state))
+            {
+            }
+            else if (wide || fixed || tree)
             {
                 _declaration(state, depth);
             }
@@ -6579,6 +6741,7 @@ namespace pyco_script
             _write_holder(state);
             _write_wide(state);
             _write_fixed(state);
+            _write_tree(state);
             _write_enumerations(state);
             if (_has(state, FEATURE_OPTIONALS))
             {

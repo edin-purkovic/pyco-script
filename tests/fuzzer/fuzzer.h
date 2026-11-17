@@ -92,6 +92,11 @@ namespace pyco_script
             const char *name;            // the run's name in its lines
             const char *corpus_path;     // the corpus at the end, after the merge, written there (write_corpus), and the
                                          // slowest input beside it as `<path>.slowest`, a corpus of one; null for none
+            // The processor clock the slowest input is told by, read as each input starts and ends: null for the input
+            // thread's own. A test plants its own schedule here, so that a run is no function of the clock is checked
+            // without the clock deciding it (AQ235). The hang bound reads the thread's own clock whatever this is.
+            uint64_t (*processor_nanoseconds)(void *clock_data);
+            void *clock_data;
         };
 
         struct result_t

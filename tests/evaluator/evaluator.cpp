@@ -147,6 +147,10 @@ namespace pyco_script
             // Arrays (plans/005-data 06): every array of the run, the program's first; the entries freed, for reuse.
             core::array_t<_array_t> arrays;
             core::array_t<uint32_t> free_arrays;
+            // The storages released to 0 whose elements are still to release (06 R25), a word, each linked through its
+            // entry's `owner` to the next; and whether the outermost release is draining it.
+            uint64_t release_queue;
+            bool releasing;
             // The run's steps and budget, which `==`'s walk spends at each pair of a dynamic array's elements, and
             // whether a walk spent past it (R33).
             uint64_t *steps;
@@ -606,12 +610,17 @@ namespace pyco_script
                 {
                     uint32_t type = types.data[field];
                     bool earlier = type >= bytecode::RECORD_BASE && type - bytecode::RECORD_BASE < index;
-                    if (!_assumed(machine, assumption_t::memory, earlier || (!enumeration && !optional && type < bytecode::TYPE_COUNT)))
+                    // An array's element names any record, a later one included (06 R25: a type that holds an array of
+                    // itself); every other field an earlier one.
+                    bool any = type >= bytecode::RECORD_BASE && type - bytecode::RECORD_BASE < count;
+                    if (!_assumed(machine, assumption_t::memory, earlier || (array && any) || (!enumeration && !optional && type < bytecode::TYPE_COUNT)))
                     {
                         return true;
                     }
                     machine->counted.data[index] = machine->counted.data[index] != 0 || (earlier && machine->counted.data[type - bytecode::RECORD_BASE] != 0) ? 1 : 0;
-                    uint64_t inner = earlier ? machine->counted_bytes.data[type - bytecode::RECORD_BASE] : 0;
+                    // An array's bound is its word alone: `_count` never enters its storage, whose elements the release
+                    // queue walks (06 R25), and its element's record may stand after it.
+                    uint64_t inner = earlier && !array ? machine->counted_bytes.data[type - bytecode::RECORD_BASE] : 0;
                     uint64_t &held = machine->counted_bytes.data[index];
                     held = row.kind == bytecode::record_kind_t::fixed ? inner * row.length : enumeration ? (inner > held ? inner : held) : held + inner;
                     if (enumeration || optional)
@@ -1192,8 +1201,11 @@ namespace pyco_script
 
         static bool _count(_machine_t *machine, uint32_t record, uint8_t *bytes, _counting_t counting);
 
-        // An array's word released (R5): its count down, and at 0 a slice's entry freed and its owner released, or an
-        // array's counted elements released, then freed. Recursive, a level a nesting level, which R21 bounds.
+        // An array's word released (R5): its count down, and at 0 a slice's entry freed and its owner released (owners
+        // never chain), a storage with no counted elements freed, and one with them queued through its entry's `owner`,
+        // free at count 0. The outermost release drains the queue: each storage's elements released as records, which
+        // may queue more, then the storage freed (06 R25): so the oracle too releases a tree of any depth flat, in no
+        // native recursion, as the VM does. False when a word is no live entry's.
         static bool _release_array(_machine_t *machine, uint64_t word)
         {
             _array_t *array = nullptr;
@@ -1209,19 +1221,44 @@ namespace pyco_script
             {
                 uint64_t owner = array->owner;
                 _free_array(machine, word);
-                return _release_array(machine, owner);
+                if (!_array_of(machine, owner, &array))
+                {
+                    return false;
+                }
+                if (array == nullptr || array->count == _PROGRAMS || --array->count != 0)
+                {
+                    return true;
+                }
+                word = owner;
             }
             uint32_t element = array->element;
-            bool held = true;
-            if (element >= bytecode::RECORD_BASE && machine->counted.data[element - bytecode::RECORD_BASE] != 0)
+            if (element < bytecode::RECORD_BASE || machine->counted.data[element - bytecode::RECORD_BASE] == 0 || array->length == 0)
             {
-                uint64_t stride = _stride_of(machine, element);
-                for (uint32_t which = 0; which < machine->arrays.data[word - 1].length && held; which++)
-                {
-                    held = _count(machine, element - bytecode::RECORD_BASE, machine->arrays.data[word - 1].bytes.data + which * stride, _counting_t::release);
-                }
+                _free_array(machine, word);
+                return true;
             }
-            _free_array(machine, word);
+            array->owner = machine->release_queue;
+            machine->release_queue = word;
+            if (machine->releasing)
+            {
+                return true; // the outermost release's drain takes it
+            }
+            machine->releasing = true;
+            bool held = true;
+            while (held && machine->release_queue != 0)
+            {
+                uint64_t storage = machine->release_queue;
+                machine->release_queue = machine->arrays.data[storage - 1].owner;
+                machine->arrays.data[storage - 1].owner = 0;
+                uint32_t held_element = machine->arrays.data[storage - 1].element;
+                uint64_t stride = _stride_of(machine, held_element);
+                for (uint32_t which = 0; which < machine->arrays.data[storage - 1].length && held; which++)
+                {
+                    held = _count(machine, held_element - bytecode::RECORD_BASE, machine->arrays.data[storage - 1].bytes.data + which * stride, _counting_t::release);
+                }
+                _free_array(machine, storage);
+            }
+            machine->releasing = false;
             return held;
         }
 
@@ -1361,6 +1398,8 @@ namespace pyco_script
                 uint64_t capacity = array->capacity < 4 ? 4 : array->capacity;
                 while (capacity < room)
                 {
+                    // Refused before the doubling past R1's bound, so a refusal put back fails at once (AQ223).
+                    PYCO_SCRIPT_ASSERT(capacity <= bytecode::ARRAY_LENGTH_MAXIMUM, "a storage's room within R1's bound (AQ223)");
                     capacity *= 2;
                 }
                 if (room > bytecode::ARRAY_LENGTH_MAXIMUM || capacity > bytecode::ARRAY_LENGTH_MAXIMUM || sizeof(bytecode::array_header_t) + capacity * stride > bytecode::ARRAY_BYTES_MAXIMUM)
@@ -1567,81 +1606,86 @@ namespace pyco_script
         // Whether a struct constant has one form, into `canonical`: each field canonical for its type, and every byte
         // no field covers zero (AQ67), walked on the walk stack (K3), the fields in increasing offset. Always true: the
         // stack is the machine's own.
-        // A struct's scalars in field order from its bytes, appended to `leaves`, each its field's canonical bits: the
-        // records' walk on the machine's stack, at most RECORD_DEPTH_MAXIMUM deep (R21). An enum's as the IR holds it
-        // (005/03 R9): its tag, then every case's payload, its tag's case from the union and every other zero, an
-        // entry at _ZEROS.
-        constexpr uint64_t _ZEROS = UINT64_MAX;
+        // A struct's scalars in field order from its bytes, appended to `leaves`, each its field's canonical bits. An
+        // enum's as the IR holds it (005/03 R9): its tag, then every case's payload, its tag's case from the union and
+        // every other zero, walked with no bytes. A string's its bytes into `text`, its leaf their first offset there
+        // above its length. An array's as the IR's interpreter gives one (005/06): each element's leaves gathered,
+        // its own arrays going to `elements` as they close, then the gathered leaves after them, its leaf their first
+        // there above its length (post-order).
+        //
+        // One loop over a walk of its own (06 R46: a type that holds an array of itself nests as deep as its data, so
+        // no walk over a value recurses). An entry is a record at its bytes and its next field, or, at _ARRAY_ENTRY,
+        // an open array and its next element. An open array's elements' leaves are gathered in a scratch stack, each
+        // array's above its parent's, and its own leaf goes at the place it was met: in the scratch while another
+        // array is open, else in `leaves`.
+        constexpr uint32_t _ARRAY_ENTRY = UINT32_MAX;
 
-        // An array as the IR's interpreter gives one (005/06): each element's leaves gathered, its own arrays going to
-        // `elements` as they are met, then the gathered leaves after them, its leaf their first there above its length
-        // (post-order). A record element's walk goes above the walk's entries already open, so the walk holds one
-        // entry for each level of the type's nesting, within RECORD_DEPTH_MAXIMUM.
-        static bool _leaves_from(_machine_t *machine, uint32_t record, const uint8_t *bytes, core::array_t<uint64_t> *leaves, core::array_t<uint8_t> *text, core::array_t<uint64_t> *elements);
-
-        static bool _array_leaves(_machine_t *machine, uint64_t word, core::array_t<uint64_t> *leaves, core::array_t<uint8_t> *text, core::array_t<uint64_t> *elements)
+        struct _leaf_entry_t
         {
-            _array_t *array = nullptr;
-            if (!_array_of(machine, word, &array))
-            {
-                return true;
-            }
-            uint32_t length = _length_of(array);
-            uint32_t place = leaves->count;
-            core::array_t<uint64_t> gathered = {.allocator = elements->allocator};
-            bool kept = core::push(leaves, uint64_t{0});
-            for (uint32_t index = 0; index < length && kept; index++)
-            {
-                uint32_t type = array->element;
-                const uint8_t *at = _elements_of(machine, array) + index * _stride_of(machine, type);
-                kept = type < bytecode::TYPE_COUNT ? core::push(&gathered, _field_bits(at, type)) : _leaves_from(machine, type - bytecode::RECORD_BASE, at, &gathered, text, elements);
-            }
-            uint32_t first = elements->count;
-            for (uint32_t leaf = 0; leaf < gathered.count && kept; leaf++)
-            {
-                kept = core::push(elements, gathered.data[leaf]);
-            }
-            core::destroy(&gathered);
-            if (kept)
-            {
-                leaves->data[place] = uint64_t{first} << 32 | length;
-            }
-            return kept;
-        }
+            uint32_t record;       // _ARRAY_ENTRY for an array
+            uint32_t field;        // a record's next field, an array's next element
+            const uint8_t *at;     // a record's bytes, nullptr for an inactive case's (its leaves zero)
+            const _array_t *array; // an array's
+            uint32_t start;        // an array's: its gathered leaves' first in the scratch
+            uint32_t place;        // an array's: its own leaf's
+        };
 
-        static bool _leaves_from(_machine_t *machine, uint32_t record, const uint8_t *bytes, core::array_t<uint64_t> *leaves, core::array_t<uint8_t> *text, core::array_t<uint64_t> *elements)
+        static bool _leaves_of(_machine_t *machine, uint32_t record, const uint8_t *bytes, core::array_t<uint64_t> *leaves, core::array_t<uint8_t> *text, core::array_t<uint64_t> *elements)
         {
-            uint32_t floor = machine->walk_count;
-            _push_walk(machine, uint64_t(record) << 32, 0);
-            while (machine->walk_count > floor)
+            core::array_t<_leaf_entry_t> walk = {.allocator = elements->allocator};
+            core::array_t<uint64_t> scratch = {.allocator = elements->allocator};
+            uint32_t arrays = 0; // the arrays open, whose leaves go to the scratch
+            bool kept = core::push(&walk, _leaf_entry_t{.record = record, .field = 0, .at = bytes, .array = nullptr, .start = 0, .place = 0});
+            bool broken = false; // a broken assumption ends the walk; the outcome is the assumption's
+            while (kept && !broken && walk.count > 0)
             {
-                uint64_t &top = machine->walk[machine->walk_count - 2];
-                uint64_t base = machine->walk[machine->walk_count - 1];
-                uint32_t held = static_cast<uint32_t>(top >> 32);
-                uint32_t field = static_cast<uint32_t>(top);
+                _leaf_entry_t top = walk.data[walk.count - 1];
+                core::array_t<uint64_t> *into = arrays > 0 ? &scratch : leaves;
+                if (top.record == _ARRAY_ENTRY)
+                {
+                    if (top.field == top.array->length)
+                    {
+                        // Closed: its gathered leaves to `elements`, its own leaf at its place.
+                        uint32_t first = elements->count;
+                        for (uint32_t leaf = top.start; leaf < scratch.count && kept; leaf++)
+                        {
+                            kept = core::push(elements, scratch.data[leaf]);
+                        }
+                        scratch.count = top.start;
+                        walk.count--;
+                        arrays--;
+                        (arrays > 0 ? &scratch : leaves)->data[top.place] = uint64_t{first} << 32 | top.array->length;
+                        continue;
+                    }
+                    walk.data[walk.count - 1].field++;
+                    uint32_t type = top.array->element;
+                    const uint8_t *at = _elements_of(machine, top.array) + top.field * _stride_of(machine, type);
+                    kept = type < bytecode::TYPE_COUNT ? core::push(&scratch, _field_bits(at, type)) : core::push(&walk, _leaf_entry_t{.record = type - bytecode::RECORD_BASE, .field = 0, .at = at, .array = nullptr, .start = 0, .place = 0});
+                    continue;
+                }
+                uint32_t held = top.record;
+                uint32_t field = top.field;
+                const uint8_t *base = top.at;
                 core::view_t<const uint32_t> types = bytecode::record(machine->program, held).fields;
                 if (bytecode::record(machine->program, held).kind == bytecode::record_kind_t::string)
                 {
-                    // A string as the IR's interpreter gives one (005/05): its bytes into the text, its leaf their
-                    // first offset there above its length; an inactive case's "".
-                    machine->walk_count -= 2;
+                    // An inactive case's string is "".
+                    walk.count--;
                     uint64_t word = 0;
-                    if (base != _ZEROS)
+                    if (base != nullptr)
                     {
-                        memcpy(&word, bytes + base, sizeof(word));
+                        memcpy(&word, base, sizeof(word));
                     }
                     _text_t *held_text = nullptr;
                     if (!_text_of(machine, word, &held_text))
                     {
-                        return true;
+                        broken = true;
+                        break;
                     }
                     uint32_t offset = text->count;
                     uint32_t length = _length_of(held_text);
-                    if (!core::resize(text, offset + length) || !core::push(leaves, uint64_t{offset} << 32 | length))
-                    {
-                        return false;
-                    }
-                    if (length > 0)
+                    kept = core::resize(text, offset + length) && core::push(into, uint64_t{offset} << 32 | length);
+                    if (kept && length > 0)
                     {
                         memcpy(text->data + offset, _bytes_of(held_text), length);
                     }
@@ -1649,64 +1693,60 @@ namespace pyco_script
                 }
                 if (bytecode::record(machine->program, held).kind == bytecode::record_kind_t::array)
                 {
-                    machine->walk_count -= 2;
+                    walk.count--;
                     uint64_t word = 0;
-                    if (base != _ZEROS)
+                    if (base != nullptr)
                     {
-                        memcpy(&word, bytes + base, sizeof(word));
+                        memcpy(&word, base, sizeof(word));
                     }
-                    if (!_array_leaves(machine, word, leaves, text, elements))
+                    _array_t *array = nullptr;
+                    if (!_array_of(machine, word, &array))
                     {
-                        return false;
+                        broken = true;
+                        break;
+                    }
+                    uint32_t place = into->count;
+                    kept = core::push(into, uint64_t{elements->count} << 32); // the empty array's leaf as it stands
+                    if (kept && _length_of(array) > 0)
+                    {
+                        kept = core::push(&walk, _leaf_entry_t{.record = _ARRAY_ENTRY, .field = 0, .at = nullptr, .array = array, .start = scratch.count, .place = place});
+                        arrays += kept ? 1 : 0;
                     }
                     continue;
                 }
                 if (field == types.count && _is_optional(machine, held))
                 {
                     // An optional as the IR holds it: its payload's leaves, then its presence (005/04 R5).
-                    top++;
-                    if (!core::push(leaves, base == _ZEROS ? uint64_t{0} : uint64_t{bytes[base + _presence_of(machine, held)]}))
-                    {
-                        return false;
-                    }
+                    walk.data[walk.count - 1].field++;
+                    kept = core::push(into, base == nullptr ? uint64_t{0} : uint64_t{base[_presence_of(machine, held)]});
                     continue;
                 }
                 if (field >= _field_count(machine, held))
                 {
-                    machine->walk_count -= 2;
+                    walk.count--;
                     continue;
                 }
-                top++;
+                walk.data[walk.count - 1].field++;
                 uint32_t type = 0;
                 uint64_t place = _field_place(machine, held, field, &type);
-                uint64_t at = base == _ZEROS ? _ZEROS : base + place;
+                const uint8_t *at = base == nullptr ? nullptr : base + place;
                 if (_is_enumeration(machine, held))
                 {
-                    uint32_t tag = base == _ZEROS ? 0 : static_cast<uint32_t>(_field_bits(bytes + base, static_cast<uint32_t>(bytecode::type_t::uint32)));
-                    if (field == 0 && !core::push(leaves, uint64_t{tag}))
-                    {
-                        return false;
-                    }
-                    _push_walk(machine, uint64_t(type - bytecode::RECORD_BASE) << 32, field == tag ? at : _ZEROS);
+                    uint32_t tag = base == nullptr ? 0 : static_cast<uint32_t>(_field_bits(base, static_cast<uint32_t>(bytecode::type_t::uint32)));
+                    kept = (field != 0 || core::push(into, uint64_t{tag})) &&
+                           core::push(&walk, _leaf_entry_t{.record = type - bytecode::RECORD_BASE, .field = 0, .at = field == tag ? at : nullptr, .array = nullptr, .start = 0, .place = 0});
                     continue;
                 }
                 if (type < bytecode::TYPE_COUNT)
                 {
-                    if (!core::push(leaves, at == _ZEROS ? 0 : _field_bits(bytes + at, type)))
-                    {
-                        return false;
-                    }
+                    kept = core::push(into, at == nullptr ? 0 : _field_bits(at, type));
                     continue;
                 }
-                _push_walk(machine, uint64_t(type - bytecode::RECORD_BASE) << 32, at);
+                kept = core::push(&walk, _leaf_entry_t{.record = type - bytecode::RECORD_BASE, .field = 0, .at = at, .array = nullptr, .start = 0, .place = 0});
             }
-            return true;
-        }
-
-        static bool _leaves_of(_machine_t *machine, uint32_t record, const uint8_t *bytes, core::array_t<uint64_t> *leaves, core::array_t<uint8_t> *text, core::array_t<uint64_t> *elements)
-        {
-            machine->walk_count = 0;
-            return _leaves_from(machine, record, bytes, leaves, text, elements);
+            core::destroy(&scratch);
+            core::destroy(&walk);
+            return kept;
         }
 
         // A struct constant's record whole in `machine->expanded` (plans/005-data 06 R36), written by its own walk: a
@@ -1901,8 +1941,7 @@ namespace pyco_script
         // Two structs of `record` equal field by field, in declaration order, a float by IEEE (11 "Equality"): every
         // field walked, with no shortcut by bytes, so the VM's byte compare of a plain record has an independent check.
         // Two enums equal by their tags, then their case's payloads (005/03 R9), and two optionals by their presence,
-        // then their values where both have one (005/04 R6).
-        static bool _equal(_machine_t *machine, uint32_t record, const uint8_t *left, const uint8_t *right, bool *equal);
+        // then their values where both have one (005/04 R6). Below, after the scalars'.
 
         // Two scalars of `type` by core's `==`: a float's by IEEE, so a NaN equals nothing (11 "Equality").
         static bool _scalars_equal(const uint8_t *left, const uint8_t *right, uint32_t type)
@@ -1914,41 +1953,24 @@ namespace pyco_script
             return result != 0;
         }
 
-        // Two arrays' words by their elements (plans/005-data 06 R10): equal lengths, then each pair, never by the
-        // words alone, since an element may be a NaN. Each pair spends one of the run's steps, the differing pair
-        // included, in the VM's order; past the budget the walk stops unequal, `exhausted` set (R33).
-        static bool _arrays_equal(_machine_t *machine, uint32_t element, uint64_t first, uint64_t second, bool *equal)
+        // An entry of the oracle's equality walk: two records' bytes and the next field, or, `elements` set, two
+        // arrays' elements of `type`, `count` of them, `next` the next pair.
+        struct _equal_entry_t
         {
-            _array_t *arrays[2] = {};
-            if (!_array_of(machine, first, &arrays[0]) || !_array_of(machine, second, &arrays[1]))
-            {
-                return true;
-            }
-            *equal = _length_of(arrays[0]) == _length_of(arrays[1]);
-            uint64_t stride = _stride_of(machine, element);
-            uint32_t length = _length_of(arrays[0]);
-            for (uint32_t which = 0; which < length && *equal; which++)
-            {
-                if (++*machine->steps > machine->step_budget)
-                {
-                    machine->exhausted = true;
-                    *equal = false;
-                    return true;
-                }
-                const uint8_t *left = _elements_of(machine, &machine->arrays.data[first - 1]) + which * stride;
-                const uint8_t *right = _elements_of(machine, &machine->arrays.data[second - 1]) + which * stride;
-                if (element < bytecode::TYPE_COUNT)
-                {
-                    *equal = _scalars_equal(left, right, element);
-                }
-                else if (!_equal(machine, element - bytecode::RECORD_BASE, left, right, equal))
-                {
-                    return false;
-                }
-            }
-            return true;
-        }
+            const uint8_t *left;
+            const uint8_t *right;
+            uint32_t type;
+            uint32_t next;
+            uint32_t count;
+            bool elements;
+        };
 
+        // Two records of `record` equal, walked depth first in field and element order on a stack of the oracle's own
+        // from the allocator, so a type that holds an array of itself (06 R25) compares at any depth: two arrays by
+        // their lengths, then each pair of elements (plans/005-data 06 R10), each pair spending one of the run's
+        // steps, the differing pair included, in the VM's order, and past the budget the walk stops unequal,
+        // `exhausted` set (R33); never by the words alone, since an element may be a NaN, and two arrays of one storage
+        // walked as any two are (11: each pair a step). False when refused.
         static bool _equal(_machine_t *machine, uint32_t record, const uint8_t *left, const uint8_t *right, bool *equal)
         {
             *equal = true;
@@ -1958,88 +1980,119 @@ namespace pyco_script
             {
                 return false;
             }
-            uint64_t walk[2 * bytecode::RECORD_DEPTH_MAXIMUM];
-            uint32_t walk_count = 0;
-            walk[walk_count++] = uint64_t(record) << 32;
-            walk[walk_count++] = 0;
-            while (walk_count > 0 && *equal)
+            core::array_t<_equal_entry_t> walk = {.allocator = machine->arrays.allocator};
+            bool kept = core::push(&walk, {.left = left, .right = right, .type = record, .next = 0, .count = 0, .elements = false});
+            while (kept && walk.count > 0 && *equal)
             {
-                uint64_t &top = walk[walk_count - 2];
-                uint64_t base = walk[walk_count - 1];
-                uint32_t held = static_cast<uint32_t>(top >> 32);
-                uint32_t field = static_cast<uint32_t>(top);
+                _equal_entry_t &top = walk.data[walk.count - 1];
+                if (top.elements)
+                {
+                    if (top.next == top.count)
+                    {
+                        walk.count--;
+                        continue;
+                    }
+                    if (++*machine->steps > machine->step_budget)
+                    {
+                        machine->exhausted = true;
+                        *equal = false;
+                        break;
+                    }
+                    uint32_t element = top.type;
+                    uint64_t stride = _stride_of(machine, element);
+                    const uint8_t *one = top.left + top.next * stride;
+                    const uint8_t *other = top.right + top.next * stride;
+                    top.next++;
+                    if (element < bytecode::TYPE_COUNT)
+                    {
+                        *equal = _scalars_equal(one, other, element);
+                        continue;
+                    }
+                    kept = _pay(machine, unpaid_class_t::walked, _record_size(machine, element - bytecode::RECORD_BASE)) &&
+                           core::push(&walk, {.left = one, .right = other, .type = element - bytecode::RECORD_BASE, .next = 0, .count = 0, .elements = false});
+                    continue;
+                }
+                uint32_t held = top.type;
+                uint32_t field = top.next;
+                const uint8_t *base_left = top.left;
+                const uint8_t *base_right = top.right;
                 core::view_t<const uint32_t> types = bytecode::record(machine->program, held).fields;
                 bytecode::record_kind_t kind = bytecode::record(machine->program, held).kind;
                 if (kind == bytecode::record_kind_t::string || kind == bytecode::record_kind_t::array)
                 {
                     // A string by its bytes (005/05 R4), an array by its elements (06 R10).
-                    walk_count -= 2;
+                    walk.count--;
                     uint64_t words[2] = {};
-                    memcpy(&words[0], left + base, sizeof(uint64_t));
-                    memcpy(&words[1], right + base, sizeof(uint64_t));
+                    memcpy(&words[0], base_left, sizeof(uint64_t));
+                    memcpy(&words[1], base_right, sizeof(uint64_t));
                     if (kind == bytecode::record_kind_t::array)
                     {
-                        if (!_arrays_equal(machine, types.data[0], words[0], words[1], equal))
+                        _array_t *arrays[2] = {};
+                        if (!_array_of(machine, words[0], &arrays[0]) || !_array_of(machine, words[1], &arrays[1]))
                         {
-                            return false;
+                            break; // the memory assumption broken, as `_array_of` says
+                        }
+                        *equal = _length_of(arrays[0]) == _length_of(arrays[1]);
+                        if (*equal && _length_of(arrays[0]) > 0)
+                        {
+                            kept = core::push(&walk, {.left = _elements_of(machine, arrays[0]), .right = _elements_of(machine, arrays[1]), .type = types.data[0], .next = 0, .count = _length_of(arrays[0]), .elements = true});
                         }
                         continue;
                     }
                     _text_t *texts[2] = {};
                     if (!_text_of(machine, words[0], &texts[0]) || !_text_of(machine, words[1], &texts[1]))
                     {
-                        return true;
+                        break;
                     }
                     uint32_t shorter = _length_of(texts[0]) < _length_of(texts[1]) ? _length_of(texts[0]) : _length_of(texts[1]);
                     if (!_pay(machine, unpaid_class_t::copied, shorter))
                     {
-                        return false;
+                        kept = false;
+                        break;
                     }
                     *equal = _length_of(texts[0]) == _length_of(texts[1]) && (_length_of(texts[0]) == 0 || memcmp(_bytes_of(texts[0]), _bytes_of(texts[1]), _length_of(texts[0])) == 0);
                     continue;
                 }
                 if (field == _field_count(machine, held))
                 {
-                    walk_count -= 2;
+                    walk.count--;
                     continue;
                 }
                 if (_is_optional(machine, held))
                 {
-                    top = uint64_t(held) << 32 | types.count;
-                    uint64_t presence = base + _presence_of(machine, held);
-                    *equal = left[presence] == right[presence];
-                    if (*equal && left[presence] != 0)
+                    top.next = types.count;
+                    uint64_t presence = _presence_of(machine, held);
+                    *equal = base_left[presence] == base_right[presence];
+                    if (*equal && base_left[presence] != 0)
                     {
-                        walk[walk_count++] = uint64_t(types.data[0] - bytecode::RECORD_BASE) << 32;
-                        walk[walk_count++] = base;
+                        kept = core::push(&walk, {.left = base_left, .right = base_right, .type = types.data[0] - bytecode::RECORD_BASE, .next = 0, .count = 0, .elements = false});
                     }
                     continue;
                 }
                 if (_is_enumeration(machine, held))
                 {
-                    top = uint64_t(held) << 32 | types.count;
-                    uint64_t tag = _field_bits(left + base, static_cast<uint32_t>(bytecode::type_t::uint32));
-                    *equal = tag == _field_bits(right + base, static_cast<uint32_t>(bytecode::type_t::uint32));
+                    top.next = types.count;
+                    uint64_t tag = _field_bits(base_left, static_cast<uint32_t>(bytecode::type_t::uint32));
+                    *equal = tag == _field_bits(base_right, static_cast<uint32_t>(bytecode::type_t::uint32));
                     if (*equal)
                     {
-                        walk[walk_count++] = uint64_t(types.data[tag] - bytecode::RECORD_BASE) << 32;
-                        walk[walk_count++] = base + machine->offsets.data[machine->field_first.data[held] + tag];
+                        uint64_t at = machine->offsets.data[machine->field_first.data[held] + tag];
+                        kept = core::push(&walk, {.left = base_left + at, .right = base_right + at, .type = types.data[tag] - bytecode::RECORD_BASE, .next = 0, .count = 0, .elements = false});
                     }
                     continue;
                 }
-                top++;
+                top.next++;
                 uint32_t type = 0;
-                uint64_t at = base + _field_place(machine, held, field, &type);
+                uint64_t at = _field_place(machine, held, field, &type);
                 if (type < bytecode::TYPE_COUNT)
                 {
-                    *equal = _scalars_equal(left + at, right + at, type);
+                    *equal = _scalars_equal(base_left + at, base_right + at, type);
                     continue;
                 }
-                PYCO_SCRIPT_ASSERT(walk_count + 2 <= 2 * bytecode::RECORD_DEPTH_MAXIMUM, "a record's nesting within RECORD_DEPTH_MAXIMUM");
-                walk[walk_count++] = uint64_t(type - bytecode::RECORD_BASE) << 32;
-                walk[walk_count++] = at;
+                kept = core::push(&walk, {.left = base_left + at, .right = base_right + at, .type = type - bytecode::RECORD_BASE, .next = 0, .count = 0, .elements = false});
             }
-            return true;
+            core::destroy(&walk);
+            return kept;
         }
 
         // A string's word written into a slot whose old word is released after, since the new may be made from it.
@@ -3683,270 +3736,322 @@ namespace pyco_script
             return machine->offsets.data[machine->field_first.data[record] + field];
         }
 
-        // A value of form `index`, recursing over its nesting, which the memory assumption holds to
-        // RECORD_DEPTH_MAXIMUM levels of records (the evaluator's own way: a recursion that deep is bounded, unlike the
-        // program's). `at` its bytes, or at the top `bits` its register's: a scalar's, or a record's reference resolved
-        // to `at`.
-        static bool _text_value(_text_writer_t *writer, uint32_t index, const uint8_t *at, uint64_t bits, bool top, bool direct, const core::format_specifier_t *specifier, uint32_t depth);
-
-        // A value of a form that is no distinct type's, which _text_value has walked past.
-        static bool _text_inner(_text_writer_t *writer, uint32_t index, const uint8_t *at, uint64_t bits, bool top, bool direct, const core::format_specifier_t *specifier, uint32_t depth)
+        // A container of a value's text form left open while its children are written (06 R46: a type that holds an
+        // array of itself nests as deep as its data, so the writer keeps its open containers on a stack of its own
+        // and never recurses): a fixed array's elements in place, an array's through its word, or a record's fields,
+        // by name for a structure's and positionally for a payload's. Once its children are written come its closer
+        // and the `)`s of what wrapped it, its distinct types and an optional's `some(`.
+        enum class _text_open_kind_t : uint8_t
         {
-            _machine_t *machine = writer->machine;
-            if (!_assumed(machine, assumption_t::memory, depth <= bytecode::RECORD_DEPTH_MAXIMUM + 1))
-            {
-                writer->broken = true;
-                return false;
-            }
-            bytecode::text_form_t form = {};
-            if (!_text_form_at(writer, index, &form))
-            {
-                return false;
-            }
-            switch (form.kind)
-            {
-            case bytecode::text_kind_t::scalar:
-            case bytecode::text_kind_t::enumeration:
-            {
-                bytecode::type_t type = static_cast<bytecode::type_t>(form.operand);
-                writer->broken = writer->broken || !_assumed(machine, assumption_t::memory, form.operand < bytecode::TYPE_COUNT);
-                if (writer->broken)
-                {
-                    return false;
-                }
-                uint64_t value = top ? bits : _field_bits(at, form.operand);
-                if (form.kind == bytecode::text_kind_t::scalar)
-                {
-                    return _text_scalar(writer, type, value, specifier);
-                }
-                for (uint32_t case_index = 0; case_index < form.child_count; case_index++)
-                {
-                    bytecode::text_child_t child = {};
-                    if (!_text_child_at(writer, form, case_index, &child))
-                    {
-                        return false;
-                    }
-                    if ((uint64_t{child.value_high} << 32 | child.value_low) == value)
-                    {
-                        return _text_write_name(writer, form.name_first, form.name_length) && _text_write(writer, core::text(".")) && _text_write_name(writer, child.name_first, child.name_length);
-                    }
-                }
-                return _text_scalar(writer, type, value, nullptr);
-            }
-            case bytecode::text_kind_t::string:
-            {
-                uint64_t word = 0;
-                memcpy(&word, at, sizeof(word)); // a string's record's slot: its reference resolved, at the top too
-                return _text_string(writer, word, direct);
-            }
-            default:
-                break;
-            }
-            // A record's: its form held to the record's kind and its fields, each child to its field's type.
-            bool fits = form.operand < bytecode::record_count(machine->program);
-            bytecode::record_t record = fits ? bytecode::record(machine->program, form.operand) : bytecode::record_t{};
-            switch (form.kind)
-            {
-            case bytecode::text_kind_t::structure:
-            case bytecode::text_kind_t::payload:
-                fits = fits && record.kind == bytecode::record_kind_t::structure && record.fields.count == form.child_count;
-                break;
-            case bytecode::text_kind_t::cases:
-                fits = fits && record.kind == bytecode::record_kind_t::enumeration && record.fields.count == form.child_count;
-                break;
-            case bytecode::text_kind_t::result:
-                fits = fits && record.kind == bytecode::record_kind_t::enumeration && record.fields.count == 2 && form.child_count == 2;
-                break;
-            case bytecode::text_kind_t::optional:
-                fits = fits && record.kind == bytecode::record_kind_t::optional && form.child_count == 1 && bytecode::record(machine->program, _payload_of(machine, form.operand)).fields.count == 1;
-                break;
-            case bytecode::text_kind_t::array:
-                fits = fits && record.kind == bytecode::record_kind_t::array && form.child_count == 1;
-                break;
-            case bytecode::text_kind_t::fixed:
-                fits = fits && record.kind == bytecode::record_kind_t::fixed && form.child_count == 1;
-                break;
-            default:
-                fits = false;
-                break;
-            }
-            if (!_assumed(machine, assumption_t::memory, fits))
-            {
-                writer->broken = true;
-                return false;
-            }
-            if (form.kind == bytecode::text_kind_t::fixed)
-            {
-                // `[a, b]` as an array's, its elements in place; of length 0 its type, `[0]int{}` (005/06 R12).
-                bytecode::text_child_t child = {};
-                uint32_t type = 0;
-                if (!_text_child_at(writer, form, 0, &child) || !_text_type(writer, child.form, &type) || !_assumed(machine, assumption_t::memory, child.form < index && type == record.fields.data[0]))
-                {
-                    writer->broken = true;
-                    return false;
-                }
-                if (record.length == 0)
-                {
-                    return _text_write_name(writer, form.name_first, form.name_length) && _text_write(writer, core::text("{}"));
-                }
-                uint64_t stride = _stride_of(machine, record.fields.data[0]);
-                bool written = _text_write(writer, core::text("["));
-                for (uint32_t which = 0; which < record.length && written; which++)
-                {
-                    written = (which == 0 || _text_write(writer, core::text(", "))) && _text_value(writer, child.form, at + which * stride, 0, false, false, nullptr, depth + 1);
-                }
-                return written && _text_write(writer, core::text("]"));
-            }
-            if (form.kind == bytecode::text_kind_t::array)
-            {
-                // `[a, b]`, its elements by their form; the empty array with its type, `[]int{}` (005/06 R12).
-                bytecode::text_child_t child = {};
-                uint32_t type = 0;
-                if (!_text_child_at(writer, form, 0, &child) || !_text_type(writer, child.form, &type) || !_assumed(machine, assumption_t::memory, child.form < index && type == record.fields.data[0]))
-                {
-                    writer->broken = true;
-                    return false;
-                }
-                uint64_t word = 0;
-                memcpy(&word, at, sizeof(word));
-                _array_t *array = nullptr;
-                if (!_array_of(machine, word, &array))
-                {
-                    writer->broken = true;
-                    return false;
-                }
-                uint32_t length = _length_of(array);
-                if (length == 0)
-                {
-                    return _text_write_name(writer, form.name_first, form.name_length) && _text_write(writer, core::text("{}"));
-                }
-                uint64_t stride = _stride_of(machine, record.fields.data[0]);
-                bool written = _text_write(writer, core::text("["));
-                for (uint32_t which = 0; which < length && written; which++)
-                {
-                    // The table may not move while a text is written: nothing here makes an array.
-                    const uint8_t *element = _elements_of(machine, &machine->arrays.data[word - 1]) + which * stride;
-                    written = (which == 0 || _text_write(writer, core::text(", "))) && _text_value(writer, child.form, element, 0, false, false, nullptr, depth + 1);
-                }
-                return written && _text_write(writer, core::text("]"));
-            }
-            if (form.kind == bytecode::text_kind_t::optional)
-            {
-                uint32_t payload = _payload_of(machine, form.operand);
-                bytecode::text_child_t child = {};
-                uint32_t type = 0;
-                if (!_text_child_at(writer, form, 0, &child) || !_text_type(writer, child.form, &type) || !_assumed(machine, assumption_t::memory, child.form < index && type == bytecode::record(machine->program, payload).fields.data[0]))
-                {
-                    writer->broken = true;
-                    return false;
-                }
-                if (at[_presence_of(machine, form.operand)] == 0)
-                {
-                    return _text_write(writer, core::text("none"));
-                }
-                bytecode::text_form_t value = {};
-                if (!_text_form_at(writer, child.form, &value))
-                {
-                    return false;
-                }
-                const uint8_t *held = at + _text_offset(machine, payload, 0);
-                if (value.kind == bytecode::text_kind_t::optional)
-                {
-                    return _text_write(writer, core::text("some(")) && _text_value(writer, child.form, held, 0, false, false, nullptr, depth + 1) && _text_write(writer, core::text(")"));
-                }
-                return _text_value(writer, child.form, held, 0, false, false, nullptr, depth + 1);
-            }
-            uint32_t record_index = form.operand;
-            uint32_t children = form.child_count;
-            bool written = true;
-            if (form.kind == bytecode::text_kind_t::cases || form.kind == bytecode::text_kind_t::result)
-            {
-                uint32_t tag = 0;
-                memcpy(&tag, at, sizeof(tag));
-                if (tag >= form.child_count)
-                {
-                    return _text_scalar(writer, bytecode::type_t::uint32, tag, nullptr);
-                }
-                bytecode::text_child_t chosen = {};
-                bytecode::text_form_t payload = {};
-                if (!_text_child_at(writer, form, tag, &chosen) || !_text_form_at(writer, chosen.form, &payload) ||
-                    !_assumed(machine, assumption_t::memory, chosen.form < index && payload.kind == bytecode::text_kind_t::payload && payload.operand + bytecode::RECORD_BASE == record.fields.data[tag]))
-                {
-                    writer->broken = true;
-                    return false;
-                }
-                written = form.kind == bytecode::text_kind_t::result ? _text_write(writer, tag == 0 ? core::text("ok(") : core::text("failed("))
-                                                                     : _text_write_name(writer, form.name_first, form.name_length) && _text_write(writer, core::text(".")) && _text_write_name(writer, chosen.name_first, chosen.name_length);
-                if (!written || (form.kind == bytecode::text_kind_t::cases && payload.child_count == 0))
-                {
-                    return written;
-                }
-                written = form.kind == bytecode::text_kind_t::result || _text_write(writer, core::text("("));
-                // Its payload's fields, positionally.
-                at = at + _text_offset(machine, record_index, tag);
-                index = chosen.form;
-                form = payload;
-                record_index = payload.operand;
-                children = payload.child_count;
-                bytecode::record_t payload_record = bytecode::record(machine->program, record_index);
-                if (!_assumed(machine, assumption_t::memory, payload_record.kind == bytecode::record_kind_t::structure && payload_record.fields.count == children))
-                {
-                    writer->broken = true;
-                    return false;
-                }
-                record = payload_record;
-            }
-            else if (form.kind == bytecode::text_kind_t::structure)
-            {
-                written = _text_write_name(writer, form.name_first, form.name_length) && _text_write(writer, children == 0 ? core::text(" {}") : core::text(" { "));
-                if (children == 0)
-                {
-                    return written;
-                }
-            }
-            bool fields = form.kind == bytecode::text_kind_t::structure;
-            for (uint32_t field = 0; field < children && written; field++)
-            {
-                bytecode::text_child_t child = {};
-                uint32_t type = 0;
-                if (!_text_child_at(writer, form, field, &child) || !_text_type(writer, child.form, &type) || !_assumed(machine, assumption_t::memory, child.form < index && type == record.fields.data[field]))
-                {
-                    writer->broken = true;
-                    return false;
-                }
-                written = (field == 0 || _text_write(writer, core::text(", "))) && (!fields || (_text_write(writer, core::text(".")) && _text_write_name(writer, child.name_first, child.name_length) && _text_write(writer, core::text(" = "))));
-                written = written && _text_value(writer, child.form, at + _text_offset(machine, record_index, field), 0, false, false, nullptr, depth + 1);
-            }
-            return written && _text_write(writer, fields ? core::text(" }") : core::text(")"));
-        }
+            fixed,
+            array,
+            fields,
+        };
 
-        // A value of form `index`: each distinct type around it written as its name and `(`, a loop, each base an
-        // earlier form, then its value, then their `)`s, so the recursion is the records' nesting alone.
-        static bool _text_value(_text_writer_t *writer, uint32_t index, const uint8_t *at, uint64_t bits, bool top, bool direct, const core::format_specifier_t *specifier, uint32_t depth)
+        struct _text_open_t
         {
-            uint32_t closings = 0;
-            bytecode::text_form_t form = {};
-            while (_text_form_at(writer, index, &form) && form.kind == bytecode::text_kind_t::distinct)
-            {
-                writer->broken = writer->broken || !_assumed(writer->machine, assumption_t::memory, form.operand < index);
-                if (writer->broken || !_text_write_name(writer, form.name_first, form.name_length) || !_text_write(writer, core::text("(")))
-                {
-                    return false;
-                }
-                closings++;
-                direct = false;
-                specifier = nullptr;
-                index = form.operand;
-            }
-            if (writer->broken || !_text_inner(writer, index, at, bits, top, direct, specifier, depth))
-            {
-                return false;
-            }
+            _text_open_kind_t kind;
+            bool named;                 // a structure's fields, each written `.name = `
+            uint32_t index;             // its form; a field's form is held below it
+            bytecode::text_form_t form; // a record's, its children's forms
+            bytecode::record_t record;  // a record's, its fields' types
+            uint32_t record_index;      // a record's, its fields' offsets
+            uint32_t element;           // an array's or a fixed array's element form
+            const uint8_t *at;          // a fixed array's or a record's bytes
+            uint64_t word;              // an array's
+            uint64_t stride;            // an array's or a fixed array's
+            uint32_t next;              // the next child
+            uint32_t count;             // its children
+            uint32_t closings;          // the `)`s after its closer
+        };
+
+        static bool _text_close(_text_writer_t *writer, uint32_t closings)
+        {
             bool written = true;
             for (uint32_t closing = 0; closing < closings && written; closing++)
             {
                 written = _text_write(writer, core::text(")"));
             }
+            return written;
+        }
+
+        // Begins a value of form `index`, `closings` the `)`s owed once it is written: its distinct types written as
+        // their names and `(`, each base an earlier form, then a leaf written whole with its `)`s, or its container
+        // written up to its first child and pushed onto `open`. `at` its bytes, or at the top `bits` its register's:
+        // a scalar's, or a record's reference resolved to `at`. An optional's value is begun in the same loop.
+        static bool _text_begin(_text_writer_t *writer, core::array_t<_text_open_t> *open, uint32_t index, const uint8_t *at, uint64_t bits, bool top, bool direct, const core::format_specifier_t *specifier, uint32_t closings)
+        {
+            _machine_t *machine = writer->machine;
+            for (;;)
+            {
+                bytecode::text_form_t form = {};
+                while (_text_form_at(writer, index, &form) && form.kind == bytecode::text_kind_t::distinct)
+                {
+                    writer->broken = writer->broken || !_assumed(machine, assumption_t::memory, form.operand < index);
+                    if (writer->broken || !_text_write_name(writer, form.name_first, form.name_length) || !_text_write(writer, core::text("(")))
+                    {
+                        return false;
+                    }
+                    closings++;
+                    direct = false;
+                    specifier = nullptr;
+                    index = form.operand;
+                }
+                if (writer->broken)
+                {
+                    return false;
+                }
+                switch (form.kind)
+                {
+                case bytecode::text_kind_t::scalar:
+                case bytecode::text_kind_t::enumeration:
+                {
+                    bytecode::type_t type = static_cast<bytecode::type_t>(form.operand);
+                    writer->broken = writer->broken || !_assumed(machine, assumption_t::memory, form.operand < bytecode::TYPE_COUNT);
+                    if (writer->broken)
+                    {
+                        return false;
+                    }
+                    uint64_t value = top ? bits : _field_bits(at, form.operand);
+                    if (form.kind == bytecode::text_kind_t::scalar)
+                    {
+                        return _text_scalar(writer, type, value, specifier) && _text_close(writer, closings);
+                    }
+                    for (uint32_t case_index = 0; case_index < form.child_count; case_index++)
+                    {
+                        bytecode::text_child_t child = {};
+                        if (!_text_child_at(writer, form, case_index, &child))
+                        {
+                            return false;
+                        }
+                        if ((uint64_t{child.value_high} << 32 | child.value_low) == value)
+                        {
+                            return _text_write_name(writer, form.name_first, form.name_length) && _text_write(writer, core::text(".")) && _text_write_name(writer, child.name_first, child.name_length) && _text_close(writer, closings);
+                        }
+                    }
+                    return _text_scalar(writer, type, value, nullptr) && _text_close(writer, closings);
+                }
+                case bytecode::text_kind_t::string:
+                {
+                    uint64_t word = 0;
+                    memcpy(&word, at, sizeof(word)); // a string's record's slot: its reference resolved, at the top too
+                    return _text_string(writer, word, direct) && _text_close(writer, closings);
+                }
+                default:
+                    break;
+                }
+                // A record's: its form held to the record's kind and its fields, each child to its field's type.
+                bool fits = form.operand < bytecode::record_count(machine->program);
+                bytecode::record_t record = fits ? bytecode::record(machine->program, form.operand) : bytecode::record_t{};
+                switch (form.kind)
+                {
+                case bytecode::text_kind_t::structure:
+                case bytecode::text_kind_t::payload:
+                    fits = fits && record.kind == bytecode::record_kind_t::structure && record.fields.count == form.child_count;
+                    break;
+                case bytecode::text_kind_t::cases:
+                    fits = fits && record.kind == bytecode::record_kind_t::enumeration && record.fields.count == form.child_count;
+                    break;
+                case bytecode::text_kind_t::result:
+                    fits = fits && record.kind == bytecode::record_kind_t::enumeration && record.fields.count == 2 && form.child_count == 2;
+                    break;
+                case bytecode::text_kind_t::optional:
+                    fits = fits && record.kind == bytecode::record_kind_t::optional && form.child_count == 1 && bytecode::record(machine->program, _payload_of(machine, form.operand)).fields.count == 1;
+                    break;
+                case bytecode::text_kind_t::array:
+                    fits = fits && record.kind == bytecode::record_kind_t::array && form.child_count == 1;
+                    break;
+                case bytecode::text_kind_t::fixed:
+                    fits = fits && record.kind == bytecode::record_kind_t::fixed && form.child_count == 1;
+                    break;
+                default:
+                    fits = false;
+                    break;
+                }
+                if (!_assumed(machine, assumption_t::memory, fits))
+                {
+                    writer->broken = true;
+                    return false;
+                }
+                if (form.kind == bytecode::text_kind_t::fixed)
+                {
+                    // `[a, b]` as an array's, its elements in place; of length 0 its type, `[0]int{}` (005/06 R12).
+                    bytecode::text_child_t child = {};
+                    uint32_t type = 0;
+                    if (!_text_child_at(writer, form, 0, &child) || !_text_type(writer, child.form, &type) || !_assumed(machine, assumption_t::memory, child.form < index && type == record.fields.data[0]))
+                    {
+                        writer->broken = true;
+                        return false;
+                    }
+                    if (record.length == 0)
+                    {
+                        return _text_write_name(writer, form.name_first, form.name_length) && _text_write(writer, core::text("{}")) && _text_close(writer, closings);
+                    }
+                    uint64_t stride = _stride_of(machine, record.fields.data[0]);
+                    return _text_write(writer, core::text("[")) &&
+                           core::push(open, _text_open_t{.kind = _text_open_kind_t::fixed, .named = false, .index = index, .form = form, .record = record, .record_index = form.operand, .element = child.form, .at = at, .word = 0, .stride = stride, .next = 0, .count = record.length, .closings = closings});
+                }
+                if (form.kind == bytecode::text_kind_t::array)
+                {
+                    // `[a, b]`, its elements by their form; the empty array with its type, `[]int{}` (005/06 R12). Its
+                    // element's form may be a later one (06 R25: a type that holds an array of itself).
+                    bytecode::text_child_t child = {};
+                    uint32_t type = 0;
+                    if (!_text_child_at(writer, form, 0, &child) || !_text_type(writer, child.form, &type) || !_assumed(machine, assumption_t::memory, type == record.fields.data[0]))
+                    {
+                        writer->broken = true;
+                        return false;
+                    }
+                    uint64_t word = 0;
+                    memcpy(&word, at, sizeof(word));
+                    _array_t *array = nullptr;
+                    if (!_array_of(machine, word, &array))
+                    {
+                        writer->broken = true;
+                        return false;
+                    }
+                    uint32_t length = _length_of(array);
+                    if (length == 0)
+                    {
+                        return _text_write_name(writer, form.name_first, form.name_length) && _text_write(writer, core::text("{}")) && _text_close(writer, closings);
+                    }
+                    uint64_t stride = _stride_of(machine, record.fields.data[0]);
+                    return _text_write(writer, core::text("[")) &&
+                           core::push(open, _text_open_t{.kind = _text_open_kind_t::array, .named = false, .index = index, .form = form, .record = record, .record_index = form.operand, .element = child.form, .at = nullptr, .word = word, .stride = stride, .next = 0, .count = length, .closings = closings});
+                }
+                if (form.kind == bytecode::text_kind_t::optional)
+                {
+                    uint32_t payload = _payload_of(machine, form.operand);
+                    bytecode::text_child_t child = {};
+                    uint32_t type = 0;
+                    if (!_text_child_at(writer, form, 0, &child) || !_text_type(writer, child.form, &type) || !_assumed(machine, assumption_t::memory, child.form < index && type == bytecode::record(machine->program, payload).fields.data[0]))
+                    {
+                        writer->broken = true;
+                        return false;
+                    }
+                    if (at[_presence_of(machine, form.operand)] == 0)
+                    {
+                        return _text_write(writer, core::text("none")) && _text_close(writer, closings);
+                    }
+                    bytecode::text_form_t value = {};
+                    if (!_text_form_at(writer, child.form, &value))
+                    {
+                        return false;
+                    }
+                    if (value.kind == bytecode::text_kind_t::optional)
+                    {
+                        if (!_text_write(writer, core::text("some(")))
+                        {
+                            return false;
+                        }
+                        closings++;
+                    }
+                    // Its value, begun here.
+                    at = at + _text_offset(machine, payload, 0);
+                    index = child.form;
+                    bits = 0;
+                    top = false;
+                    direct = false;
+                    specifier = nullptr;
+                    continue;
+                }
+                uint32_t record_index = form.operand;
+                uint32_t children = form.child_count;
+                bool written = true;
+                if (form.kind == bytecode::text_kind_t::cases || form.kind == bytecode::text_kind_t::result)
+                {
+                    uint32_t tag = 0;
+                    memcpy(&tag, at, sizeof(tag));
+                    if (tag >= form.child_count)
+                    {
+                        return _text_scalar(writer, bytecode::type_t::uint32, tag, nullptr) && _text_close(writer, closings);
+                    }
+                    bytecode::text_child_t chosen = {};
+                    bytecode::text_form_t payload = {};
+                    if (!_text_child_at(writer, form, tag, &chosen) || !_text_form_at(writer, chosen.form, &payload) ||
+                        !_assumed(machine, assumption_t::memory, chosen.form < index && payload.kind == bytecode::text_kind_t::payload && payload.operand + bytecode::RECORD_BASE == record.fields.data[tag]))
+                    {
+                        writer->broken = true;
+                        return false;
+                    }
+                    written = form.kind == bytecode::text_kind_t::result ? _text_write(writer, tag == 0 ? core::text("ok(") : core::text("failed("))
+                                                                         : _text_write_name(writer, form.name_first, form.name_length) && _text_write(writer, core::text(".")) && _text_write_name(writer, chosen.name_first, chosen.name_length);
+                    if (!written || (form.kind == bytecode::text_kind_t::cases && payload.child_count == 0))
+                    {
+                        return written && _text_close(writer, closings);
+                    }
+                    written = form.kind == bytecode::text_kind_t::result || _text_write(writer, core::text("("));
+                    // Its payload's fields, positionally.
+                    at = at + _text_offset(machine, record_index, tag);
+                    index = chosen.form;
+                    form = payload;
+                    record_index = payload.operand;
+                    children = payload.child_count;
+                    bytecode::record_t payload_record = bytecode::record(machine->program, record_index);
+                    if (!_assumed(machine, assumption_t::memory, payload_record.kind == bytecode::record_kind_t::structure && payload_record.fields.count == children))
+                    {
+                        writer->broken = true;
+                        return false;
+                    }
+                    record = payload_record;
+                }
+                else if (form.kind == bytecode::text_kind_t::structure)
+                {
+                    written = _text_write_name(writer, form.name_first, form.name_length) && _text_write(writer, children == 0 ? core::text(" {}") : core::text(" { "));
+                    if (children == 0)
+                    {
+                        return written && _text_close(writer, closings);
+                    }
+                }
+                return written &&
+                       core::push(open, _text_open_t{.kind = _text_open_kind_t::fields, .named = form.kind == bytecode::text_kind_t::structure, .index = index, .form = form, .record = record, .record_index = record_index, .element = 0, .at = at, .word = 0, .stride = 0, .next = 0, .count = children, .closings = closings});
+            }
+        }
+
+        // A value of form `index` (see _text_begin), a loop over its open containers: the top one's next child begun
+        // above it, or, its children written, its closer and its `)`s. The stack is bounded by the text's limit,
+        // since every container but a payload's writes a byte as it opens, and a payload's fields are earlier forms.
+        static bool _text_value(_text_writer_t *writer, uint32_t index, const uint8_t *at, uint64_t bits, bool top, bool direct, const core::format_specifier_t *specifier)
+        {
+            _machine_t *machine = writer->machine;
+            core::array_t<_text_open_t> open = {.allocator = machine->arrays.allocator};
+            bool written = _text_begin(writer, &open, index, at, bits, top, direct, specifier, 0);
+            while (written && open.count > 0)
+            {
+                _text_open_t container = open.data[open.count - 1];
+                if (container.next == container.count)
+                {
+                    open.count--;
+                    core::string_view_t closer = container.kind != _text_open_kind_t::fields ? core::text("]") : (container.named ? core::text(" }") : core::text(")"));
+                    written = _text_write(writer, closer) && _text_close(writer, container.closings);
+                    continue;
+                }
+                uint32_t which = container.next;
+                open.data[open.count - 1].next++;
+                if (container.kind == _text_open_kind_t::fixed)
+                {
+                    written = (which == 0 || _text_write(writer, core::text(", "))) && _text_begin(writer, &open, container.element, container.at + which * container.stride, 0, false, false, nullptr, 0);
+                    continue;
+                }
+                if (container.kind == _text_open_kind_t::array)
+                {
+                    // The table may not move while a text is written: nothing here makes an array.
+                    const uint8_t *element = _elements_of(machine, &machine->arrays.data[container.word - 1]) + which * container.stride;
+                    written = (which == 0 || _text_write(writer, core::text(", "))) && _text_begin(writer, &open, container.element, element, 0, false, false, nullptr, 0);
+                    continue;
+                }
+                bytecode::text_child_t child = {};
+                uint32_t type = 0;
+                if (!_text_child_at(writer, container.form, which, &child) || !_text_type(writer, child.form, &type) || !_assumed(machine, assumption_t::memory, child.form < container.index && type == container.record.fields.data[which]))
+                {
+                    writer->broken = true;
+                    written = false;
+                    break;
+                }
+                written = (which == 0 || _text_write(writer, core::text(", "))) && (!container.named || (_text_write(writer, core::text(".")) && _text_write_name(writer, child.name_first, child.name_length) && _text_write(writer, core::text(" = "))));
+                written = written && _text_begin(writer, &open, child.form, container.at + _text_offset(machine, container.record_index, which), 0, false, false, nullptr, 0);
+            }
+            core::destroy(&open);
             return written;
         }
 
@@ -4014,7 +4119,7 @@ namespace pyco_script
             writer.limit = bytecode::STRING_BYTES_MAXIMUM - _length_of(held_text);
             core::format_specifier_t specifier = bytecode::text_specifier(format);
             // A string's form at the top reads its slot's word: its reference's bytes stand for the register.
-            bool made = _text_value(&writer, format.form, value_at, bits, value_at == nullptr, true, &specifier, 0);
+            bool made = _text_value(&writer, format.form, value_at, bits, value_at == nullptr, true, &specifier);
             if (writer.broken)
             {
                 core::destroy(&written);
@@ -4207,6 +4312,8 @@ namespace pyco_script
                                   .counted_bytes = {.allocator = allocator},
                                   .arrays = {.allocator = allocator},
                                   .free_arrays = {.allocator = allocator},
+                                  .release_queue = 0,
+                                  .releasing = false,
                                   .steps = &outcome->steps,
                                   .step_budget = limits.step_budget,
                                   .exhausted = false,

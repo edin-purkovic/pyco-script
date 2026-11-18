@@ -268,8 +268,9 @@ the real ones. The real targets are cases of the spec suite, `sources_fuzzed_by_
 (inputs, corpus, the corpus's digest, counters reached of the total, the slowest input's wall and processor time). Each
 input is written to a mapped file before it runs, so however the process ends the file holds it, and past the target's
 hang bound (`SOURCE_INPUT_MILLISECONDS`, `BLOCK_INPUT_MILLISECONDS` in `tests/spec/cases.h`: three times the slowest
-input of a calibration under the long run's conditions, and at least 1 s, the case's comment giving the calibration and
-its figures) a watchdog ends the process with 1, naming the input's number. The bound is the input thread's processor
+input of a calibration under the long run's conditions, at least twice the worst cost shape's whole time alone, and at
+least 1 s, the case's comment giving the calibrations and their figures) a watchdog ends the process with 1, naming the
+input's number. The bound is the input thread's processor
 time (`test::thread_nanoseconds`), so an input that spins is ended and one the machine stalls is not
 (`a_sleeping_input_is_not_ended`). `pyco-script-vm-tests --step-costs` (each engine's worst whole run of a row, setup
 included, and the control rows' loops and widest windows), `blocks_fuzzed_by_coverage --fuzz-verify-cost` and
@@ -292,11 +293,16 @@ The work a row does that no step and no counted allocation pays for is bounded t
 and the IR interpreter, counts it by a closed table (`evaluator::unpaid_of`, by row, array method and built-in;
 `interpreter::unpaid_of`, by form), each entry's formula added before the row's work at its upper bound, times its
 class's weight (bytes moved or compared by libc 1; leaves walked through `core::evaluate` 16 in the evaluator, 64 in
-the interpreter; bytes searched by `core::find_bytes` 4 and 64), over the whole input, against
+the interpreter; bytes searched by `core::find_bytes` 4 and 64; a record's counted leaves retained or released 4; a
+map's key bytes hashed 1 and 8, its keys probed 4 and 1, its entries moved or its index rebuilt 1 and 8, R13's), over
+the whole input, against
 `differential::UNPAID_BYTES_MOST` (the interpreter's 9 times it). A run past it ends `unpaid`, passed over and tallied
 apart; the VM, uncounted, runs only after its evaluator run ended within it. The API fuzz's VM calls have no oracle run
 before them, so this bound does not reach them (AQ202, open, stage 11); its programs are `_KNOWN`'s four scalar
-functions and their text's mutants. `--fuzz-unpaid-bytes=<n>` measures under another bound.
+functions and their text's mutants. `--fuzz-unpaid-bytes=<n>` measures under another bound, and at 0 a shape's
+floor; `--fuzz-cost-shape=<text>` runs the cost shapes whose name holds the text, alone. A weight is the least power of
+two at which every shape's unpaid part, its time alone less its floor, at every size, is at most a fixed quarter of
+its target's bound (`evaluator::UNPAID_PART_MOST_*_MILLISECONDS`).
 
 A long run (R21) is the targets' cases with options the spec suite's main takes before the framework
 (`tests/spec/cases.h`): `--fuzz-mapped=<file>` for the mapped file, `--fuzz-progress=<n>` for a progress line every n

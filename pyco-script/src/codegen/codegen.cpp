@@ -90,6 +90,7 @@ namespace pyco_script
             core::destroy(&state->field_offsets);
             core::destroy(&state->constant_indices);
             core::destroy(&state->array_indices);
+            core::destroy(&state->map_indices);
             core::destroy(&state->record_stack);
             core::destroy(&state->record_fills);
             core::destroy(&state->record_words);
@@ -208,6 +209,7 @@ namespace pyco_script
                     .field_offsets = {.allocator = allocator},
                     .constant_indices = {.allocator = allocator},
                     .array_indices = {.allocator = allocator},
+                    .map_indices = {.allocator = allocator},
                     .records_past = false,
                     .record_stack = {.allocator = allocator},
                     .record_fills = {.allocator = allocator},
@@ -507,7 +509,7 @@ namespace pyco_script
             state->message = message;
             // The program's records and struct constants, each made once, on first use.
             if (!_fill(&state->structure_records, ir->structures.count, _NONE) || !_fill(&state->structure_layouts, ir->structures.count, bytecode::layout_t{}) || !_fill(&state->field_offsets, ir->fields.count, uint64_t{0}) ||
-                !_fill(&state->constant_indices, ir->constants.count, _NONE) || !_fill(&state->array_indices, ir->arrays.count, _NONE) ||
+                !_fill(&state->constant_indices, ir->constants.count, _NONE) || !_fill(&state->array_indices, ir->arrays.count, _NONE) || !_fill(&state->map_indices, ir->maps.count, _NONE) ||
                 !_fill(&state->text_forms, ir->text_types.count, _NONE))
             {
                 return false;

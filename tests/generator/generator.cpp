@@ -129,7 +129,8 @@ namespace pyco_script
                                                        "holder locals", "holder literals", "field array methods", "field array stores",
                                                        "arrays into optionals", "typed slice bounds", "range steps", "wide structs", "wide enums", "wide optionals", "wide arrays",
                                                        "fixed locals", "fixed comparisons", "fixed fields", "fixed fills", "fixed slices", "fixed empties", "array methods", "array searches", "fixed methods",
-                                                       "array reference loops", "element arguments", "trees built", "trees walked"};
+                                                       "array reference loops", "element arguments", "trees built", "trees walked", "map locals", "map literals", "map inserts", "map removals",
+                                                       "map reads", "map loops", "bound indexes"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -490,9 +491,20 @@ namespace pyco_script
             return type._value >= ir::TYPE_COUNT && type._value < _HOLDER._value;
         }
 
+        // A map local's type (005/07-1), past the arrays' fixed ones and below the arrays of structs: `[int: int]`,
+        // `[string: int]` where strings are, and `[int: []int]`.
+        constexpr type_t _MAP_INT = {ir::TYPE_COUNT + 260};
+        constexpr type_t _MAP_STRING = {ir::TYPE_COUNT + 261};
+        constexpr type_t _MAP_LISTS = {ir::TYPE_COUNT + 262};
+
+        static bool _is_map(type_t type)
+        {
+            return type._value >= _MAP_INT._value && type._value <= _MAP_LISTS._value;
+        }
+
         static bool _is_array(type_t type)
         {
-            return type._value >= _ARRAY_INT._value;
+            return type._value >= _ARRAY_INT._value && !_is_map(type);
         }
 
         // An array type's element: `int`, a string, `[]int`, the holder, or the struct.
@@ -562,6 +574,11 @@ namespace pyco_script
                 _write_name(state, "h_", state->holder_number);
                 return;
             }
+            if (_is_map(type))
+            {
+                _write(state, ir::same(type, _MAP_INT) ? "[int: int]" : ir::same(type, _MAP_STRING) ? "[string: int]" : "[int: []int]");
+                return;
+            }
             if (_is_array(type))
             {
                 _write(state, "[]");
@@ -595,6 +612,11 @@ namespace pyco_script
             if (ir::same(type, _HOLDER))
             {
                 state->program->constructs[static_cast<uint32_t>(construct_t::holder_local)]++;
+                return;
+            }
+            if (_is_map(type))
+            {
+                state->program->constructs[static_cast<uint32_t>(construct_t::map_local)]++;
                 return;
             }
             if (_is_array(type))
@@ -2592,11 +2614,12 @@ namespace pyco_script
                     _write(state, ")");
                 }
                 _write(state, search ? SEARCHES[_below(state, PYCO_SCRIPT_COUNT_OF(SEARCHES))] : ".find(");
-                varying = _string_expression(state) || varying;
+                _string_expression(state);
                 _write(state, search ? (stepped ? ") ?? false)" : "))") : ") ?? -1)");
                 _count(state, construct_t::string_method);
                 _record(state, first, range_kind_t::expression, type);
-                return varying;
+                // A method's call is no constant in a body, a step's through an empty optional too (18, AQ244).
+                return true;
             }
             if (ir::same(type, ir::TYPE_BOOL))
             {
@@ -2635,9 +2658,11 @@ namespace pyco_script
             }
             else if (pick < 2 || !held)
             {
+                // A method's call, `length()` among them, is no constant in a body (18, AQ244).
                 _write(state, "(");
-                varying = _string_expression(state);
+                _string_expression(state);
                 _write(state, ").length()");
+                varying = true;
             }
             else
             {
@@ -2715,6 +2740,58 @@ namespace pyco_script
             _count(state, construct_t::string_loop);
             _loop_body(state, depth, label, 0, 0);
             state->scope.count = marked;
+        }
+
+        // An element's index `at`, one time in four where the root's result functions are a `match` on a result call
+        // whose every arm binds a payload and gives `at`, by `at + (b - b)`, which no value overflows: so a path
+        // written through, a store's target or a `&mutable` argument's, holds bindings inside its index (AQ245).
+        static void _bound_index(_state_t *state, uint32_t at)
+        {
+            if (!_results_here(state) || _spent(state) || _below(state, 4) != 0)
+            {
+                _write_unsigned(state, at);
+                return;
+            }
+            uint32_t value = _name(state);
+            uint32_t error = _name(state);
+            uint32_t code = _name(state);
+            _write(state, "(match ");
+            _result_call(state, false, 1);
+            _write(state, " {");
+            state->indent++;
+            _arm_line(state);
+            _write(state, ".ok(");
+            _write_name(state, "b_", value);
+            _write(state, ") => ");
+            _write_unsigned(state, at);
+            _write_name(state, " + (b_", value);
+            _write_name(state, " - b_", value);
+            _write(state, ")");
+            _arm_line(state);
+            _write(state, ".failed(");
+            _write_name(state, "b_", error);
+            _write(state, ") => match ");
+            _write_name(state, "b_", error);
+            _write(state, " {");
+            state->indent++;
+            _arm_line(state);
+            _write(state, ".low => ");
+            _write_unsigned(state, at);
+            _arm_line(state);
+            _write(state, ".high(");
+            _write_name(state, "b_", code);
+            _write(state, ") => ");
+            _write_unsigned(state, at);
+            _write_name(state, " + (b_", code);
+            _write_name(state, " - b_", code);
+            _write(state, ")");
+            state->indent--;
+            _arm_line(state);
+            _write(state, "}");
+            state->indent--;
+            _arm_line(state);
+            _write(state, "})");
+            _count(state, construct_t::bound_index);
         }
 
         // ---- arrays (plans/005-data 06-1) --------------------------------------------------------------------------
@@ -3481,9 +3558,11 @@ namespace pyco_script
             }
             if (pick == 0)
             {
+                // A method's call, `length()` among them, is no constant in a body (18, AQ244).
                 _write(state, "(");
-                varying = _array_expression(state, array);
+                _array_expression(state, array);
                 _write(state, ").length()");
+                varying = true;
             }
             else if (pick < 3 && _has(state, FEATURE_TRAPS) && _chance(state, state->options.trap_per_thousand))
             {
@@ -3739,7 +3818,7 @@ namespace pyco_script
                 }
                 else
                 {
-                    _write_unsigned(state, at);
+                    _bound_index(state, at);
                 }
                 _write(state, "]");
                 uint32_t form = _below(state, 3);
@@ -4478,7 +4557,9 @@ namespace pyco_script
                 {
                     _write(state, callee->modes[parameter] == _mode_t::mutable_reference ? "&mutable " : ""); // a `&` one bare (E0522)
                     _write_name(state, "v_", mutable_variables[parameter]);
-                    _write(state, "[0]");
+                    _write(state, "[");
+                    _bound_index(state, 0);
+                    _write(state, "]");
                 }
                 else if (callee->modes[parameter] == _mode_t::mutable_reference)
                 {
@@ -5861,6 +5942,269 @@ namespace pyco_script
             return true;
         }
 
+        // ---- maps (plans/005-data 07-1) ----------------------------------------------------------------------------
+        //
+        // With FEATURE_MAPS, statements declare locals of `[int: int]`, `[string: int]` where strings are and `[int:
+        // []int]` where arrays are, from literals of distinct literal keys, `[K: V]{}` and copies; insert a key or
+        // replace its value, in loops too; remove a key present or not, or clear; walk them by value, the body free to
+        // write the walked map, which walks it as it began (R6); and fold their length, a lookup with its fallback,
+        // `contains`, `==` and their text's length into an `int` local by `^`, which no value overflows. Nothing of a
+        // map traps but `out_of_memory`, which no generated map reaches, so no trap is planted here.
+
+        // Whether maps may be written where the generator is: anywhere but a twin, whose side programs hold none.
+        static bool _maps_here(const _state_t *state)
+        {
+            return _has(state, FEATURE_MAPS) && state->twin == _twin_mode_t::none;
+        }
+
+        static type_t _map_type(_state_t *state)
+        {
+            type_t choices[3] = {_MAP_INT, {}, {}};
+            uint32_t count = 1;
+            if (_strings_here(state))
+            {
+                choices[count++] = _MAP_STRING;
+            }
+            if (_arrays_here(state))
+            {
+                choices[count++] = _MAP_LISTS;
+            }
+            return choices[_below(state, count)];
+        }
+
+        // A key of `map`'s: a string expression, or an `int` one, which may read a local.
+        static void _map_key(_state_t *state, type_t map)
+        {
+            if (ir::same(map, _MAP_STRING))
+            {
+                PYCO_SCRIPT_UNUSED(_string_expression(state));
+                return;
+            }
+            PYCO_SCRIPT_UNUSED(_expression(state, ir::TYPE_INT32, 1));
+        }
+
+        // A value of `map`'s: an `int` expression, or an `[]int`.
+        static void _map_value(_state_t *state, type_t map)
+        {
+            if (ir::same(map, _MAP_LISTS))
+            {
+                PYCO_SCRIPT_UNUSED(_array_expression(state, _ARRAY_INT));
+                return;
+            }
+            PYCO_SCRIPT_UNUSED(_expression(state, ir::TYPE_INT32, 1));
+        }
+
+        // A map of `type`: a literal of one to three entries whose keys are distinct literals, so no two constant keys
+        // are equal (09's E0906), `[K: V]{}`, or a local's copy, shared until one side writes it (R8).
+        static void _map_expression(_state_t *state, type_t type)
+        {
+            _variable_t copied = {};
+            uint32_t pick = _below(state, 4);
+            if (pick == 3 && _pick_variable(state, type, false, &copied))
+            {
+                _write_name(state, "v_", copied.number);
+                return;
+            }
+            if (pick == 2)
+            {
+                _write_type(state, type);
+                _write(state, "{}");
+                _count(state, construct_t::map_literal);
+                return;
+            }
+            static const char *const NAMES[] = {"\"a\"", "\"bc\"", "\"\xc3\xa9t\xc3\xa9\""};
+            uint32_t entries = 1 + _below(state, 3);
+            uint32_t base = _below(state, 10);
+            _write(state, "[");
+            for (uint32_t entry = 0; entry < entries; entry++)
+            {
+                _write(state, entry == 0 ? "" : ", ");
+                if (ir::same(type, _MAP_STRING))
+                {
+                    _write(state, NAMES[entry]);
+                }
+                else
+                {
+                    char key[16];
+                    snprintf(key, sizeof(key), "%u", base + 10 * entry);
+                    _write(state, key);
+                }
+                _write(state, ": ");
+                _map_value(state, type);
+            }
+            _write(state, "]");
+            _count(state, construct_t::map_literal);
+        }
+
+        // Whether any map local is in scope, of any type.
+        static bool _holds_map(const _state_t *state)
+        {
+            for (uint32_t index = 0; index < state->scope.count; index++)
+            {
+                if (_is_map(state->scope.data[index].type))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // An assignable map local in scope, of any of the three types and none a call being written lends, picked at
+        // random; false when there is none.
+        static bool _pick_map(_state_t *state, _variable_t *picked)
+        {
+            uint32_t count = 0;
+            for (uint32_t index = 0; index < state->scope.count; index++)
+            {
+                const _variable_t &variable = state->scope.data[index];
+                count += _is_map(variable.type) && variable.assignable && !_lent(state, variable.number) ? 1 : 0;
+            }
+            uint32_t chosen = count == 0 ? 0 : _below(state, count);
+            for (uint32_t index = 0; index < state->scope.count && count != 0; index++)
+            {
+                const _variable_t &variable = state->scope.data[index];
+                if (_is_map(variable.type) && variable.assignable && !_lent(state, variable.number) && chosen-- == 0)
+                {
+                    *picked = variable;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        static void _map_statement(_state_t *state, uint32_t depth)
+        {
+            // With a local held, of any map type: an insert 4 times in 12, a read 3, a removal 2, a walk 2, and a
+            // declaration 1, of a type drawn anew. (Drawing the type first, then seeking a local of it, found one in 57
+            // of 963 map statements in 005/07-1's census, so the operations were nearly never written.)
+            _variable_t variable = {};
+            bool held = _pick_map(state, &variable);
+            uint32_t draw = held ? _below(state, 12) : 11;
+            uint32_t pick = draw < 4 ? 0 : draw < 7 ? 1 : draw < 9 ? 2 : draw < 11 ? 3 : 4;
+            type_t type = pick == 4 ? _map_type(state) : variable.type;
+            bool deep = depth >= state->options.statement_depth || _spent(state);
+            if (pick == 3 && (deep || !_has(state, FEATURE_LOOPS) || state->in_defer))
+            {
+                pick = 0;
+            }
+            if (pick == 4)
+            {
+                // Declared after its value, which may not read it.
+                uint32_t number = state->next_name + 1;
+                _write_name(state, "v_", number);
+                _write(state, " := ");
+                state->next_name++;
+                _map_expression(state, type);
+                _declare_as(state, number, type);
+                return;
+            }
+            if (pick == 0)
+            {
+                _write_name(state, "v_", variable.number);
+                _write(state, "[");
+                _map_key(state, type);
+                _write(state, "] = ");
+                _map_value(state, type);
+                _count(state, construct_t::map_insert);
+                return;
+            }
+            if (pick == 2)
+            {
+                if (_below(state, 6) == 0)
+                {
+                    _write_name(state, "v_", variable.number);
+                    _write(state, ".clear()");
+                }
+                else
+                {
+                    _write_name(state, "_ = v_", variable.number);
+                    _write(state, ".remove(");
+                    _map_key(state, type);
+                    _write(state, ")");
+                }
+                _count(state, construct_t::map_remove);
+                return;
+            }
+            if (pick == 1)
+            {
+                // A read folded into an `int` local by `^`, or declaring one where none is held: its length, a lookup
+                // with its fallback, `contains`, `==` with another of its type, or its text's length.
+                _variable_t sink = {};
+                uint32_t declared = 0;
+                if (_pick_variable(state, ir::TYPE_INT32, true, &sink))
+                {
+                    _write_name(state, "v_", sink.number);
+                    _write_name(state, " = v_", sink.number);
+                    _write(state, " ^ ");
+                }
+                else
+                {
+                    declared = state->next_name + 1;
+                    _write_name(state, "v_", declared);
+                    _write(state, " := ");
+                    state->next_name++;
+                }
+                uint32_t read = _below(state, 5);
+                _variable_t other = {};
+                if (read == 3 && !_pick_variable(state, type, false, &other))
+                {
+                    read = 0;
+                }
+                if (read == 0)
+                {
+                    _write_name(state, "v_", variable.number);
+                    _write(state, ".length()");
+                }
+                else if (read == 1)
+                {
+                    _write(state, "(");
+                    _write_name(state, "v_", variable.number);
+                    _write(state, "[");
+                    _map_key(state, type);
+                    _write(state, ir::same(type, _MAP_LISTS) ? "] ?? []int{}).length()" : "] ?? 0)");
+                }
+                else if (read == 2)
+                {
+                    _write(state, "(if ");
+                    _write_name(state, "v_", variable.number);
+                    _write(state, ".contains(");
+                    _map_key(state, type);
+                    _write(state, ") then 1 else 0)");
+                }
+                else if (read == 3)
+                {
+                    _write(state, "(if ");
+                    _write_name(state, "v_", variable.number);
+                    _write_name(state, " == v_", other.number);
+                    _write(state, " then 1 else 0)");
+                }
+                else
+                {
+                    _write_name(state, "\"{v_", variable.number);
+                    _write(state, "}\".length()");
+                }
+                if (declared != 0)
+                {
+                    _declare_as(state, declared, ir::TYPE_INT32);
+                }
+                _count(state, construct_t::map_read);
+                return;
+            }
+            // A walk by value, its key and value locals of the loop; its body may write the walked map.
+            uint32_t label = _label(state);
+            uint32_t marked = state->scope.count;
+            _write(state, "for ");
+            _write_name(state, "v_", _declare(state, ir::same(type, _MAP_STRING) ? _STRING : ir::TYPE_INT32, false));
+            _write(state, ", ");
+            _write_name(state, "v_", _declare(state, ir::same(type, _MAP_LISTS) ? _ARRAY_INT : ir::TYPE_INT32, false));
+            _write(state, " in ");
+            _write_name(state, "v_", variable.number);
+            _write(state, " ");
+            _count(state, construct_t::map_loop);
+            _loop_body(state, depth, label, 0, 0);
+            state->scope.count = marked;
+        }
+
         static void _statement(_state_t *state, uint32_t depth)
         {
             _write_indent(state);
@@ -5876,7 +6220,10 @@ namespace pyco_script
             bool fixed = !strings && !arrays && !wide && _fixed_here(state) && _below(state, 12) == 0;
             // A tree's likewise, where the tree is (06 R25).
             bool tree = !strings && !arrays && !wide && !fixed && _tree_here(state) && _below(state, 12) == 0;
-            uint32_t pick = strings || arrays || wide || fixed || tree ? 0 : _below(state, 20);
+            // A map's one time in six, where they may be written (005/07-1), and one in three while a map local is
+            // held, so a map once declared is worked on; drawn last, so a program without the feature draws as before.
+            bool maps = !strings && !arrays && !wide && !fixed && !tree && _maps_here(state) && _below(state, _holds_map(state) ? 3 : 6) == 0;
+            uint32_t pick = strings || arrays || wide || fixed || tree || maps ? 0 : _below(state, 20);
             bool deep = depth >= state->options.statement_depth || _spent(state);
             if (strings)
             {
@@ -5898,6 +6245,10 @@ namespace pyco_script
             else if (wide || fixed || tree)
             {
                 _declaration(state, depth);
+            }
+            else if (maps)
+            {
+                _map_statement(state, depth);
             }
             else if (pick < 5 || state->scope.count == 0)
             {

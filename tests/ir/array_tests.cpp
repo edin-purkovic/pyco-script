@@ -6,6 +6,7 @@
 #include "../semantic/fixed_matrix.h"
 
 #include <stdio.h>
+#include <string.h>
 
 using namespace pyco_script;
 
@@ -25,6 +26,20 @@ void arrays_run_as_values(test::context_t *context)
         {"a literal, its length and an element", "main :: function() ([]int, int, int) {\n    items := [10, 20, 30]\n    return items, items.length(), items[1]\n}\n", "returned [10, 20, 30], 3, 20"},
         {"untyped constants alone (R23)", "main :: function() ([]float, []float, []int) {\n    a := [1, 2.5]\n    b := [2.5, 1]\n    return a, b, [1, 2]\n}\n", "returned [1.0, 2.5], [2.5, 1.0], [1, 2]"},
         {"the empty array", "main :: function() ([]int, int) {\n    items := []int{}\n    return items, items.length()\n}\n", "returned []int{}, 0"},
+        // An element's index a `match` whose arm binds a payload, in a store, a compound store and an increment: the
+        // pre-walk declares its binding (005/07-1's generator found it none since 005/06-1).
+        {"an index by a match's binding",
+         "level :: enum { low, high(a int) }\n\nmain :: function() []int {\n    items := [1, 2, 3]\n    x := level.high(5)\n    items[match x {\n        .low => 0\n        .high(y) => y - 4\n    }] = 7\n"
+         "    items[match x {\n        .low => 0\n        .high(y) => y - 3\n    }] += 10\n    items[match x {\n        .low => 1\n        .high(y) => y - 5\n    }]++\n    return items\n}\n",
+         "returned [2, 7, 13]"},
+        {"a reference argument's path by a match's binding",
+         "level :: enum { low, high(a int) }\n\nbump :: function(&mutable value int) {\n    value += 100\n}\n\nmain :: function() []int {\n    items := [1, 2, 3]\n    x := level.high(5)\n"
+         "    bump(&mutable items[match x {\n        .low => 0\n        .high(y) => y - 4\n    }])\n    return items\n}\n",
+         "returned [1, 102, 3]"},
+        {"an element's field and a fixed array's element by a match's binding",
+         "level :: enum { low, high(a int) }\n\npoint :: struct { x int, y int }\n\nmain :: function() ([]point, [3]int) {\n    points := [point { .x = 1 }, point { .x = 2 }]\n    fixed := [3]int{}\n    x := level.high(5)\n"
+         "    points[match x {\n        .low => 0\n        .high(y) => y - 4\n    }].y = 9\n    fixed[match x {\n        .low => 0\n        .high(y) => y - 3\n    }] = 4\n    return points, fixed\n}\n",
+         "returned [point { 1, 0 }, point { 2, 9 }], [3]int { 0, 0, 4 }"},
         {"09's index past the end", "main :: function() int {\n    numbers := [1, 2, 3]\n    position := 3\n    return numbers[position]\n}\n", "trapped with index_out_of_bounds at 4:12"},
         {"09's pop of the empty array", "main :: function() int {\n    stack := []int{}\n    return stack.pop()\n}\n", "trapped with array_empty at 3:12"},
         {"push and pop", "main :: function() ([]int, int) {\n    items := [1, 2]\n    items.push(3)\n    items.push(4)\n    last := items.pop()\n    return items, last\n}\n", "returned [1, 2, 3], 4"},
@@ -133,6 +148,95 @@ void arrays_run_as_values(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, same);
     core::destroy(&out.bytes);
     destroy(&built);
+}
+
+void a_deep_tree_is_written_whole(test::context_t *context)
+{
+    // AQ231: the suite's result writer walks an array as a frame of its stack, so a tree as deep as its data (06 R25)
+    // is written without the writer recursing: a tree 100,000 deep returned from `main`, in full against the text built
+    // below.
+    const ir_file_t FILES[] = {
+        {"main.pyco", "node :: struct { value int, children []node }\n\nmain :: function() node {\n    tree := node{ .value = -1 }\n    for index in 0 ..< 100000 {\n"
+                      "        outer := node{ .value = index }\n        outer.children.push(tree)\n        tree = outer\n    }\n    return tree\n}\n"},
+    };
+    built_program_t built = {};
+    build_program(context->allocator, FILES, PYCO_SCRIPT_COUNT_OF(FILES), true, &built);
+    core::string_builder_t expected = {.bytes = {.allocator = context->allocator}};
+    bool made = core::append(&expected, core::text("returned "));
+    for (int32_t value = 99999; value >= 0 && made; value--)
+    {
+        made = core::append(&expected, core::text("node { ")) && core::append_integer(&expected, value) && core::append(&expected, core::text(", ["));
+    }
+    made = made && core::append(&expected, core::text("node { -1, []node{} }"));
+    for (uint32_t level = 0; level < 100000 && made; level++)
+    {
+        made = core::append(&expected, core::text("] }"));
+    }
+    PYCO_SCRIPT_REQUIRE(context, made);
+    core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+    // Building is a few steps a level, far under this budget.
+    bool ran = run_text(context, &built, {.recursion_limit = 200, .step_budget = 100000000}, &out);
+    bool same = ran && core::equal(core::view(&out), core::view(&expected));
+    if (!same)
+    {
+        printf("a deep tree: ran %d, %u bytes written of %u: %.*s\n", ran ? 1 : 0, out.bytes.count, expected.bytes.count, static_cast<int>(out.bytes.count < 120 ? out.bytes.count : 120), out.bytes.data);
+    }
+    PYCO_SCRIPT_CHECK(context, same);
+    core::destroy(&out.bytes);
+    core::destroy(&expected.bytes);
+    destroy(&built);
+}
+
+void a_listed_fixed_constant_of_one_scalar_is_filled(test::context_t *context)
+{
+    // `fixed_fill`'s scalar source (005/06's ruling, made in 005/07-1 at the lowering): a fixed array of a scalar
+    // listed whole with one constant not zero, past the inline bytes, is filled from that constant once; one element
+    // apart, or within the inline bytes, or of zeros, it is the program's constant as before. Each runs to its values.
+    struct shape_t
+    {
+        const char *name;
+        uint32_t length;
+        int32_t value;
+        int32_t last;
+        uint32_t fills;
+    };
+    const shape_t SHAPES[] = {
+        {"one scalar past the inline bytes", 300, 7, 7, 1},
+        {"one element apart", 300, 7, 8, 0},
+        {"within the inline bytes", 200, 7, 7, 0},
+        {"of zeros", 300, 0, 0, 0},
+        {"a negative one", 1000, -3, -3, 1},
+    };
+    for (const shape_t &shape : SHAPES)
+    {
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        PYCO_SCRIPT_REQUIRE(context, listed_fixed_program(&text, shape.length, shape.value, shape.last));
+        built_program_t built = {};
+        build_text(context->allocator, text.bytes.data, &built);
+        core::string_builder_t dumped = {.bytes = {.allocator = context->allocator}};
+        bool built_well = ir_dump(&built, &dumped);
+        uint32_t fills = 0;
+        for (uint32_t at = 0; built_well && at + 11 <= dumped.bytes.count; at++)
+        {
+            fills += memcmp(dumped.bytes.data + at, "fixed_fill ", 11) == 0 ? 1 : 0;
+        }
+        core::string_builder_t expected = {.bytes = {.allocator = context->allocator}};
+        PYCO_SCRIPT_REQUIRE(context, core::append(&expected, core::text("returned ")) && core::append_integer(&expected, shape.value) && core::append(&expected, core::text(", 1, ")) &&
+                                         core::append_integer(&expected, shape.last));
+        core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+        bool ran = built_well && run_text(context, &built, {.recursion_limit = 64, .step_budget = 1000000}, &out);
+        bool same = ran && fills == shape.fills && core::equal(core::view(&out), core::view(&expected));
+        if (!same)
+        {
+            printf("%s: built %d, %u fills, %.*s\n", shape.name, built_well ? 1 : 0, fills, static_cast<int>(out.bytes.count), out.bytes.data);
+        }
+        PYCO_SCRIPT_CHECK(context, same);
+        core::destroy(&out.bytes);
+        core::destroy(&expected.bytes);
+        core::destroy(&dumped.bytes);
+        destroy(&built);
+        core::destroy(&text.bytes);
+    }
 }
 
 void fixed_arrays_run_to_their_values(test::context_t *context)

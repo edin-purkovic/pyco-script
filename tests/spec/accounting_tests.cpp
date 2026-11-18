@@ -46,7 +46,7 @@ void reach_tables_are_disjoint(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, disjoint);
     PYCO_SCRIPT_CHECK_EQUAL(context, lexer, 20u);
     PYCO_SCRIPT_CHECK_EQUAL(context, parser, 34u);
-    PYCO_SCRIPT_CHECK_EQUAL(context, checker, 140u); // 005/06-1: E0903, E0907, E0910, E0911, E0912, E1005; 06-2: E0908; 06-2b: E0901, E0902, E0913; 06-2b-b: E0914; 06-2c: E9920 retired; 06-3: E0909, E0915, E1101
+    PYCO_SCRIPT_CHECK_EQUAL(context, checker, 143u); // 005/06-1: E0903, E0907, E0910, E0911, E0912, E1005; 06-2: E0908; 06-2b: E0901, E0902, E0913; 06-2b-b: E0914; 06-2c: E9920 retired; 06-3: E0909, E0915, E1101; 07-1: E0904, E0905, E0906
     PYCO_SCRIPT_CHECK(context, spec::phase_of(code_t::e0101) == spec::phase_t::lexer && spec::phase_of(code_t::e0106) == spec::phase_t::parser);
     PYCO_SCRIPT_CHECK(context, spec::phase_of(code_t::e0210) == spec::phase_t::checker && spec::reached(code_t::e0210) && spec::reached(code_t::e2006));
     PYCO_SCRIPT_CHECK(context, spec::reached(code_t::e0201) && spec::reached(code_t::e1713) && spec::reached(code_t::e0416) && spec::reached(code_t::e9902));
@@ -388,7 +388,7 @@ void errors_are_accounted_for(test::context_t *context)
                                   "\n"
                                   "```pyco\nmain :: function() int {\n    return missing   # expect error E0202 at \"missing\"\n}\n```\n"
                                   "\n"
-                                  "```pyco\nmain :: function() int {\n    items := [\"a\": 1]\n    return 0\n}\n```\n";
+                                  "```pyco\nmain :: function() int {\n    entry := main\n    return 0\n}\n```\n";
     spec::specification_t specification = {};
     PYCO_SCRIPT_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
     PYCO_SCRIPT_REQUIRE(context, specification.problems.count == 0 && specification.examples.count == 3);
@@ -436,8 +436,8 @@ void errors_are_accounted_for(test::context_t *context)
     PYCO_SCRIPT_REQUIRE(context, semantic::intern_results(&compiled.model.types, {.data = parts, .count = 2}, &made));
     PYCO_SCRIPT_CHECK(context, !errors_accounted_for(&compiled.model));
     spec::destroy(&compiled);
-    // An error reported, and `unsupported` (a map's literal, M4's maps; a fixed array's type as a value until 06-2b),
-    // each with the error type in the model.
+    // An error reported, and `unsupported` (a function as a value, M4's function values; a map's literal until 07-1
+    // typed it), each with the error type in the model.
     for (uint32_t example = 1; example < 3; example++)
     {
         compiled = {.allocator = context->allocator};
@@ -591,5 +591,45 @@ void an_example_past_the_interpreters_cap_fails(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, judgement.verdict == spec::verdict_t::failed && internal);
     spec::destroy(&judgement);
     spec::destroy(&manifest);
+    spec::destroy(&specification);
+}
+
+void a_deep_tree_is_written_whole(test::context_t *context)
+{
+    // AQ231: the runner's result writer walks an array as a frame of its stack, so a tree as deep as its data (06 R25)
+    // is written without the writer recursing: a tree 100,000 deep returned from `main`, whose VM run compile() writes
+    // and compares, and whose plain run is written here, each in full against the text built below.
+    static const char CHAPTER[] = "```pyco\nnode :: struct { value int, children []node }\n\nmain :: function() node {\n    tree := node{ .value = -1 }\n"
+                                  "    for index in 0 ..< 100000 {\n        outer := node{ .value = index }\n        outer.children.push(tree)\n        tree = outer\n    }\n"
+                                  "    return tree\n}\n```\n";
+    spec::specification_t specification = {};
+    PYCO_SCRIPT_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
+    PYCO_SCRIPT_REQUIRE(context, specification.examples.count == 1 && specification.problems.count == 0);
+    spec::compiled_t compiled = {.allocator = context->allocator};
+    PYCO_SCRIPT_REQUIRE(context, spec::compile(&specification, 0, &compiled));
+    core::string_builder_t expected = {.bytes = {.allocator = context->allocator}};
+    bool built = true;
+    for (int32_t value = 99999; value >= 0 && built; value--)
+    {
+        built = core::append(&expected, core::text("node { .value = ")) && core::append_integer(&expected, value) && core::append(&expected, core::text(", .children = ["));
+    }
+    built = built && core::append(&expected, core::text("node { .value = -1, .children = []node{} }"));
+    for (uint32_t level = 0; level < 100000 && built; level++)
+    {
+        built = core::append(&expected, core::text("] }"));
+    }
+    PYCO_SCRIPT_REQUIRE(context, built);
+    core::string_builder_t written = {.bytes = {.allocator = context->allocator}};
+    bool ran = compiled.internal.bytes.count == 0 && compiled.outcome.trap == ir::trap_t::none && spec::append_results(&written, &compiled, &compiled.outcome);
+    bool same = ran && core::equal(core::view(&written), core::view(&expected));
+    if (!same)
+    {
+        printf("a deep tree: ran %d, internal `%.*s`, %u bytes written of %u\n", ran ? 1 : 0, static_cast<int>(compiled.internal.bytes.count), compiled.internal.bytes.data, written.bytes.count,
+               expected.bytes.count);
+    }
+    PYCO_SCRIPT_CHECK(context, same);
+    core::destroy(&written.bytes);
+    core::destroy(&expected.bytes);
+    spec::destroy(&compiled);
     spec::destroy(&specification);
 }

@@ -72,6 +72,7 @@ void interner_gives_dense_stable_names(pyco_script::test::context_t *context);
 void interner_refusal_changes_nothing(pyco_script::test::context_t *context);
 void byte_hash_avalanches(pyco_script::test::context_t *context);
 void byte_hash_has_no_collisions_on_dense_keys(pyco_script::test::context_t *context);
+void byte_hash_secrets_lie_in_no_string(pyco_script::test::context_t *context);
 void string_views_key_a_hash_map(pyco_script::test::context_t *context);
 
 // core/number_tests.cpp: parsing and formatting numbers, the float tables and the 128-bit product.

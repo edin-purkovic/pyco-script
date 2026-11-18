@@ -495,6 +495,10 @@ namespace pyco_script
             {
                 return _array_value(checker, type, {}); // the empty array, its word all zero bits (005/06 R1)
             }
+            if (is_map(types, type))
+            {
+                return _map_value(checker, type, {}); // the empty map (005/07 R1)
+            }
             if (is_fixed(types, type))
             {
                 // Its element's zero repeated (005/06 R35); none for `[0]T`.
@@ -629,6 +633,10 @@ namespace pyco_script
             if (is_array(&checker->model->types, type))
             {
                 return _array_value(checker, type, {}); // `[]T{}` is the empty array (09)
+            }
+            if (is_map(&checker->model->types, type))
+            {
+                return _map_value(checker, type, {}); // `[K: V]{}` is the empty map (09)
             }
             if (is_fixed(&checker->model->types, type))
             {

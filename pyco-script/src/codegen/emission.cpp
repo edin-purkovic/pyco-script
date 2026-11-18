@@ -48,7 +48,10 @@ namespace pyco_script
         // fault, as any rule of emission's own is (AQ101), and on every preset.
         static bool _retains_as_its_form(_function_state_t *state, const bytecode::instruction_t &instruction, uint32_t offset)
         {
-            bool retains = bytecode::retained_of(instruction) != bytecode::retains_t::none;
+            // `map_insert` retains its key and its value where each is a slot (b_and_c), which its IR row's copying
+            // accesses are, so it retains when it has one past its map's (005/07).
+            const ir::instruction_t &held = _instruction(state, state->emitting);
+            bool retains = instruction.opcode == bytecode::opcode_t::map_insert ? held.access_count > 1 : bytecode::retained_of(instruction) != bytecode::retains_t::none;
             bool moves = bytecode::opcode_info(instruction.opcode).writes == bytecode::writes_t::a_moving_b;
             state->emitting_rows++;
             state->emitting_kept += retains || moves ? 1 : 0;
@@ -989,6 +992,142 @@ namespace pyco_script
             return !state->refused;
         }
 
+        // A map's operation (005/07, operations.inc), as its row (opcodes.inc): the IR's accesses, a destination
+        // written whole first, then the map, then a record key's and a record value's slots, and its operands, a scalar
+        // key, a scalar value and a position, placed in a, b and c as the row reads them; the map's record above the
+        // second word's low byte, and a scalar key's or value's type in it for `map_key_at` and `map_value_at`.
+        static bool _map_operation(_function_state_t *state, const ir::instruction_t &row)
+        {
+            const ir::function_t *function = state->function;
+            ir::opcode_t opcode = row.opcode;
+            uint32_t feeds[4] = {_NONE, _NONE, _NONE, _NONE};
+            for (uint32_t index = 0; index < row.access_count && index < 4; index++)
+            {
+                feeds[index] = state->access_feeds.data[row.first_access + index];
+            }
+            uint32_t operands[2] = {row.operand_count > 0 ? _feed(state, row, 0) : _NONE, row.operand_count > 1 ? _feed(state, row, 1) : _NONE};
+            bool destination = opcode == ir::opcode_t::map_lookup || opcode == ir::opcode_t::map_remove || opcode == ir::opcode_t::map_keys || opcode == ir::opcode_t::map_values ||
+                               ((opcode == ir::opcode_t::map_key_at || opcode == ir::opcode_t::map_value_at) && row.access_count == 2);
+            uint32_t map_access = destination ? 1 : 0;
+            uint32_t leaf = 0;
+            ir::type_t map = ir::access_type(state->ir, function, function->accesses.data[row.first_access + map_access], &leaf);
+            ir::type_t key = ir::map_key(state->ir, map);
+            ir::type_t value = ir::map_value(state->ir, map);
+            uint32_t record = 0;
+            if (!_record_of(state, map, &record))
+            {
+                state->refused = true;
+                return false;
+            }
+            // The key's and the value's places: a slot's reference, the next access, or a scalar's operand, the next.
+            uint32_t access = map_access + 1;
+            uint32_t operand = 0;
+            uint32_t key_value = _NONE;
+            uint32_t value_value = _NONE;
+            if (opcode == ir::opcode_t::map_lookup || opcode == ir::opcode_t::map_remove || opcode == ir::opcode_t::map_contains || opcode == ir::opcode_t::map_insert)
+            {
+                key_value = ir::is_structure(key) ? feeds[access++] : operands[operand++];
+            }
+            if (opcode == ir::opcode_t::map_insert)
+            {
+                value_value = ir::is_structure(value) ? feeds[access++] : operands[operand++];
+            }
+            uint32_t values[3] = {_NONE, _NONE, _NONE};
+            bool writes_a = false;
+            bytecode::instruction_t emitted = {.opcode = bytecode::opcode_t::map_lookup, .a = 0, .b = 0, .c = 0, .d = 0, .word = record << 8};
+            switch (opcode)
+            {
+            case ir::opcode_t::map_length:
+                emitted.opcode = bytecode::opcode_t::map_length;
+                values[0] = row.first_result;
+                values[1] = feeds[0];
+                writes_a = true;
+                break;
+            case ir::opcode_t::map_lookup:
+            case ir::opcode_t::map_remove:
+                emitted.opcode = opcode == ir::opcode_t::map_lookup ? bytecode::opcode_t::map_lookup : bytecode::opcode_t::map_remove;
+                values[0] = feeds[0];
+                values[1] = feeds[1];
+                values[2] = key_value;
+                break;
+            case ir::opcode_t::map_insert:
+                emitted.opcode = bytecode::opcode_t::map_insert;
+                values[0] = feeds[0];
+                values[1] = key_value;
+                values[2] = value_value;
+                break;
+            case ir::opcode_t::map_contains:
+                emitted.opcode = bytecode::opcode_t::map_contains;
+                values[0] = row.first_result;
+                values[1] = feeds[0];
+                values[2] = key_value;
+                writes_a = true;
+                break;
+            case ir::opcode_t::map_clear:
+                emitted.opcode = bytecode::opcode_t::map_clear;
+                values[0] = feeds[0];
+                break;
+            case ir::opcode_t::map_keys:
+            case ir::opcode_t::map_values:
+                emitted.opcode = opcode == ir::opcode_t::map_keys ? bytecode::opcode_t::map_keys : bytecode::opcode_t::map_values;
+                values[0] = feeds[0];
+                values[1] = feeds[1];
+                break;
+            case ir::opcode_t::map_next:
+                emitted.opcode = bytecode::opcode_t::map_next;
+                values[0] = row.first_result;
+                values[1] = feeds[0];
+                values[2] = operands[0];
+                writes_a = true;
+                break;
+            default: // map_key_at, map_value_at
+            {
+                bool is_key = opcode == ir::opcode_t::map_key_at;
+                ir::type_t part = is_key ? key : value;
+                values[1] = feeds[map_access];
+                values[2] = operands[0];
+                if (destination)
+                {
+                    emitted.opcode = is_key ? bytecode::opcode_t::map_key_at_record : bytecode::opcode_t::map_value_at_record;
+                    values[0] = feeds[0];
+                }
+                else
+                {
+                    emitted.opcode = is_key ? bytecode::opcode_t::map_key_at : bytecode::opcode_t::map_value_at;
+                    emitted.word |= static_cast<uint32_t>(type_of(part));
+                    values[0] = row.first_result;
+                    writes_a = true;
+                }
+                break;
+            }
+            }
+            uint8_t registers[3] = {};
+            for (uint32_t index = 0; index < 3; index++)
+            {
+                registers[index] = values[index] == _NONE ? uint8_t{0} : _register(state, values[index]);
+            }
+            emitted.a = registers[0];
+            emitted.b = registers[1];
+            emitted.c = registers[2];
+            if (!_put(state, emitted, row.range))
+            {
+                return false;
+            }
+            // Its reads in the order its format lists them (bytecode::registers_of): a, b, then c.
+            for (uint32_t index = 0; index < 3; index++)
+            {
+                if (values[index] != _NONE && !(index == 0 && writes_a))
+                {
+                    _read(state, registers[index], values[index]);
+                }
+            }
+            if (writes_a)
+            {
+                _write(state, registers[0], row.first_result);
+            }
+            return !state->refused;
+        }
+
         // A slot operation (plans/005-data 01 R4, R17): a memory slot's field by its frame offset, a parameter's or a
         // result's through its address, and the whole-slot rows through references.
         static bool _memory(_function_state_t *state, uint32_t instruction)
@@ -1030,6 +1169,11 @@ namespace pyco_script
                 PYCO_SCRIPT_UNUSED(offset);
                 PYCO_SCRIPT_UNUSED(emitted);
                 return _array_method(state, row);
+            case ir::form_t::map_call:
+            case ir::form_t::map_measure:
+                PYCO_SCRIPT_UNUSED(offset);
+                PYCO_SCRIPT_UNUSED(emitted);
+                return _map_operation(state, row);
             case ir::form_t::element_reference:
                 PYCO_SCRIPT_UNUSED(offset);
                 PYCO_SCRIPT_UNUSED(emitted);

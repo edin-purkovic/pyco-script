@@ -902,6 +902,16 @@ void fixed_arrays_run_alike_on_bytecode(test::context_t *context)
     {
         PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
     }
+    // `fixed_fill`'s scalar source (005/07-1): a listed fixed array of one scalar constant past the inline bytes filled
+    // from it once, and the IR suite's other shapes, listed as before.
+    const int32_t SHAPES[][3] = {{300, 7, 7}, {300, 7, 8}, {200, 7, 7}, {1000, -3, -3}};
+    for (uint32_t shape = 0; shape < PYCO_SCRIPT_COUNT_OF(SHAPES); shape++)
+    {
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        PYCO_SCRIPT_REQUIRE(context, listed_fixed_program(&text, static_cast<uint32_t>(SHAPES[shape][0]), SHAPES[shape][1], SHAPES[shape][2]));
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, text.bytes.data, "a listed fixed array of one scalar"));
+        core::destroy(&text.bytes);
+    }
 }
 
 void fixed_matrix_runs_alike_on_bytecode(test::context_t *context)
@@ -1264,6 +1274,97 @@ void types_holding_arrays_of_themselves_run_alike(test::context_t *context)
          "node :: struct { value int, children []node }\n\nmake :: function(depth int) node {\n    tree := node{ .value = depth }\n    if depth > 0 {\n        tree.children.push(make(depth - 1))\n        tree.children.push(make(depth - 1))\n    }\n    return tree\n}\n\n"
          "main :: function() (int, int) {\n    kept := make(3)\n    count := 0\n    {\n        dropped := make(4)\n        count += dropped.children.length()\n    }\n    kept = make(2)\n    kept = kept.children[0]\n    return count, kept.value\n}\n"},
     };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
+    }
+}
+
+void maps_run_alike_on_bytecode(test::context_t *context)
+{
+    // plans/005-data 07-1 on bytecode three ways at O0 and optimized, the IR suite's map programs (ir/map_tests.cpp)
+    // and more: a map's block, its rows, copy on write, `==`, the text form, the program's maps built at load in the
+    // one order R22 makes constants in, a struct holding a map (the checker's map arm of `_type_layout`), and the
+    // queue's shape, each run's results compared entry by entry in order and every count released.
+    struct program_row_t
+    {
+        const char *name;
+        const char *text;
+    };
+    static const program_row_t PROGRAMS[] = {
+        {"a literal, its length and a read", "main :: function() ([string: int], int, int, int) {\n    scores := [\"ana\": 3, \"bo\": 5]\n    return scores, scores.length(), scores[\"ana\"] ?? 0, scores[\"cy\"] ?? -1\n}\n"},
+        {"the empty map", "main :: function() ([string: int], int) {\n    scores := [string: int]{}\n    return scores, scores.length()\n}\n"},
+        {"an insert keeps its order, a replace its place",
+         "main :: function() [string: int] {\n    scores := [\"ana\": 3]\n    scores[\"cy\"] = 1\n    scores[\"bo\"] = 5\n    scores[\"ana\"] = 4\n    return scores\n}\n"},
+        {"remove gives the value and a reinsert goes last",
+         "main :: function() (?int, ?int, [string: int]) {\n    scores := [\"ana\": 3, \"bo\": 5, \"cy\": 1]\n    taken := scores.remove(\"ana\")\n    missing := scores.remove(\"zed\")\n    scores[\"ana\"] = 7\n"
+         "    return taken, missing, scores\n}\n"},
+        {"contains, keys, values and clear",
+         "main :: function() (bool, bool, []string, []int, int) {\n    scores := [\"ana\": 3, \"bo\": 5]\n    keys := scores.keys()\n    values := scores.values()\n    has := scores.contains(\"bo\")\n"
+         "    lacks := scores.contains(\"cy\")\n    scores.clear()\n    return has, lacks, keys, values, scores.length()\n}\n"},
+        {"the by-value loops in insertion order",
+         "main :: function() (int, string) {\n    scores := [\"bo\": 5, \"ana\": 3]\n    scores[\"cy\"] = 1\n    total := 0\n    order := \"\"\n    for value in scores {\n        total += value\n    }\n"
+         "    for name, value in scores {\n        order += \"{name}{value} \"\n    }\n    return total, order\n}\n"},
+        {"a loop walks the map as it began",
+         "main :: function() (int, [int: int]) {\n    counts := [1: 1, 2: 2]\n    seen := 0\n    for key, value in counts {\n        counts[key + 10] = value\n        seen += 1\n    }\n    return seen, counts\n}\n"},
+        {"a copy is shared until one side changes it",
+         "main :: function() ([string: int], [string: int]) {\n    first := [\"a\": 1]\n    second := first\n    second[\"b\"] = 2\n    first[\"a\"] = 9\n    return first, second\n}\n"},
+        {"equality in any order",
+         "main :: function() (bool, bool, bool) {\n    a := [\"x\": 1, \"y\": 2]\n    b := [\"y\": 2, \"x\": 1]\n    c := [\"x\": 1, \"y\": 3]\n    return a == b, a == c, a != c\n}\n"},
+        {"the text form", "main :: function() (string, string) {\n    scores := [\"ana\": 4, \"cy\": 1]\n    empty := [int: bool]{}\n    return \"{scores}\", \"{empty}\"\n}\n"},
+        {"a literal of values made at run time, equal keys keep the first's place (R10)",
+         "make :: function(first string, second string) [string: int] {\n    return [first: 1, \"z\": 2, second: 3]\n}\n\nmain :: function() ([string: int], [string: int]) {\n    return make(\"a\", \"b\"), make(\"a\", \"a\")\n}\n"},
+        {"a constant map copied out and changed",
+         "SCORES :: [\"ana\": 3, \"bo\": 5]\n\nmain :: function() ([string: int], [string: int], int) {\n    mine := SCORES\n    mine[\"cy\"] = 1\n    return SCORES, mine, SCORES[\"bo\"] ?? 0\n}\n"},
+        {"struct keys and struct values",
+         "cell :: struct { x int, name string }\n\npoint :: struct { x int, y int }\n\nmain :: function() (int, ?point, [cell: point]) {\n    spots := [cell { .x = 1, .name = \"a\" }: point { .x = 2, .y = 3 }]\n"
+         "    spots[cell { .x = 1, .name = \"b\" }] = point { .x = 4, .y = 5 }\n    spots[cell { .x = 1, .name = \"a\" }] = point { .x = 6, .y = 7 }\n    return spots.length(), spots[cell { .x = 1, .name = \"b\" }], spots\n}\n"},
+        {"maps of arrays and of maps",
+         "main :: function() ([string: []int], [int: [string: bool]], int) {\n    lists := [\"a\": [1, 2]]\n    lists[\"b\"] = [3]\n    nested := [1: [\"x\": true]]\n    inner := nested[1] ?? [string: bool]{}\n"
+         "    inner[\"y\"] = false\n    nested[2] = inner\n    return lists, nested, (lists[\"a\"] ?? []int{}).length()\n}\n"},
+        {"enum keys and integer keys of every width",
+         "level :: enum { low, high }\n\nmain :: function() (int, int, int) {\n    by_level := [level.low: 1, level.high: 2]\n    small := [int8(-1): 5, int8(1): 6]\n    wide := [uint64(18446744073709551615): 7]\n"
+         "    return by_level[level.high] ?? 0, small[int8(-1)] ?? 0, wide[uint64(18446744073709551615)] ?? 0\n}\n"},
+        {"a struct holding a map, its field laid out as a word",
+         "bag :: struct { name string, counts [string: int], total int }\n\nmain :: function() (bag, int) {\n    held := bag { .name = \"a\", .counts = [\"x\": 1], .total = 2 }\n    held.counts[\"y\"] = 3\n"
+         "    copied := held\n    copied.counts[\"z\"] = 4\n    return held, copied.counts.length()\n}\n"},
+        {"constants of each nesting, in R22's one order",
+         "cell :: struct { name string, spots [string: []int] }\n\nTABLE :: [[\"a\": 1], [\"b\": 2, \"c\": 3]]\n\nNESTED :: [\"x\": [[1: true], [2: false, 3: true]], \"y\": [][int: bool]{}]\n\n"
+         "CELLS :: [cell { .name = \"a\", .spots = [\"p\": [1, 2]] }, cell { .name = \"b\", .spots = [\"q\": [3]] }]\n\n"
+         "main :: function() ([][string: int], [string: [][int: bool]], []cell, int) {\n    total := (TABLE[1][\"c\"] ?? 0) + ((NESTED[\"x\"] ?? [][int: bool]{})[1].length()) + ((CELLS[1].spots[\"q\"] ?? []int{})[0])\n"
+         "    return TABLE, NESTED, CELLS, total\n}\n"},
+        {"a removal past R2's bound compacts, a queue's shape",
+         "main :: function() (int, int, [int: int]) {\n    queue := [int: int]{}\n    for turn in 0 ..< 200 {\n        queue[turn] = turn * 2\n        if turn >= 5 {\n            _ = queue.remove(turn - 5)\n        }\n    }\n"
+         "    total := 0\n    for value in queue {\n        total += value\n    }\n    return queue.length(), total, queue\n}\n"},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
+    }
+}
+
+void targets_with_bindings_run_alike(test::context_t *context)
+{
+    // AQ245: a path written through whose index holds a `match` arm's binding, in every place a path is written: a
+    // store, `+=`, `++`, a `&mutable` argument, an element's field, a fixed array's element and a map's key, three ways
+    // at O0 and optimized. Each faulted the compile since its form was built (the pre-walk walked none of its path).
+    struct program_row_t
+    {
+        const char *name;
+        const char *text;
+    };
+#define PYCO_SCRIPT_LEVEL "level :: enum { low, high(a int) }\n\npoint :: struct { x int, y int }\n\nbump :: function(&mutable value int) {\n    value += 100\n}\n\n"
+    static const program_row_t PROGRAMS[] = {
+        {"a store", PYCO_SCRIPT_LEVEL "main :: function() []int {\n    items := [1, 2, 3]\n    x := level.high(5)\n    items[match x {\n        .low => 0\n        .high(y) => y - 4\n    }] = 7\n    return items\n}\n"},
+        {"a compound store", PYCO_SCRIPT_LEVEL "main :: function() []int {\n    items := [1, 2, 3]\n    x := level.high(5)\n    items[match x {\n        .low => 0\n        .high(y) => y - 3\n    }] += 10\n    return items\n}\n"},
+        {"an increment", PYCO_SCRIPT_LEVEL "main :: function() []int {\n    items := [1, 2, 3]\n    x := level.high(5)\n    items[match x {\n        .low => 1\n        .high(y) => y - 5\n    }]++\n    return items\n}\n"},
+        {"a reference argument", PYCO_SCRIPT_LEVEL "main :: function() []int {\n    items := [1, 2, 3]\n    x := level.high(5)\n    bump(&mutable items[match x {\n        .low => 0\n        .high(y) => y - 4\n    }])\n    return items\n}\n"},
+        {"an element's field", PYCO_SCRIPT_LEVEL "main :: function() []point {\n    points := [point { .x = 1 }, point { .x = 2 }]\n    x := level.high(5)\n    points[match x {\n        .low => 0\n        .high(y) => y - 4\n    }].y = 9\n    return points\n}\n"},
+        {"a fixed array's element", PYCO_SCRIPT_LEVEL "main :: function() [3]int {\n    fixed := [3]int{}\n    x := level.high(5)\n    fixed[match x {\n        .low => 0\n        .high(y) => y - 3\n    }] = 4\n    return fixed\n}\n"},
+        {"a map's key", PYCO_SCRIPT_LEVEL "main :: function() [int: int] {\n    m := [int: int]{}\n    x := level.high(5)\n    m[match x {\n        .low => 0\n        .high(y) => y\n    }] = 1\n    return m\n}\n"},
+        {"an index that traps", PYCO_SCRIPT_LEVEL "main :: function() []int {\n    items := [1, 2, 3]\n    x := level.high(9)\n    items[match x {\n        .low => 0\n        .high(y) => y\n    }] = 7\n    return items\n}\n"},
+    };
+#undef PYCO_SCRIPT_LEVEL
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
     {
         PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));

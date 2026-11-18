@@ -108,6 +108,7 @@ pyco_script_add_module(diagnostics
 pyco_script_add_module(bytecode
     pyco-script/src/bytecode/opcodes.cpp
     pyco-script/src/bytecode/layout.cpp
+    pyco-script/src/bytecode/maps.cpp
     pyco-script/src/bytecode/bytecode_program.cpp
     pyco-script/src/bytecode/disassembler.cpp
     pyco-script/src/bytecode/text_writer.cpp

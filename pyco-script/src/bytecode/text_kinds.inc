@@ -1,0 +1,20 @@
+// bytecode/text_kinds.inc - the kinds of a text form (plans/005-data 05 R25), one X-macro list giving the bytecode's
+// text_kind_t and the IR's, in one order, so codegen's conversion between them is their value; each kind's count; and
+// the name the disassembler and the IR's dump write. A kind added here has its name and moves both counts, so no table
+// indexed by a kind can miss it (005/07 AQ249: the IR's dump read past its names for a map's text, as it had for a
+// fixed array's at 06-2b).
+//
+// PYCO_SCRIPT_TEXT_KIND(name, "written name")
+
+PYCO_SCRIPT_TEXT_KIND(scalar, "scalar")
+PYCO_SCRIPT_TEXT_KIND(string, "string")
+PYCO_SCRIPT_TEXT_KIND(structure, "struct")
+PYCO_SCRIPT_TEXT_KIND(enumeration, "enum")
+PYCO_SCRIPT_TEXT_KIND(cases, "cases")
+PYCO_SCRIPT_TEXT_KIND(payload, "payload")
+PYCO_SCRIPT_TEXT_KIND(optional, "optional")
+PYCO_SCRIPT_TEXT_KIND(result, "result")
+PYCO_SCRIPT_TEXT_KIND(distinct, "distinct")
+PYCO_SCRIPT_TEXT_KIND(array, "array")
+PYCO_SCRIPT_TEXT_KIND(fixed, "fixed") // 005/06 R12: its elements in place, its length its record's
+PYCO_SCRIPT_TEXT_KIND(map, "map")     // 005/07: its entries in order, `key: value`; children its key's, its value's

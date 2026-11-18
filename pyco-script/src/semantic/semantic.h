@@ -81,6 +81,7 @@ namespace pyco_script
             result,          // `T or E` (08): its success, a `results` type for several values, then its error (005/04 R1)
             array,           // `[]T` (09): its one operand, its element's type, structural, as an optional is (005/06 R1)
             fixed,           // `[N]T` (09): its element's type, then its length, structural (005/06 R2)
+            map,             // `[K: V]` (09): its key's type, then its value's, structural (005/07 R1)
         };
 
         // The built-in types have fixed handles, in type_kind_t's order, so a handle's kind is its value for them.
@@ -184,6 +185,13 @@ namespace pyco_script
         bool is_fixed(const type_table_t *table, type_t type);
         type_t fixed_element(const type_table_t *table, type_t fixed);
         uint32_t fixed_length(const type_table_t *table, type_t fixed);
+        // `[K: V]` of `key` and `value`, interned: one type however it is spelled (005/07 R1).
+        [[nodiscard]] bool intern_map(type_table_t *table, type_t key, type_t value, type_t *map);
+        // `[key: value]`, when the checker interned it; false otherwise.
+        bool find_map(const type_table_t *table, type_t key, type_t value, type_t *map);
+        bool is_map(const type_table_t *table, type_t type);
+        type_t map_key(const type_table_t *table, type_t map);
+        type_t map_value(const type_table_t *table, type_t map);
         type_t result_success(const type_table_t *table, type_t result);
         type_t result_error(const type_table_t *table, type_t result);
         // The type a value is below the checker (005/02 R6, 005/03 R1): its representation, and an enum's
@@ -385,6 +393,15 @@ namespace pyco_script
             // A by-value `for` over a fixed array whose body writes nothing in place from its subject's variable, on
             // the `for`: the loop walks the array where it is, with no copy (005/06 R6, AQ188).
             fixed_walk_in_place,
+            // A map's methods (09, 005/07 R5), on the arguments: `length()` an `int`, `contains(key)` a `bool`,
+            // `remove(key)` writing its receiver, a `?V`; `clear()` writing it, no value; `keys()` a `[]K` and
+            // `values()` a `[]V`, in insertion order.
+            map_length,
+            map_contains,
+            map_remove,
+            map_clear,
+            map_keys,
+            map_values,
         };
 
         // What the checker learns of one file, indexed by node (02 R2). A node it never reached keeps zeros.

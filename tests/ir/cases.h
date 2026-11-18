@@ -41,6 +41,12 @@ void the_verifier_refuses_broken_string_forms(pyco_script::test::context_t *cont
 void conversions_run_to_their_values(pyco_script::test::context_t *context);
 // ir/array_tests.cpp: dynamic arrays run as values (005/06), every count released.
 void arrays_run_as_values(pyco_script::test::context_t *context);
+void a_deep_tree_is_written_whole(pyco_script::test::context_t *context);
+void a_listed_fixed_constant_of_one_scalar_is_filled(pyco_script::test::context_t *context);
+void maps_run_as_values(pyco_script::test::context_t *context);
+void a_map_grows_and_shrinks_through_many_keys(pyco_script::test::context_t *context);
+void a_position_naming_no_entry_traps(pyco_script::test::context_t *context);
+void a_maps_text_is_dumped_by_its_kind(pyco_script::test::context_t *context);
 // 09's forms over a fixed array by element and by how its type is written (005/06-2b-b).
 void fixed_arrays_run_to_their_values(pyco_script::test::context_t *context);
 void comparisons_spend_steps_at_every_level(pyco_script::test::context_t *context);

@@ -301,6 +301,18 @@ namespace pyco_script
                 return core::text("array_swap");
             case resolution_t::fixed_walk_in_place:
                 return core::text("fixed_walk_in_place");
+            case resolution_t::map_length:
+                return core::text("map_length");
+            case resolution_t::map_contains:
+                return core::text("map_contains");
+            case resolution_t::map_remove:
+                return core::text("map_remove");
+            case resolution_t::map_clear:
+                return core::text("map_clear");
+            case resolution_t::map_keys:
+                return core::text("map_keys");
+            case resolution_t::map_values:
+                return core::text("map_values");
             }
             return {};
         }

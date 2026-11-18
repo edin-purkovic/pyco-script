@@ -43,9 +43,10 @@ static uint32_t _without(uint32_t capability)
     return ir::CAPABILITIES_BYTECODE & ~capability;
 }
 
-// M3's capabilities, every one but structs' (005/01), an enum with payloads' (005/03), strings' (005/05) and arrays'
-// (005/06).
-static const uint32_t M3_CAPABILITIES = ir::CAPABILITIES_BYTECODE & ~(ir::CAPABILITY_STRUCTURES | ir::CAPABILITY_ENUMERATIONS | ir::CAPABILITY_STRINGS | ir::CAPABILITY_ARRAYS);
+// M3's capabilities, every one but structs' (005/01), an enum with payloads' (005/03), strings' (005/05), arrays'
+// (005/06) and maps' (005/07).
+static const uint32_t M3_CAPABILITIES =
+    ir::CAPABILITIES_BYTECODE & ~(ir::CAPABILITY_STRUCTURES | ir::CAPABILITY_ENUMERATIONS | ir::CAPABILITY_STRINGS | ir::CAPABILITY_ARRAYS | ir::CAPABILITY_MAPS);
 
 void capabilities_are_read_from_the_ir(test::context_t *context)
 {

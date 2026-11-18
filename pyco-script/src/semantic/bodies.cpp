@@ -709,12 +709,24 @@ namespace pyco_script
                 return TYPE_ERROR;
             }
             uint32_t uses = _row(checker, symbol).uses;
+            bool writing = checker->body.writing_target;
+            checker->body.writing_target = true;
             _operand_t operand = _results_or_value(checker, context, target, TYPE_NONE);
+            checker->body.writing_target = writing;
             // A write alone, never a use (05 R5): the read the expression counted is taken back.
             symbol_row_t &row = _row(checker, symbol);
             row.uses = uses;
             row.writes++;
             _wrote_in_place(checker, symbol);
+            // A map's index as the target's last suffix inserts or replaces its key (005/07 R4), a value of the map's
+            // value type; one before it was E0905 where it was met, in the suffixes' walk.
+            uint32_t count = syntax::child_count(context.tree, target);
+            uint32_t indexed = _map_index_suffix(checker, context, target, count);
+            if (indexed != 0 && indexed == count - 1 && !same(operand.type, TYPE_ERROR))
+            {
+                checker->body.map_insert = true;
+                return map_value(&checker->model->types, core::at(&context.side->types, syntax::child(context.tree, target, indexed)));
+            }
             return operand.type;
         }
 
@@ -894,6 +906,61 @@ namespace pyco_script
             }
         }
 
+        // E0905 at a compound assignment or an increment of a map's element (09, 005/07 R4): its fix writes the
+        // assignment of the value read with a default, `scores["ana"] = (scores["ana"] ?? 0) + 1`, the default the
+        // value type's zero as a literal writes it (`0`, `0.0`, `false`, `""`) or its type's `{}`; an increment adds
+        // or takes 1. `value` is 0 for an increment.
+        static void _compound_on_map(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t target, uint32_t value, type_t type)
+        {
+            source::range_t range = _range(context, node);
+            diagnostics::report(checker->diagnostics, code_t::e0905, range);
+            const type_table_t *types = &checker->model->types;
+            type_t held = operand_representation(types, type);
+            core::string_builder_t *written = _scratch(checker);
+            core::string_view_t place = _text(checker, _range(context, target));
+            bool spelled = core::append(written, place) && core::append(written, core::text(" = (")) && core::append(written, place) && core::append(written, core::text(" ?? "));
+            if (is_float(types, held))
+            {
+                spelled = spelled && core::append(written, core::text("0.0"));
+            }
+            else if (is_numeric(types, held))
+            {
+                spelled = spelled && core::append(written, core::text("0"));
+            }
+            else if (same(held, TYPE_BOOL))
+            {
+                spelled = spelled && core::append(written, core::text("false"));
+            }
+            else if (is_string(types, held))
+            {
+                spelled = spelled && core::append(written, core::text("\"\""));
+            }
+            else
+            {
+                spelled = spelled && append_type_name(written, types, type) && core::append(written, core::text("{}"));
+            }
+            spelled = spelled && core::append(written, core::text(") "));
+            if (value != 0)
+            {
+                core::string_view_t written_operator = _text(checker, _token_range(context, syntax::operator_token(context.tree, node, 1)));
+                // `+=` writes `+`: the operator without its `=`.
+                spelled = spelled && written_operator.length > 1 && core::append(written, {.data = written_operator.data, .length = written_operator.length - 1}) && core::append(written, core::text(" ")) &&
+                          core::append(written, _text(checker, _range(context, value)));
+            }
+            else
+            {
+                bool up = syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, node).last_token)) == syntax::token_kind_t::plus_plus;
+                spelled = spelled && core::append(written, core::text(up ? "+ 1" : "- 1"));
+            }
+            if (!spelled)
+            {
+                _refused(checker);
+                return;
+            }
+            diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("assign the value read with a default"));
+            diagnostics::edit(checker->diagnostics, range, core::view(written));
+        }
+
         // `target op= value` (04): `target = target op value` with the target read once, by the operator's rules, so
         // its traps are the operator's. A shift's count keeps a type of its own.
         PYCO_SCRIPT_NOINLINE static void _compound_assignment(_checker_t *checker, const _context_t &context, uint32_t node)
@@ -907,8 +974,16 @@ namespace pyco_script
                 _expression(checker, context, value, TYPE_NONE);
                 return;
             }
+            checker->body.map_insert = false;
             type_t type = _target(checker, context, target, 0);
             _operator_t operation = _compound_operator(syntax::kind(core::at(&context.tree->tokens.tokens, syntax::operator_token(context.tree, node, 1))));
+            if (checker->body.map_insert)
+            {
+                // `scores["ana"] += 1` reads an optional (005/07 R4): E0905, its fix the read with a default.
+                _expression(checker, context, value, TYPE_NONE);
+                _compound_on_map(checker, context, node, target, value, type);
+                return;
+            }
             bool shift = operation == _operator_t::shift_left || operation == _operator_t::shift_right;
             _operand_t operand = _expression(checker, context, value, shift || same(type, TYPE_ERROR) ? TYPE_NONE : type);
             if (same(type, TYPE_ERROR) || same(operand.type, TYPE_ERROR) || operation == _operator_t::none)
@@ -930,9 +1005,15 @@ namespace pyco_script
                 diagnostics::report(checker->diagnostics, code_t::e0404, _range(context, target));
                 return;
             }
+            checker->body.map_insert = false;
             type_t type = _target(checker, context, target, 0);
             if (same(type, TYPE_ERROR))
             {
+                return;
+            }
+            if (checker->body.map_insert)
+            {
+                _compound_on_map(checker, context, node, target, 0, type);
                 return;
             }
             if (!is_numeric(&checker->model->types, operand_representation(&checker->model->types, type))) // a distinct number's too
@@ -960,7 +1041,8 @@ namespace pyco_script
             {
                 uint32_t last = syntax::child(context.tree, expression, syntax::child_count(context.tree, expression) - 1);
                 resolution_t resolution = core::at(&context.side->resolutions, last);
-                bool array_method = (resolution >= resolution_t::array_length && resolution <= resolution_t::array_swap) || resolution == resolution_t::string_split;
+                bool array_method = (resolution >= resolution_t::array_length && resolution <= resolution_t::array_swap) || resolution == resolution_t::string_split ||
+                                    (resolution >= resolution_t::map_length && resolution <= resolution_t::map_values);
                 if (_kind(context, last) == syntax::node_kind_t::arguments && (resolution == resolution_t::call || resolution == resolution_t::method_call || resolution == resolution_t::built_in_call || array_method))
                 {
                     if (_is_results(checker, operand.type) && result_count(&checker->model->types, operand.type) == 0)
@@ -1525,12 +1607,12 @@ namespace pyco_script
             default:
             {
                 _operand_t operand = _results_or_value(checker, context, iterable, TYPE_NONE);
-                if (is_string(&checker->model->types, operand.type) || is_array(&checker->model->types, operand.type) || is_fixed(&checker->model->types, operand.type))
+                if (is_string(&checker->model->types, operand.type) || is_array(&checker->model->types, operand.type) || is_fixed(&checker->model->types, operand.type) ||
+                    is_map(&checker->model->types, operand.type))
                 {
                     return operand.type;
                 }
-                // Nothing else is iterable (09: a map's and a span's types are their features', unsupported before
-                // here): E0907.
+                // Nothing else is iterable (09: a span's type is its feature's, unsupported before here): E0907.
                 if (!same(operand.type, TYPE_ERROR))
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0907, _range(context, iterable));
@@ -1563,6 +1645,10 @@ namespace pyco_script
             // A fixed array iterates as an array does (09, 005/06 R6).
             bool fixed = is_fixed(&checker->model->types, type);
             bool array = is_array(&checker->model->types, type) || fixed;
+            // A map iterates as a collection (09, 005/07): its values, or with two names its keys and its values, in
+            // insertion order, and with `&` or `&mutable` before the value by reference, as an array's elements.
+            bool map = is_map(&checker->model->types, type);
+            bool collection = array || map;
             bool reference = (_node(context, node).flags & syntax::NODE_REFERENCE) != 0;
             if (text && reference)
             {
@@ -1581,11 +1667,17 @@ namespace pyco_script
                 diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("drop the `&`"));
                 diagnostics::edit(checker->diagnostics, {.start = at.start, .end = _token_range(context, after).start}, core::text(""));
             }
-            else if ((reference && !array) || names > (text || array ? 2u : 1u))
+            else if ((reference && !collection) || names > (text || collection ? 2u : 1u))
             {
                 _unsupported(checker, feature_t::arrays, context.file, _range(context, bindings));
             }
-            if (array && reference && !_reference_subject(checker, context, syntax::child(context.tree, node, index + 1)))
+            else if (map && reference)
+            {
+                // A reference loop over a map is built below the checker at 07-2 (R7): until then it is unsupported,
+                // its errors reported (R5).
+                _unsupported(checker, feature_t::maps, context.file, _range(context, bindings));
+            }
+            if (collection && reference && !_reference_subject(checker, context, syntax::child(context.tree, node, index + 1)))
             {
                 // A reference loop's elements are a place's (09): a temporary has none to hold, E0909 at it.
                 diagnostics::report(checker->diagnostics, code_t::e0909, _range(context, syntax::child(context.tree, node, index + 1)));
@@ -1603,7 +1695,7 @@ namespace pyco_script
             // use.
             uint32_t holds = checker->body.loop_holds.count;
             uint32_t hold_steps = checker->body.loop_steps.count;
-            if (array && reference && (_node(context, node).flags & syntax::NODE_MUTABLE) != 0)
+            if (collection && reference && (_node(context, node).flags & syntax::NODE_MUTABLE) != 0)
             {
                 // A `&mutable` loop writes its collection: assignable, as a mutable method's receiver is (E0915, 09),
                 // and a write of its variable in place for any by-value walk of it around the loop (AQ188, AQ211).
@@ -1632,7 +1724,7 @@ namespace pyco_script
                     _wrote_in_place(checker, written);
                 }
             }
-            if (array && reference)
+            if (collection && reference)
             {
                 uint32_t spanned = 0;
                 symbol_t held = _use_path(checker, context, subject, &checker->body.loop_steps, &spanned);
@@ -1656,11 +1748,12 @@ namespace pyco_script
                     {
                         // Over an array (09, 005/06 R6): each element a copy of its type, and with two names its
                         // position first, an `int`; both read-only.
-                        type_t element = fixed ? fixed_element(&checker->model->types, type) : array ? array_element(&checker->model->types, type) : TYPE_NONE;
-                        type_t own = text ? TYPE_INT32 : array ? (names == 2 && binding == 0 ? TYPE_INT32 : element) : (names == 1 ? type : TYPE_ERROR);
+                        type_t element = fixed ? fixed_element(&checker->model->types, type) : array ? array_element(&checker->model->types, type) : map ? map_value(&checker->model->types, type) : TYPE_NONE;
+                        type_t position = map ? map_key(&checker->model->types, type) : TYPE_INT32;
+                        type_t own = text ? TYPE_INT32 : collection ? (names == 2 && binding == 0 ? position : element) : (names == 1 ? type : TYPE_ERROR);
                         // A `&mutable` loop's element is the element itself, written through (09); its loop is 06-3's,
                         // but its body is checked as one, so its writes are no E0408.
-                        bool written = array && (_node(context, node).flags & syntax::NODE_MUTABLE) != 0 && binding + 1 == names;
+                        bool written = collection && (_node(context, node).flags & syntax::NODE_MUTABLE) != 0 && binding + 1 == names;
                         _declare(checker, context, name_node, _local_row(context, written ? symbol_kind_t::local : symbol_kind_t::loop_variable, node, name_node, {.type = own, .value = {0}}), 0);
                         if (written && !checker->refused)
                         {
@@ -1668,7 +1761,7 @@ namespace pyco_script
                             // (02's W0202, AQ229).
                             _row(checker, _lookup(checker, context, _name(context, name_node))).flags |= SYMBOL_ELEMENT;
                         }
-                        if (array && reference && binding + 1 == names && checker->body.loop_holds.count > holds)
+                        if (collection && reference && binding + 1 == names && checker->body.loop_holds.count > holds)
                         {
                             checker->body.loop_holds.data[checker->body.loop_holds.count - 1].element = _lookup(checker, context, _name(context, name_node));
                         }

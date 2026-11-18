@@ -71,6 +71,16 @@ struct hand_array_t
     pyco_script::core::view_t<const uint8_t> bytes;
 };
 
+// A map of the program's (plans/005-data 07 R15, R22): its record, its length, its keys and then its values, added once
+// `arrays_before` of the arrays are.
+struct hand_map_t
+{
+    uint32_t record;
+    uint32_t length;
+    pyco_script::core::view_t<const uint8_t> bytes;
+    uint32_t arrays_before;
+};
+
 struct hand_memory_t
 {
     pyco_script::core::view_t<const hand_record_t> records;
@@ -79,6 +89,7 @@ struct hand_memory_t
     pyco_script::core::view_t<const hand_text_form_t> text_forms;               // its text forms and formats (R25, R27)
     pyco_script::core::view_t<const hand_text_format_t> text_formats;
     pyco_script::core::view_t<const hand_array_t> arrays; // its arrays (005/06 R1)
+    pyco_script::core::view_t<const hand_map_t> maps;     // its maps (005/07 R15)
 };
 
 // Builds `functions` into `program`, each instruction's range its index in its function plus 10, from `allocator`, and
@@ -121,6 +132,10 @@ extern const hand_function_t ARRAY_FUNCTIONS[1];
 // reference to an element (`address_field`), and returns (7, 5, 7, 5, 7).
 extern const hand_memory_t FIXED_MEMORY;
 extern const hand_function_t FIXED_FUNCTIONS[1];
+// The map program of programs.cpp (plans/005-data 07): record 1 `[string: int32]`, `?int32`, `[]string` and `[]int32`,
+// map 0 ["ab": 3, "c": 5] in constant 0, and `main`, which runs every map row and returns (5, 2, true, 2, 0, 3, 7, 0).
+extern const hand_memory_t MAP_MEMORY;
+extern const hand_function_t MAP_FUNCTIONS[1];
 extern const hand_memory_t FIXED_COUNTED_MEMORY;
 extern const hand_function_t FIXED_COUNTED_FUNCTIONS[1];
 // A fixed array's place pinned, of programs.cpp (005/06 R43): two `[2]bin` slots, `bin` {items []point, n int32}, a
@@ -195,10 +210,12 @@ void each_rule_rejects_what_breaks_it_alone(pyco_script::test::context_t *contex
 void counted_slots_are_written_at_the_entry(pyco_script::test::context_t *context);
 void no_writer_takes_a_constants_cell(pyco_script::test::context_t *context);
 void a_refusal_anywhere_in_the_verifier_ends_clean(pyco_script::test::context_t *context);
+void a_constant_map_loads_whole_or_refused_clean(pyco_script::test::context_t *context);
 void the_programs_arrays_are_made_at_verify(pyco_script::test::context_t *context);
 void the_verifiers_scratch_is_within_its_bound(pyco_script::test::context_t *context);
 void verifying_scales_linearly_in_the_frame(pyco_script::test::context_t *context);
 void verifying_scales_linearly_in_slots(pyco_script::test::context_t *context);
+void constant_maps_cost_their_blocks_bytes(pyco_script::test::context_t *context);
 void verifying_scales_linearly_in_records(pyco_script::test::context_t *context);
 void verifying_scales_linearly_in_nodes(pyco_script::test::context_t *context);
 void verifying_zero_runs_takes_each_whole(pyco_script::test::context_t *context);

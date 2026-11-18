@@ -162,6 +162,15 @@ namespace pyco_script
                     offsets[at++] = 0;
                     continue;
                 }
+                if (row.kind == record_kind_t::map)
+                {
+                    // A word that points at its block, one level deep (plans/005-data 07 R1); its key's and its value's
+                    // fields at 0, which no access reaches.
+                    layouts[index] = {.size = 8, .alignment = 8, .depth = 1};
+                    offsets[at++] = 0;
+                    offsets[at++] = 0;
+                    continue;
+                }
                 if (row.kind == record_kind_t::fixed)
                 {
                     // Its elements in place from 0, by the element's layout alone (005/06 R2).

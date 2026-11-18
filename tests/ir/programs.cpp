@@ -150,57 +150,126 @@ static bool _scalar(core::string_builder_t *out, uint64_t bits, ir::type_t type)
 
 // A struct's scalars from `*leaf` on, as `point { 1, 2 }`, a field of a struct in braces of its own (the suite's own
 // form, by position; the runner writes 10's), a string its bytes in quotes and an array its elements in brackets, on a
-// stack of the struct and its next field.
-static bool _structure(const built_program_t *built, core::string_builder_t *out, ir::type_t type, const interpreter::outcome_t *outcome, core::view_t<const uint64_t> leaves, uint32_t *leaf);
-
-// An array as `[1, 2]`, or `[]int{}` (005/06): its leaf its elements' first in the outcome's elements above their
-// count, each element's leaves there, its element's leaf count apart.
-static bool _array(const built_program_t *built, core::string_builder_t *out, const ir::structure_t &row, uint64_t bits, const interpreter::outcome_t *outcome)
-{
-    uint32_t first = static_cast<uint32_t>(bits >> 32);
-    uint32_t length = static_cast<uint32_t>(bits);
-    ir::type_t element = built->ir.fields.data[row.first_field];
-    uint32_t stride = ir::is_structure(element) ? ir::leaf_count(&built->ir, element) : 1;
-    core::view_t<const uint64_t> elements = core::view(&outcome->elements);
-    if (length == 0)
-    {
-        // The empty array with its type, as 10 writes it, `[]int{}` (AQ169).
-        return semantic::append_written_type(out, &built->model, &built->program, row.checker_type) && core::append(out, core::text("{}"));
-    }
-    bool written = uint64_t{first} + uint64_t{length} * stride <= elements.count && core::append_byte(out, '[');
-    for (uint32_t index = 0; index < length && written; index++)
-    {
-        uint32_t at = first + index * stride;
-        written = (index == 0 || core::append(out, core::text(", "))) &&
-                  (ir::is_structure(element) ? _structure(built, out, element, outcome, elements, &at) : _scalar(out, elements.data[at], element));
-    }
-    return written && core::append_byte(out, ']');
-}
-
+// stack of the struct and its next field. An array, `[1, 2]` or `[]int{}` (005/06), is a frame of the same stack: its
+// leaf its elements' first in the outcome's elements above their count, each element's leaves there, its element's
+// leaf count apart, read through a cursor of its own, so no array or record nested in one calls back in (AQ231).
 static bool _structure(const built_program_t *built, core::string_builder_t *out, ir::type_t type, const interpreter::outcome_t *outcome, core::view_t<const uint64_t> leaves, uint32_t *leaf)
 {
     struct open_t
     {
         ir::type_t type;
         uint32_t next;
+        uint32_t cursor; // the cursor it reads its leaves through: the results', or an array element's
+        uint32_t first;  // an array's: its first element's leaf in the elements, its length, and the cursors below
+        uint32_t length; // its elements'
+        uint32_t below;
     };
+    // Where a frame's leaves are read: `leaves` at `*leaf`, or an array's element at its leaves in the elements.
+    struct cursor_t
+    {
+        core::view_t<const uint64_t> leaves;
+        uint32_t at;
+    };
+    core::view_t<const uint64_t> elements = core::view(&outcome->elements);
     core::array_t<open_t> open = {.allocator = outcome->allocator};
-    bool written = core::push(&open, {.type = type, .next = 0});
+    core::array_t<cursor_t> cursors = {.allocator = outcome->allocator};
+    bool written = core::push(&cursors, {.leaves = leaves, .at = *leaf}) && core::push(&open, {.type = type, .next = 0, .cursor = 0});
     while (written && open.count > 0)
     {
         open_t &top = open.data[open.count - 1];
         const ir::structure_t &row = ir::structure(&built->ir, top.type);
+        uint32_t here = top.cursor;
+        cursor_t *cursor = &cursors.data[here];
         if (row.kind == ir::structure_kind_t::array)
         {
-            uint64_t bits = *leaf < leaves.count ? leaves.data[(*leaf)++] : UINT64_MAX;
-            written = _array(built, out, row, bits, outcome);
-            open.count--;
+            ir::type_t element = built->ir.fields.data[row.first_field];
+            uint32_t stride = ir::is_structure(element) ? ir::leaf_count(&built->ir, element) : 1;
+            if (top.next == 0 && top.below == 0)
+            {
+                uint64_t bits = cursor->at < cursor->leaves.count ? cursor->leaves.data[cursor->at++] : UINT64_MAX;
+                top.first = static_cast<uint32_t>(bits >> 32);
+                top.length = static_cast<uint32_t>(bits);
+                top.below = cursors.count;
+                if (top.length == 0)
+                {
+                    // The empty array with its type, as 10 writes it, `[]int{}` (AQ169).
+                    written = semantic::append_written_type(out, &built->model, &built->program, row.checker_type) && core::append(out, core::text("{}"));
+                    open.count--;
+                    continue;
+                }
+                written = uint64_t{top.first} + uint64_t{top.length} * stride <= elements.count && core::append_byte(out, '[');
+            }
+            // The element before, if any, has ended: its cursor goes.
+            cursors.count = top.below;
+            if (top.next == top.length)
+            {
+                written = written && core::append_byte(out, ']');
+                open.count--;
+                continue;
+            }
+            uint32_t at = top.first + top.next * stride;
+            written = written && (top.next == 0 || core::append(out, core::text(", ")));
+            top.next++;
+            if (written && ir::is_structure(element))
+            {
+                uint32_t made = cursors.count;
+                written = core::push(&cursors, {.leaves = elements, .at = at}) && core::push(&open, {.type = element, .next = 0, .cursor = made});
+            }
+            else if (written)
+            {
+                written = _scalar(out, elements.data[at], element);
+            }
+            continue;
+        }
+        if (row.kind == ir::structure_kind_t::map)
+        {
+            // A map as 10 writes it, `["a": 1]` or `[string: int]{}` (005/07): its leaf its entries' first in the
+            // elements above their count, each entry its key's leaves then its value's, read as an array's elements.
+            ir::type_t key = ir::map_key(&built->ir, top.type);
+            ir::type_t value = ir::map_value(&built->ir, top.type);
+            uint32_t key_stride = ir::is_structure(key) ? ir::leaf_count(&built->ir, key) : 1;
+            uint32_t stride = key_stride + (ir::is_structure(value) ? ir::leaf_count(&built->ir, value) : 1);
+            if (top.next == 0 && top.below == 0)
+            {
+                uint64_t bits = cursor->at < cursor->leaves.count ? cursor->leaves.data[cursor->at++] : UINT64_MAX;
+                top.first = static_cast<uint32_t>(bits >> 32);
+                top.length = static_cast<uint32_t>(bits);
+                top.below = cursors.count;
+                if (top.length == 0)
+                {
+                    written = semantic::append_written_type(out, &built->model, &built->program, row.checker_type) && core::append(out, core::text("{}"));
+                    open.count--;
+                    continue;
+                }
+                written = uint64_t{top.first} + uint64_t{top.length} * stride <= elements.count && core::append_byte(out, '[');
+            }
+            cursors.count = top.below;
+            if (top.next == 2 * top.length)
+            {
+                written = written && core::append_byte(out, ']');
+                open.count--;
+                continue;
+            }
+            bool is_value = top.next % 2 == 1;
+            uint32_t at = top.first + (top.next / 2) * stride + (is_value ? key_stride : 0);
+            written = written && (is_value ? core::append(out, core::text(": ")) : (top.next == 0 || core::append(out, core::text(", "))));
+            top.next++;
+            ir::type_t part = is_value ? value : key;
+            if (written && ir::is_structure(part))
+            {
+                uint32_t made = cursors.count;
+                written = core::push(&cursors, {.leaves = elements, .at = at}) && core::push(&open, {.type = part, .next = 0, .cursor = made});
+            }
+            else if (written)
+            {
+                written = _scalar(out, elements.data[at], part);
+            }
             continue;
         }
         if (row.kind == ir::structure_kind_t::string)
         {
             // A string as its bytes in quotes, its leaf their place in the outcome's text (005/05).
-            uint64_t bits = *leaf < leaves.count ? leaves.data[(*leaf)++] : 0;
+            uint64_t bits = cursor->at < cursor->leaves.count ? cursor->leaves.data[cursor->at++] : 0;
             uint32_t first = static_cast<uint32_t>(bits >> 32);
             uint32_t length = static_cast<uint32_t>(bits);
             written = core::append_byte(out, '"') && first + uint64_t{length} <= outcome->text.count &&
@@ -237,9 +306,11 @@ static bool _structure(const built_program_t *built, core::string_builder_t *out
         ir::type_t field = built->ir.fields.data[row.first_field + (fixed ? 0 : top.next)];
         written = written && (some || core::append(out, top.next == 0 ? core::text(" ") : core::text(", ")));
         top.next++;
-        written = written && (ir::is_structure(field) ? core::push(&open, {.type = field, .next = 0}) : (*leaf < leaves.count && _scalar(out, leaves.data[(*leaf)++], field)));
+        written = written && (ir::is_structure(field) ? core::push(&open, {.type = field, .next = 0, .cursor = here}) : (cursor->at < cursor->leaves.count && _scalar(out, cursor->leaves.data[cursor->at++], field)));
     }
+    *leaf = cursors.count > 0 ? cursors.data[0].at : *leaf;
     core::destroy(&open);
+    core::destroy(&cursors);
     return written;
 }
 
@@ -415,3 +486,15 @@ const char NODE_PATHS_TEXT[] = "wide :: struct { a int64 = 1, b int64 = 2, c int
                             "    nested := [[big{}], [big{}, big{}]]\n    same := h == holder{}\n"
                             "    total := p.left.e.d.h + p.right.a.a.a + (h.full ?? block{}).c.c.c + items[1].c + k.items[0].b + nested[1][1].c\n"
                             "    return int(total) + n + (k.maybe ?? []big{}).length() + nested.length() + (if same then 1 else 0)\n}\n";
+
+// programs.h's; the literal's `length` elements written out, as a program might.
+bool listed_fixed_program(core::string_builder_t *out, uint32_t length, int32_t value, int32_t last)
+{
+    bool written = core::append(out, core::text("listed :: function() [")) && core::append_unsigned(out, length) && core::append(out, core::text("]int {\n    return ["));
+    for (uint32_t index = 0; index < length && written; index++)
+    {
+        written = (index == 0 || core::append(out, core::text(", "))) && core::append_integer(out, index + 1 == length ? last : value);
+    }
+    return written && core::append(out, core::text("]\n}\n\nmain :: function() (int, int, int) {\n    made := listed()\n    made[1] = 1\n    return made[0], made[1], made[")) &&
+           core::append_unsigned(out, length - 1) && core::append(out, core::text("]\n}\n")) && core::append_byte(out, '\0');
+}

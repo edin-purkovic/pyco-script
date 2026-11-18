@@ -751,6 +751,308 @@ namespace pyco_script
             return nullptr;
         }
 
+        static void _count_record(const context_t *context, uint32_t record, uint8_t *base, _counting_t counting);
+        static void _release_map(const context_t *context, uint8_t *slot);
+
+        // ---- maps (plans/005-data 07 R1, R2, R8, R14) -------------------------------------------------------------
+        //
+        // A map's word points at its block's header (bytecode::map_header_t), or is 0 for the empty map. The header
+        // names its key's and value's types, so any word is released by its header alone: the count down, and at 0
+        // its live entries' counted keys and values released, then the block freed. The program's maps count
+        // MAP_PROGRAMS and are never counted. A write goes to a map only once it is its own, count 1 (`_own_map`).
+
+        static bytecode::map_header_t *_map(uint64_t word)
+        {
+            return reinterpret_cast<bytecode::map_header_t *>(static_cast<uintptr_t>(word));
+        }
+
+        static uint32_t _map_length(uint64_t word)
+        {
+            return word == 0 ? 0 : _map(word)->length;
+        }
+
+        static uint8_t *_map_entry(bytecode::map_header_t *header, uint32_t at)
+        {
+            return reinterpret_cast<uint8_t *>(header + 1) + uint64_t{at} * header->entry_bytes;
+        }
+
+        static uint64_t *_map_index(bytecode::map_header_t *header)
+        {
+            return reinterpret_cast<uint64_t *>(_map_entry(header, header->capacity));
+        }
+
+        static uint64_t _map_block_bytes(uint64_t capacity, uint32_t entry_bytes, uint32_t index_bits)
+        {
+            return bytecode::map_block_bytes(capacity, entry_bytes, index_bits);
+        }
+
+        static void _free_map(const context_t *context, bytecode::map_header_t *header)
+        {
+            core::free(context->run_allocator, header, static_cast<size_t>(_map_block_bytes(header->capacity, header->entry_bytes, header->index_bits)), 8);
+        }
+
+        // An entry's stored hash: 0 for a dead one (MAP_DEAD), a live one's with its low bit set.
+        static uint64_t _stored_hash(const uint8_t *entry)
+        {
+            uint64_t hash = 0;
+            memcpy(&hash, entry, sizeof(hash));
+            return hash;
+        }
+
+        static bool _map_parts_counted(const bytecode::verified_program_t *verified, const bytecode::map_header_t *header)
+        {
+            return _element_counted(verified, header->key) || _element_counted(verified, header->value);
+        }
+
+        // A map's word at `at`, counted as `counting` says: a program's map, or the empty one, never; a block released
+        // to 0 whose keys or values are counted and that has live entries is returned, its entries still to release,
+        // then it to free; any other is freed here. Null otherwise.
+        static bytecode::map_header_t *_count_map(const context_t *context, uint8_t *at, _counting_t counting)
+        {
+            uint64_t word = _word_at(at);
+            if (counting == _counting_t::translate)
+            {
+                // 0 the empty map, as a run's word is, else its index plus 1 (rule 1, 06-2b).
+                _set_word(at, word == 0 ? 0 : bytecode::map_word(context->program, static_cast<uint32_t>(word - 1)));
+                return nullptr;
+            }
+            if (word == 0 || _map(word)->count == bytecode::MAP_PROGRAMS)
+            {
+                return nullptr;
+            }
+            bytecode::map_header_t *header = _map(word);
+            if (counting == _counting_t::retain)
+            {
+                header->count++;
+                return nullptr;
+            }
+            if (--header->count > 0)
+            {
+                return nullptr;
+            }
+            if (_map_parts_counted(context->program, header) && header->length > 0)
+            {
+                return header;
+            }
+            _free_map(context, header);
+            return nullptr;
+        }
+
+        // An entry's place of its key and of its value: the key at MAP_KEY_OFFSET, the value at the header's offset.
+        static uint8_t *_entry_key(uint8_t *entry)
+        {
+            return entry + bytecode::MAP_KEY_OFFSET;
+        }
+
+        static uint8_t *_entry_value(const bytecode::map_header_t *header, uint8_t *entry)
+        {
+            return entry + header->value_offset;
+        }
+
+        // The entry holding `key`, or UINT32_MAX: probed from its hash's home slot, a slot whose 32 bits differ passed
+        // without reading its entry, one that agrees read for its stored hash, which a dead entry's 0 never equals,
+        // then its key. An empty slot ends the probe, and the index is at least half empty.
+        static uint32_t _map_find(const context_t *context, bytecode::map_header_t *header, const uint8_t *key, uint64_t hash)
+        {
+            uint64_t stored = hash | 1;
+            uint64_t mask = (uint64_t{1} << header->index_bits) - 1;
+            uint64_t slot = stored >> (64 - header->index_bits);
+            uint64_t *index = _map_index(header);
+            for (;;)
+            {
+                uint64_t named = index[slot];
+                if (named == 0)
+                {
+                    return UINT32_MAX;
+                }
+                if ((named >> 32) == (stored >> 32))
+                {
+                    uint32_t at = static_cast<uint32_t>(named) - 1;
+                    uint8_t *entry = _map_entry(header, at);
+                    if (_stored_hash(entry) == stored && bytecode::map_keys_equal(context->program, header->key, _entry_key(entry), key))
+                    {
+                        return at;
+                    }
+                }
+                slot = (slot + 1) & mask;
+            }
+        }
+
+        // An entry of `stored` hash named in the first empty slot from its home.
+        static void _map_place(bytecode::map_header_t *header, uint32_t at, uint64_t stored)
+        {
+            uint64_t mask = (uint64_t{1} << header->index_bits) - 1;
+            uint64_t slot = stored >> (64 - header->index_bits);
+            uint64_t *index = _map_index(header);
+            while (index[slot] != 0)
+            {
+                slot = (slot + 1) & mask;
+            }
+            index[slot] = (stored & 0xFFFFFFFF00000000ull) | (uint64_t{at} + 1);
+        }
+
+        // A block of `key` to `value` with room for `capacity` entries, none yet, its index twice that, counted once
+        // and seeded with the run's seed; null past R1's limits, computed in 64 bits, or when the allocator refused.
+        static bytecode::map_header_t *_new_map(const context_t *context, uint32_t key, uint32_t value, uint64_t capacity)
+        {
+            uint32_t entry_bytes = 0;
+            uint32_t value_offset = 0;
+            bytecode::map_entry_layout(context->program, key, value, &entry_bytes, &value_offset);
+            uint32_t bits = bytecode::map_index_bits(capacity);
+            uint64_t bytes = _map_block_bytes(capacity, entry_bytes, bits);
+            if (capacity > bytecode::MAP_LENGTH_MAXIMUM || bytes > bytecode::MAP_BYTES_MAXIMUM)
+            {
+                return nullptr;
+            }
+            auto *made = static_cast<bytecode::map_header_t *>(core::allocate(context->run_allocator, static_cast<size_t>(bytes), 8));
+            if (made == nullptr)
+            {
+                return nullptr;
+            }
+            *made = {.count = 1, .length = 0, .used = 0, .capacity = static_cast<uint32_t>(capacity), .index_bits = bits, .key = key, .value = value, .entry_bytes = entry_bytes, .value_offset = value_offset, .reserved = 0, .seed = context->map_seed};
+            memset(made + 1, 0, static_cast<size_t>(bytes - sizeof(bytecode::map_header_t)));
+            return made;
+        }
+
+        // Its live entries moved down in order and its index rebuilt in place from their stored hashes (R2, R14):
+        // nothing allocated, so a removal on a map of its own never ends `out_of_memory`.
+        static void _compact_map(bytecode::map_header_t *header)
+        {
+            uint32_t kept = 0;
+            for (uint32_t at = 0; at < header->used; at++)
+            {
+                uint8_t *entry = _map_entry(header, at);
+                if (_stored_hash(entry) == bytecode::MAP_DEAD)
+                {
+                    continue;
+                }
+                if (kept != at)
+                {
+                    memmove(_map_entry(header, kept), entry, header->entry_bytes);
+                }
+                kept++;
+            }
+            memset(_map_entry(header, kept), 0, uint64_t{header->used - kept} * header->entry_bytes);
+            header->used = kept;
+            memset(_map_index(header), 0, sizeof(uint64_t) << header->index_bits);
+            for (uint32_t at = 0; at < kept; at++)
+            {
+                _map_place(header, at, _stored_hash(_map_entry(header, at)));
+            }
+        }
+
+        // Whether a map of `used` entries, `length` of them live, is past R2's compaction bound, on counts alone.
+        static bool _map_compacts(uint32_t used, uint32_t length)
+        {
+            return used - length > length && used >= 8;
+        }
+
+        // The map at `slot` made its own with room for one more entry when `growing` (R8): itself when its count is 1
+        // and its room holds, compacted in place first when past R2's bound; grown by doubling when it is its own, its
+        // entries moved and its index rebuilt from its own slots, whose 32 bits place each in any index up to 2^32
+        // slots (R14), reading no entry and hashing no key; else a copy of its live entries in order, compacted as it
+        // copies under the run's seed, its keys hashed again when the old block's seed differs (AQ248), its counted
+        // keys and values retained, the old released. Null past R1's limits or when the allocator refused, each
+        // `out_of_memory`, the map then as it was.
+        static bytecode::map_header_t *_own_map(const context_t *context, uint8_t *slot, uint32_t key, uint32_t value, bool growing)
+        {
+            uint64_t word = _word_at(slot);
+            bytecode::map_header_t *header = word == 0 ? nullptr : _map(word);
+            uint64_t length = header == nullptr ? 0 : header->length;
+            if (growing && length + 1 > bytecode::MAP_LENGTH_MAXIMUM)
+            {
+                return nullptr;
+            }
+            if (header != nullptr && header->count == 1)
+            {
+                if (growing && header->used == header->capacity && _map_compacts(header->used, header->length))
+                {
+                    _compact_map(header);
+                }
+                if (!growing || header->used < header->capacity)
+                {
+                    return header;
+                }
+                // Grown: the entries as they are, dead ones and their numbers kept, the index from the old slots.
+                uint64_t capacity = uint64_t{header->capacity} * 2;
+                bytecode::map_header_t *grown = _new_map(context, key, value, capacity);
+                if (grown == nullptr)
+                {
+                    return nullptr;
+                }
+                memcpy(grown + 1, header + 1, uint64_t{header->used} * header->entry_bytes);
+                grown->length = header->length;
+                grown->used = header->used;
+                grown->seed = header->seed;
+                uint64_t *old = _map_index(header);
+                uint64_t *made = _map_index(grown);
+                uint64_t mask = (uint64_t{1} << grown->index_bits) - 1;
+                for (uint64_t at = 0; at < (uint64_t{1} << header->index_bits); at++)
+                {
+                    if (old[at] == 0)
+                    {
+                        continue;
+                    }
+                    uint64_t place = (old[at] >> 32) >> (32 - grown->index_bits);
+                    while (made[place] != 0)
+                    {
+                        place = (place + 1) & mask;
+                    }
+                    made[place] = old[at];
+                }
+                _free_map(context, header);
+                _set_word(slot, reinterpret_cast<uintptr_t>(grown));
+                return grown;
+            }
+            // A copy of the live entries, or a first block: room for them and one more, at least 4.
+            uint64_t capacity = 4;
+            while (capacity < length + (growing ? 1 : 0))
+            {
+                capacity *= 2;
+            }
+            bytecode::map_header_t *made = _new_map(context, key, value, capacity);
+            if (made == nullptr)
+            {
+                return nullptr;
+            }
+            if (header != nullptr)
+            {
+                // Seeded with the run's seed (R21, AQ248), so a copy of a program's map, made under seed 0, spreads its
+                // keys as a map the run built does: each key hashed again when the seeds differ, its stored hash kept
+                // when they are equal; then placed from it.
+                bool rehashed = header->seed != made->seed;
+                for (uint32_t at = 0; at < header->used; at++)
+                {
+                    uint8_t *entry = _map_entry(header, at);
+                    if (_stored_hash(entry) == bytecode::MAP_DEAD)
+                    {
+                        continue;
+                    }
+                    uint8_t *into = _map_entry(made, made->used);
+                    memcpy(into, entry, header->entry_bytes);
+                    if (rehashed)
+                    {
+                        uint64_t stored = bytecode::map_hash(context->program, key, _entry_key(into), made->seed) | 1;
+                        memcpy(into, &stored, sizeof(stored));
+                    }
+                    if (_element_counted(context->program, key))
+                    {
+                        _count_record(context, key - bytecode::RECORD_BASE, _entry_key(into), _counting_t::retain);
+                    }
+                    if (_element_counted(context->program, value))
+                    {
+                        _count_record(context, value - bytecode::RECORD_BASE, _entry_value(made, into), _counting_t::retain);
+                    }
+                    _map_place(made, made->used, _stored_hash(into));
+                    made->used++;
+                    made->length++;
+                }
+            }
+            _release_map(context, slot);
+            _set_word(slot, reinterpret_cast<uintptr_t>(made));
+            return made;
+        }
+
         // An entry of the counting walk, 16 bytes: a record at `at`, its next field `next`; or, as a walk's first entry
         // alone, a storage being released, `at` its header, `type` its element's type with _WALK_STORAGE set. A level
         // of a record's nesting takes one entry, a dynamic array a leaf (06 R25), so the walk is RECORD_DEPTH_MAXIMUM
@@ -764,6 +1066,7 @@ namespace pyco_script
         };
 
         constexpr uint32_t _WALK_STORAGE = 1u << 31;
+        constexpr uint32_t _WALK_MAP = 1u << 30; // a map's block released, its entries to walk (005/07)
         constexpr uint32_t _RECORD_WALK = bytecode::RECORD_DEPTH_MAXIMUM + 1;
         constexpr uint32_t _COUNT_WALK = 2 * bytecode::RECORD_DEPTH_MAXIMUM + 1; // the equality walk's fixed entries
         static_assert(sizeof(_count_entry_t) == 16, "a walk entry of 16 bytes");
@@ -783,7 +1086,16 @@ namespace pyco_script
             bytecode::array_header_t *queue = nullptr;   // the storages released, each to walk and free
             bytecode::array_header_t *storage = nullptr; // the one whose elements are being walked
             uint32_t next = 0;                           // its next element
-            if (first.type & _WALK_STORAGE)
+            // The maps released likewise (005/07), queued through their `seed` word, free at count 0; the one whose
+            // entries are being walked, and its next part, twice an entry plus 1 for its value.
+            bytecode::map_header_t *map_queue = nullptr;
+            bytecode::map_header_t *map = nullptr;
+            uint64_t part = 0;
+            if (first.type & _WALK_MAP)
+            {
+                map = reinterpret_cast<bytecode::map_header_t *>(first.at);
+            }
+            else if (first.type & _WALK_STORAGE)
             {
                 storage = reinterpret_cast<bytecode::array_header_t *>(first.at);
                 storage->owner = nullptr;
@@ -807,14 +1119,42 @@ namespace pyco_script
                         _free_storage(context, storage); // its `owner` null again, as a storage's is
                         storage = nullptr;
                     }
-                    if (queue == nullptr)
+                    if (queue != nullptr)
+                    {
+                        storage = queue;
+                        queue = storage->owner;
+                        storage->owner = nullptr;
+                        next = 0;
+                        continue;
+                    }
+                    // A map's live entries, each its key then its value walked as a record where counted.
+                    while (map != nullptr && part < 2 * uint64_t{map->used} && depth == 0)
+                    {
+                        uint64_t which = part++;
+                        uint8_t *entry = _map_entry(map, static_cast<uint32_t>(which / 2));
+                        uint32_t type = which % 2 == 0 ? map->key : map->value;
+                        if (_stored_hash(entry) == bytecode::MAP_DEAD || !_element_counted(verified, type))
+                        {
+                            continue;
+                        }
+                        walk[depth++] = {.at = which % 2 == 0 ? _entry_key(entry) : _entry_value(map, entry), .type = type - bytecode::RECORD_BASE, .next = 0};
+                    }
+                    if (depth > 0)
+                    {
+                        continue;
+                    }
+                    if (map != nullptr)
+                    {
+                        _free_map(context, map);
+                        map = nullptr;
+                    }
+                    if (map_queue == nullptr)
                     {
                         return;
                     }
-                    storage = queue;
-                    queue = storage->owner;
-                    storage->owner = nullptr;
-                    next = 0;
+                    map = map_queue;
+                    map_queue = reinterpret_cast<bytecode::map_header_t *>(static_cast<uintptr_t>(map->seed));
+                    part = 0;
                     continue;
                 }
                 _count_entry_t &top = walk[depth - 1];
@@ -833,6 +1173,19 @@ namespace pyco_script
                     {
                         released->owner = queue;
                         queue = released;
+                    }
+                    depth--;
+                    continue;
+                }
+                if (row.kind == bytecode::record_kind_t::map)
+                {
+                    // A block released to 0 with counted entries, queued through its seed word; `_count_map` has freed
+                    // any other.
+                    bytecode::map_header_t *released = _count_map(context, top.at, counting);
+                    if (released != nullptr)
+                    {
+                        released->seed = reinterpret_cast<uintptr_t>(map_queue);
+                        map_queue = released;
                     }
                     depth--;
                     continue;
@@ -915,9 +1268,28 @@ namespace pyco_script
                 }
                 return;
             }
+            case bytecode::counting_t::map:
+            {
+                bytecode::map_header_t *released = _count_map(context, base, counting);
+                if (released != nullptr)
+                {
+                    _walk_counts(context, {.at = reinterpret_cast<uint8_t *>(released), .type = _WALK_MAP, .next = 0}, counting);
+                }
+                return;
+            }
             case bytecode::counting_t::walked:
                 _walk_counts(context, {.at = base, .type = record, .next = 0}, counting);
                 return;
+            }
+        }
+
+        // The map word at `slot` released (R8's old map).
+        static void _release_map(const context_t *context, uint8_t *slot)
+        {
+            bytecode::map_header_t *released = _count_map(context, slot, _counting_t::release);
+            if (released != nullptr)
+            {
+                _walk_counts(context, {.at = reinterpret_cast<uint8_t *>(released), .type = _WALK_MAP, .next = 0}, _counting_t::release);
             }
         }
 
@@ -1777,6 +2149,8 @@ namespace pyco_script
         // A dynamic array's elements, each pair one step (R33); a fixed array's own count nothing (R35), its frame
         // bounding them, as a struct's fields count nothing.
         constexpr uint32_t _WALK_COUNTED = 1u << 30;
+        // Two maps of one length (005/07 R9): `left` and `right` their blocks, `next` the left's next entry.
+        constexpr uint32_t _WALK_MAP_PAIRS = 1u << 29;
         static_assert(sizeof(_equal_entry_t) == 24, "an equality walk entry of 24 bytes");
 
         static inline bool _interrupted(const context_t *context);
@@ -1803,6 +2177,49 @@ namespace pyco_script
             while (walk->count > 0)
             {
                 _equal_entry_t &top = walk->entries[walk->count - 1];
+                if (top.type & _WALK_MAP_PAIRS)
+                {
+                    // Each live key of the left looked up in the right, a step a key (R9, R33), in any order and with
+                    // no shortcut by a shared block: a value may be a NaN. A key the right lacks ends it unequal; its
+                    // value compared with the right's, a record's pushed.
+                    auto *left = reinterpret_cast<bytecode::map_header_t *>(const_cast<uint8_t *>(top.left));
+                    auto *right = reinterpret_cast<bytecode::map_header_t *>(const_cast<uint8_t *>(top.right));
+                    while (top.next < left->used && _stored_hash(_map_entry(left, top.next)) == bytecode::MAP_DEAD)
+                    {
+                        top.next++;
+                    }
+                    if (top.next == left->used)
+                    {
+                        walk->count--;
+                        continue;
+                    }
+                    if (++*steps > budget || _interrupted(context)) [[unlikely]]
+                    {
+                        return _equality_t::exhausted;
+                    }
+                    uint8_t *entry = _map_entry(left, top.next++);
+                    const uint8_t *key = _entry_key(entry);
+                    uint32_t found = _map_find(context, right, key, bytecode::map_hash(verified, right->key, key, right->seed));
+                    if (found == UINT32_MAX)
+                    {
+                        return _equality_t::unequal;
+                    }
+                    const uint8_t *mine = _entry_value(left, entry);
+                    const uint8_t *theirs = _entry_value(right, _map_entry(right, found));
+                    if (left->value < bytecode::TYPE_COUNT)
+                    {
+                        if (!_fields_equal(mine, theirs, left->value))
+                        {
+                            return _equality_t::unequal;
+                        }
+                        continue;
+                    }
+                    if (!_equal_push(context, walk, {.left = mine, .right = theirs, .type = left->value - bytecode::RECORD_BASE, .next = 0}))
+                    {
+                        return _equality_t::refused;
+                    }
+                    continue;
+                }
                 if (top.type & _WALK_ELEMENTS)
                 {
                     // Two arrays of one length, element by element (plans/005-data 06 R10): no shortcut by their words
@@ -1871,6 +2288,22 @@ namespace pyco_script
                         continue;
                     }
                     top = {.left = _array(first)->elements, .right = _array(second)->elements, .type = row.fields.data[0] | _WALK_ELEMENTS | _WALK_COUNTED, .next = _array_length(first)};
+                    continue;
+                }
+                if (row.kind == bytecode::record_kind_t::map)
+                {
+                    uint64_t first = _word_at(top.left);
+                    uint64_t second = _word_at(top.right);
+                    if (_map_length(first) != _map_length(second))
+                    {
+                        return _equality_t::unequal;
+                    }
+                    if (_map_length(first) == 0)
+                    {
+                        walk->count--;
+                        continue;
+                    }
+                    top = {.left = reinterpret_cast<const uint8_t *>(_map(first)), .right = reinterpret_cast<const uint8_t *>(_map(second)), .type = _WALK_MAP_PAIRS, .next = 0};
                     continue;
                 }
                 if (row.kind == bytecode::record_kind_t::fixed)
@@ -2372,6 +2805,401 @@ namespace pyco_script
                 return bytecode::trap_t::none;
             }
             return _unique(context, slot, element, room) == nullptr ? bytecode::trap_t::out_of_memory : bytecode::trap_t::none;
+        }
+
+        // ---- the map rows (plans/005-data 07 R1, R2, R4, R8; opcodes.inc) -------------------------------------------
+        //
+        // Each row names the map's record above the second word's low byte, its fields the key's and the value's type
+        // words; a key or a value is a register of its scalar type or a reference to a slot of its record. A writing
+        // row decides its trap before it changes anything, then makes the map its own (`_own_map`).
+
+        struct _map_types_t
+        {
+            uint32_t key;
+            uint32_t value;
+        };
+
+        static _map_types_t _map_types(const context_t *context, uint32_t record)
+        {
+            bytecode::record_t row = bytecode::record(bytecode::program(context->program), record);
+            PYCO_SCRIPT_ASSERT(row.kind == bytecode::record_kind_t::map && row.fields.count == 2, "a map's record (verify's rule)");
+            return {.key = row.fields.data[0], .value = row.fields.data[1]};
+        }
+
+        // A key's or a value's bytes as an entry holds them: a scalar register's stored into `buffer` at its width, a
+        // record's its slot.
+        static const uint8_t *_part_bytes(uint32_t type, uint64_t operand, uint8_t *buffer)
+        {
+            if (type < bytecode::TYPE_COUNT)
+            {
+                _store_field(buffer, static_cast<uint8_t>(type), operand);
+                return buffer;
+            }
+            return reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(operand));
+        }
+
+        // A key's or a value's bytes written into an entry's place `into`, a record's retained first, what `into`
+        // held released when `replacing`.
+        static void _put_part(const context_t *context, uint32_t type, uint8_t *into, const uint8_t *from, bool replacing)
+        {
+            uint64_t size = _stride(context->program, type);
+            if (_element_counted(context->program, type))
+            {
+                _count_record(context, type - bytecode::RECORD_BASE, const_cast<uint8_t *>(from), _counting_t::retain);
+                if (replacing)
+                {
+                    _count_record(context, type - bytecode::RECORD_BASE, into, _counting_t::release);
+                }
+            }
+            memmove(into, from, static_cast<size_t>(size));
+        }
+
+        // A block held across a release that may have held it last, as `_hold_storage` holds an array's.
+        static void _hold_map(bytecode::map_header_t *header)
+        {
+            if (header->count != bytecode::MAP_PROGRAMS)
+            {
+                header->count++;
+            }
+        }
+
+        static void _drop_map(const context_t *context, bytecode::map_header_t *header)
+        {
+            uint64_t word = reinterpret_cast<uintptr_t>(header);
+            _release_map(context, reinterpret_cast<uint8_t *>(&word));
+        }
+
+        // The entry of `key` in the map of `word`, or UINT32_MAX: none in the empty map.
+        static uint32_t _map_entry_of(const context_t *context, uint64_t word, uint32_t key_type, const uint8_t *key)
+        {
+            if (word == 0)
+            {
+                return UINT32_MAX;
+            }
+            bytecode::map_header_t *header = _map(word);
+            return _map_find(context, header, key, bytecode::map_hash(context->program, key_type, key, header->seed));
+        }
+
+        // A `?V` at `to` written whole: the entry's value copied, retained, when `entry` is one, else none; what `to`
+        // held released between (R29's order, the block held across it). The `?V`'s value lies at 0, its presence byte
+        // after it (`lay_out_optional`), so its release is its value's.
+        static void _write_found(const context_t *context, uint8_t *to, bytecode::map_header_t *header, uint32_t entry, uint32_t value)
+        {
+            bytecode::layout_t value_layout = value < bytecode::TYPE_COUNT ? bytecode::scalar_layout(static_cast<bytecode::type_t>(value)) : bytecode::record_layout(context->program, value - bytecode::RECORD_BASE);
+            uint64_t presence = 0;
+            bytecode::layout_t optional = bytecode::lay_out_optional(value_layout, &presence);
+            uint8_t *from = entry == UINT32_MAX ? nullptr : _entry_value(header, _map_entry(header, entry));
+            if (from != nullptr)
+            {
+                if (_element_counted(context->program, value))
+                {
+                    _count_record(context, value - bytecode::RECORD_BASE, from, _counting_t::retain);
+                }
+                _hold_map(header);
+            }
+            if (_element_counted(context->program, value))
+            {
+                _count_record(context, value - bytecode::RECORD_BASE, to, _counting_t::release);
+            }
+            memset(to, 0, static_cast<size_t>(optional.size));
+            if (from != nullptr)
+            {
+                memcpy(to, from, static_cast<size_t>(value_layout.size));
+                to[presence] = 1;
+                _drop_map(context, header);
+            }
+        }
+
+        // `map_lookup`: a's `?V` = the value at key c in b's map, or none.
+        static void _map_lookup(const context_t *context, uint8_t *to, uint64_t word, uint64_t key, uint32_t record)
+        {
+            _map_types_t types = _map_types(context, record);
+            uint8_t buffer[8] = {};
+            uint32_t entry = _map_entry_of(context, word, types.key, _part_bytes(types.key, key, buffer));
+            _write_found(context, to, word == 0 ? nullptr : _map(word), entry, types.value);
+        }
+
+        // `map_insert` (R4, R8): the value at key b of a's map = c, a present key's value replaced in its place, a new
+        // key appended; the map made its own first, grown for a new key, `out_of_memory` past R1's limits or when the
+        // allocator refused, the map as it was.
+        static bytecode::trap_t _map_insert(const context_t *context, uint8_t *slot, uint64_t key_operand, uint64_t value_operand, uint32_t record)
+        {
+            _map_types_t types = _map_types(context, record);
+            uint8_t key_buffer[8] = {};
+            uint8_t value_buffer[8] = {};
+            const uint8_t *key = _part_bytes(types.key, key_operand, key_buffer);
+            const uint8_t *value = _part_bytes(types.value, value_operand, value_buffer);
+            bool present = _map_entry_of(context, _word_at(slot), types.key, key) != UINT32_MAX;
+            bytecode::map_header_t *header = _own_map(context, slot, types.key, types.value, !present);
+            if (header == nullptr)
+            {
+                return bytecode::trap_t::out_of_memory;
+            }
+            uint64_t hash = bytecode::map_hash(context->program, types.key, key, header->seed);
+            if (present)
+            {
+                // Found again, since a copy moves its entries.
+                uint32_t at = _map_find(context, header, key, hash);
+                PYCO_SCRIPT_ASSERT(at != UINT32_MAX, "a present key found in the map made its own");
+                _put_part(context, types.value, _entry_value(header, _map_entry(header, at)), value, true);
+                return bytecode::trap_t::none;
+            }
+            uint32_t at = header->used;
+            uint8_t *entry = _map_entry(header, at);
+            uint64_t stored = hash | 1;
+            memcpy(entry, &stored, sizeof(stored));
+            _put_part(context, types.key, _entry_key(entry), key, false);
+            _put_part(context, types.value, _entry_value(header, entry), value, false);
+            _map_place(header, at, stored);
+            header->used++;
+            header->length++;
+            return bytecode::trap_t::none;
+        }
+
+        // `map_remove` (R2, R8): a's `?V` = the value at key c of b's map, moved out and the entry marked dead, or none
+        // with the map unchanged; a map not its own copied first, `out_of_memory` when that is refused, nothing then
+        // written. A map of its own past R2's bound compacts in place, allocating nothing.
+        static bytecode::trap_t _map_remove(const context_t *context, uint8_t *to, uint8_t *slot, uint64_t key_operand, uint32_t record)
+        {
+            _map_types_t types = _map_types(context, record);
+            uint8_t buffer[8] = {};
+            const uint8_t *key = _part_bytes(types.key, key_operand, buffer);
+            if (_map_entry_of(context, _word_at(slot), types.key, key) == UINT32_MAX)
+            {
+                _write_found(context, to, nullptr, UINT32_MAX, types.value);
+                return bytecode::trap_t::none;
+            }
+            bytecode::map_header_t *header = _own_map(context, slot, types.key, types.value, false);
+            if (header == nullptr)
+            {
+                return bytecode::trap_t::out_of_memory;
+            }
+            uint32_t at = _map_find(context, header, key, bytecode::map_hash(context->program, types.key, key, header->seed));
+            PYCO_SCRIPT_ASSERT(at != UINT32_MAX, "a present key found in the map made its own");
+            uint8_t *entry = _map_entry(header, at);
+            // The value moved out, its counts with it; the key released; the entry dead, its bytes zero.
+            bytecode::layout_t value_layout = types.value < bytecode::TYPE_COUNT ? bytecode::scalar_layout(static_cast<bytecode::type_t>(types.value)) : bytecode::record_layout(context->program, types.value - bytecode::RECORD_BASE);
+            uint64_t presence = 0;
+            bytecode::layout_t optional = bytecode::lay_out_optional(value_layout, &presence);
+            if (_element_counted(context->program, types.value))
+            {
+                _count_record(context, types.value - bytecode::RECORD_BASE, to, _counting_t::release);
+            }
+            memset(to, 0, static_cast<size_t>(optional.size));
+            memcpy(to, _entry_value(header, entry), static_cast<size_t>(value_layout.size));
+            to[presence] = 1;
+            if (_element_counted(context->program, types.key))
+            {
+                _count_record(context, types.key - bytecode::RECORD_BASE, _entry_key(entry), _counting_t::release);
+            }
+            memset(entry, 0, header->entry_bytes);
+            header->length--;
+            if (_map_compacts(header->used, header->length))
+            {
+                _compact_map(header);
+            }
+            return bytecode::trap_t::none;
+        }
+
+        // `map_clear`: a's map emptied: a shared map's or the program's word let go, a map of its own's live entries
+        // released in place, its room kept.
+        static void _map_clear(const context_t *context, uint8_t *slot)
+        {
+            uint64_t word = _word_at(slot);
+            if (word == 0)
+            {
+                return;
+            }
+            bytecode::map_header_t *header = _map(word);
+            if (header->count != 1)
+            {
+                _release_map(context, slot);
+                _set_word(slot, 0);
+                return;
+            }
+            for (uint32_t at = 0; at < header->used; at++)
+            {
+                uint8_t *entry = _map_entry(header, at);
+                if (_stored_hash(entry) == bytecode::MAP_DEAD)
+                {
+                    continue;
+                }
+                if (_element_counted(context->program, header->key))
+                {
+                    _count_record(context, header->key - bytecode::RECORD_BASE, _entry_key(entry), _counting_t::release);
+                }
+                if (_element_counted(context->program, header->value))
+                {
+                    _count_record(context, header->value - bytecode::RECORD_BASE, _entry_value(header, entry), _counting_t::release);
+                }
+            }
+            memset(_map_entry(header, 0), 0, uint64_t{header->used} * header->entry_bytes);
+            memset(_map_index(header), 0, sizeof(uint64_t) << header->index_bits);
+            header->used = 0;
+            header->length = 0;
+        }
+
+        // `map_keys` and `map_values`: a's array = b's map's keys or values in insertion order, each retained, then
+        // what a held released; `out_of_memory` when the storage is refused, nothing then written.
+        static bytecode::trap_t _map_parts(const context_t *context, uint8_t *to, uint64_t word, bool keys, uint32_t record)
+        {
+            _map_types_t types = _map_types(context, record);
+            uint32_t type = keys ? types.key : types.value;
+            uint64_t made = 0;
+            if (_map_length(word) > 0)
+            {
+                bytecode::map_header_t *header = _map(word);
+                bytecode::array_header_t *storage = _new_storage(context, type, header->length, header->length);
+                if (storage == nullptr)
+                {
+                    return bytecode::trap_t::out_of_memory;
+                }
+                uint64_t stride = _stride(context->program, type);
+                uint32_t kept = 0;
+                for (uint32_t at = 0; at < header->used; at++)
+                {
+                    uint8_t *entry = _map_entry(header, at);
+                    if (_stored_hash(entry) == bytecode::MAP_DEAD)
+                    {
+                        continue;
+                    }
+                    memcpy(storage->elements + uint64_t{kept} * stride, keys ? _entry_key(entry) : _entry_value(header, entry), static_cast<size_t>(stride));
+                    kept++;
+                }
+                _count_elements(context, type, storage->elements, kept, _counting_t::retain);
+                made = reinterpret_cast<uintptr_t>(storage);
+            }
+            _release_array(context, to);
+            _set_word(to, made);
+            return bytecode::trap_t::none;
+        }
+
+        // `map_next`: the position of b's map's first live entry at or after `from`, an int32's bits, or -1; a
+        // negative `from` is past every entry.
+        static uint64_t _map_next(uint64_t word, uint64_t from)
+        {
+            uint32_t used = word == 0 ? 0 : _map(word)->used;
+            for (uint64_t at = static_cast<uint32_t>(from); at < used; at++)
+            {
+                if (_stored_hash(_map_entry(_map(word), static_cast<uint32_t>(at))) != bytecode::MAP_DEAD)
+                {
+                    return at;
+                }
+            }
+            return UINT64_MAX; // -1, an int32's canonical bits
+        }
+
+        // The live entry at `position`, an int32's bits, of b's map, or null when it names none: `map_next` gives only
+        // live ones, but the verifier can't hold a position, so a row's position is checked.
+        static uint8_t *_live_entry(uint64_t word, uint64_t position)
+        {
+            if (word == 0 || position >= _map(word)->used)
+            {
+                return nullptr;
+            }
+            uint8_t *entry = _map_entry(_map(word), static_cast<uint32_t>(position));
+            return _stored_hash(entry) == bytecode::MAP_DEAD ? nullptr : entry;
+        }
+
+        // `map_key_at_record` and `map_value_at_record`: a's slot = a copy of the key or the value of b's map's live
+        // entry at c, retained before what a held is released, the block held across it.
+        static bytecode::trap_t _map_part_at(const context_t *context, uint8_t *to, uint64_t word, uint64_t position, bool key, uint32_t record)
+        {
+            uint8_t *entry = _live_entry(word, position);
+            if (entry == nullptr)
+            {
+                return bytecode::trap_t::index_out_of_bounds;
+            }
+            _map_types_t types = _map_types(context, record);
+            uint32_t type = key ? types.key : types.value;
+            bytecode::map_header_t *header = _map(word);
+            uint8_t *from = key ? _entry_key(entry) : _entry_value(header, entry);
+            _count_record(context, type - bytecode::RECORD_BASE, from, _counting_t::retain);
+            _hold_map(header);
+            _count_record(context, type - bytecode::RECORD_BASE, to, _counting_t::release);
+            memcpy(to, from, static_cast<size_t>(_stride(context->program, type)));
+            _drop_map(context, header);
+            return bytecode::trap_t::none;
+        }
+
+        // A map row by its code: a primary one's the first word's low byte, an extended one's its top byte.
+        static opcode_t _map_opcode(bool extended, uint32_t code)
+        {
+            if (!extended)
+            {
+                const opcode_t PRIMARY[] = {opcode_t::map_lookup, opcode_t::map_insert, opcode_t::map_next, opcode_t::map_key_at};
+                for (opcode_t row : PRIMARY)
+                {
+                    if (code == bytecode::code_of(row))
+                    {
+                        return row;
+                    }
+                }
+                return opcode_t::map_value_at;
+            }
+            const opcode_t EXTENDED[] = {opcode_t::map_length, opcode_t::map_contains, opcode_t::map_remove, opcode_t::map_clear, opcode_t::map_keys, opcode_t::map_values, opcode_t::map_key_at_record};
+            for (opcode_t row : EXTENDED)
+            {
+                if (code == bytecode::code_of(row))
+                {
+                    return row;
+                }
+            }
+            return opcode_t::map_value_at_record;
+        }
+
+        // A map row (opcodes.inc): its registers by the row, the map's record above the second word's low byte; called
+        // by its out-of-line entry alone (`_map_row_counted`).
+        static bytecode::trap_t _map_row(const context_t *context, uint64_t *registers, opcode_t opcode, uint8_t a, uint8_t b, uint8_t c, uint32_t record)
+        {
+            switch (opcode)
+            {
+            case opcode_t::map_lookup:
+                _map_lookup(context, reinterpret_cast<uint8_t *>(registers[a]), _word_at(reinterpret_cast<const uint8_t *>(registers[b])), registers[c], record);
+                return bytecode::trap_t::none;
+            case opcode_t::map_insert:
+                return _map_insert(context, reinterpret_cast<uint8_t *>(registers[a]), registers[b], registers[c], record);
+            case opcode_t::map_next:
+                registers[a] = _map_next(_word_at(reinterpret_cast<const uint8_t *>(registers[b])), registers[c]);
+                return bytecode::trap_t::none;
+            case opcode_t::map_length:
+                registers[a] = _map_length(_word_at(reinterpret_cast<const uint8_t *>(registers[b])));
+                return bytecode::trap_t::none;
+            case opcode_t::map_contains:
+            {
+                _map_types_t types = _map_types(context, record);
+                uint8_t buffer[8] = {};
+                registers[a] = _map_entry_of(context, _word_at(reinterpret_cast<const uint8_t *>(registers[b])), types.key, _part_bytes(types.key, registers[c], buffer)) != UINT32_MAX ? 1 : 0;
+                return bytecode::trap_t::none;
+            }
+            case opcode_t::map_remove:
+                return _map_remove(context, reinterpret_cast<uint8_t *>(registers[a]), reinterpret_cast<uint8_t *>(registers[b]), registers[c], record);
+            case opcode_t::map_clear:
+                _map_clear(context, reinterpret_cast<uint8_t *>(registers[a]));
+                return bytecode::trap_t::none;
+            case opcode_t::map_keys:
+            case opcode_t::map_values:
+                return _map_parts(context, reinterpret_cast<uint8_t *>(registers[a]), _word_at(reinterpret_cast<const uint8_t *>(registers[b])), opcode == opcode_t::map_keys, record);
+            case opcode_t::map_key_at:
+            case opcode_t::map_value_at:
+            {
+                uint64_t word = _word_at(reinterpret_cast<const uint8_t *>(registers[b]));
+                uint8_t *entry = _live_entry(word, registers[c]);
+                if (entry == nullptr)
+                {
+                    return bytecode::trap_t::index_out_of_bounds;
+                }
+                _map_types_t types = _map_types(context, record);
+                bool key = opcode == opcode_t::map_key_at;
+                registers[a] = _load_field(key ? _entry_key(entry) : _entry_value(_map(word), entry), static_cast<uint8_t>(key ? types.key : types.value));
+                return bytecode::trap_t::none;
+            }
+            case opcode_t::map_key_at_record:
+            case opcode_t::map_value_at_record:
+                return _map_part_at(context, reinterpret_cast<uint8_t *>(registers[a]), _word_at(reinterpret_cast<const uint8_t *>(registers[b])), registers[c], opcode == opcode_t::map_key_at_record, record);
+            default:
+                PYCO_SCRIPT_UNREACHABLE();
+            }
         }
 
         // A fixed array's method row by its extended code (the first word's top byte).
@@ -3608,6 +4436,35 @@ namespace pyco_script
         PYCO_SCRIPT_VM_NEXT();                                                                                         \
     }
 
+// A map's rows (005/07): out of line, the row's code telling them apart, the map's record above the second word's low
+// byte; a primary row's `c` the first word's top byte, an extended row's the second word's low byte.
+#define PYCO_SCRIPT_VM_BODY_map_at(format, page, result, operands, evaluation, kind, other)                              \
+    {                                                                                                                  \
+        _check<format_t::map_at, page_t::primary, type_class_t::none>(net, pc, registers);                            \
+        _counted_trap_t called = _map_row_counted(context, registers, word, pc[1], false, steps);                    \
+        trap = called.trap;                                                                                            \
+        steps = called.steps;                                                                                          \
+        if (trap != bytecode::trap_t::none) [[unlikely]]                                                               \
+        {                                                                                                              \
+            goto _trapped;                                                                                             \
+        }                                                                                                              \
+        pc += _WORDS<format_t::map_at, page_t::primary>;                                                               \
+        PYCO_SCRIPT_VM_NEXT();                                                                                         \
+    }
+#define PYCO_SCRIPT_VM_BODY_map_method(format, page, result, operands, evaluation, kind, other)                          \
+    {                                                                                                                  \
+        _check<format_t::map_method, page_t::extended, type_class_t::none>(net, pc, registers);                       \
+        _counted_trap_t called = _map_row_counted(context, registers, word, pc[1], true, steps);                     \
+        trap = called.trap;                                                                                            \
+        steps = called.steps;                                                                                          \
+        if (trap != bytecode::trap_t::none) [[unlikely]]                                                               \
+        {                                                                                                              \
+            goto _trapped;                                                                                             \
+        }                                                                                                              \
+        pc += _WORDS<format_t::map_method, page_t::extended>;                                                          \
+        PYCO_SCRIPT_VM_NEXT();                                                                                         \
+    }
+
 #define PYCO_SCRIPT_VM_BODY_trap_message(format, page, result, operands, evaluation, kind, other)                                                  \
     {                                                                                                                                             \
         _check<format_t::trap_message, page_t::extended, type_class_t::none>(net, pc, registers);                                                 \
@@ -3630,7 +4487,6 @@ namespace pyco_script
         PYCO_SCRIPT_VM_NEXT();                                                                                                                    \
     }
 
-        // The run of the entry frame the context's first record holds, its registers set, to its return or a trap.
         // The rows that count out of line (R40, AQ237): the record compare, `array_call` and a fixed array's method
         // each call an entry declared out of line, passing the count and the budget by value and taking back its trap
         // or equality and the count reached, two words in registers; the entry counts in a local of its own through
@@ -3649,6 +4505,16 @@ namespace pyco_script
             _equality_t equality;
             uint64_t steps;
         };
+
+        // A map row's entry (005/07): out of line as the others are, the step count threaded through and given back,
+        // which no map row spends, so the loop's values stay where the other entries keep them (the dispatch check,
+        // AQ237).
+        PYCO_SCRIPT_NOINLINE static _counted_trap_t _map_row_counted(const context_t *context, uint64_t *registers, uint32_t word, uint32_t second, bool extended, uint64_t steps)
+        {
+            uint8_t c = extended ? static_cast<uint8_t>(second) : static_cast<uint8_t>(word >> 24);
+            bytecode::trap_t trap = _map_row(context, registers, _map_opcode(extended, extended ? word >> 24 : word & 0xFF), _a(word), _b(word), c, second >> 8);
+            return {.trap = trap, .steps = steps};
+        }
 
         PYCO_SCRIPT_NOINLINE static _counted_equality_t _records_equal_counted(const context_t *context, uint32_t record, const uint8_t *left, const uint8_t *right, uint64_t steps, uint64_t budget)
         {
@@ -3671,6 +4537,7 @@ namespace pyco_script
             return {trap, counted};
         }
 
+        // The run of the entry frame the context's first record holds, its registers set, to its return or a trap.
         static ran_t _execute(context_t *context, const bytecode::program_t *program, uint64_t *results)
         {
 #if !PYCO_SCRIPT_VM_SWITCH_DISPATCH
@@ -3928,6 +4795,7 @@ namespace pyco_script
                         .recursion_limit = limit,
                         .step_budget = options.step_budget,
                         .relocate_at_every_call = options.relocate_at_every_call,
+                        .map_seed = options.map_seed,
                         .registers = nullptr,
                         .register_capacity = capacity,
                         .frames = nullptr,

@@ -25,6 +25,7 @@ namespace pyco_script
             wrapped,   // `some(`, `ok(` or `failed(` its one value `)`
             several,   // `ok(` each success value `)`
             array,     // `[` each element `]` (10, 005/06 R12)
+            map,       // `[` each key `: ` its value `]`, a key and its value two children (10, 005/07)
         };
 
         struct _open_value_t
@@ -92,6 +93,12 @@ namespace pyco_script
                 type = kind == type_kind_t::optional ? optional_value(table, type) : array_element(table, type);
             }
             type_kind_t kind = kind_of(table, type);
+            if (written && kind == type_kind_t::map)
+            {
+                // `[K: V]`, each written as a type is; a type's nesting is the parser's, which bounds the recursion.
+                return core::append_byte(out, '[') && append_written_type(out, model, program, map_key(table, type)) && core::append(out, core::text(": ")) &&
+                       append_written_type(out, model, program, map_value(table, type)) && core::append_byte(out, ']');
+            }
             if (written && (kind == type_kind_t::structure || kind == type_kind_t::distinct || kind == type_kind_t::enumeration))
             {
                 uint32_t definition = kind == type_kind_t::structure ? structure_symbol(table, type) : kind == type_kind_t::distinct ? distinct_symbol(table, type) : enumeration_symbol(table, type);
@@ -275,6 +282,17 @@ namespace pyco_script
                     }
                     return _write(writer, core::text("[")) && _push(writer, {.form = _open_form_t::array, .type = type, .value = value, .next = 0, .count = length, .first = 0});
                 }
+                case type_kind_t::map:
+                {
+                    // `["ana": 4, "cy": 1]` in insertion order, its strings quoted; the empty one written with its
+                    // type, `[string: int]{}` (10, 005/07).
+                    uint32_t length = array_length(model, value);
+                    if (length == 0)
+                    {
+                        return append_written_type(writer->out, model, writer->program, type) && _write(writer, core::text("{}"));
+                    }
+                    return _write(writer, core::text("[")) && _push(writer, {.form = _open_form_t::map, .type = type, .value = value, .next = 0, .count = 2 * length, .first = 0});
+                }
                 case type_kind_t::result:
                 {
                     if (constant(model, member(model, value, 0)).bits != RESULT_OK)
@@ -307,12 +325,12 @@ namespace pyco_script
                 _open_value_t &top = writer.open.data[writer.open.count - 1];
                 if (top.next == top.count)
                 {
-                    written = _write(&writer, top.form == _open_form_t::structure ? core::text(" }") : top.form == _open_form_t::array ? core::text("]") : core::text(")"));
+                    written = _write(&writer, top.form == _open_form_t::structure ? core::text(" }") : top.form == _open_form_t::array || top.form == _open_form_t::map ? core::text("]") : core::text(")"));
                     writer.open.count--;
                     continue;
                 }
                 uint32_t index = top.next++;
-                written = index == 0 || _write(&writer, core::text(", "));
+                written = index == 0 || _write(&writer, top.form == _open_form_t::map && index % 2 == 1 ? core::text(": ") : core::text(", "));
                 type_t child = TYPE_NONE;
                 value_t held = {0};
                 switch (top.form)
@@ -344,6 +362,10 @@ namespace pyco_script
                 case _open_form_t::array:
                     child = is_fixed(&model->types, top.type) ? fixed_element(&model->types, top.type) : array_element(&model->types, top.type);
                     held = member(model, top.value, array_length(model, top.value) == 1 ? 0 : index);
+                    break;
+                case _open_form_t::map:
+                    child = index % 2 == 0 ? map_key(&model->types, top.type) : map_value(&model->types, top.type);
+                    held = member(model, top.value, index);
                     break;
                 }
                 // `top` may move as the stack grows: nothing reads it past here.

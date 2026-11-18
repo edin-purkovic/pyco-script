@@ -1100,6 +1100,12 @@ namespace pyco_script
             else
             {
                 passed = _expression(checker, context, inner, TYPE_NONE).type;
+                // `&mutable scores[key]` passes no place: the index reads a copy (005/07 R4).
+                if (!same(passed, TYPE_ERROR) && _map_index_suffix(checker, context, inner, syntax::child_count(context.tree, inner)) != 0)
+                {
+                    _written_through_map(checker, _range(context, inner));
+                    return false;
+                }
             }
             if (same(passed, TYPE_ERROR) || same(type, TYPE_ERROR))
             {
@@ -1784,7 +1790,9 @@ namespace pyco_script
                 return ERROR_OPERAND;
             }
             value_t folded = {0};
-            if (known && !present)
+            // A step that calls a method is constant only where a constant is required (18, AQ244), even through an
+            // empty optional, whose call never runs: no check on a constant operand sees it in a body.
+            if (known && !present && (!called || context.requires_constant))
             {
                 folded = _none_value(checker, type);
             }
@@ -1800,12 +1808,154 @@ namespace pyco_script
             return {.type = type, .value = folded};
         }
 
-        // An array's methods (09, 005/06-1): `length()` an `int`, folded on a constant; `push(value)`, the value
-        // taking the element's type, and `pop()`, the element. A changing method's receiver is a `&mutable` argument
-        // (R14): assignable (E0609), written there and not used, and held while its argument is checked, so
-        // `items.push(take(&mutable items))` is E0511. `len()`, `size()`, `count()` and `length` without parentheses
-        // are E0911, the machine fix `length()`. 09's other methods are 06-2's (`unsupported` meanwhile), `sort_by` a
-        // function value's and `race` a coroutine's.
+        // A map's methods (09, 005/07 R5): `length()` an `int`, folded on a constant where one is required;
+        // `contains(key)` a `bool`; `remove(key)` a `?V` and `clear()`, each writing its receiver, a `&mutable`
+        // argument as an array's writing methods' (assignable, E0609; written, held while its argument is checked,
+        // E0511); `keys()` a `[]K` and `values()` a `[]V`, in insertion order. A key adapts to the map's key type
+        // (E0316 otherwise). `len()`, `size()`, `count()` and `length` without parentheses are E0911, as an array's.
+        PYCO_SCRIPT_NOINLINE static _operand_t _map_method(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, bool called, core::name_t name, _operand_t value)
+        {
+            const type_table_t *types = &checker->model->types;
+            uint32_t suffix = syntax::child(context.tree, node, index);
+            uint32_t token = _node(context, suffix).last_token;
+            core::string_view_t text = core::text_of(checker->interner, name);
+            bool spelled = core::equal(text, core::text("len")) || core::equal(text, core::text("size")) || core::equal(text, core::text("count"));
+            if (spelled || (!called && core::equal(text, core::text("length"))))
+            {
+                source::range_t written = called ? _span(_token_range(context, token), _range(context, syntax::child(context.tree, node, index + 1))) : _token_range(context, token);
+                diagnostics::report(checker->diagnostics, code_t::e0911, _token_range(context, token));
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("write `length()`"));
+                diagnostics::edit(checker->diagnostics, written, core::text("length()"));
+                _suffix_parts(checker, context, node, index + (called ? 2 : 1));
+                return ERROR_OPERAND;
+            }
+            struct method_t
+            {
+                const char *name;
+                resolution_t resolution;
+                uint32_t arguments;
+                bool writes;
+            };
+            static const method_t METHODS[] = {
+                {"length", resolution_t::map_length, 0, false}, {"contains", resolution_t::map_contains, 1, false}, {"remove", resolution_t::map_remove, 1, true},
+                {"clear", resolution_t::map_clear, 0, true},    {"keys", resolution_t::map_keys, 0, false},         {"values", resolution_t::map_values, 0, false},
+            };
+            const method_t *method = nullptr;
+            for (const method_t &candidate : METHODS)
+            {
+                method = method == nullptr && core::equal(text, core::text(candidate.name)) ? &candidate : method;
+            }
+            if (method == nullptr)
+            {
+                _no_member(checker, context.file, value.type, text, _token_range(context, token));
+                _suffix_parts(checker, context, node, index + 1);
+                return ERROR_OPERAND;
+            }
+            if (!called)
+            {
+                _unsupported(checker, feature_t::function_values, context.file, _range(context, suffix));
+                _suffix_parts(checker, context, node, index + 1);
+                return ERROR_OPERAND;
+            }
+            resolution_t resolution = method->resolution;
+            uint32_t arguments = syntax::child(context.tree, node, index + 1);
+            source::range_t call = _through(context, node, index + 1);
+            uint32_t count = syntax::child_count(context.tree, arguments);
+            _record_resolution(context, arguments, resolution);
+            // The receiver's map type at the method's selector, which the IR builder reads, as an array's (005/06-1).
+            _record(context, syntax::child(context.tree, node, index), value.type, {0});
+            type_t key = map_key(types, value.type);
+            type_t held = map_value(types, value.type);
+            if (count != method->arguments)
+            {
+                for (uint32_t at = 0; at < count; at++)
+                {
+                    _argument(checker, context, syntax::child(context.tree, arguments, at), TYPE_NONE);
+                }
+                diagnostics::report(checker->diagnostics, code_t::e0505, call);
+                return ERROR_OPERAND;
+            }
+            symbol_t variable = {0};
+            uint32_t first_held = checker->held.count;
+            uint32_t first_field = checker->held_fields.count;
+            bool failed = false;
+            if (method->writes)
+            {
+                variable = _prefix_variable(checker, context, node, index);
+                if (variable._value == 0 || !_writable(checker, variable))
+                {
+                    source::range_t receiver = index > 1 ? _through(context, node, index - 1) : _range(context, syntax::child(context.tree, node, 0));
+                    diagnostics::report(checker->diagnostics, code_t::e0609, receiver);
+                    _suffix_parts(checker, context, node, index + 2);
+                    return ERROR_OPERAND;
+                }
+                symbol_row_t &row = _row(checker, variable);
+                row.writes++;
+                _wrote_in_place(checker, variable);
+                uint32_t serial = ++checker->calls;
+                failed = !_exclusive(checker, context, serial, _held_receiver(checker, context, node, index, variable, serial, true));
+            }
+            if (count == 1)
+            {
+                uint32_t argument = syntax::child(context.tree, arguments, 0);
+                _operand_t given = _argument(checker, context, argument, key);
+                if (!same(given.type, TYPE_ERROR))
+                {
+                    _adapted_t adapted = _adapt(checker, context, argument, _range(context, argument), &given, key);
+                    if (adapted == _adapted_t::mismatch || (adapted == _adapted_t::adapted && !same(given.type, key)))
+                    {
+                        diagnostics::report(checker->diagnostics, _mismatch_code(checker, given.type, key, code_t::e0316), _range(context, argument));
+                        failed = true;
+                    }
+                    failed = failed || adapted == _adapted_t::failed;
+                }
+                failed = failed || same(given.type, TYPE_ERROR);
+            }
+            if (method->writes)
+            {
+                _release(checker, first_held, first_field);
+            }
+            if (failed)
+            {
+                return ERROR_OPERAND;
+            }
+            switch (resolution)
+            {
+            case resolution_t::map_length:
+            {
+                // A method's call is constant only where a constant is required (18, AQ244).
+                value_t folded = context.requires_constant && value.value._value != 0 ? _typed_value(checker, TYPE_INT32, array_length(checker->model, value.value)) : value_t{0};
+                return {.type = TYPE_INT32, .value = folded};
+            }
+            case resolution_t::map_contains:
+                return {.type = TYPE_BOOL, .value = {0}};
+            case resolution_t::map_remove:
+            {
+                type_t removed = _optional_type(checker, held);
+                return same(removed, TYPE_ERROR) ? ERROR_OPERAND : _operand_t{.type = removed, .value = {0}};
+            }
+            case resolution_t::map_keys:
+            case resolution_t::map_values:
+            {
+                type_t listed = _array_type(checker, resolution == resolution_t::map_keys ? key : held);
+                if (same(listed, TYPE_ERROR))
+                {
+                    return ERROR_OPERAND;
+                }
+                _record(context, arguments, listed, {0}); // the array's type, which the IR builder will read
+                return {.type = listed, .value = {0}};
+            }
+            default:
+                return {.type = _no_results(checker), .value = {0}};
+            }
+        }
+
+        // An array's methods (09, 005/06-1): `length()` an `int`, folded on a constant where one is required;
+        // `push(value)`, the value taking the element's type, and `pop()`, the element. A changing method's receiver is
+        // a `&mutable` argument (R14): assignable (E0609), written there and not used, and held while its argument is
+        // checked, so `items.push(take(&mutable items))` is E0511. `len()`, `size()`, `count()` and `length` without
+        // parentheses are E0911, the machine fix `length()`. 09's other methods are 06-2's (`unsupported` meanwhile),
+        // `sort_by` a function value's and `race` a coroutine's.
         PYCO_SCRIPT_NOINLINE static _operand_t _array_method(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, bool called, core::name_t name, _operand_t value)
         {
             const type_table_t *types = &checker->model->types;
@@ -1882,8 +2032,13 @@ namespace pyco_script
             type_t element = fixed ? fixed_element(types, value.type) : array_element(types, value.type);
             if (resolution == resolution_t::array_length)
             {
-                // A fixed array's is its type's, folded whatever its value (005/06 R2).
-                value_t folded = fixed ? _typed_value(checker, TYPE_INT32, fixed_length(types, value.type)) : value.value._value != 0 ? _typed_value(checker, TYPE_INT32, array_length(checker->model, value.value)) : value_t{0};
+                // A fixed array's is its type's, folded whatever its value (005/06 R2), and a constant array's its
+                // length; each only where a constant is required, since a method's call is constant there alone (18,
+                // AQ244: no check on a constant operand sees it in a body).
+                value_t folded = !context.requires_constant ? value_t{0}
+                                 : fixed                    ? _typed_value(checker, TYPE_INT32, fixed_length(types, value.type))
+                                 : value.value._value != 0  ? _typed_value(checker, TYPE_INT32, array_length(checker->model, value.value))
+                                                            : value_t{0};
                 return {.type = TYPE_INT32, .value = folded};
             }
             if (resolution == resolution_t::array_sort)
@@ -2063,6 +2218,68 @@ namespace pyco_script
             return outside;
         }
 
+        // A map's value, `scores[key]` (09, 005/07 R4): a `?V`, `none` for a key that is absent, never a trap; its key
+        // adapting to the map's key type (E0316 otherwise). A map has no slices (E0914). Where a constant is required a
+        // constant map's value folds, its keys compared in their order, each a step of compile-time evaluation (R38).
+        PYCO_SCRIPT_NOINLINE static _operand_t _map_access(_checker_t *checker, const _context_t &context, uint32_t suffix, _operand_t value, source::range_t indexed)
+        {
+            const type_table_t *types = &checker->model->types;
+            type_t key = map_key(types, value.type);
+            type_t optional = _optional_type(checker, map_value(types, value.type));
+            uint32_t count = syntax::child_count(context.tree, suffix);
+            if (_kind(context, suffix) != syntax::node_kind_t::bracket || count != 1)
+            {
+                for (uint32_t at = 0; at < count; at++)
+                {
+                    _expression(checker, context, syntax::child(context.tree, suffix, at), TYPE_NONE);
+                }
+                diagnostics::report(checker->diagnostics, code_t::e0914, indexed);
+                return ERROR_OPERAND;
+            }
+            uint32_t position = syntax::child(context.tree, suffix, 0);
+            _operand_t given = _expression(checker, context, position, key);
+            if (same(given.type, TYPE_ERROR) || same(optional, TYPE_ERROR))
+            {
+                return ERROR_OPERAND;
+            }
+            _adapted_t adapted = _adapt(checker, context, position, _range(context, position), &given, key);
+            if (adapted == _adapted_t::mismatch || (adapted == _adapted_t::adapted && !same(given.type, key)))
+            {
+                diagnostics::report(checker->diagnostics, _mismatch_code(checker, given.type, key, code_t::e0316), _range(context, position));
+                return ERROR_OPERAND;
+            }
+            if (adapted == _adapted_t::failed)
+            {
+                return ERROR_OPERAND;
+            }
+            if (!context.requires_constant || value.value._value == 0 || given.value._value == 0)
+            {
+                return {.type = optional, .value = {0}};
+            }
+            const model_t *model = checker->model;
+            uint32_t entries = array_length(model, value.value);
+            for (uint32_t entry = 0; entry < entries; entry++)
+            {
+                if (!_fold_within(checker, _fold_limit_t::steps, 1, indexed))
+                {
+                    return ERROR_OPERAND;
+                }
+                bool within = true;
+                if (_equal_values(checker, member(model, value.value, 2 * entry), given.value, indexed, &within))
+                {
+                    const value_t members[] = {member(model, value.value, 2 * entry + 1), _typed_value(checker, TYPE_BOOL, 1)};
+                    value_t some = _structure_value(checker, optional, {.data = members, .count = 2});
+                    return some._value == 0 ? ERROR_OPERAND : _operand_t{.type = optional, .value = some};
+                }
+                if (!within)
+                {
+                    return ERROR_OPERAND;
+                }
+            }
+            value_t none = _none_value(checker, optional);
+            return none._value == 0 ? ERROR_OPERAND : _operand_t{.type = optional, .value = none};
+        }
+
         // An array's element, `items[i]`, or slice, `items[first ..< last]` and `..=` (09, 005/06 R8). An index is of
         // any integer type (E0910 otherwise), compared in full at run time; a slice's bounds are a range's (R24: one
         // integer type, E0301, E0409), compared in full, a new `[]T` of the same type. Where a constant is required a
@@ -2228,11 +2445,12 @@ namespace pyco_script
         }
 
         // A string's method (10, 005/05), the selector at `index` of `node`, its arguments after it when `called`:
-        // `length()`, an `int`, folded for a constant (R9); `byte(i)`, a `uint8`, its index an `int` (E0316 otherwise);
-        // `find(text)`, a `?int`; `contains(text)`, `starts_with(text)` and `ends_with(text)`, each a `bool`, and
-        // `trim()`, a string (05-2), each argument a string (E0316 otherwise); each recorded at its arguments for the
-        // IR. `split` is 06's (R8), unsupported until then; any other name is no member (E0604), and a method not
-        // called a function value (12). Only `length()` folds: R9 names it and the comparisons alone.
+        // `length()`, an `int`, folded for a constant where one is required (R9, 18); `byte(i)`, a `uint8`, its index
+        // an `int` (E0316 otherwise); `find(text)`, a `?int`; `contains(text)`, `starts_with(text)` and
+        // `ends_with(text)`, each a `bool`, and `trim()`, a string (05-2), each argument a string (E0316 otherwise);
+        // each recorded at its arguments for the IR. `split` is 06's (R8), unsupported until then; any other name is no
+        // member (E0604), and a method not called a function value (12). Only `length()` folds: R9 names it and the
+        // comparisons alone.
         PYCO_SCRIPT_NOINLINE static _operand_t _string_method(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, bool called, core::name_t name, _operand_t value)
         {
             uint32_t suffix = syntax::child(context.tree, node, index);
@@ -2288,7 +2506,8 @@ namespace pyco_script
             {
             case resolution_t::string_length:
             {
-                value_t folded = value.value._value != 0 ? _typed_value(checker, TYPE_INT32, string_constant(checker->model, value.value).length) : value_t{0};
+                // A method's call is constant only where a constant is required (18, AQ244).
+                value_t folded = context.requires_constant && value.value._value != 0 ? _typed_value(checker, TYPE_INT32, string_constant(checker->model, value.value).length) : value_t{0};
                 return {.type = TYPE_INT32, .value = folded};
             }
             case resolution_t::string_trim:
@@ -2347,6 +2566,46 @@ namespace pyco_script
             }
         }
 
+        // Whether suffix `index` of `node`, a selector after a map's index, writes through the map's element (005/07
+        // R4): any field or method in an assignment's target, `scores[key].x = 1`, or a call of a method that writes
+        // its receiver, `scores[key].push(1)` (an array's or a map's writing method, a struct's `mutable` one).
+        static bool _writes_through_map(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, bool called, core::name_t name)
+        {
+            const type_table_t *types = &checker->model->types;
+            if (index < 2 || _map_index_suffix(checker, context, node, index) != index - 1)
+            {
+                return false;
+            }
+            if (checker->body.writing_target)
+            {
+                return true;
+            }
+            if (!called)
+            {
+                return false;
+            }
+            type_t held = map_value(types, core::at(&context.side->types, syntax::child(context.tree, node, index - 1)));
+            core::string_view_t text = core::text_of(checker->interner, name);
+            if (is_array(types, held) || is_fixed(types, held))
+            {
+                static const char *const WRITING[] = {"push", "pop", "insert", "remove", "clear", "reserve", "sort", "swap"};
+                for (const char *method : WRITING)
+                {
+                    if (core::equal(text, core::text(method)))
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            if (is_map(types, held))
+            {
+                return core::equal(text, core::text("remove")) || core::equal(text, core::text("clear"));
+            }
+            symbol_t member = _type_member(checker, held, name);
+            return member._value != 0 && _row(checker, member).kind == symbol_kind_t::method && (_row(checker, member).flags & SYMBOL_MUTABLE);
+        }
+
         // What follows a value, from suffix `next` on: a struct's fields and methods, and nothing of a scalar's, which
         // has no fields, methods or elements and is not a function.
         PYCO_SCRIPT_NOINLINE static _operand_t _value_suffixes(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t next, _operand_t value)
@@ -2372,6 +2631,12 @@ namespace pyco_script
                         break;
                     }
                     core::name_t name = {core::at(&context.tree->tokens.tokens, _node(context, suffix).last_token).payload};
+                    if (is_optional(&checker->model->types, value.type) && _writes_through_map(checker, context, node, index, called, name))
+                    {
+                        _written_through_map(checker, _through(context, node, index + (called ? 1 : 0)));
+                        _suffix_parts(checker, context, node, index + 1);
+                        return ERROR_OPERAND;
+                    }
                     if (is_optional(&checker->model->types, value.type))
                     {
                         _optional_member(checker, context, node, index, called, name);
@@ -2386,6 +2651,12 @@ namespace pyco_script
                     if (is_array(&checker->model->types, value.type) || is_fixed(&checker->model->types, value.type))
                     {
                         value = _array_method(checker, context, node, index, called, name, value);
+                        index += called ? 1 : 0; // its arguments
+                        break;
+                    }
+                    if (is_map(&checker->model->types, value.type))
+                    {
+                        value = _map_method(checker, context, node, index, called, name, value);
                         index += called ? 1 : 0; // its arguments
                         break;
                     }
@@ -2431,9 +2702,22 @@ namespace pyco_script
                         value = _array_access(checker, context, suffix, value, _through(context, node, index));
                         break;
                     }
+                    if (is_map(&checker->model->types, value.type))
+                    {
+                        // The map's type at its suffix, as an array's (005/07).
+                        _record(context, suffix, value.type, {0});
+                        value = _map_access(checker, context, suffix, value, _through(context, node, index));
+                        break;
+                    }
+                    // An element of a map's value written, `scores[key][0] = 1` (005/07 R4): E0905.
+                    if (checker->body.writing_target && is_optional(&checker->model->types, value.type) && index > 1 && _map_index_suffix(checker, context, node, index) == index - 1)
+                    {
+                        _written_through_map(checker, _range(context, node));
+                        _suffix_parts(checker, context, node, index);
+                        return ERROR_OPERAND;
+                    }
                     // An element or a slice of a value with none (09, R39): E0914, a distinct type's over an array or a
-                    // fixed array or a string with the conversion in its note. A map's types are unsupported before
-                    // here.
+                    // fixed array or a string with the conversion in its note.
                     if (!same(value.type, TYPE_ERROR))
                     {
                         diagnostics::report(checker->diagnostics, code_t::e0914, _through(context, node, index));

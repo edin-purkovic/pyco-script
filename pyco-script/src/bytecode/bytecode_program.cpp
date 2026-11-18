@@ -77,7 +77,7 @@ namespace pyco_script
         {
             PYCO_SCRIPT_ASSERT(index < record_count(program), "a record of the program");
             const uint32_t *entry = _section<uint32_t>(program, _section_t::records) + _RECORD_WORDS * index;
-            return {.fields = {.data = _section<uint32_t>(program, _section_t::record_fields) + entry[0], .count = entry[1]}, .kind = static_cast<record_kind_t>(entry[2]), .length = entry[3]};
+            return {.fields = {.data = _section<uint32_t>(program, _section_t::record_fields) + entry[0], .count = entry[1]}, .kind = static_cast<record_kind_t>(entry[2]), .length = entry[3], .first = entry[0]};
         }
 
         uint32_t memory_constant_count(const program_t *program)
@@ -123,6 +123,18 @@ namespace pyco_script
             PYCO_SCRIPT_ASSERT(index < array_count(program), "an array of the program");
             const uint32_t *entry = _section<uint32_t>(program, _section_t::array_directory) + 4 * index;
             return {.element = entry[0], .length = entry[2], .bytes = {.data = _section<uint8_t>(program, _section_t::array_bytes) + entry[1], .count = entry[3]}};
+        }
+
+        uint32_t map_count(const program_t *program)
+        {
+            return _words(program, _section_t::map_directory) / 5;
+        }
+
+        map_constant_t map_constant(const program_t *program, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < map_count(program), "a map of the program");
+            const uint32_t *entry = _section<uint32_t>(program, _section_t::map_directory) + 5 * index;
+            return {.record = entry[0], .length = entry[2], .bytes = {.data = _section<uint8_t>(program, _section_t::map_bytes) + entry[1], .count = entry[3]}, .arrays_before = entry[4]};
         }
 
         template <typename T>
@@ -510,9 +522,9 @@ namespace pyco_script
             uint32_t count = builder->records.count / _RECORD_WORDS;
             for (uint32_t field = 0; field < fields.count; field++)
             {
-                PYCO_SCRIPT_ASSERT((fields.data[field] < TYPE_COUNT && (kind == record_kind_t::structure || kind == record_kind_t::array || kind == record_kind_t::fixed)) ||
+                PYCO_SCRIPT_ASSERT((fields.data[field] < TYPE_COUNT && (kind == record_kind_t::structure || kind == record_kind_t::array || kind == record_kind_t::fixed || kind == record_kind_t::map)) ||
                                        (fields.data[field] >= RECORD_BASE && fields.data[field] - RECORD_BASE < count),
-                                   "a field's type a scalar, a struct's or an array's element, or an earlier record's");
+                                   "a field's type a scalar, a struct's, an array's element or a map's key or value, or an earlier record's");
             }
             if (count >= RECORDS_MAXIMUM)
             {
@@ -668,6 +680,8 @@ namespace pyco_script
                     .strings = {.allocator = allocator},
                     .array_directory = {.allocator = allocator},
                     .array_bytes = {.allocator = allocator},
+                    .map_directory = {.allocator = allocator},
+                    .map_bytes = {.allocator = allocator},
                     .text_forms = {.allocator = allocator},
                     .text_children = {.allocator = allocator},
                     .text_formats = {.allocator = allocator},
@@ -676,9 +690,55 @@ namespace pyco_script
                     ._memory_pool = {.allocator = allocator, .seed = map_seed},
                     ._string_pool = {.allocator = allocator, .seed = map_seed},
                     ._array_pool = {.allocator = allocator, .seed = map_seed},
+                    ._map_pool = {.allocator = allocator, .seed = map_seed},
                     ._format_pool = {.allocator = allocator, .seed = map_seed},
                     ._open = false,
-                    ._made = true};
+                    ._made = true,
+                    ._limited = false};
+        }
+
+        bool add_map(builder_t *builder, uint32_t record, uint32_t length, core::view_t<const uint8_t> bytes, uint32_t *index)
+        {
+            PYCO_SCRIPT_ASSERT(record < builder->records.count / _RECORD_WORDS && static_cast<record_kind_t>(builder->records.data[_RECORD_WORDS * record + 2]) == record_kind_t::map && length <= MAP_LENGTH_MAXIMUM &&
+                                   (length == 0) == (bytes.count == 0),
+                               "a map's record is a map's of the program");
+            uint64_t key = _memory_key(record, bytes, {});
+            uint32_t count = builder->map_directory.count / 5;
+            if (const uint32_t *found = core::find(&builder->_map_pool, key))
+            {
+                // The same hash: the same map when its record, length and bytes are, else a map of its own.
+                const uint32_t *entry = builder->map_directory.data + 5 * *found;
+                if (entry[0] == record && entry[2] == length && entry[3] == bytes.count && (bytes.count == 0 || memcmp(builder->map_bytes.data + entry[1], bytes.data, bytes.count) == 0))
+                {
+                    *index = *found;
+                    return true;
+                }
+            }
+            uint32_t bytes_before = builder->map_bytes.count;
+            uint32_t first = (bytes_before + 7) & ~7u;
+            bool kept = true;
+            while (builder->map_bytes.count < first && kept)
+            {
+                kept = core::push(&builder->map_bytes, uint8_t{0});
+            }
+            for (uint32_t byte = 0; byte < bytes.count && kept; byte++)
+            {
+                kept = core::push(&builder->map_bytes, bytes.data[byte]);
+            }
+            kept = kept && core::push(&builder->map_directory, record) && core::push(&builder->map_directory, first) && core::push(&builder->map_directory, length) && core::push(&builder->map_directory, bytes.count) &&
+                   core::push(&builder->map_directory, builder->array_directory.count / 4);
+            if (kept && !core::find(&builder->_map_pool, key))
+            {
+                kept = core::insert(&builder->_map_pool, key, count);
+            }
+            if (!kept)
+            {
+                builder->map_bytes.count = bytes_before;
+                builder->map_directory.count = 5 * count;
+                return false;
+            }
+            *index = count;
+            return true;
         }
 
         bool add_array(builder_t *builder, uint32_t element, uint32_t length, core::view_t<const uint8_t> bytes, uint32_t *index)
@@ -995,10 +1055,19 @@ namespace pyco_script
             return kept;
         }
 
+        void limit_program(builder_t *builder)
+        {
+            builder->_limited = true;
+        }
+
         built_t finish(const builder_t *builder, program_t *program)
         {
             PYCO_SCRIPT_ASSERT(!builder->_open, "every function ended");
             *program = {.allocator = builder->allocator, .block = nullptr, .size = 0};
+            if (builder->_limited)
+            {
+                return built_t::limited;
+            }
             uint32_t count = builder->functions.count;
             core::array_t<uint8_t> paths = {.allocator = builder->allocator};
             if (builder->debug && !_write_paths(builder, &paths))
@@ -1006,7 +1075,9 @@ namespace pyco_script
                 core::destroy(&paths);
                 return built_t::refused;
             }
-            const uint64_t sizes[SECTION_COUNT] = {
+            // Unsized, so a section's size left out fails the build at `lay_out_block`, whose array is SECTION_COUNT's
+            // (AQ249), not zero.
+            const uint64_t sizes[] = {
                 static_cast<uint64_t>(count) * sizeof(_function_record_t),
                 builder->types.count,
                 static_cast<uint64_t>(builder->constants.count) * sizeof(uint64_t),
@@ -1034,6 +1105,9 @@ namespace pyco_script
                 // next one's begins or at the section's end, and the verifier holds the ranges to that (canonical).
                 (static_cast<uint64_t>(builder->array_bytes.count) + 7) & ~uint64_t{7},
                 static_cast<uint64_t>(builder->constant_references.count) * sizeof(uint32_t),
+                static_cast<uint64_t>(builder->map_directory.count) * sizeof(uint32_t),
+                // The maps' bytes to the multiple of 8 past the last one's, as the arrays' are.
+                (static_cast<uint64_t>(builder->map_bytes.count) + 7) & ~uint64_t{7},
             };
             block_layout_t layout = {};
             if (!lay_out_block(sizes, &layout) || layout.size > program_bytes_maximum(builder))
@@ -1091,6 +1165,8 @@ namespace pyco_script
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::array_directory)], builder->array_directory.data);
                 _copy(block, {.offset = header.sections[static_cast<uint32_t>(_section_t::array_bytes)].offset, .size = builder->array_bytes.count}, builder->array_bytes.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::constant_references)], builder->constant_references.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::map_directory)], builder->map_directory.data);
+                _copy(block, {.offset = header.sections[static_cast<uint32_t>(_section_t::map_bytes)].offset, .size = builder->map_bytes.count}, builder->map_bytes.data);
                 *program = {.allocator = builder->allocator, .block = block, .size = layout.size};
             }
             core::destroy(&by_name);
@@ -1128,6 +1204,9 @@ namespace pyco_script
             core::destroy(&builder->array_directory);
             core::destroy(&builder->array_bytes);
             core::destroy(&builder->_array_pool);
+            core::destroy(&builder->map_directory);
+            core::destroy(&builder->map_bytes);
+            core::destroy(&builder->_map_pool);
             core::destroy(&builder->_format_pool);
             builder->_open = false;
         }

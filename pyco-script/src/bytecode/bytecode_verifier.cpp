@@ -46,11 +46,13 @@ namespace pyco_script
 
         // Each section's element, in bytes, so its size is a whole number of them. The records' sections are a record's
         // four words (06 R2), a field's one, a slot's three and a struct constant's five (plans/005-data 01 R17, 06
-        // R36); the strings' a directory's word and a byte (05 R1); a constant's reference three words (06 R36). Listed
-        // in full, so a section added without its element fails the build, not a block.
+        // R36); the strings' a directory's word and a byte (05 R1); a constant's reference three words (06 R36); the
+        // maps' a directory's five words and a byte (07 R15, R22). Listed in full, so a section added without its
+        // element fails the build, not a block.
         static const uint32_t _ELEMENT_SIZES[] = {sizeof(_function_record_t), sizeof(type_t), sizeof(uint64_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(char), sizeof(uint32_t), sizeof(debug_entry_t), sizeof(parameter_mode_t), sizeof(uint8_t),
                                                   _RECORD_WORDS * sizeof(uint32_t), sizeof(uint32_t), sizeof(slot_t), 5 * sizeof(uint32_t), sizeof(uint8_t), sizeof(uint32_t), sizeof(uint8_t),
-                                                  sizeof(text_form_t), sizeof(text_child_t), sizeof(text_format_t), sizeof(char), 4 * sizeof(uint32_t), sizeof(uint8_t), 3 * sizeof(uint32_t)};
+                                                  sizeof(text_form_t), sizeof(text_child_t), sizeof(text_format_t), sizeof(char), 4 * sizeof(uint32_t), sizeof(uint8_t), 3 * sizeof(uint32_t),
+                                                  5 * sizeof(uint32_t), sizeof(uint8_t)};
         static_assert(PYCO_SCRIPT_COUNT_OF(_ELEMENT_SIZES) == SECTION_COUNT, "an element size for each section");
 
         // A code word's marks while its function is walked.
@@ -139,6 +141,14 @@ namespace pyco_script
             const uint8_t *array_bytes;
             uint32_t array_bytes_size;
             uint32_t arrays_named;
+            // The program's maps (plans/005-data 07 R15), four words a map as an array's, its record first; and how
+            // many of them a constant's map words may name: none in an array's walk, the maps before it in a map's, or
+            // every one in a struct constant's.
+            const uint32_t *map_directory;
+            uint32_t map_count;
+            const uint8_t *map_bytes;
+            uint32_t map_bytes_size;
+            uint32_t maps_named;
             // The text forms and the formats (plans/005-data 05 R25, R27), and what each form's value is in a record's
             // field or a register: a scalar type, or RECORD_BASE plus a record (a distinct type's its base's).
             const text_form_t *text_forms;
@@ -153,6 +163,7 @@ namespace pyco_script
             core::array_t<layout_t> layouts;
             // Each record's: whether it is a string or holds one (plans/005-data 05 R4).
             core::array_t<bool> counted;
+            core::array_t<bool> hashable; // a record a map's key may be (plans/005-data 07 R3)
             // Each array record's mark on the walk of the chains of array records (06 R25): 0 not reached, 1 on the
             // chain being followed, 2 followed to its end.
             core::array_t<uint8_t> chain_marks;
@@ -160,6 +171,12 @@ namespace pyco_script
             // Each record's enum, the one record of that kind listing it as a case's payload, or NO_RECORD (C6).
             core::array_t<uint32_t> payload_enumerations;
             core::array_t<uint64_t> walk;
+            // A constant map's keys' order as they are sorted, sized to the longest map (plans/005-data 07 R22), and
+            // the strings' order as `map_rank_strings` sorts them; with each string's hash under seed 0 and its rank,
+            // by its word, so no string is hashed or compared twice (AQ247). Made only where the block has a map.
+            core::array_t<uint32_t> map_order;
+            core::array_t<uint64_t> string_hashes;
+            core::array_t<uint32_t> string_ranks;
             // A node's references' bytes before each, the canonical walk's map from its record into its own bytes (06
             // R36): sized to the most references a constant has.
             core::array_t<uint64_t> reference_before;
@@ -334,6 +351,9 @@ namespace pyco_script
             verifier->array_directory = _view<uint32_t>(verifier, _section_t::array_directory, &words);
             verifier->array_count = words / 4;
             verifier->array_bytes = _view<uint8_t>(verifier, _section_t::array_bytes, &verifier->array_bytes_size);
+            verifier->map_directory = _view<uint32_t>(verifier, _section_t::map_directory, &words);
+            verifier->map_count = words / 5;
+            verifier->map_bytes = _view<uint8_t>(verifier, _section_t::map_bytes, &verifier->map_bytes_size);
             verifier->text_forms = _view<text_form_t>(verifier, _section_t::text_forms, &verifier->text_form_count);
             verifier->text_children = _view<text_child_t>(verifier, _section_t::text_children, &verifier->text_child_count);
             verifier->text_formats = _view<text_format_t>(verifier, _section_t::text_formats, &verifier->text_format_count);
@@ -388,6 +408,11 @@ namespace pyco_script
             return verifier->record_words[_RECORD_WORDS * record + 2] == static_cast<uint32_t>(record_kind_t::fixed);
         }
 
+        static bool _is_map(const _verifier_t *verifier, uint32_t record)
+        {
+            return verifier->record_words[_RECORD_WORDS * record + 2] == static_cast<uint32_t>(record_kind_t::map);
+        }
+
         // A fixed array's length, its record's fourth word (06 R2).
         static uint32_t _fixed_length(const _verifier_t *verifier, uint32_t record)
         {
@@ -395,9 +420,14 @@ namespace pyco_script
         }
 
         // A field's size: a scalar's or a record's, once the records are laid out.
+        static layout_t _type_layout(const _verifier_t *verifier, uint32_t type)
+        {
+            return type < TYPE_COUNT ? scalar_layout(static_cast<type_t>(type)) : verifier->layouts.data[type - RECORD_BASE];
+        }
+
         static uint64_t _type_size(const _verifier_t *verifier, uint32_t type)
         {
-            return type < TYPE_COUNT ? scalar_layout(static_cast<type_t>(type)).size : verifier->layouts.data[type - RECORD_BASE].size;
+            return _type_layout(verifier, type).size;
         }
 
         // An optional's presence byte: just past its payload, whose alignment's 1 places it there (plans/005-data 04
@@ -686,10 +716,11 @@ namespace pyco_script
                 uint32_t held = static_cast<uint32_t>(top >> 32);
                 uint32_t field = static_cast<uint32_t>(top);
                 core::view_t<const uint32_t> fields = _fields_of(verifier, held);
-                if (_is_string(verifier, held) || _is_array(verifier, held))
+                if (_is_string(verifier, held) || _is_array(verifier, held) || _is_map(verifier, held))
                 {
                     // A string's word is its string's index among the program's (plans/005-data 05 W5); an array's, an
-                    // array's index among those this walk may name, whose element's type is the record's (06 R1).
+                    // array's index among those this walk may name, whose element's type is the record's (06 R1); a
+                    // map's, a map's index among those this walk may name, of the record's own (07 R15).
                     uint64_t word = 0;
                     if (!_node_read(verifier, *node, base, sizeof(word), &word))
                     {
@@ -697,8 +728,9 @@ namespace pyco_script
                     }
                     // 0 the empty one, else its index plus 1 naming one that is not empty, so the empty one has one
                     // form (rule 1, 06-2b; AQ67).
-                    bool named = word == 0 || (_is_string(verifier, held) ? word - 1 < verifier->string_count && _string_length(verifier, static_cast<uint32_t>(word - 1)) > 0
-                                                                          : word - 1 < verifier->arrays_named && verifier->array_directory[4 * (word - 1)] == fields.data[0] && verifier->array_directory[4 * (word - 1) + 2] > 0);
+                    bool named = word == 0 || (_is_string(verifier, held)  ? word - 1 < verifier->string_count && _string_length(verifier, static_cast<uint32_t>(word - 1)) > 0
+                                               : _is_array(verifier, held) ? word - 1 < verifier->arrays_named && verifier->array_directory[4 * (word - 1)] == fields.data[0] && verifier->array_directory[4 * (word - 1) + 2] > 0
+                                                                           : word - 1 < verifier->maps_named && verifier->map_directory[5 * (word - 1)] == held && verifier->map_directory[5 * (word - 1) + 2] > 0);
                     if (!_node_zero(verifier, *node, covered, base) || !named)
                     {
                         return false;
@@ -864,48 +896,270 @@ namespace pyco_script
             return true;
         }
 
-        // The program's arrays (plans/005-data 06 R1), each where the directory says: its element's type a scalar or a
-        // record, its length at most ARRAY_LENGTH_MAXIMUM, its size its length times its element's size, both in 64
-        // bits before the check, empty exactly when its length is 0; its bytes at the next multiple of 8 after the
-        // previous array's end, zeros between, the last's end rounded up to 8 the section's end, so the ranges are
-        // disjoint, in order and cover the section, and the copy `verify` makes is bounded by the block (canonical,
-        // the auditor's addition at 06-1's design). Each element is canonical for its type, a record's as a struct
-        // constant's fields are, its array words naming earlier arrays alone, so none holds itself.
-        static bool _check_arrays(_verifier_t *verifier)
+        // A program's array (plans/005-data 06 R1), where the directory says: its element's type a scalar or a record,
+        // its length at most ARRAY_LENGTH_MAXIMUM, its size its length times its element's size, both in 64 bits before
+        // the check, empty exactly when its length is 0; its bytes at the next multiple of 8 after the previous array's
+        // `*end`, zeros between, so the ranges are disjoint, in order and cover the section (with `_check_constants`'
+        // tail), and the copy `verify` makes is bounded by the block (canonical, the auditor's addition at 06-1's
+        // design). Each element is canonical for its type, a record's as a struct constant's fields are, its words
+        // naming the arrays and maps made before it alone (`arrays_named`, `maps_named`; 07 R22), so none holds itself.
+        static bool _check_array(_verifier_t *verifier, uint32_t index, uint64_t *end)
         {
-            uint64_t end = 0;
-            for (uint32_t index = 0; index < verifier->array_count; index++)
+            const uint32_t *entry = verifier->array_directory + 4 * index;
+            uint32_t element = entry[0];
+            bool scalar = element < TYPE_COUNT;
+            bool typed = scalar || (element >= RECORD_BASE && element - RECORD_BASE < verifier->record_count);
+            uint64_t stride = !typed ? 0 : (scalar ? scalar_layout(static_cast<type_t>(element)).size : verifier->layouts.data[element - RECORD_BASE].size);
+            uint64_t first = (*end + 7) & ~uint64_t{7};
+            bool held = typed && entry[2] <= ARRAY_LENGTH_MAXIMUM && uint64_t{entry[3]} == uint64_t{entry[2]} * stride && entry[1] == first && first + entry[3] <= verifier->array_bytes_size;
+            held = held && _zero_between(verifier->array_bytes, *end, first);
+            for (uint32_t at = 0; at < entry[2] && held; at++)
             {
-                const uint32_t *entry = verifier->array_directory + 4 * index;
-                uint32_t element = entry[0];
-                bool scalar = element < TYPE_COUNT;
-                bool typed = scalar || (element >= RECORD_BASE && element - RECORD_BASE < verifier->record_count);
-                uint64_t stride = !typed ? 0 : (scalar ? scalar_layout(static_cast<type_t>(element)).size : verifier->layouts.data[element - RECORD_BASE].size);
-                uint64_t first = (end + 7) & ~uint64_t{7};
-                bool held = typed && entry[2] <= ARRAY_LENGTH_MAXIMUM && uint64_t{entry[3]} == uint64_t{entry[2]} * stride && entry[1] == first && first + entry[3] <= verifier->array_bytes_size;
-                for (uint64_t at = end; at < first && held; at++)
-                {
-                    held = verifier->array_bytes[at] == 0;
-                }
-                verifier->arrays_named = index;
-                for (uint32_t at = 0; at < entry[2] && held; at++)
-                {
-                    const uint8_t *bytes = verifier->array_bytes + first + at * stride;
-                    _node_t whole = {.bytes = bytes, .references = nullptr, .count = 0, .next = 0};
-                    held = scalar ? is_canonical(static_cast<type_t>(element), _field_bits(bytes, static_cast<type_t>(element))) : _canonical_fields(verifier, element - RECORD_BASE, &whole);
-                }
-                if (!held)
-                {
-                    return _rejected(verifier, rule_t::array_pool, NO_FUNCTION, NO_OFFSET);
-                }
-                end = first + entry[3];
+                const uint8_t *bytes = verifier->array_bytes + first + at * stride;
+                _node_t whole = {.bytes = bytes, .references = nullptr, .count = 0, .next = 0};
+                held = scalar ? is_canonical(static_cast<type_t>(element), _field_bits(bytes, static_cast<type_t>(element))) : _canonical_fields(verifier, element - RECORD_BASE, &whole);
             }
-            uint64_t last = (end + 7) & ~uint64_t{7};
-            if (last != verifier->array_bytes_size || !_zero_between(verifier->array_bytes, end, last))
+            if (!held)
             {
                 return _rejected(verifier, rule_t::array_pool, NO_FUNCTION, NO_OFFSET);
             }
+            *end = first + entry[3];
+            return true;
+        }
+
+        // Whether `count` values of `type` from `bytes` are each canonical, a record's as a struct constant's fields
+        // are.
+        static bool _canonical_run(_verifier_t *verifier, uint32_t type, const uint8_t *bytes, uint32_t count)
+        {
+            uint64_t stride = _type_size(verifier, type);
+            for (uint32_t at = 0; at < count; at++)
+            {
+                const uint8_t *value = bytes + at * stride;
+                _node_t whole = {.bytes = value, .references = nullptr, .count = 0, .next = 0};
+                if (type < TYPE_COUNT ? !is_canonical(static_cast<type_t>(type), _field_bits(value, static_cast<type_t>(type))) : !_canonical_fields(verifier, type - RECORD_BASE, &whole))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // Whether key `left` of a constant map sorts before key `right`, in the loader's order: by its stored hash
+        // under seed 0, then the key order (`map_keys_order`) between keys of one hash; on the block's own bytes, its
+        // strings named by index and ranked, so a comparison reads no string's bytes (R22's one verdict, AQ247).
+        struct _key_sort_t
+        {
+            map_keys_t keys;
+            uint32_t type;
+            const uint8_t *first;
+            uint64_t size;
+            uint32_t *order;
+        };
+
+        static int32_t _key_order(const _key_sort_t &sort, uint32_t left, uint32_t right)
+        {
+            const uint8_t *one = sort.first + left * sort.size;
+            const uint8_t *other = sort.first + right * sort.size;
+            uint64_t one_hash = map_hash(sort.keys, sort.type, one, 0) | 1;
+            uint64_t other_hash = map_hash(sort.keys, sort.type, other, 0) | 1;
+            if (one_hash != other_hash)
+            {
+                return one_hash < other_hash ? -1 : 1;
+            }
+            return map_keys_order(sort.keys, sort.type, one, other);
+        }
+
+        static void _sift_keys(const _key_sort_t &sort, uint32_t root, uint32_t count)
+        {
+            uint32_t *order = sort.order;
+            for (;;)
+            {
+                uint64_t child = 2 * uint64_t{root} + 1;
+                if (child >= count)
+                {
+                    return;
+                }
+                if (child + 1 < count && _key_order(sort, order[child], order[child + 1]) < 0)
+                {
+                    child++;
+                }
+                if (_key_order(sort, order[root], order[child]) >= 0)
+                {
+                    return;
+                }
+                uint32_t swapped = order[root];
+                order[root] = order[child];
+                order[child] = swapped;
+                root = static_cast<uint32_t>(child);
+            }
+        }
+
+        // A constant map's directory entry, held to the section before any of its bytes is read or any scratch is sized
+        // by its length (AQ246): its record a map's, its length at most MAP_LENGTH_MAXIMUM, its size its keys' size
+        // rounded up to 8 and then its values', both in 64 bits, and its range at the next multiple of 8 after `end`,
+        // within the section; and the block the loader builds of it within MAP_BYTES_MAXIMUM, as the run's are. Every
+        // key and value is at least a byte (an empty record's one), so a held length is at most the section's bytes.
+        struct _map_shape_t
+        {
+            bool held;
+            uint32_t key;
+            uint32_t value;
+            uint64_t first;
+            uint64_t key_size;
+            uint64_t values_at;
+            uint64_t size;
+        };
+
+        static _map_shape_t _map_shape(const _verifier_t *verifier, uint32_t index, uint64_t end)
+        {
+            const uint32_t *entry = verifier->map_directory + 5 * index;
+            _map_shape_t shape = {.first = (end + 7) & ~uint64_t{7}};
+            shape.held = entry[0] < verifier->record_count && _is_map(verifier, entry[0]) && entry[1] == shape.first && entry[2] <= MAP_LENGTH_MAXIMUM;
+            shape.key = shape.held ? _fields_of(verifier, entry[0]).data[0] : 0;
+            shape.value = shape.held ? _fields_of(verifier, entry[0]).data[1] : 0;
+            shape.key_size = shape.held ? _type_size(verifier, shape.key) : 0;
+            shape.values_at = map_values_offset(entry[2], shape.key_size);
+            shape.size = entry[2] == 0 ? 0 : shape.values_at + uint64_t{entry[2]} * (shape.held ? _type_size(verifier, shape.value) : 0);
+            shape.held = shape.held && uint64_t{entry[3]} == shape.size && shape.first + shape.size <= verifier->map_bytes_size;
+            if (shape.held && entry[2] > 0)
+            {
+                uint64_t entry_bytes = 0;
+                uint64_t value_offset = 0;
+                map_entry_layout_of(_type_layout(verifier, shape.key), _type_layout(verifier, shape.value), &entry_bytes, &value_offset);
+                shape.held = map_block_bytes(entry[2], entry_bytes, map_index_bits(entry[2])) <= MAP_BYTES_MAXIMUM;
+            }
+            return shape;
+        }
+
+        // A program's map (plans/005-data 07 R15), where the directory says, as an array is: its record a map's, its
+        // length at most MAP_LENGTH_MAXIMUM, empty exactly when its length is 0, its size its keys' size rounded up to
+        // 8 and then its values', both in 64 bits before the check; its bytes at the next multiple of 8 after the
+        // previous map's `*end`, zeros between and after its keys. Each key and value is canonical for its type, its
+        // words naming the arrays and maps made before it alone (R22). No two of its keys are equal: its keys sorted in
+        // the loader's order (`_key_order`), a heap's sort in `map_order`, n log n whatever they hash to, its strings'
+        // hashes and ranks looked up (AQ247), and each held unequal to the next, so the check-only verifier and the
+        // loader give one verdict (R22).
+        static bool _check_map(_verifier_t *verifier, uint32_t index, uint64_t *end)
+        {
+            const uint32_t *entry = verifier->map_directory + 5 * index;
+            _map_shape_t shape = _map_shape(verifier, index, *end);
+            uint32_t key = shape.key;
+            uint32_t value = shape.value;
+            uint64_t first = shape.first;
+            uint64_t key_size = shape.key_size;
+            uint64_t keys_end = uint64_t{entry[2]} * key_size;
+            uint64_t values_at = shape.values_at;
+            uint64_t size = shape.size;
+            bool held = shape.held && _zero_between(verifier->map_bytes, *end, first) && _zero_between(verifier->map_bytes, first + keys_end, first + values_at);
+            held = held && _canonical_run(verifier, key, verifier->map_bytes + first, entry[2]) && _canonical_run(verifier, value, verifier->map_bytes + first + values_at, entry[2]);
+            if (held && entry[2] > 1)
+            {
+                uint32_t *order = verifier->map_order.data;
+                _key_sort_t sort = {.keys = {.program = verifier->program,
+                                             .wide = verifier->offsets.data,
+                                             .narrow = nullptr,
+                                             .indexed = true,
+                                             .string_hashes = verifier->string_hashes.data,
+                                             .string_ranks = verifier->string_ranks.data},
+                                    .type = key,
+                                    .first = verifier->map_bytes + first,
+                                    .size = key_size,
+                                    .order = order};
+                for (uint32_t at = 0; at < entry[2]; at++)
+                {
+                    order[at] = at;
+                }
+                for (uint32_t root = entry[2] / 2; root > 0; root--)
+                {
+                    _sift_keys(sort, root - 1, entry[2]);
+                }
+                for (uint32_t count = entry[2]; count > 1; count--)
+                {
+                    uint32_t largest = order[0];
+                    order[0] = order[count - 1];
+                    order[count - 1] = largest;
+                    _sift_keys(sort, 0, count - 1);
+                }
+                for (uint32_t at = 1; at < entry[2] && held; at++)
+                {
+                    held = _key_order(sort, order[at - 1], order[at]) != 0;
+                }
+            }
+            if (!held)
+            {
+                return _rejected(verifier, rule_t::map_pool, NO_FUNCTION, NO_OFFSET);
+            }
+            *end = first + size;
+            return true;
+        }
+
+        // The program's arrays and maps in the one order they are made in (plans/005-data 07 R22): each map after the
+        // arrays its directory's fifth word counts, which never falls from one map to the next nor passes the arrays'
+        // count; so a map is checked once that many arrays are, and each constant names those checked before it. Each
+        // section's last end rounded up to 8 is its end, zeros between.
+        static bool _check_constants(_verifier_t *verifier)
+        {
+            // Every map's directory entry held to the section first, so the keys' order is sized by a length the
+            // block's bytes hold (AQ246).
+            uint32_t longest = 0;
+            uint32_t floor = 0;
+            uint64_t shape_end = 0;
+            for (uint32_t map = 0; map < verifier->map_count; map++)
+            {
+                const uint32_t *entry = verifier->map_directory + 5 * map;
+                _map_shape_t shape = _map_shape(verifier, map, shape_end);
+                if (entry[4] < floor || entry[4] > verifier->array_count || !shape.held)
+                {
+                    return _rejected(verifier, rule_t::map_pool, NO_FUNCTION, NO_OFFSET);
+                }
+                floor = entry[4];
+                shape_end = shape.first + shape.size;
+                longest = entry[2] > longest ? entry[2] : longest;
+            }
+            // The strings ranked once for every map's keys (AQ247), the order's room the larger of the two sorts'.
+            uint32_t words = verifier->map_count > 0 ? verifier->string_count + 1 : 0;
+            if (!core::resize(&verifier->map_order, longest > words ? longest : words) || !core::resize(&verifier->string_hashes, words) || !core::resize(&verifier->string_ranks, words))
+            {
+                verifier->refused = true;
+                return false;
+            }
+            if (words > 0)
+            {
+                map_rank_strings(verifier->program, verifier->string_hashes.data, verifier->string_ranks.data, verifier->map_order.data);
+            }
+            uint64_t array_end = 0;
+            uint64_t map_end = 0;
+            uint32_t array = 0;
+            uint32_t map = 0;
+            while (array < verifier->array_count || map < verifier->map_count)
+            {
+                verifier->arrays_named = array;
+                verifier->maps_named = map;
+                if (map < verifier->map_count && verifier->map_directory[5 * map + 4] <= array)
+                {
+                    if (!_check_map(verifier, map++, &map_end))
+                    {
+                        return false;
+                    }
+                    continue;
+                }
+                if (!_check_array(verifier, array++, &array_end))
+                {
+                    return false;
+                }
+            }
+            uint64_t array_last = (array_end + 7) & ~uint64_t{7};
+            if (array_last != verifier->array_bytes_size || !_zero_between(verifier->array_bytes, array_end, array_last))
+            {
+                return _rejected(verifier, rule_t::array_pool, NO_FUNCTION, NO_OFFSET);
+            }
+            uint64_t map_last = (map_end + 7) & ~uint64_t{7};
+            if (map_last != verifier->map_bytes_size || !_zero_between(verifier->map_bytes, map_end, map_last))
+            {
+                return _rejected(verifier, rule_t::map_pool, NO_FUNCTION, NO_OFFSET);
+            }
             verifier->arrays_named = verifier->array_count;
+            verifier->maps_named = verifier->map_count;
             return true;
         }
 
@@ -918,7 +1172,8 @@ namespace pyco_script
         // at the next multiple of 8 with zeros between, its fields canonical and its padding zero (AQ67).
         static bool _check_memory_records(_verifier_t *verifier)
         {
-            if (!core::resize(&verifier->payload_enumerations, verifier->record_count) || !core::resize(&verifier->counted, verifier->record_count) || !core::resize(&verifier->chain_marks, verifier->record_count))
+            if (!core::resize(&verifier->payload_enumerations, verifier->record_count) || !core::resize(&verifier->counted, verifier->record_count) || !core::resize(&verifier->hashable, verifier->record_count) ||
+                !core::resize(&verifier->chain_marks, verifier->record_count))
             {
                 verifier->refused = true;
                 return false;
@@ -939,13 +1194,23 @@ namespace pyco_script
                 bool enumeration = _is_enumeration(verifier, record);
                 bool optional = _is_optional(verifier, record);
                 core::view_t<const uint32_t> fields = _fields_of(verifier, record);
-                if ((_is_string(verifier, record) && fields.count != 0) || ((_is_array(verifier, record) || _is_fixed(verifier, record)) && fields.count != 1))
+                bool map = _is_map(verifier, record);
+                if ((_is_string(verifier, record) && fields.count != 0) || ((_is_array(verifier, record) || _is_fixed(verifier, record)) && fields.count != 1) || (map && fields.count != 2))
                 {
                     return _rejected(verifier, rule_t::record_field, NO_FUNCTION, NO_OFFSET);
                 }
                 bool array = _is_array(verifier, record);
-                verifier->counted.data[record] = _is_string(verifier, record) || array;
+                verifier->counted.data[record] = _is_string(verifier, record) || array || map;
                 verifier->chain_marks.data[record] = 0;
+                // A map's key (plans/005-data 07 R3, E0904): an integer, a `bool`, or an earlier record a key may be: a
+                // string, or a struct or an enum whose fields and payloads are each such a scalar or record. A struct's
+                // and an enum's own say so as their fields are read; a payload is a struct, before its enum.
+                bool structure = verifier->record_words[_RECORD_WORDS * record + 2] == static_cast<uint32_t>(record_kind_t::structure);
+                verifier->hashable.data[record] = _is_string(verifier, record) || structure || (_is_enumeration(verifier, record) && fields.count > 0);
+                if (map && !(fields.data[0] < TYPE_COUNT ? !is_float(static_cast<type_t>(fields.data[0])) : fields.data[0] >= RECORD_BASE && fields.data[0] - RECORD_BASE < record && verifier->hashable.data[fields.data[0] - RECORD_BASE]))
+                {
+                    return _rejected(verifier, rule_t::record_field, NO_FUNCTION, NO_OFFSET);
+                }
                 for (uint32_t field = 0; field < fields.count; field++)
                 {
                     uint32_t type = fields.data[field];
@@ -959,6 +1224,7 @@ namespace pyco_script
                         return _rejected(verifier, rule_t::record_field, NO_FUNCTION, NO_OFFSET);
                     }
                     verifier->counted.data[record] = verifier->counted.data[record] || (type >= RECORD_BASE && !array && verifier->counted.data[type - RECORD_BASE]);
+                    verifier->hashable.data[record] = verifier->hashable.data[record] && (type < TYPE_COUNT ? !is_float(static_cast<type_t>(type)) : verifier->hashable.data[type - RECORD_BASE]);
                 }
                 if (!enumeration && !optional)
                 {
@@ -971,7 +1237,8 @@ namespace pyco_script
                 for (uint32_t field = 0; field < fields.count; field++)
                 {
                     uint32_t payload = fields.data[field] - RECORD_BASE;
-                    if (_is_enumeration(verifier, payload) || _is_optional(verifier, payload) || _is_string(verifier, payload) || _is_array(verifier, payload) || _is_fixed(verifier, payload) || verifier->payload_enumerations.data[payload] != NO_RECORD)
+                    if (_is_enumeration(verifier, payload) || _is_optional(verifier, payload) || _is_string(verifier, payload) || _is_array(verifier, payload) || _is_fixed(verifier, payload) || _is_map(verifier, payload) ||
+                        verifier->payload_enumerations.data[payload] != NO_RECORD)
                     {
                         return _rejected(verifier, rule_t::record_case, NO_FUNCTION, NO_OFFSET);
                     }
@@ -1023,7 +1290,7 @@ namespace pyco_script
                     return _rejected(verifier, rule_t::record_depth, NO_FUNCTION, NO_OFFSET);
                 }
             }
-            if (!_check_strings(verifier) || !_check_arrays(verifier))
+            if (!_check_strings(verifier) || !_check_constants(verifier))
             {
                 return false;
             }
@@ -1108,7 +1375,8 @@ namespace pyco_script
 
         static bool _named(text_kind_t kind)
         {
-            return kind == text_kind_t::structure || kind == text_kind_t::enumeration || kind == text_kind_t::cases || kind == text_kind_t::distinct || kind == text_kind_t::array || kind == text_kind_t::fixed;
+            return kind == text_kind_t::structure || kind == text_kind_t::enumeration || kind == text_kind_t::cases || kind == text_kind_t::distinct || kind == text_kind_t::array || kind == text_kind_t::fixed ||
+                   kind == text_kind_t::map;
         }
 
         // The next name in the names, at `*end` when it has one, and then valid UTF-8; empty and at 0 when it has none.
@@ -1157,6 +1425,8 @@ namespace pyco_script
                 return _record_of_kind(verifier, form.operand, record_kind_t::array);
             case text_kind_t::fixed:
                 return _record_of_kind(verifier, form.operand, record_kind_t::fixed);
+            case text_kind_t::map:
+                return _record_of_kind(verifier, form.operand, record_kind_t::map);
             }
             return false;
         }
@@ -1181,6 +1451,7 @@ namespace pyco_script
             case text_kind_t::fixed:
                 return form.child_count == 1;
             case text_kind_t::result:
+            case text_kind_t::map: // its key's form, then its value's
                 return form.child_count == 2;
             }
             return false;
@@ -1881,13 +2152,14 @@ namespace pyco_script
                 break;
             case format_t::constant_address:
             {
-                // A string's or an array's constant of one word and no node, the cell the verified program makes (R41).
+                // A string's, an array's or a map's constant of one word and no node, the cell the verified program
+                // makes (R41, 07).
                 if (instruction.word >= verifier->memory_constant_count)
                 {
                     return _rejected(verifier, rule_t::record_index, index, at);
                 }
                 const uint32_t *entry = verifier->memory_constants + 5 * instruction.word;
-                if (!(_is_string(verifier, entry[0]) || _is_array(verifier, entry[0])) || entry[2] != sizeof(uint64_t) || entry[4] != 0)
+                if (!(_is_string(verifier, entry[0]) || _is_array(verifier, entry[0]) || _is_map(verifier, entry[0])) || entry[2] != sizeof(uint64_t) || entry[4] != 0)
                 {
                     return _rejected(verifier, rule_t::constant_cell, index, at);
                 }
@@ -1938,6 +2210,52 @@ namespace pyco_script
                     bool third = method == array_method_t::remove || method == array_method_t::remove_record || method == array_method_t::contains || method == array_method_t::index_of || method == array_method_t::swap;
                     held = (instruction.word >> 24) == 0 && (third || array_method_third(instruction) == 0) &&
                            (method == array_method_t::remove ? array_method_type(instruction) < TYPE_COUNT : array_method_type(instruction) == 0);
+                }
+                if (!held)
+                {
+                    return _rejected(verifier, rule_t::built_in, index, at);
+                }
+                break;
+            }
+            case format_t::map_at:
+            case format_t::map_method:
+            {
+                // A map's record above the low byte (plans/005-data 07 R1); the low byte `map_key_at`'s or
+                // `map_value_at`'s type, its map's key's or value's scalar, a method's `c` where it reads one, and zero
+                // where it reads none; an entry's record row's part a record.
+                uint32_t named = record_of(instruction);
+                if (named >= verifier->record_count || !_is_map(verifier, named))
+                {
+                    return _rejected(verifier, rule_t::record_index, index, at);
+                }
+                core::view_t<const uint32_t> parts = _fields_of(verifier, named);
+                bool held = true;
+                switch (instruction.opcode)
+                {
+                case opcode_t::map_key_at:
+                case opcode_t::map_value_at:
+                {
+                    uint32_t part = parts.data[instruction.opcode == opcode_t::map_key_at ? 0 : 1];
+                    held = part < TYPE_COUNT && map_part_type(instruction) == part;
+                    break;
+                }
+                case opcode_t::map_lookup:
+                case opcode_t::map_insert:
+                case opcode_t::map_next:
+                    held = map_part_type(instruction) == 0;
+                    break;
+                case opcode_t::map_key_at_record:
+                case opcode_t::map_value_at_record:
+                    held = parts.data[instruction.opcode == opcode_t::map_key_at_record ? 0 : 1] >= RECORD_BASE;
+                    break;
+                case opcode_t::map_length:
+                case opcode_t::map_clear:
+                case opcode_t::map_keys:
+                case opcode_t::map_values:
+                    held = instruction.c == 0;
+                    break;
+                default:
+                    break;
                 }
                 if (!held)
                 {
@@ -2389,6 +2707,12 @@ namespace pyco_script
             {
                 return instruction.opcode == opcode_t::fixed_contains;
             }
+            if (format == format_t::map_at || format == format_t::map_method)
+            {
+                // A position, a length, `contains`' bool, and a scalar key or value (005/07).
+                opcode_t opcode = instruction.opcode;
+                return opcode == opcode_t::map_next || opcode == opcode_t::map_length || opcode == opcode_t::map_contains || opcode == opcode_t::map_key_at || opcode == opcode_t::map_value_at;
+            }
             return format == format_t::string_call ? built_in_writes(built_in_of(instruction)) : _writes_value(format);
         }
 
@@ -2445,7 +2769,7 @@ namespace pyco_script
             }
             if (!_writes_value(instruction) || info.format == format_t::string_call || info.format == format_t::a_type_immediate || info.format == format_t::a_type_constant || info.format == format_t::frame_load || info.format == format_t::through_load ||
                 info.format == format_t::address_of || info.format == format_t::constant_address || info.format == format_t::array_at || info.format == format_t::array_pop || info.format == format_t::fixed_at ||
-                info.format == format_t::array_call || info.format == format_t::fixed_method || _one_type(info.result, &type))
+                info.format == format_t::array_call || info.format == format_t::fixed_method || info.format == format_t::map_at || info.format == format_t::map_method || _one_type(info.result, &type))
             {
                 return 0;
             }
@@ -2508,6 +2832,17 @@ namespace pyco_script
                 }
                 *result = type_set(removes ? static_cast<type_t>(array_method_type(instruction)) : type_t::boolean);
                 return _writes_value(instruction);
+            }
+            if (instruction.opcode == opcode_t::map_key_at || instruction.opcode == opcode_t::map_value_at)
+            {
+                // A scalar key's or value's type, which the row names and its own check holds to its map's (005/07).
+                uint8_t named = map_part_type(instruction);
+                if (named >= TYPE_COUNT)
+                {
+                    return false;
+                }
+                *result = type_set(static_cast<type_t>(named));
+                return true;
             }
             if (_one_type(info.result, &type))
             {
@@ -3312,7 +3647,8 @@ namespace pyco_script
         {
             return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
                    format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field ||
-                   format == format_t::memory_case || format == format_t::element_at || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format);
+                   format == format_t::memory_case || format == format_t::element_at || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format) || format == format_t::map_at ||
+                   format == format_t::map_method;
         }
 
         // An index's value type in a memory row's list: any integer type, one of them, as a class reads it
@@ -3365,6 +3701,95 @@ namespace pyco_script
             return element < TYPE_COUNT ? element != static_cast<uint32_t>(type_t::boolean) : element != UINT32_MAX && element - RECORD_BASE < verifier->record_count && _is_string(verifier, element - RECORD_BASE);
         }
 
+        // What a map row's reference holds (005/07): its map's record, a slot of a key's or a value's record, a `?V` of
+        // its value, or an array of its keys or its values.
+        enum class _map_place_t : uint8_t
+        {
+            record,
+            optional_of,
+            array_of,
+        };
+
+        struct _map_expected_t
+        {
+            _map_place_t place;
+            uint32_t type; // the record, or the type word the optional or the array holds
+        };
+
+        // A map row's key or value, `type` its type word, in register `operand`: a record's slot, a reference read, or
+        // a scalar's register of its type.
+        static void _map_part_read(uint32_t type, uint8_t operand, uint8_t *references, _map_expected_t *expected, uint32_t *reference_count, uint8_t *values, uint8_t *value_types, uint32_t *value_count)
+        {
+            if (type >= RECORD_BASE)
+            {
+                expected[*reference_count] = {.place = _map_place_t::record, .type = type - RECORD_BASE};
+                references[(*reference_count)++] = operand;
+                return;
+            }
+            values[*value_count] = operand;
+            value_types[(*value_count)++] = static_cast<uint8_t>(type);
+        }
+
+        // A map row's reads in its operands' order: the slot written whole or the map written first, then the map
+        // read, then the key, then the value; a position an int32. The record is a map's (the row's own check).
+        static void _map_reads(const _verifier_t *verifier, const instruction_t &instruction, uint8_t *references, _map_expected_t *expected, uint32_t *reference_count, uint8_t *values, uint8_t *value_types, uint32_t *value_count)
+        {
+            uint32_t named = record_of(instruction);
+            core::view_t<const uint32_t> parts = _fields_of(verifier, named);
+            uint32_t key = parts.data[0];
+            uint32_t value = parts.data[1];
+            const _map_expected_t map = {.place = _map_place_t::record, .type = named};
+            opcode_t opcode = instruction.opcode;
+            switch (opcode)
+            {
+            case opcode_t::map_lookup:
+            case opcode_t::map_remove:
+                expected[*reference_count] = {.place = _map_place_t::optional_of, .type = value};
+                references[(*reference_count)++] = instruction.a;
+                expected[*reference_count] = map;
+                references[(*reference_count)++] = instruction.b;
+                _map_part_read(key, instruction.c, references, expected, reference_count, values, value_types, value_count);
+                return;
+            case opcode_t::map_insert:
+                expected[*reference_count] = map;
+                references[(*reference_count)++] = instruction.a;
+                _map_part_read(key, instruction.b, references, expected, reference_count, values, value_types, value_count);
+                _map_part_read(value, instruction.c, references, expected, reference_count, values, value_types, value_count);
+                return;
+            case opcode_t::map_contains:
+                expected[*reference_count] = map;
+                references[(*reference_count)++] = instruction.b;
+                _map_part_read(key, instruction.c, references, expected, reference_count, values, value_types, value_count);
+                return;
+            case opcode_t::map_clear:
+                expected[*reference_count] = map;
+                references[(*reference_count)++] = instruction.a;
+                return;
+            case opcode_t::map_length:
+                expected[*reference_count] = map;
+                references[(*reference_count)++] = instruction.b;
+                return;
+            case opcode_t::map_keys:
+            case opcode_t::map_values:
+                expected[*reference_count] = {.place = _map_place_t::array_of, .type = opcode == opcode_t::map_keys ? key : value};
+                references[(*reference_count)++] = instruction.a;
+                expected[*reference_count] = map;
+                references[(*reference_count)++] = instruction.b;
+                return;
+            case opcode_t::map_key_at_record:
+            case opcode_t::map_value_at_record:
+                expected[*reference_count] = {.place = _map_place_t::record, .type = (opcode == opcode_t::map_key_at_record ? key : value) - RECORD_BASE};
+                references[(*reference_count)++] = instruction.a;
+                break;
+            default: // map_next, map_key_at, map_value_at: a written, a register
+                break;
+            }
+            expected[*reference_count] = map;
+            references[(*reference_count)++] = instruction.b;
+            values[*value_count] = instruction.c;
+            value_types[(*value_count)++] = static_cast<uint8_t>(type_t::int32);
+        }
+
         static bool _check_memory_reads(_verifier_t *verifier, uint32_t index, uint32_t at, const instruction_t &instruction, const _state_t *frame)
         {
             const _function_record_t &record = verifier->records[index];
@@ -3377,8 +3802,13 @@ namespace pyco_script
             uint8_t value_types[3] = {};
             uint32_t value_count = 0;
             int32_t index_register = -1; // an array row's index, of any integer type (plans/005-data 06 R8)
+            _map_expected_t map_expected[3] = {};
             switch (format)
             {
+            case format_t::map_at:
+            case format_t::map_method:
+                _map_reads(verifier, instruction, references, map_expected, &reference_count, values, value_types, &value_count);
+                break;
             case format_t::frame_store:
                 values[value_count] = instruction.a;
                 value_types[value_count++] = instruction.b;
@@ -3823,6 +4253,15 @@ namespace pyco_script
                     bool scalar = instruction.opcode == opcode_t::array_insert || instruction.opcode == opcode_t::array_reserve;
                     uint32_t element = grown_element_of(instruction);
                     fits = reference == 0 ? _is_array_of(verifier, held, scalar ? element : RECORD_BASE + element) : held == element;
+                    break;
+                }
+                case format_t::map_at:
+                case format_t::map_method:
+                {
+                    const _map_expected_t &expected = map_expected[reference];
+                    fits = expected.place == _map_place_t::record      ? held == expected.type
+                           : expected.place == _map_place_t::optional_of ? _is_optional_of(verifier, held, expected.type)
+                                                                         : _is_array_of(verifier, held, expected.type);
                     break;
                 }
                 case format_t::fixed_slice:
@@ -4407,6 +4846,39 @@ namespace pyco_script
                             }
                             break;
                         }
+                        case format_t::map_at:
+                        case format_t::map_method:
+                        {
+                            // A map's rows (005/07): each reads its map, which a writing one changes, and a key's or a
+                            // value's slot; a lookup's and a removal's `?V`, `keys()`'s and `values()`'s array and an
+                            // entry's record part written whole.
+                            opcode_t opcode = instruction.opcode;
+                            bool whole = opcode == opcode_t::map_lookup || opcode == opcode_t::map_remove || opcode == opcode_t::map_keys || opcode == opcode_t::map_values || opcode == opcode_t::map_key_at_record ||
+                                         opcode == opcode_t::map_value_at_record;
+                            bool map_in_a = opcode == opcode_t::map_insert || opcode == opcode_t::map_clear;
+                            reads[read_count++] = _state_slot(verifier, record, frame[map_in_a ? instruction.a : instruction.b]);
+                            if (opcode == opcode_t::map_insert && _is_reference(frame[instruction.b]))
+                            {
+                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                            }
+                            bool slot_in_c = opcode == opcode_t::map_insert || opcode == opcode_t::map_lookup || opcode == opcode_t::map_remove || opcode == opcode_t::map_contains;
+                            if (slot_in_c && _is_reference(frame[instruction.c]))
+                            {
+                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.c]);
+                            }
+                            if (whole)
+                            {
+                                if (_is_field_target(record, frame[instruction.a]))
+                                {
+                                    reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                                }
+                                else
+                                {
+                                    writes[write_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                                }
+                            }
+                            break;
+                        }
                         case format_t::array_insert:
                         case format_t::array_reserve:
                             // `insert`'s and `reserve`'s array read (it grows what it holds), a record's value read
@@ -4674,9 +5146,13 @@ namespace pyco_script
             }
             // The source a row retains, by the closed table (`retained_of`, AQ214).
             retains_t retained = retained_of(instruction);
-            if (retained == retains_t::a || retained == retains_t::b)
+            if (retained == retains_t::a || retained == retains_t::b || retained == retains_t::b_and_c)
             {
                 uses[count++] = {.register_index = retained == retains_t::a ? instruction.a : instruction.b, .touch = _pin_touch_t::copies, .narrowed = false, .offset = 0, .size = 0};
+            }
+            if (retained == retains_t::b_and_c)
+            {
+                uses[count++] = {.register_index = instruction.c, .touch = _pin_touch_t::copies, .narrowed = false, .offset = 0, .size = 0};
             }
             return count;
         }
@@ -5468,10 +5944,14 @@ namespace pyco_script
                 .text_types = {.allocator = allocator},
                 .layouts = {.allocator = allocator},
                 .counted = {.allocator = allocator},
+                .hashable = {.allocator = allocator},
                 .chain_marks = {.allocator = allocator},
                 .payload_enumerations = {.allocator = allocator},
                 .offsets = {.allocator = allocator},
                 .walk = {.allocator = allocator},
+                .map_order = {.allocator = allocator},
+                .string_hashes = {.allocator = allocator},
+                .string_ranks = {.allocator = allocator},
                 .reference_before = {.allocator = allocator},
                 .zero_nodes = {.allocator = allocator},
                 .field_targets = {.allocator = allocator},
@@ -5518,10 +5998,14 @@ namespace pyco_script
             core::destroy(&verifier.text_types);
             core::destroy(&verifier.layouts);
             core::destroy(&verifier.counted);
+            core::destroy(&verifier.hashable);
             core::destroy(&verifier.chain_marks);
             core::destroy(&verifier.payload_enumerations);
             core::destroy(&verifier.offsets);
             core::destroy(&verifier.walk);
+            core::destroy(&verifier.map_order);
+            core::destroy(&verifier.string_hashes);
+            core::destroy(&verifier.string_ranks);
             core::destroy(&verifier.reference_before);
             core::destroy(&verifier.zero_nodes);
             core::destroy(&verifier.field_targets);
@@ -5588,12 +6072,15 @@ namespace pyco_script
             {
                 entry_t &top = walk[depth - 1];
                 record_t row = bytecode::record(program, top.record);
-                if (row.kind == record_kind_t::string || row.kind == record_kind_t::array)
+                if (row.kind == record_kind_t::string || row.kind == record_kind_t::array || row.kind == record_kind_t::map)
                 {
                     uint64_t word = 0;
                     memcpy(&word, bytes + top.offset, sizeof(word));
                     // 0 the empty one, as a run's word is, else its index plus 1 (rule 1, 06-2b).
-                    word = word == 0 ? 0 : row.kind == record_kind_t::string ? reinterpret_cast<uintptr_t>(string(program, static_cast<uint32_t>(word - 1))) : array_word(verified, static_cast<uint32_t>(word - 1));
+                    word = word == 0                         ? 0
+                           : row.kind == record_kind_t::string ? reinterpret_cast<uintptr_t>(string(program, static_cast<uint32_t>(word - 1)))
+                           : row.kind == record_kind_t::array  ? array_word(verified, static_cast<uint32_t>(word - 1))
+                                                               : map_word(verified, static_cast<uint32_t>(word - 1));
                     memcpy(bytes + top.offset, &word, sizeof(word));
                     depth--;
                     continue;
@@ -5674,25 +6161,260 @@ namespace pyco_script
                 uint8_t *elements = arrays + at + sizeof(array_header_t);
                 *header = {.count = ARRAY_PROGRAMS, .length = held.length, .capacity = held.length, .element = held.element, .elements = elements, .owner = nullptr};
                 memcpy(elements, held.bytes.data, held.bytes.count);
-                if (held.element >= RECORD_BASE)
-                {
-                    uint32_t element = held.element - RECORD_BASE;
-                    uint64_t stride = record_layout(verified, element).size;
-                    for (uint32_t which = 0; which < held.length; which++)
-                    {
-                        _translate_words(verified, element, elements + which * stride);
-                    }
-                }
                 headers[index] = header;
                 at += sizeof(array_header_t) + ((uint64_t{held.bytes.count} + 7) & ~uint64_t{7});
             }
             return true;
         }
 
-        // Each struct constant's cell (plans/005-data 06 R41), after the arrays, whose words a cell may hold: a
-        // string's or an array's constant, one word with no node reference, copied and translated as `copy_constant`
-        // leaves it in a slot (`_translate_words`); every other constant's cell 0, which no `constant_address` names
-        // (the verifier).
+        // An array's words translated (06 R1), in the one order the arrays and maps are made in (07 R22): each names an
+        // array or a map made before it.
+        static void _translate_array(verified_program_t *verified, uint32_t index)
+        {
+            array_header_t *header = verified->_array_headers[index];
+            if (header == nullptr || header->element < RECORD_BASE)
+            {
+                return;
+            }
+            uint32_t element = header->element - RECORD_BASE;
+            uint64_t stride = record_layout(verified, element).size;
+            for (uint32_t which = 0; which < header->length; which++)
+            {
+                _translate_words(verified, element, header->elements + which * stride);
+            }
+        }
+
+        // The program's maps as the run reads them (plans/005-data 07 R15, R22): in one allocation, each one's block,
+        // count MAP_PROGRAMS, seed 0, room for its length and its index twice that (bytecode::map_index_bits); its
+        // entries in insertion order, each its stored hash, key and value, their words translated, each naming an array
+        // or a map made before it. Its index is built in one pass: its entries sorted by home slot, then stored hash,
+        // then key order (`map_keys_order`), the verifier having held no two keys equal, then each placed at the first
+        // free slot from its home by a forward cursor, any past the last slot wrapping once to the first free slots
+        // from 0, which a walk from 0 finds, each slot passed once. The sort is a heap's, in place, so the build is n
+        // log n whatever the keys hash to (R15), and its one scratch is the order, a word an entry of the longest map.
+        struct _map_sort_t
+        {
+            map_keys_t keys; // indexed and ranked: the entries' words not yet translated (AQ247)
+            map_header_t *header;
+            uint32_t *order;
+        };
+
+        // Whether entry `left` sorts before entry `right`: by home slot, stored hash, then key order.
+        static int32_t _entry_order(const _map_sort_t &sort, uint32_t left, uint32_t right)
+        {
+            map_header_t *header = sort.header;
+            uint8_t *entries = reinterpret_cast<uint8_t *>(header + 1);
+            uint64_t one = 0;
+            uint64_t other = 0;
+            memcpy(&one, entries + uint64_t{left} * header->entry_bytes, sizeof(one));
+            memcpy(&other, entries + uint64_t{right} * header->entry_bytes, sizeof(other));
+            uint32_t shift = 64 - header->index_bits;
+            if ((one >> shift) != (other >> shift))
+            {
+                return (one >> shift) < (other >> shift) ? -1 : 1;
+            }
+            if (one != other)
+            {
+                return one < other ? -1 : 1;
+            }
+            return map_keys_order(sort.keys, header->key, entries + uint64_t{left} * header->entry_bytes + MAP_KEY_OFFSET, entries + uint64_t{right} * header->entry_bytes + MAP_KEY_OFFSET);
+        }
+
+        static void _sift_down(const _map_sort_t &sort, uint32_t root, uint32_t count)
+        {
+            uint32_t *order = sort.order;
+            for (;;)
+            {
+                uint64_t child = 2 * uint64_t{root} + 1;
+                if (child >= count)
+                {
+                    return;
+                }
+                if (child + 1 < count && _entry_order(sort, order[child], order[child + 1]) < 0)
+                {
+                    child++;
+                }
+                if (_entry_order(sort, order[root], order[child]) >= 0)
+                {
+                    return;
+                }
+                uint32_t swapped = order[root];
+                order[root] = order[child];
+                order[child] = swapped;
+                root = static_cast<uint32_t>(child);
+            }
+        }
+
+        // The map constant at `held` built into `header` (its room `length`), its words translated. Its keys are hashed
+        // and sorted while their words are still the block's, the strings' hashes and ranks from `ranked` (AQ247), so
+        // no key's string is read; then the words are translated, and the index placed from the stored hashes alone.
+        static void _build_map(verified_program_t *verified, const map_constant_t &held, map_header_t *header, uint32_t *order, const map_keys_t &ranked)
+        {
+            const verified_program_t *view = verified;
+            record_t row = record(&verified->_program, held.record);
+            uint32_t key = row.fields.data[0];
+            uint32_t value = row.fields.data[1];
+            uint32_t entry_bytes = 0;
+            uint32_t value_offset = 0;
+            map_entry_layout(view, key, value, &entry_bytes, &value_offset);
+            uint32_t bits = map_index_bits(held.length);
+            *header = {.count = MAP_PROGRAMS, .length = held.length, .used = held.length, .capacity = held.length, .index_bits = bits, .key = key, .value = value, .entry_bytes = entry_bytes, .value_offset = value_offset, .reserved = 0, .seed = 0};
+            uint8_t *entries = reinterpret_cast<uint8_t *>(header + 1);
+            uint64_t *index = reinterpret_cast<uint64_t *>(entries + uint64_t{held.length} * entry_bytes);
+            memset(entries, 0, static_cast<size_t>(uint64_t{held.length} * entry_bytes + (sizeof(uint64_t) << bits)));
+            uint64_t key_size = key < TYPE_COUNT ? scalar_layout(static_cast<type_t>(key)).size : record_layout(view, key - RECORD_BASE).size;
+            uint64_t value_size = value < TYPE_COUNT ? scalar_layout(static_cast<type_t>(value)).size : record_layout(view, value - RECORD_BASE).size;
+            const uint8_t *keys = held.bytes.data;
+            const uint8_t *values = held.bytes.data + map_values_offset(held.length, key_size);
+            for (uint32_t at = 0; at < held.length; at++)
+            {
+                uint8_t *entry = entries + uint64_t{at} * entry_bytes;
+                memcpy(entry + MAP_KEY_OFFSET, keys + at * key_size, static_cast<size_t>(key_size));
+                memcpy(entry + value_offset, values + at * value_size, static_cast<size_t>(value_size));
+                uint64_t stored = map_hash(ranked, key, entry + MAP_KEY_OFFSET, 0) | 1;
+                memcpy(entry, &stored, sizeof(stored));
+                order[at] = at;
+            }
+            _map_sort_t sort = {.keys = ranked, .header = header, .order = order};
+            for (uint32_t root = held.length / 2; root > 0; root--)
+            {
+                _sift_down(sort, root - 1, held.length);
+            }
+            for (uint32_t count = held.length; count > 1; count--)
+            {
+                uint32_t largest = order[0];
+                order[0] = order[count - 1];
+                order[count - 1] = largest;
+                _sift_down(sort, 0, count - 1);
+            }
+            for (uint32_t at = 1; at < held.length; at++)
+            {
+                PYCO_SCRIPT_ASSERT(_entry_order(sort, order[at - 1], order[at]) != 0, "a constant map's keys unequal (the verifier's `map_pool`)");
+            }
+            for (uint32_t at = 0; at < held.length; at++)
+            {
+                uint8_t *entry = entries + uint64_t{at} * entry_bytes;
+                if (key >= RECORD_BASE)
+                {
+                    _translate_words(verified, key - RECORD_BASE, entry + MAP_KEY_OFFSET);
+                }
+                if (value >= RECORD_BASE)
+                {
+                    _translate_words(verified, value - RECORD_BASE, entry + value_offset);
+                }
+            }
+            uint64_t slots = uint64_t{1} << bits;
+            uint64_t cursor = 0;
+            uint64_t wrap = 0;
+            for (uint32_t at = 0; at < held.length; at++)
+            {
+                uint8_t *entry = entries + uint64_t{order[at]} * entry_bytes;
+                uint64_t stored = 0;
+                memcpy(&stored, entry, sizeof(stored));
+                uint64_t home = stored >> (64 - bits);
+                uint64_t place = cursor > home ? cursor : home;
+                if (place < slots)
+                {
+                    cursor = place + 1;
+                }
+                else
+                {
+                    // Past the last slot: the first free from 0, every entry before it placed already.
+                    while (index[wrap] != 0)
+                    {
+                        wrap++;
+                    }
+                    PYCO_SCRIPT_ASSERT(wrap < slots, "an index at least half free");
+                    place = wrap++;
+                }
+                index[place] = (stored & 0xFFFFFFFF00000000ull) | (uint64_t{order[at]} + 1);
+            }
+        }
+
+        // A map's block's bytes: its header, its entries' room, its index.
+        static uint64_t _map_block_size(const verified_program_t *verified, const map_constant_t &held)
+        {
+            record_t row = record(&verified->_program, held.record);
+            uint32_t entry_bytes = 0;
+            uint32_t value_offset = 0;
+            map_entry_layout(verified, row.fields.data[0], row.fields.data[1], &entry_bytes, &value_offset);
+            return map_block_bytes(held.length, entry_bytes, map_index_bits(held.length));
+        }
+
+        // The maps' blocks allocated, then the arrays' words translated and the maps built in the one order they are
+        // made in (R22): a map once the arrays its fifth word counts are. False when the allocator refused.
+        static bool _make_maps(verified_program_t *verified)
+        {
+            const program_t *program = &verified->_program;
+            uint32_t count = map_count(program);
+            uint64_t total = 0;
+            uint32_t longest = 0;
+            for (uint32_t index = 0; index < count; index++)
+            {
+                map_constant_t held = map_constant(program, index);
+                total += held.length == 0 ? 0 : _map_block_size(verified, held);
+                longest = held.length > longest ? held.length : longest;
+            }
+            // The strings ranked once for every map's keys (AQ247), where a map has a block to build; the order's room
+            // the larger of the two sorts'.
+            uint32_t ranked_words = total > 0 ? string_count(program) + 1 : 0;
+            uint32_t order_room = longest > ranked_words ? longest : ranked_words;
+            uint64_t *words = count > 0 ? static_cast<uint64_t *>(core::allocate(verified->_allocator, sizeof(uint64_t) * count, alignof(uint64_t))) : nullptr;
+            uint8_t *maps = total > 0 && words ? static_cast<uint8_t *>(core::allocate(verified->_allocator, static_cast<size_t>(total), alignof(map_header_t))) : nullptr;
+            uint32_t *order = order_room > 0 && maps ? static_cast<uint32_t *>(core::allocate(verified->_allocator, sizeof(uint32_t) * order_room, alignof(uint32_t))) : nullptr;
+            uint64_t *string_hashes = ranked_words > 0 && order ? static_cast<uint64_t *>(core::allocate(verified->_allocator, sizeof(uint64_t) * ranked_words, alignof(uint64_t))) : nullptr;
+            uint32_t *string_ranks = ranked_words > 0 && string_hashes ? static_cast<uint32_t *>(core::allocate(verified->_allocator, sizeof(uint32_t) * ranked_words, alignof(uint32_t))) : nullptr;
+            if ((count > 0 && !words) || (total > 0 && !maps) || (order_room > 0 && !order) || (ranked_words > 0 && !string_ranks))
+            {
+                core::free(verified->_allocator, string_hashes, sizeof(uint64_t) * ranked_words, alignof(uint64_t));
+                core::free(verified->_allocator, order, sizeof(uint32_t) * order_room, alignof(uint32_t));
+                core::free(verified->_allocator, maps, static_cast<size_t>(total), alignof(map_header_t));
+                core::free(verified->_allocator, words, sizeof(uint64_t) * count, alignof(uint64_t));
+                return false;
+            }
+            if (ranked_words > 0)
+            {
+                map_rank_strings(program, string_hashes, string_ranks, order);
+            }
+            map_keys_t ranked = {.program = program, .wide = nullptr, .narrow = verified->_offsets, .indexed = true, .string_hashes = string_hashes, .string_ranks = string_ranks};
+            verified->_map_words = words;
+            verified->_maps = maps;
+            verified->_map_bytes = total;
+            verified->_map_count = count;
+            for (uint32_t index = 0; index < count; index++)
+            {
+                words[index] = 0;
+            }
+            uint64_t at = 0;
+            uint32_t array = 0;
+            uint32_t map = 0;
+            while (array < verified->_array_count || map < count)
+            {
+                map_constant_t held = map < count ? map_constant(program, map) : map_constant_t{};
+                if (map < count && held.arrays_before <= array)
+                {
+                    if (held.length > 0)
+                    {
+                        map_header_t *header = reinterpret_cast<map_header_t *>(maps + at);
+                        _build_map(verified, held, header, order, ranked);
+                        words[map] = reinterpret_cast<uintptr_t>(header);
+                        at += _map_block_size(verified, held);
+                    }
+                    map++;
+                    continue;
+                }
+                _translate_array(verified, array++);
+            }
+            core::free(verified->_allocator, string_ranks, sizeof(uint32_t) * ranked_words, alignof(uint32_t));
+            core::free(verified->_allocator, string_hashes, sizeof(uint64_t) * ranked_words, alignof(uint64_t));
+            core::free(verified->_allocator, order, sizeof(uint32_t) * order_room, alignof(uint32_t));
+            return true;
+        }
+
+        // Each struct constant's cell (plans/005-data 06 R41, 07), after the arrays and the maps, whose words a cell
+        // may hold: a string's, an array's or a map's constant, one word with no node reference, copied and translated
+        // as `copy_constant` leaves it in a slot (`_translate_words`); every other constant's cell 0, which no
+        // `constant_address` names (the verifier).
         static bool _make_cells(verified_program_t *verified)
         {
             uint32_t count = verified->_constant_count;
@@ -5711,7 +6433,7 @@ namespace pyco_script
                 const uint32_t *entry = verified->_constant_entries + 5 * index;
                 counting_t counting = verified->_counting[entry[0]];
                 cells[index] = 0;
-                if ((counting == counting_t::string || counting == counting_t::array) && entry[2] == sizeof(uint64_t) && entry[4] == 0)
+                if ((counting == counting_t::string || counting == counting_t::array || counting == counting_t::map) && entry[2] == sizeof(uint64_t) && entry[4] == 0)
                 {
                     memcpy(&cells[index], verified->_constant_bytes + entry[1], sizeof(uint64_t));
                     _translate_words(verified, entry[0], reinterpret_cast<uint8_t *>(&cells[index]));
@@ -5792,7 +6514,10 @@ namespace pyco_script
                 // Counted when it is a string or an array or holds one (plans/005-data 05 R4, 06 R3), so never plain:
                 // its bytes are its strings' and arrays' addresses, not their equality. A string or an array is a leaf,
                 // counted where it stands; a record holding one is walked (R26).
-                counting[index] = row.kind == record_kind_t::string ? counting_t::string : row.kind == record_kind_t::array ? counting_t::array : counting_t::none;
+                counting[index] = row.kind == record_kind_t::string  ? counting_t::string
+                                  : row.kind == record_kind_t::array ? counting_t::array
+                                  : row.kind == record_kind_t::map   ? counting_t::map
+                                                                     : counting_t::none;
                 for (uint32_t field = 0; field < row.fields.count && counting[index] == counting_t::none; field++)
                 {
                     counting[index] = row.fields.data[field] >= RECORD_BASE && counting[row.fields.data[field] - RECORD_BASE] != counting_t::none ? counting_t::walked : counting_t::none;
@@ -5806,7 +6531,7 @@ namespace pyco_script
                     // An array's element may name a later record (06 R25, AQ228), whose entries this pass has not
                     // written yet; an array is a word, never plain, so nothing of its element is read, as the layout
                     // pass reads nothing of it.
-                    if (row.kind == record_kind_t::array)
+                    if (row.kind == record_kind_t::array || row.kind == record_kind_t::map)
                     {
                         continue;
                     }
@@ -5863,6 +6588,10 @@ namespace pyco_script
                          ._constant_cells = nullptr,
                          ._array_bytes = 0,
                          ._array_count = 0,
+                         ._maps = nullptr,
+                         ._map_words = nullptr,
+                         ._map_bytes = 0,
+                         ._map_count = 0,
                          ._constant_entries = constant_entries,
                          ._constant_bytes = constant_bytes,
                          ._constant_references = constant_references,
@@ -5874,7 +6603,7 @@ namespace pyco_script
                          ._record_count = records,
                          ._field_count = fields,
                          ._function_count = functions};
-            if (!_make_arrays(verified) || !_make_cells(verified))
+            if (!_make_arrays(verified) || !_make_maps(verified) || !_make_cells(verified))
             {
                 // Refused: everything made here is freed, the block stays the caller's and `verified` is empty.
                 verified->_program = {};
@@ -5888,6 +6617,12 @@ namespace pyco_script
         const program_t *program(const verified_program_t *verified)
         {
             return &verified->_program;
+        }
+
+        uint64_t map_word(const verified_program_t *verified, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < verified->_map_count, "a map of the program");
+            return verified->_map_words[index];
         }
 
         uint64_t array_word(const verified_program_t *verified, uint32_t index)
@@ -5961,6 +6696,14 @@ namespace pyco_script
             if (verified->_arrays)
             {
                 core::free(verified->_allocator, verified->_arrays, static_cast<size_t>(verified->_array_bytes), alignof(array_header_t));
+            }
+            if (verified->_map_words)
+            {
+                core::free(verified->_allocator, verified->_map_words, sizeof(uint64_t) * verified->_map_count, alignof(uint64_t));
+            }
+            if (verified->_maps)
+            {
+                core::free(verified->_allocator, verified->_maps, static_cast<size_t>(verified->_map_bytes), alignof(map_header_t));
             }
             destroy(&verified->_program);
             *verified = {};

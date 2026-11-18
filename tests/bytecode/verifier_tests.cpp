@@ -1392,6 +1392,166 @@ static const _rule_case_t ARRAY_CASES[] = {
     {"an array's record of two fields", bytecode::rule_t::record_field, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _array_record_of_two_fields},
 };
 
+// ---- the map base's patches (plans/005-data 07 R15, R22) ------------------------------------------------------------
+//
+// The bytecode suite's map program (programs.cpp, MAP_MEMORY): map 0 ["ab": 3, "c": 5] of record 1, its keys' words at
+// 0 and its values at 16 of the maps' bytes; `main`'s lookup at 14, its insert at 20, `contains` at 24, `keys` at 26,
+// `map_value_at` at 35 and its removal at 37.
+
+static uint32_t *_map_entry(bytecode::program_t *program, uint32_t index)
+{
+    return _section<uint32_t>(program, bytecode::_section_t::map_directory) + 5 * index;
+}
+
+static uint8_t *_map_bytes(bytecode::program_t *program)
+{
+    return _section<uint8_t>(program, bytecode::_section_t::map_bytes);
+}
+
+static void _map_too_long(bytecode::program_t *program)
+{
+    _map_entry(program, 0)[2] = 0x80000000u;
+}
+
+// AQ246: 2^31 - 1, within MAP_LENGTH_MAXIMUM, a length the block's bytes don't hold, refused before the keys' order is
+// sized by it.
+static void _map_longest_past_its_bytes(bytecode::program_t *program)
+{
+    _map_entry(program, 0)[2] = 0x7FFFFFFFu;
+}
+
+// The most scratch `verify` may take of a block (AQ246), from the block alone: every function's code, tables and slots
+// as the largest's, its records, fields, text forms and strings, and a map entry for each byte of the maps' section,
+// since each entry is at least a byte of it. A mutation in place changes none of these.
+static uint64_t _scratch_bound_of(bytecode::program_t *program)
+{
+    const bytecode::program_t *shown = program;
+    uint64_t words = 0;
+    uint64_t slots = 0;
+    for (uint32_t index = 0; index < bytecode::function_count(shown); index++)
+    {
+        words += bytecode::function(shown, index).code.count;
+        slots += bytecode::function(shown, index).slots.count;
+    }
+    uint64_t fields = 0;
+    for (uint32_t index = 0; index < bytecode::record_count(shown); index++)
+    {
+        fields += bytecode::record(shown, index).fields.count;
+    }
+    const bytecode::_extent_t *sections = _header(program)->sections;
+    uint64_t entries = sections[static_cast<uint32_t>(bytecode::_section_t::tables)].size / sizeof(uint32_t);
+    uint64_t tables = sections[static_cast<uint32_t>(bytecode::_section_t::table_directory)].size / sizeof(uint32_t);
+    uint64_t map_bytes = sections[static_cast<uint32_t>(bytecode::_section_t::map_bytes)].size;
+    return bytecode::verify_scratch_bound(words, entries, tables, bytecode::record_count(shown), fields, slots, bytecode::text_form_count(shown), map_bytes, bytecode::string_count(shown));
+}
+
+static void _map_size_not_its_parts(bytecode::program_t *program)
+{
+    _map_entry(program, 0)[3] = 16;
+}
+
+static void _map_after_a_gap(bytecode::program_t *program)
+{
+    _map_entry(program, 0)[1] = 8;
+}
+
+static void _map_of_no_map(bytecode::program_t *program)
+{
+    _map_entry(program, 0)[0] = 0; // the string's record
+}
+
+static void _map_after_more_arrays_than_there_are(bytecode::program_t *program)
+{
+    _map_entry(program, 0)[4] = 1; // the program has no array
+}
+
+static void _map_key_past_the_strings(bytecode::program_t *program)
+{
+    _map_bytes(program)[8] = 4; // the second key's word: past the three strings
+}
+
+static void _map_key_naming_the_empty_string(bytecode::program_t *program)
+{
+    _map_bytes(program)[8] = 3; // the empty string's index plus 1, whose one form is 0 (rule 1, 06-2b)
+}
+
+static void _map_of_two_equal_keys(bytecode::program_t *program)
+{
+    _map_bytes(program)[8] = 1; // "ab" again: the check-only verifier finds it as the loader would (R22)
+}
+
+static void _constant_naming_a_map_past_the_maps(bytecode::program_t *program)
+{
+    _section<uint8_t>(program, bytecode::_section_t::memory_bytes)[0] = 2; // map 1, which is none
+}
+
+static void _map_record_of_three_fields(bytecode::program_t *program)
+{
+    _section<uint32_t>(program, bytecode::_section_t::records)[bytecode::_RECORD_WORDS * 2 + 2] = static_cast<uint32_t>(bytecode::record_kind_t::map); // the payload { int32 }
+}
+
+static void _map_record_of_a_float_key(bytecode::program_t *program)
+{
+    _section<uint32_t>(program, bytecode::_section_t::record_fields)[_section<uint32_t>(program, bytecode::_section_t::records)[bytecode::_RECORD_WORDS * 1]] = static_cast<uint32_t>(type_t::float64);
+}
+
+// The lookup's map record made the string's.
+static void _map_row_of_no_map(bytecode::program_t *program)
+{
+    _code(program, 0)[15] = 0u << 8;
+}
+
+// `map_value_at`'s type made int64, the map's value an int32.
+static void _map_value_at_of_another_type(bytecode::program_t *program)
+{
+    _code(program, 0)[36] = static_cast<uint32_t>(type_t::int64) | 1u << 8;
+}
+
+// The lookup's `?int32` made s2, a []string.
+static void _map_lookup_into_no_optional(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[14], 1, 2);
+}
+
+// The insert's key made s4, the `?int32`, the key a string.
+static void _map_key_of_another_record(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[20], 2, 4);
+}
+
+// The insert's value, an int32's register, made s1's reference.
+static void _map_value_by_a_reference(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[20], 3, 1);
+}
+
+// `keys` into s3, a []int32, the keys strings.
+static void _map_keys_into_another_array(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[26], 1, 3);
+}
+
+static const _rule_case_t MAP_CASES[] = {
+    {"a map's length past 2^31 - 1", bytecode::rule_t::map_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _map_too_long},
+    {"a map's length 2^31 - 1, past its bytes", bytecode::rule_t::map_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _map_longest_past_its_bytes},
+    {"a map's size not its keys' and values'", bytecode::rule_t::map_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _map_size_not_its_parts},
+    {"a map after a gap", bytecode::rule_t::map_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _map_after_a_gap},
+    {"a map of no map's record", bytecode::rule_t::map_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _map_of_no_map},
+    {"a map made after more arrays than there are", bytecode::rule_t::map_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _map_after_more_arrays_than_there_are},
+    {"a map's key past the strings", bytecode::rule_t::map_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _map_key_past_the_strings},
+    {"a map's key naming the empty string", bytecode::rule_t::map_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _map_key_naming_the_empty_string},
+    {"a map of two equal keys", bytecode::rule_t::map_pool, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _map_of_two_equal_keys},
+    {"a constant naming a map past the maps", bytecode::rule_t::memory_constant, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _constant_naming_a_map_past_the_maps},
+    {"a map's record of one field", bytecode::rule_t::record_field, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _map_record_of_three_fields},
+    {"a map's record of a float key", bytecode::rule_t::record_field, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _map_record_of_a_float_key},
+    {"a map row naming no map's record", bytecode::rule_t::record_index, 0, 14, false, _map_row_of_no_map},
+    {"a map's value read as another type", bytecode::rule_t::built_in, 0, 35, false, _map_value_at_of_another_type},
+    {"a lookup into no optional of the value", bytecode::rule_t::reference_record, 0, 14, false, _map_lookup_into_no_optional},
+    {"a map's key of another record", bytecode::rule_t::reference_record, 0, 20, false, _map_key_of_another_record},
+    {"a map's scalar value by a reference", bytecode::rule_t::reference_read, 0, 20, false, _map_value_by_a_reference},
+    {"a map's keys into an array of another element", bytecode::rule_t::reference_record, 0, 26, false, _map_keys_into_another_array},
+};
+
 // The fixed base's (FIXED_MEMORY, 005/06-2b), each breaking one rule of a fixed array's record or row alone.
 static void _fixed_record_of_two_fields(bytecode::program_t *program)
 {
@@ -2015,6 +2175,49 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, twin && named);
         bytecode::destroy(&program);
     }
+    // The map base's, each breaking one rule of a map's record, constant or row alone (plans/005-data 07 R15, R22), and
+    // each given one verdict by the check-only verifier and the loading one (R22): the loader rejects no block the
+    // checks accept, and accepts none they reject. And each mutant's verify takes at most its block's bound of scratch,
+    // whatever length it claims (AQ246).
+    for (const _rule_case_t &rule_case : MAP_CASES)
+    {
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, MAP_FUNCTIONS, 1, rule_case.debug, &program, &MAP_MEMORY));
+        bytecode::rejection_t rejection = {};
+        bool twin = bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::accepted;
+        bytecode::program_t view = program;
+        rule_case.patch(&view);
+        uint64_t bound = _scratch_bound_of(&view);
+        core::tracking_allocator_t tracking = {.parent = context->allocator};
+        bytecode::verified_t verified = bytecode::verify(core::allocator_of(&tracking), &view, &rejection);
+        size_t peak = core::peak_bytes(&tracking);
+        bool bounded = peak <= bound && core::live_count(&tracking) == 0;
+        core::destroy(&tracking);
+        if (!bounded)
+        {
+            printf("%s: verify's scratch peaked at %zu bytes, its block's bound %llu\n", rule_case.name, peak, static_cast<unsigned long long>(bound));
+        }
+        PYCO_SCRIPT_CHECK(context, bounded);
+        bool named = verified == bytecode::verified_t::rejected && rejection.rule == rule_case.rule && rejection.function == rule_case.function && rejection.offset == rule_case.offset;
+        bytecode::rejection_t loaded_rejection = {};
+        bytecode::verified_program_t loaded = {};
+        bytecode::program_t loading = view;
+        bytecode::verified_t load = bytecode::verify(context->allocator, &loading, &loaded_rejection, &loaded);
+        bool one_verdict = load == verified && (load != bytecode::verified_t::rejected || (loaded_rejection.rule == rejection.rule && loaded_rejection.offset == rejection.offset));
+        if (!twin || !named || !one_verdict)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: twin %s, verified %u, %.*s at function %u, offset %u; loaded %u\n", rule_case.name, twin ? "accepted" : "not accepted", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function,
+                   rejection.offset, static_cast<uint32_t>(load));
+        }
+        PYCO_SCRIPT_CHECK(context, twin && named && one_verdict);
+        if (load == bytecode::verified_t::accepted)
+        {
+            bytecode::destroy(&loaded); // it took the block
+            program = {};
+        }
+        bytecode::destroy(&program);
+    }
     // The text base's, each breaking one rule of a text form, a format or a text write alone (plans/005-data 05 R25,
     // R27).
     for (const _rule_case_t &rule_case : TEXT_CASES)
@@ -2127,6 +2330,10 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
             found = found || static_cast<uint32_t>(rule_case.rule) == rule;
         }
         for (const _rule_case_t &rule_case : TEXT_CASES)
+        {
+            found = found || static_cast<uint32_t>(rule_case.rule) == rule;
+        }
+        for (const _rule_case_t &rule_case : MAP_CASES)
         {
             found = found || static_cast<uint32_t>(rule_case.rule) == rule;
         }
@@ -5020,4 +5227,287 @@ void a_record_pushed_from_its_arrays_holder_is_refused(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, held);
         bytecode::destroy(&program);
     }
+}
+
+namespace
+{
+    // The 64-bit inverse of `x` (odd) by Newton's iteration, each step doubling its correct bits.
+    uint64_t _inverse(uint64_t x)
+    {
+        uint64_t inverse = x;
+        for (uint32_t step = 0; step < 6; step++)
+        {
+            inverse *= 2 - x * inverse;
+        }
+        return inverse;
+    }
+
+    // core::mix64's inverse: each `x ^= x >> 33` its own inverse, each product undone by its constant's inverse.
+    uint64_t _unmix64(uint64_t value)
+    {
+        value ^= value >> 33;
+        value *= _inverse(0xC4CEB9FE1A85EC53ull);
+        value ^= value >> 33;
+        value *= _inverse(0xFF51AFD7ED558CCDull);
+        value ^= value >> 33;
+        return value;
+    }
+
+    // R15's load base: record 0 [uint64: int32], one map of 64 keys whose hashes under seed 0 share their high 32 bits,
+    // so every key has one home slot in any index and its slot's 32 bits are every other's: the keys built by mix64's
+    // inverse, `unmix64(0xDEADBEEF << 32 | 2i)`, each key's value its number. `main` returns nothing.
+    constexpr uint32_t _SHARED_KEYS = 64;
+    const uint32_t SHARED_FIELDS[] = {static_cast<uint32_t>(type_t::uint64), static_cast<uint32_t>(type_t::int32)};
+    const hand_record_t SHARED_RECORDS[] = {{{SHARED_FIELDS, 2}, bytecode::record_kind_t::map}};
+    const bytecode::instruction_t SHARED_CODE[] = {{.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}};
+    const hand_function_t SHARED_FUNCTIONS[1] = {
+        {.name = "main", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 0, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {SHARED_CODE, 1}, .name_range = {}, .modes = {}, .slots = {},
+         .memory_size = 0, .counted_first = 0, .counted_count = 0},
+    };
+
+    void _shared_bytes(uint8_t *bytes)
+    {
+        for (uint32_t key = 0; key < _SHARED_KEYS; key++)
+        {
+            uint64_t bits = _unmix64(0xDEADBEEFull << 32 | uint64_t{2 * key});
+            int32_t value = static_cast<int32_t>(key);
+            memcpy(bytes + 8 * key, &bits, sizeof(bits));
+            memcpy(bytes + 8 * _SHARED_KEYS + 4 * key, &value, sizeof(value));
+        }
+    }
+
+    // The entry holding `key` in the loaded block, probed as the VM probes it, or UINT32_MAX.
+    uint32_t _probe(const bytecode::map_header_t *header, uint64_t key)
+    {
+        uint64_t stored = core::mix64(key ^ header->seed) | 1;
+        const uint8_t *entries = reinterpret_cast<const uint8_t *>(header + 1);
+        const uint64_t *index = reinterpret_cast<const uint64_t *>(entries + uint64_t{header->capacity} * header->entry_bytes);
+        uint64_t mask = (uint64_t{1} << header->index_bits) - 1;
+        for (uint64_t slot = stored >> (64 - header->index_bits);; slot = (slot + 1) & mask)
+        {
+            if (index[slot] == 0)
+            {
+                return UINT32_MAX;
+            }
+            uint32_t at = static_cast<uint32_t>(index[slot]) - 1;
+            uint64_t held = 0;
+            uint64_t bits = 0;
+            memcpy(&held, entries + uint64_t{at} * header->entry_bytes, sizeof(held));
+            memcpy(&bits, entries + uint64_t{at} * header->entry_bytes + bytecode::MAP_KEY_OFFSET, sizeof(bits));
+            if (held == stored && bits == key)
+            {
+                return at;
+            }
+        }
+    }
+} // namespace
+
+void a_constant_map_loads_whole_or_refused_clean(test::context_t *context)
+{
+    // R15: a constant map of 64 keys sharing one home slot and their index's 32 bits, the worst its hashes can be, is
+    // built at load under seed 0: every key found at its own entry, each holding its value, a key it lacks not found,
+    // and the block held to its rules (`map_block_holds`); and a refusal at each allocation of the load in turn ends
+    // `refused` with nothing left, the block still the caller's.
+    static uint8_t bytes[8 * _SHARED_KEYS + 4 * _SHARED_KEYS];
+    _shared_bytes(bytes);
+    const hand_map_t maps[1] = {{0, _SHARED_KEYS, {bytes, sizeof(bytes)}, 0}};
+    const hand_memory_t memory = {.records = {SHARED_RECORDS, 1}, .maps = {maps, 1}};
+    bytecode::program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, SHARED_FUNCTIONS, 1, false, &program, &memory));
+    bytecode::rejection_t rejection = {};
+    bytecode::verified_program_t verified = {};
+    PYCO_SCRIPT_REQUIRE(context, bytecode::verify(context->allocator, &program, &rejection, &verified) == bytecode::verified_t::accepted);
+    const bytecode::map_header_t *header = reinterpret_cast<const bytecode::map_header_t *>(static_cast<uintptr_t>(bytecode::map_word(&verified, 0)));
+    PYCO_SCRIPT_REQUIRE(context, header != nullptr);
+    bool found = header->count == bytecode::MAP_PROGRAMS && header->length == _SHARED_KEYS && header->seed == 0 && bytecode::map_block_holds(&verified, header);
+    for (uint32_t key = 0; key < _SHARED_KEYS && found; key++)
+    {
+        uint32_t at = _probe(header, _unmix64(0xDEADBEEFull << 32 | uint64_t{2 * key}));
+        int32_t value = -1;
+        if (at != UINT32_MAX)
+        {
+            memcpy(&value, reinterpret_cast<const uint8_t *>(header + 1) + uint64_t{at} * header->entry_bytes + header->value_offset, sizeof(value));
+        }
+        found = at == key && value == static_cast<int32_t>(key);
+    }
+    found = found && _probe(header, _unmix64(0xDEADBEEFull << 32 | uint64_t{2 * _SHARED_KEYS})) == UINT32_MAX;
+    PYCO_SCRIPT_CHECK(context, found);
+    bytecode::destroy(&verified);
+    bool clean = true;
+    uint64_t refused = 1;
+    for (; refused < 1000 && clean; refused++)
+    {
+        core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = 0};
+        bytecode::program_t built = {};
+        if (!build_hand(core::allocator_of(&tracking), SHARED_FUNCTIONS, 1, false, &built, &memory))
+        {
+            clean = false;
+            core::destroy(&tracking);
+            break;
+        }
+        tracking.fail_at = core::allocation_count(&tracking) + refused;
+        bytecode::verified_program_t made = {};
+        bytecode::verified_t outcome = bytecode::verify(core::allocator_of(&tracking), &built, &rejection, &made);
+        bool reached = tracking.fail_at <= core::allocation_count(&tracking);
+        tracking.fail_at = 0;
+        bool kept = reached ? outcome == bytecode::verified_t::refused && built.block != nullptr : outcome == bytecode::verified_t::accepted;
+        if (outcome == bytecode::verified_t::accepted)
+        {
+            bytecode::destroy(&made);
+        }
+        else
+        {
+            bytecode::destroy(&built);
+        }
+        clean = kept && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
+        if (!clean)
+        {
+            printf("refusing allocation %llu of a map's load: verified %u\n", static_cast<unsigned long long>(refused), static_cast<uint32_t>(outcome));
+        }
+        core::destroy(&tracking);
+        if (!reached)
+        {
+            break;
+        }
+    }
+    printf("pyco-script-bytecode-tests: a map's load refused at each allocation in turn: %llu\n", static_cast<unsigned long long>(refused - 1));
+    PYCO_SCRIPT_CHECK(context, clean && refused > 3 && refused < 1000);
+}
+
+// ---- constant maps' cost in the block's bytes (AQ247) ---------------------------------------------------------------
+
+namespace
+{
+    // AQ247's shapes, each block growing linearly in `count`: (a) `[string: int32]` of `count` keys naming by turns
+    // two strings of 8 * `count` bytes that differ in their last byte, rejected, every other key equal; (b) the same
+    // strings as a struct key's field beside the key's number, accepted; (c) a pool of `count` equal strings of 256
+    // bytes and a map of one key, accepted: the builder interns its strings, so they are built distinct, their last
+    // four bytes their number, and then made equal in the block, as an untrusted block may hold them. `main` returns
+    // nothing.
+    enum class _pool_shape_t : uint32_t
+    {
+        alternating,
+        paired,
+        equal_strings,
+    };
+
+    const uint32_t POOL_MAP_FIELDS[] = {bytecode::RECORD_BASE + 0, static_cast<uint32_t>(type_t::int32)};
+    const uint32_t POOL_PAIR_FIELDS[] = {bytecode::RECORD_BASE + 0, static_cast<uint32_t>(type_t::int32)};
+    const uint32_t POOL_PAIR_MAP_FIELDS[] = {bytecode::RECORD_BASE + 1, static_cast<uint32_t>(type_t::int32)};
+    const hand_record_t POOL_RECORDS[] = {{{nullptr, 0}, bytecode::record_kind_t::string}, {{POOL_MAP_FIELDS, 2}, bytecode::record_kind_t::map}};
+    const hand_record_t POOL_PAIR_RECORDS[] = {{{nullptr, 0}, bytecode::record_kind_t::string}, {{POOL_PAIR_FIELDS, 2}}, {{POOL_PAIR_MAP_FIELDS, 2}, bytecode::record_kind_t::map}};
+
+    // The shape's program from `allocator`, unverified, or false when it was refused.
+    bool _pool_program(const allocator_t *allocator, _pool_shape_t shape, uint32_t count, bytecode::program_t *program)
+    {
+        bool paired = shape == _pool_shape_t::paired;
+        uint32_t strings = shape == _pool_shape_t::equal_strings ? count : 2;
+        uint64_t length = shape == _pool_shape_t::equal_strings ? 256 : 8 * uint64_t{count};
+        uint32_t keys = shape == _pool_shape_t::equal_strings ? 1 : count;
+        uint64_t key_size = paired ? 16 : 8;
+        core::array_t<char> text = {.allocator = allocator};
+        core::array_t<core::string_view_t> views = {.allocator = allocator};
+        core::array_t<uint8_t> bytes = {.allocator = allocator};
+        uint64_t values_at = bytecode::map_values_offset(keys, key_size);
+        bool kept = core::resize(&text, static_cast<uint32_t>(length * strings)) && core::resize(&views, strings) && core::resize(&bytes, static_cast<uint32_t>(values_at + 4 * uint64_t{keys}));
+        if (kept)
+        {
+            memset(text.data, 'a', text.count);
+            for (uint32_t index = 0; index < strings; index++)
+            {
+                char *first = text.data + index * length;
+                views.data[index] = {.data = first, .length = static_cast<uint32_t>(length)};
+                // Distinct by their last bytes: the two by one, the equal ones' by four letters of their number.
+                for (uint32_t digit = 0; digit < (shape == _pool_shape_t::equal_strings ? 4u : 1u); digit++)
+                {
+                    first[length - 1 - digit] = static_cast<char>('a' + (index >> (4 * digit)) % 16);
+                }
+            }
+            memset(bytes.data, 0, bytes.count);
+            for (uint32_t key = 0; key < keys; key++)
+            {
+                uint64_t word = 1 + key % 2;
+                int32_t number = static_cast<int32_t>(key);
+                memcpy(bytes.data + key * key_size, &word, sizeof(word));
+                if (paired)
+                {
+                    memcpy(bytes.data + key * key_size + 8, &number, sizeof(number));
+                }
+                memcpy(bytes.data + values_at + 4 * uint64_t{key}, &number, sizeof(number));
+            }
+        }
+        const bytecode::instruction_t CODE[] = {{.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}};
+        const hand_function_t FUNCTIONS[1] = {{.name = "main", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 0, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {CODE, 1},
+                                               .name_range = {}, .modes = {}, .slots = {}, .memory_size = 0, .counted_first = 0, .counted_count = 0}};
+        const hand_map_t MAPS[1] = {{paired ? 2u : 1u, keys, {bytes.data, bytes.count}, 0}};
+        const hand_memory_t memory = {.records = paired ? core::view_t<const hand_record_t>{POOL_PAIR_RECORDS, 3} : core::view_t<const hand_record_t>{POOL_RECORDS, 2}, .constants = {}, .strings = {views.data, views.count},
+                                      .text_forms = {}, .text_formats = {}, .arrays = {}, .maps = {MAPS, 1}};
+        kept = kept && build_unverified(allocator, FUNCTIONS, 1, false, program, &memory);
+        if (kept && shape == _pool_shape_t::equal_strings)
+        {
+            // Each string's bytes made the first's, in place: one length, so the block's layout stands.
+            const uint32_t *directory = _section<uint32_t>(program, bytecode::_section_t::string_directory);
+            uint8_t *pool = _section<uint8_t>(program, bytecode::_section_t::strings);
+            for (uint32_t index = 1; index < strings; index++)
+            {
+                memcpy(pool + directory[index] + sizeof(bytecode::string_header_t), pool + directory[0] + sizeof(bytecode::string_header_t), static_cast<size_t>(length));
+            }
+        }
+        core::destroy(&bytes);
+        core::destroy(&views);
+        core::destroy(&text);
+        return kept;
+    }
+
+    // The shape's verify timed, then, where it is accepted, its load.
+    bool _measure_pool(test::context_t *context, void *user_data, uint32_t count, double *seconds)
+    {
+        _pool_shape_t shape = *static_cast<const _pool_shape_t *>(user_data);
+        bool accepted = shape != _pool_shape_t::alternating;
+        bytecode::program_t program = {};
+        if (!_pool_program(context->allocator, shape, count, &program))
+        {
+            return false;
+        }
+        bytecode::rejection_t rejection = {};
+        clock_t started = clock();
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
+        seconds[0] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
+        bool held = accepted ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::map_pool;
+        if (held && accepted)
+        {
+            bytecode::verified_program_t loaded = {};
+            started = clock();
+            held = bytecode::verify(context->allocator, &program, &rejection, &loaded) == bytecode::verified_t::accepted;
+            seconds[1] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
+            if (held)
+            {
+                bytecode::destroy(&loaded); // it took the block
+                program = {};
+            }
+        }
+        if (!held)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("the pool's shape %u at %u: verified %u, %.*s\n", static_cast<uint32_t>(shape), count, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data);
+        }
+        bytecode::destroy(&program);
+        return held;
+    }
+} // namespace
+
+void constant_maps_cost_their_blocks_bytes(test::context_t *context)
+{
+    // AQ247: verify's and load's work on the constant maps is n log n in the block's bytes, whatever its strings: each
+    // string hashed once and ranked, a key's string read never. The keys and the strings' bytes grow together, so a
+    // string read a comparison grows as their product; the equal strings' sort reads a run's bytes a log of times.
+    const _pool_shape_t alternating = _pool_shape_t::alternating;
+    const char *const verified[1] = {"verifying a map whose keys name two long strings by turns"};
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, verified, 1, _measure_pool, const_cast<_pool_shape_t *>(&alternating), 40000));
+    const _pool_shape_t paired = _pool_shape_t::paired;
+    const char *const pairs[2] = {"verifying a map of struct keys naming two long strings", "loading it"};
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, pairs, 2, _measure_pool, const_cast<_pool_shape_t *>(&paired), 40000));
+    const _pool_shape_t equal = _pool_shape_t::equal_strings;
+    const char *const equals[2] = {"verifying a pool of equal strings beside a map", "loading it"};
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, equals, 2, _measure_pool, const_cast<_pool_shape_t *>(&equal), 40000));
 }

@@ -19,8 +19,9 @@ namespace pyco_script
         // (plans/005-data 06 R36); 9 from 005/06-2b: a record's fourth word, a fixed array's length (06 R2); 10 from
         // 005/06-2c: the extended page's codes, moved by the methods' rows; 11 from 005/06-2f: `constant_address` and
         // the program constants' cells (plans/005-data 06 R41); 12 from 005/06-3: an element's reference rows, before
-        // `constant_address` on the extended page (06 R4, R43).
-        constexpr uint32_t _VERSION = 12;
+        // `constant_address` on the extended page (06 R4, R43); 13 from 005/07-1: maps, their records, rows and the
+        // program's maps (plans/005-data 07 R1, R15).
+        constexpr uint32_t _VERSION = 13;
         constexpr uint32_t _HAS_DEBUG = 1u << 0;
         // A record's words in the `records` section.
         constexpr uint32_t _RECORD_WORDS = 4;
@@ -57,9 +58,14 @@ namespace pyco_script
             constant_references, // three words a reference of a struct constant (06 R36): its offset in the constant's
                                  // record, its node (an earlier struct constant) or MEMORY_CONSTANT_ZERO, and its
                                  // record
+            map_directory,       // five words a map (plans/005-data 07 R15, R22): its record, its first byte in map_bytes,
+                                 // its length, its size, and the arrays made before it
+            map_bytes,           // the maps' keys and then their values, each map's at the multiple of 8 after the
+                                 // previous one's, zeros between
+            count,               // not a section: how many there are, which a section added moves (AQ249)
         };
 
-        static_assert(SECTION_COUNT == static_cast<uint32_t>(_section_t::constant_references) + 1, "a section for each of the block's parts");
+        static_assert(SECTION_COUNT == static_cast<uint32_t>(_section_t::count), "a section for each of the block's parts");
 
         // The `paths` section, with debug info (plans/003 09 R15): a word holding the files' count, then each file's
         // path as its first byte and its length, from the bytes' start, then the bytes, each path where the previous

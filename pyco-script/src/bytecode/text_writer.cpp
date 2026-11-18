@@ -21,6 +21,8 @@ namespace pyco_script
             payload,
             some,
             elements, // an array's: `record` its element's size, `base` its first element (plans/005-data 06 R12)
+            entries,  // a map's: `base` its block, `next` twice its next entry, plus 1 once that entry's key is written,
+                      // `record` the entries written, `form` the map's (005/07)
         };
 
         struct _open_t
@@ -300,6 +302,20 @@ namespace pyco_script
                                                                             .count = header->length,
                                                                             .closings = closings});
                 }
+                case text_kind_t::map:
+                {
+                    // `[k: v, k2: v2]` in insertion order, each key and value by its form, a string quoted; the empty
+                    // map with its type, `[string: int]{}` (10, plans/005-data 07).
+                    uint64_t word = 0;
+                    memcpy(&word, base, sizeof(word));
+                    const map_header_t *header = reinterpret_cast<const map_header_t *>(static_cast<uintptr_t>(word));
+                    if (header == nullptr || header->length == 0)
+                    {
+                        return _write_name(writer, form.name_first, form.name_length) && _write(writer, core::text("{}")) && _write_closings(writer, closings);
+                    }
+                    return _write(writer, core::text("[")) &&
+                           _push(writer, {.kind = _open_kind_t::entries, .form = form_index, .record = 0, .base = reinterpret_cast<const uint8_t *>(header), .next = 0, .count = header->used, .closings = closings});
+                }
                 case text_kind_t::fixed:
                 {
                     // `[a, b]` as an array's, its elements in place; of length 0 its type, `[0]int{}` (005/06 R12).
@@ -359,6 +375,40 @@ namespace pyco_script
             while (written && writer.depth > 0)
             {
                 _open_t &top = writer.open[writer.depth - 1];
+                if (top.kind == _open_kind_t::entries)
+                {
+                    // A map's next live entry: its key, then `: ` and its value; dead entries passed (005/07). `top`
+                    // may be overwritten by a push: nothing reads it past the write.
+                    const map_header_t *header = reinterpret_cast<const map_header_t *>(top.base);
+                    const uint8_t *entries = reinterpret_cast<const uint8_t *>(header + 1);
+                    uint32_t position = top.next / 2;
+                    const text_form_t &form = text_form(program, top.form);
+                    if (top.next % 2 == 1)
+                    {
+                        top.next = 2 * (position + 1);
+                        const uint8_t *at = entries + uint64_t{position} * header->entry_bytes + header->value_offset;
+                        written = _write(&writer, core::text(": ")) && _write_value(&writer, text_child(program, form.first_child + 1).form, at, 0, false, nullptr);
+                        continue;
+                    }
+                    uint64_t stored = MAP_DEAD;
+                    while (position < top.count && (memcpy(&stored, entries + uint64_t{position} * header->entry_bytes, sizeof(stored)), stored == MAP_DEAD))
+                    {
+                        position++;
+                    }
+                    if (position == top.count)
+                    {
+                        uint32_t closings = top.closings;
+                        written = _write(&writer, core::text("]")) && _write_closings(&writer, closings);
+                        writer.depth--;
+                        continue;
+                    }
+                    written = top.record == 0 || _write(&writer, core::text(", "));
+                    top.record++;
+                    top.next = 2 * position + 1;
+                    const uint8_t *at = entries + uint64_t{position} * header->entry_bytes + MAP_KEY_OFFSET;
+                    written = written && _write_value(&writer, text_child(program, form.first_child).form, at, 0, false, nullptr);
+                    continue;
+                }
                 if (top.next == top.count)
                 {
                     uint32_t closings = top.closings;

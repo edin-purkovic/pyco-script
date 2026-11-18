@@ -315,7 +315,8 @@ void repeated_imports_are_fixed_as_17_says(test::context_t *context)
         // Under a name of its own: the first's name at each use, once every use is known (05 R11).
         {"import shapes\nimport shapes as forms\n\nX :: forms.SIDE + forms.OTHER\n", 0, "machine `remove it, and write `shapes` for `forms` at each use`\nimport shapes\n\nX :: shapes.SIDE + shapes.OTHER\n"},
         // In an `unsupported` compilation a use may stand unseen inside a construct, so it is manual.
-        {"import shapes\nimport shapes as forms\n\nX :: forms.SIDE\nTEXT :: [\"a\": 1]\n", 0, "manual `remove it, and write `shapes` for `forms` at each use`\nimport shapes\n\nX :: forms.SIDE\nTEXT :: [\"a\": 1]\n"},
+        {"import shapes\nimport shapes as forms\n\nX :: forms.SIDE\nshape :: interface { area :: function() int }\n", 0,
+         "manual `remove it, and write `shapes` for `forms` at each use`\nimport shapes\n\nX :: forms.SIDE\nshape :: interface { area :: function() int }\n"},
     };
     uint32_t rows = 0;
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(FIXES); index++)

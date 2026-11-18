@@ -225,6 +225,11 @@ static const char ARRAY_PATHS[] = "point :: struct { x int, y int }\nPRIMES :: [
 // the structures pass's first push into its layout list is the array's, so refused it leaves the list empty, which the
 // array's depth must not read. Every program above lays out a struct, or an optional's payload row, first.
 static const char ARRAY_FIRST[] = "main :: function() int {\n    values := [1, 2, 3]\n    return values.length() + values[1]\n}\n";
+// A fixed array of a scalar as the first structure laid out with a field (AQ241): its push is the layout list's first,
+// so refused it leaves the list empty, which the fixed array's layout reads (`laid`'s first element) unless the pass
+// stops at the refusal. R25 made an array row read nothing of the list, so ARRAY_FIRST no longer reaches that read;
+// an optional's payload row is laid out before the optional, so no optional's push is the list's first.
+static const char FIXED_FIRST[] = "main :: function() int {\n    cells := [3]int{}\n    cells[1] = 4\n    return cells[1] + cells.length()\n}\n";
 
 void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
 {
@@ -236,6 +241,7 @@ void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, _sweep(context, STRING_PATHS));
     PYCO_SCRIPT_CHECK(context, _sweep(context, ARRAY_PATHS));
     PYCO_SCRIPT_CHECK(context, _sweep(context, ARRAY_FIRST));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, FIXED_FIRST));
     PYCO_SCRIPT_CHECK(context, _sweep(context, NODE_PATHS_TEXT));
     // A `for` after `selections` choices of three blocks and `plain` of two, so across them its header is the block
     // whose push grows the blocks (the 16th): a refused header is never read as made (AQ32's class, I1).

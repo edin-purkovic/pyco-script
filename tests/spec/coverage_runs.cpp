@@ -387,6 +387,15 @@ namespace
             {"long equal strings sorted (AQ201)", "main :: function() int {\n    n := 1\n    x := 0\n" "    s := \"{n:65535}\"\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    t := \"\"\n    t += s\n" "    a := [s, t, s, t, s, t, s, t]\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "", "        a.sort()\n", "", "", "", 0, "    }\n    return x\n}\n", true},
             {"two fixed arrays copied and compared (AQ201)", "main :: function() int {\n    n := 1\n    x := 0\n" "    a := [4000000]int{}\n    b := [4000000]int{}\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "", "        b = a\n        x += if a == b then 1 else 0\n", "", "", "", 0, "    }\n    return x\n}\n", true},
             {"empty strings' fixed array copied and zeroed (AQ204)", "main :: function() int {\n    n := 1\n    x := 0\n" "    a := [100000]string{}\n    b := [100000]string{}\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "", "        b = a\n        b = [100000]string{}\n", "", "", "", 0, "    }\n    return x\n}\n", true},
+            // 005/07 R13: a map's work no step and no allocation pays: a long string key hashed and compared at each
+            // lookup (`hashed`); a map grown at its back and emptied at its front, each removal moving every later
+            // entry (`rebuilt`) and each insert searched in the oracles' scans (`probed`); and a growing map looked up
+            // for a key it never holds (`probed`).
+            {"a long string key looked up (R13)", "main :: function() int {\n    n := 1\n    x := 0\n" "    s := \"{n:65535}\"\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    t := \"\"\n    t += s\n    m := [s: 1]\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "", "        x += m[t] ?? 0\n", "", "", "", 0, "    }\n    return x\n}\n", true},
+            {"a map grown at its back and emptied at its front (R13)", "main :: function() int {\n    m := [0: 0]\n    j := 1\n    k := 0\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "",
+             "        m[j] = j\n        m[j + 1] = j\n        j += 2\n        _ = m.remove(k)\n        k += 1\n", "", "", "", 0, "    }\n    return m.length()\n}\n", true},
+            {"a growing map looked up for an absent key (R13)", "main :: function() int {\n    m := [0: 0]\n    x := 0\n    j := 1\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "", "        m[j] = j\n        j += 1\n        x += m[-1] ?? 0\n", "", "", "", 0,
+             "    }\n    return x\n}\n", true},
             {"a struct of strings' fixed array copied and zeroed (AQ204)", "w :: struct { a string = \"ab\", b string = \"cd\" }\n\nmain :: function() int {\n    n := 1\n    x := 0\n" "    a := [50000]w{}\n    b := [50000]w{}\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "", "        b = a\n        b = [50000]w{}\n", "", "", "", 0, "    }\n    return x\n}\n", true},
         };
 #undef PYCO_SCRIPT_CALLS_F
@@ -398,6 +407,10 @@ namespace
         for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(shapes); index++)
         {
             const _source_shape_t &shape = shapes[index];
+            if (!cost_shape_chosen(shape.name))
+            {
+                continue;
+            }
             for (uint32_t which = 0; which < PYCO_SCRIPT_COUNT_OF(_SIZES); which++)
             {
                 uint32_t size = shape.every_size ? _SIZES[which] : options.maximum_size;
@@ -488,6 +501,11 @@ bool coverage_option(const char *program, const char *argument)
     if (strncmp(argument, "--fuzz-source-work=", 19) == 0)
     {
         set_source_work(strtoull(argument + 19, nullptr, 10));
+        return true;
+    }
+    if (strncmp(argument, "--fuzz-cost-shape=", 18) == 0)
+    {
+        set_cost_shape(argument + 18);
         return true;
     }
     if (strncmp(argument, "--fuzz-frame-bytes=", 19) == 0)
@@ -727,8 +745,8 @@ void a_block_that_lost_its_verdict_fails(test::context_t *context)
         fclose(opened);
     }
     PYCO_SCRIPT_REQUIRE(context, kept && text.count > 0);
-    // The header's magic and version, `50 59 43 42 0c` (005/06-3's version, 12), its version's last digit made 5.
-    const char *version_now = "50 59 43 42 0c";
+    // The header's magic and version, `50 59 43 42 0d` (005/07-1's version, 13), its version's last digit made 5.
+    const char *version_now = "50 59 43 42 0d";
     uint32_t at = 0;
     while (at + strlen(version_now) <= text.count && memcmp(text.data + at, version_now, strlen(version_now)) != 0)
     {

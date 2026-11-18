@@ -122,6 +122,12 @@ void fixed_lengths_resolve_across_modules_and_chains(pyco_script::test::context_
 void alias_roads_count_at_their_depth(pyco_script::test::context_t *context);
 void values_without_elements_are_e0914(pyco_script::test::context_t *context);
 void folds_are_held_to_compile_time_limits(pyco_script::test::context_t *context);
+// map_tests.cpp: maps (plans/005-data 07, 07-1).
+void map_literals_take_their_types(pyco_script::test::context_t *context);
+void map_keys_are_hashable_and_written_once(pyco_script::test::context_t *context);
+void map_values_are_read_and_written(pyco_script::test::context_t *context);
+void map_methods_loops_and_equality_are_checked(pyco_script::test::context_t *context);
+void map_constants_fold(pyco_script::test::context_t *context);
 // conversion_tests.cpp: every conversion by its target's kind and its operand's (AQ176).
 void conversions_cover_every_pair(pyco_script::test::context_t *context);
 // scale_tests.cpp: long inputs, each a cost paid once per item of a program (003-05-2's AL1-AL2 and their sweep).
@@ -142,6 +148,8 @@ void a_rename_of_many_uses_scales_linearly(pyco_script::test::context_t *context
 void rendering_scales_linearly(pyco_script::test::context_t *context);
 void struct_fields_scale_linearly(pyco_script::test::context_t *context);
 void lengths_through_structs_scale_linearly(pyco_script::test::context_t *context);
+void map_keys_of_one_hash_meet_as_neighbours(pyco_script::test::context_t *context);
+void map_literal_keys_scale_linearly(pyco_script::test::context_t *context);
 void struct_chains_scale_linearly(pyco_script::test::context_t *context);
 void fallback_chains_scale_linearly(pyco_script::test::context_t *context);
 void optional_cycles_scale_linearly(pyco_script::test::context_t *context);

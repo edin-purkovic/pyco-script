@@ -99,9 +99,14 @@ main :: function() int {
   (E0914). A distinct type over an array or a fixed array keeps none of its base's elements
   ([16](16-type-definitions.md#distinct-types)), so it is indexed through a conversion to its base, `row(cells)[1]`,
   which the error's note writes.
-- **`scores[key]`** reads a map's value as a `?V`: `none` when the key is missing, never a trap. **`scores[key] =
+- **`scores[key]`** reads a map's value as a `?V`: `none` when the key is missing, never a trap. The key adapts to the
+  map's key type as an assigned value does, and a key of another type is an error (E0316), in an index and in a
+  method's argument (`scores[1]` and `scores.contains(1)` on a `[string: int]`). **`scores[key] =
   value`** inserts the key, or replaces its value. Because the read is an optional, a compound assignment to a map
   element (`scores["ana"] += 1`) is an error (E0905) whose fix writes `scores["ana"] = (scores["ana"] ?? 0) + 1`.
+  So is a write through a map's element, which would change a copy: a field (`spots["a"].x = 1`), an element
+  (`lists["a"][0] = 2`), a writing method (`lists["a"].push(2)`) or a `&mutable` argument (`grow(&mutable
+  lists["a"])`). The error's note writes the value read out, changed, and assigned back with `scores[key] = value`.
 
 ```pyco
 main :: function() ([4]int, int, []int) {
@@ -209,7 +214,7 @@ changes length.
 |---|---|
 | `length()` | The number of keys |
 | `contains(key)` | Whether the key is present |
-| `remove(key)` | Removes the key and returns its value as a `?V` |
+| `remove(key)` | Removes the key and returns its value as a `?V`. Like any call's value, it must be used: a statement that drops it is E0403, so a key removed for its own sake is `_ = scores.remove(key)` ([04](04-statements.md#expression-statements)) |
 | `clear()` | Removes every key |
 | `keys()`, `values()` | The keys, or the values, as an array in iteration order |
 
@@ -218,9 +223,14 @@ inserted. Removing a key keeps the others in order, and assigning to a key that 
 program's result never depends on hashing.
 
 **Keys** are of a hashable type: integer types, `bool`, `string`, an enum without payloads, the integer vectors
-`ivec2` to `ivec4` (grid coordinates), and structs and enums made only of these. A float, a float vector, or anything
-holding one is not a key (E0904): NaN is unequal to itself and `-0.0` equal to `0.0`, so neither could be found again
-reliably.
+`ivec2` to `ivec4` (grid coordinates), a distinct type over a hashable type (hashed and compared as its base,
+[16](16-type-definitions.md#distinct-types)), and structs and enums made only of these. The list is closed: any other
+type, or anything holding one, is not a key (E0904), and the error's note names the part by its path (`spot.at.y`) and
+says why:
+- **a float or a float vector:** NaN is unequal to itself and `-0.0` equal to `0.0`, so neither could be found again
+  reliably;
+- **an optional:** `scores[key]` already gives `none` for a key that is absent;
+- **an array, a fixed array or a map:** its hash and its comparison would cost its whole length at every lookup.
 
 ```pyco
 main :: function() ([]int, int, int, ?int) {

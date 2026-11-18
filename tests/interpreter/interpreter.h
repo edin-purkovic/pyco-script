@@ -35,7 +35,7 @@ namespace pyco_script
         };
 
         // AQ201's and AQ204's classes of unpaid work (unpaid_class_t, below).
-        constexpr uint32_t UNPAID_CLASSES = 4;
+        constexpr uint32_t UNPAID_CLASSES = 7;
 
         // How an entry ended: its results' bits, the write-backs included, or the trap it raised and where. A struct
         // result is its scalars in field order, consecutive among the bits, beside its one type (005/01 R3). A string
@@ -49,7 +49,8 @@ namespace pyco_script
             uint32_t function;            // the function the trap is in
             core::array_t<uint64_t> results;
             core::array_t<uint8_t> text;      // a string result's bytes, its leaf their first offset above their length
-            core::array_t<uint64_t> elements; // an array result's elements' leaves, its leaf likewise (005/06)
+            core::array_t<uint64_t> elements; // an array result's elements' leaves, its leaf likewise (005/06); a map's
+                                              // entries', each its key's then its value's (005/07)
             core::array_t<ir::type_t> types;
             uint64_t steps;
             uint32_t deepest;
@@ -101,6 +102,7 @@ namespace pyco_script
             method,
             fill,
             frame,
+            map, // 005/07: a map's operation, in R13's classes (`_map_unpaid`)
         };
 
         unpaid_t unpaid_of(ir::form_t form);
@@ -109,15 +111,23 @@ namespace pyco_script
         // figures on the source target: `copied` 1, `walked` (a leaf's compare through `core::evaluate`), `searched`
         // (`core::find_bytes`), `counted` (a type's counted leaves retained or released, `_retain_all` and
         // `_release_all`, AQ204).
+        // A map's three (plans/005-data 07 R13), as the evaluator's: `hashed`, `probed` and `rebuilt`, by the
+        // evaluator's rule (evaluator::UNPAID_PART_MOST_SOURCE_MILLISECONDS). `hashed` 8: a 16 MB key hashed a byte at
+        // a time (`_key_hash`), its unpaid part 625 to 669 ms at 4 and 289 to 309 ms at 8. `rebuilt` 8: an index
+        // rebuilt at each removal (`_map_reindex`), 626 to 633 ms at 2, 437 to 452 at 4 (452 inside the runs' spread of
+        // 450), 236 to 244 at 8. `probed` 1: its probes are a hash table's, a few a search.
         enum class unpaid_class_t : uint8_t
         {
             copied = 0,
             walked,
             searched,
             counted,
+            hashed,
+            probed,
+            rebuilt,
         };
 
-        constexpr uint64_t UNPAID_WEIGHTS[UNPAID_CLASSES] = {1, 64, 64, 4};
+        constexpr uint64_t UNPAID_WEIGHTS[UNPAID_CLASSES] = {1, 64, 64, 4, 8, 1, 8};
         void destroy(outcome_t *outcome);
         // Whether two runs of one program ended alike, as V5 compares O0's and the optimized: the same trap at the same
         // range in the same function, or the same results of the same types, after as many steps and at the same depth

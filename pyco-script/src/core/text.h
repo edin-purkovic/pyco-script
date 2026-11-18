@@ -9,9 +9,19 @@ namespace pyco_script
     {
         // ---- the byte hash ------------------------------------------------------------------------------------------
 
+        // rapidhash's three secrets: odd 64-bit constants with about half their bits set, which hash_bytes's multiplies
+        // read (named here so the core suite holds what a map's seed rests on, below).
+        constexpr uint64_t HASH_SECRETS[3] = {0x2D358DCCAA6C78A5ull, 0x8BB84B93962EACC9ull, 0x4B33A62ED433D4A3ull};
+
         // A 64-bit hash of `length` bytes, after rapidhash's construction: words read little-endian, mixed by a 128-bit
         // multiply and a fold. No hash is observable (maps in the language keep insertion order, and no compiler output
         // depends on a map's order), so the function may change in any version.
+        // A map's seed rests on its keys being a string's bytes (005/07 AQ243). A multiply's operand is a word of the
+        // key XOR a secret, with no seed in it, so a key holding a secret's bytes where a multiply reads them makes the
+        // product 0 and hashes alike under every seed. None of the secrets' bytes there can lie in valid UTF-8, which
+        // every string is (10); the core suite's `byte_hash_secrets_lie_in_no_string` finds every such place and holds
+        // it, so a changed secret or a new read fails a case. Bytes that are not a string's, or a struct's fields
+        // combined, take no product whose operand is the key's bits alone (M5's keys, the map's keyed chain).
         uint64_t hash_bytes(const void *bytes, size_t length, uint64_t seed);
 
         // ---- string views -------------------------------------------------------------------------------------------

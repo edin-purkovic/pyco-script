@@ -40,8 +40,9 @@ gets.
 - **The newest baseline** is what each stage's last half runs `--benchmark --against` on, alone (the auditor's ruling
   on AQ137, 2026-11-10). A warning is a finding to explain or fix before that stage's commit. A stage whose figures
   moved past their spread, either way, records its own baseline, a `--benchmark` run's own output on its frozen bytes
-  on `release`, and keeps the earlier ones as their stages' records: `m3-baseline.txt` (M3, 11-2) and
-  `005-05-baseline.txt` (stage 05's, after AQ137 took fib and tak 26% and 27% below M3's). It is taken by
+  on `release`, and keeps the earlier ones as their stages' records: `m3-baseline.txt` (M3, 11-2),
+  `005-05-baseline.txt` (stage 05's, after AQ137 took fib and tak 26% and 27% below M3's) and `005-06-baseline.txt`
+  (stage 06's, 501a854's release build, from R40's timed round 2; 005/06 R48). It is taken by
   `tools/verification/baseline.sh`, which writes the file as git stores it, with no carriage return (AQ150), and its
   one-file manifest.
 - **The other runtimes,** by hand only: `bash benchmarks/other/run.sh` runs fib, loops and mandelbrot on what macOS

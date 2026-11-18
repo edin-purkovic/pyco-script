@@ -473,6 +473,29 @@ PYCO_SCRIPT_OPCODE(fixed_swap, fixed_method, extended, none, address, TRAP_INDEX
 // its bounds' bits read as uint64s, the first c's and the end the second word's low byte's register, `..=`'s end and a
 // negative index made so by codegen, so `first <= end <= length` is the whole test, outside it `index_out_of_bounds`.
 PYCO_SCRIPT_OPCODE(fixed_slice, fixed_slice, primary, none, address, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none, none, none, a, "a's array = a copy of b's fixed array's elements from index c to the second word's end, trapping outside it")
+// Maps (plans/005-data 07 R1, R2, R4, R8, R14). Each map reference is a map slot's, a record of kind `map`: a word that
+// points at a block (its header, its entries in insertion order, each its stored hash, key and value, then its tagged
+// index) or is 0 for the empty map. A key or a value is a register of its scalar type, or a reference read to a slot of
+// its record. A row that writes a map first decides its own traps, then makes the map its own (R8: written in place
+// only when its count is 1, else a copy of its live entries, compacted as it copies); a length past 2^31 - 1, bytes
+// past 2^32 - 1, or the allocator's refusal is `out_of_memory`, the map as it was. A removal on a map of its own
+// compacts in place, past R2's bound, and allocates nothing. The rows a loop runs each step are primary (R14): a
+// lookup, an insert or replace, the next live entry, and a scalar key or value at a position, its type in the second
+// word's low byte; the rest extended. An entry's key or value at a position
+// that names no live entry, which `map_next` never gives but no rule can hold, is `index_out_of_bounds`.
+PYCO_SCRIPT_OPCODE(map_lookup, map_at, primary, none, address, 0, none, none, none, a, "a's ?V = b's map's value at key c, or none")
+PYCO_SCRIPT_OPCODE(map_insert, map_at, primary, none, address, TRAP_OUT_OF_MEMORY, none, none, none, a, "a's map's value at key b = c, a new key appended, a present one's value replaced in its place")
+PYCO_SCRIPT_OPCODE(map_next, map_at, primary, int32, address, 0, none, none, none, none, "a = the position of b's map's first live entry at or after position c, or -1")
+PYCO_SCRIPT_OPCODE(map_key_at, map_at, primary, scalar, address, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, none, "a = the key of b's map's live entry at position c, of the scalar type in the second word's low byte")
+PYCO_SCRIPT_OPCODE(map_value_at, map_at, primary, scalar, address, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, none, "a = the value of b's map's live entry at position c, of the scalar type in the second word's low byte")
+PYCO_SCRIPT_OPCODE(map_length, map_method, extended, int32, address, 0, none, none, none, none, "a = b's map's length")
+PYCO_SCRIPT_OPCODE(map_contains, map_method, extended, boolean, address, 0, none, none, none, none, "a = whether b's map holds key c")
+PYCO_SCRIPT_OPCODE(map_remove, map_method, extended, none, address, TRAP_OUT_OF_MEMORY, none, none, none, a_and_b, "a's ?V = b's map's value at key c, removed, or none")
+PYCO_SCRIPT_OPCODE(map_clear, map_method, extended, none, address, 0, none, none, none, a, "a's map emptied: let go of when shared, its entries released in place when its own")
+PYCO_SCRIPT_OPCODE(map_keys, map_method, extended, none, address, TRAP_OUT_OF_MEMORY, none, none, none, a, "a's []K = b's map's keys in order")
+PYCO_SCRIPT_OPCODE(map_values, map_method, extended, none, address, TRAP_OUT_OF_MEMORY, none, none, none, a, "a's []V = b's map's values in order")
+PYCO_SCRIPT_OPCODE(map_key_at_record, map_method, extended, none, address, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, a, "a's slot = a copy of the key of b's map's live entry at position c")
+PYCO_SCRIPT_OPCODE(map_value_at_record, map_method, extended, none, address, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, a, "a's slot = a copy of the value of b's map's live entry at position c")
 // A trap carrying a message (R28): `assert`'s and `must`'s, `a` the trap and `b` the string its failing path made.
 PYCO_SCRIPT_OPCODE(trap_message, trap_message, extended, none, address, TRAP_ASSERTION_FAILED | TRAP_NONE_UNWRAPPED | TRAP_FAILURE_UNWRAPPED, none, none, none, none, "raise the trap in a, b's string its message")
 // An element by reference (plans/005-data 06 R4, R43), a record element's: its index compared in full against the

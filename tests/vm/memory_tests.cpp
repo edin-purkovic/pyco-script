@@ -165,6 +165,8 @@ void array_programs_run_as_the_evaluator_runs_them(test::context_t *context)
             {FIXED_FUNCTIONS, &FIXED_MEMORY, "the fixed program", "the fixed program with debug info", {7, 5, 7, 5, 7, 2}, 6},
             {FIXED_COUNTED_FUNCTIONS, &FIXED_COUNTED_MEMORY, "the counted fixed program", "the counted fixed program with debug info", {1, 2}, 2},
             {METHOD_FUNCTIONS, &METHOD_MEMORY, "the methods program", "the methods program with debug info", {5, 1, 2, 3, 7, 4, 8, 0, 1, 3, 0, 6, 3}, 13},
+            // The map program (005/07): every map row, a copy on write of the program's map built at load.
+            {MAP_FUNCTIONS, &MAP_MEMORY, "the map program", "the map program with debug info", {5, 2, 1, 2, 0, 3, 7, 0}, 8},
         };
         const evaluator::limits_t fixed_limits = {.recursion_limit = 64, .step_budget = 1000};
         for (const fixed_program_t &fixed : fixed_programs)
@@ -1365,6 +1367,15 @@ void each_rows_unpaid_work_is_its_formula(test::context_t *context)
         {"a struct of strings copied", "s :: struct { a string, b string }\n\nf :: function(n int) int {\n    x := s{ .a = \"ab{n}\" }\n    y := x\n    return y.a.length()\n}" PYCO_SCRIPT_MAIN, 1, 408, 632}, // the struct's 16 counted bytes zeroed, moved and released, its string's 8 copied and moved, in the `counted` class (AQ204), weighted 4 and 4
         {"a string array cleared", "f :: function(n int) int {\n    a := [\"ab{n}\", \"cd\"]\n    a.clear()\n    return a.length()\n}" PYCO_SCRIPT_MAIN, 1, 344, 544}, // each string's 8 counted bytes retained, released at the clear and at the second push's growth, weighted 4
         {"a fixed array of strings zeroed", "f :: function(n int) int {\n    a := [4]string{}\n    a[0] = \"x{n}\"\n    a = [4]string{}\n    return a[0].length()\n}" PYCO_SCRIPT_MAIN, 1, 992, 1480}, // the [4]string's 32 counted bytes zeroed, moved and released, its element's 8 stored and loaded, weighted 4
+        // 005/07 R13: a map's rows, in the `hashed`, `probed`, `rebuilt`, `copied` and `counted` classes.
+        // Each literal of a run-time part is its inserts in order; an entry is its key's bytes and its value's, the
+        // interpreter's their leaves, 8 bytes each; an insert's index share is two slots, 16 bytes.
+        {"a map's string key looked up", "f :: function(n int) int {\n    m := [\"ab\": 1, \"cd{n}\": 2]\n    return m[\"cd{n}\"] ?? 0\n}" PYCO_SCRIPT_MAIN, 1, 947, 1264}, // hashed 2 + 3 + 3; probed 0, one key and two (8 + 16 of words, 24 as leaves); two entries appended (12 + 16 each, 32 as leaves)
+        {"a map copied on write", "f :: function(n int) int {\n    m := [1: 2, 3: n]\n    c := m\n    c[5] = 6\n    return c.length() + m.length()\n}" PYCO_SCRIPT_MAIN, 1, 328, 1072}, // the copy's two entries copied; probed 0, one key and two (12 bytes, 24 as leaves); three entries appended (8 + 16 each, 32 as leaves)
+        {"a map's keys", "f :: function(n int) int {\n    m := [n: 1, 2: 3]\n    k := m.keys()\n    return k.length()\n}" PYCO_SCRIPT_MAIN, 1, 224, 704}, // the two keys copied; probed one key (4, 8 as a leaf); two entries appended (24 each, 32 as leaves)
+        {"a program's map written", "f :: function(n int) int {\n    m := [\"ab\": 1, \"cde\": 2]\n    m[\"x\"] = n\n    return m.length()\n}" PYCO_SCRIPT_MAIN, 1, 636, 680}, // hashed 2 + 3, the copy's keys hashed again under the run's seed (AQ248), and "x"'s 1;
+        // by class, the evaluator's 58 16 0 56 6 16 28 and the interpreter's 72 0 0 72 6 16 32
+        {"a map's key removed", "f :: function(n int) int {\n    m := [1: n, 2: 3, 4: 5]\n    _ = m.remove(1)\n    return m.length()\n}" PYCO_SCRIPT_MAIN, 1, 276, 1360}, // probed 0, 1, 2 keys and the removal's 3 (24 bytes, 48 as leaves); three entries appended and the removal's later two moved, the interpreter's bound all three (88, 144)
     };
 #undef PYCO_SCRIPT_MAIN
     for (const row_t &row : ROWS)
@@ -1384,10 +1395,17 @@ void each_rows_unpaid_work_is_its_formula(test::context_t *context)
         {
             printf("%s: ran %u, interpreted %u, the evaluator's unpaid bytes %llu (%llu expected), the interpreter's %llu (%llu expected)\n", row.name, ran, interpreted, static_cast<unsigned long long>(outcome.unpaid_bytes),
                    static_cast<unsigned long long>(row.evaluator), static_cast<unsigned long long>(expected.unpaid_bytes), static_cast<unsigned long long>(row.interpreter));
-            printf("  by class, copied, walked, searched and counted: the evaluator's %llu, %llu, %llu, %llu; the interpreter's %llu, %llu, %llu, %llu\n", static_cast<unsigned long long>(outcome.unpaid_by_class[0]),
-                   static_cast<unsigned long long>(outcome.unpaid_by_class[1]), static_cast<unsigned long long>(outcome.unpaid_by_class[2]), static_cast<unsigned long long>(outcome.unpaid_by_class[3]),
-                   static_cast<unsigned long long>(expected.unpaid_by_class[0]), static_cast<unsigned long long>(expected.unpaid_by_class[1]), static_cast<unsigned long long>(expected.unpaid_by_class[2]),
-                   static_cast<unsigned long long>(expected.unpaid_by_class[3]));
+            printf("  by class, copied, walked, searched, counted, hashed, probed and rebuilt: the evaluator's");
+            for (uint32_t index = 0; index < evaluator::UNPAID_CLASSES; index++)
+            {
+                printf(" %llu", static_cast<unsigned long long>(outcome.unpaid_by_class[index]));
+            }
+            printf("; the interpreter's");
+            for (uint32_t index = 0; index < interpreter::UNPAID_CLASSES; index++)
+            {
+                printf(" %llu", static_cast<unsigned long long>(expected.unpaid_by_class[index]));
+            }
+            printf("\n");
             core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
             if (ir::dump_function(&built.ir, &built.model, &built.interner, &built.registry, function, &out) && bytecode::disassemble(bytecode::program(&program), &built.registry, &out))
             {

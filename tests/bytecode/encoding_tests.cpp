@@ -222,10 +222,19 @@ static instruction_t _sample(opcode_t opcode)
         break;
     case format_t::array_insert:
     case format_t::fixed_method:
+    case format_t::map_method:
         instruction.a = 1;
         instruction.b = 2;
         instruction.c = 254;
         instruction.word = 0xABCDEF00;
+        break;
+    // A map's primary rows (005/07): a, b and c in the first word, the map's record above the second word's low byte,
+    // a scalar part's type in it.
+    case format_t::map_at:
+        instruction.a = 1;
+        instruction.b = 2;
+        instruction.c = 254;
+        instruction.word = 0xABCDEF07;
         break;
     }
     return instruction;
@@ -387,7 +396,10 @@ static _layout_t _layout(opcode_t opcode)
     case format_t::array_reserve:
     case format_t::array_insert:
     case format_t::fixed_method:
-        return {true, true, false, 2, UINT32_MAX}; // the method or flags, or `c`, and what is above them (005/06-2c)
+    case format_t::map_method:
+        return {true, true, false, 2, UINT32_MAX}; // the method or flags, or `c`, and what is above them (005/06-2c, 07)
+    case format_t::map_at:
+        return {true, true, true, 2, UINT32_MAX}; // the map's record above a scalar part's type or 0 (005/07)
     }
     return {};
 }
@@ -572,9 +584,24 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         {{.opcode = opcode_t::fixed_sort, .a = 1, .b = 0, .c = 0, .d = 0, .word = 4u << 8}, "1", "", -1},
         {{.opcode = opcode_t::fixed_reversed, .a = 1, .b = 2, .c = 0, .d = 0, .word = 4u << 8}, "12", "", -1},
         {{.opcode = opcode_t::fixed_swap, .a = 1, .b = 2, .c = 3, .d = 0, .word = 4u << 8}, "123", "", -1},
+        // A map's rows (005/07): `a` written where the row gives a scalar, else read, a reference; then b and c as the
+        // row reads them; the map's record, and a scalar part's type, no register.
+        {{.opcode = opcode_t::map_lookup, .a = 1, .b = 2, .c = 3, .d = 0, .word = 5u << 8}, "123", "", -1},
+        {{.opcode = opcode_t::map_insert, .a = 1, .b = 2, .c = 3, .d = 0, .word = 5u << 8}, "123", "", -1},
+        {{.opcode = opcode_t::map_next, .a = 1, .b = 2, .c = 3, .d = 0, .word = 5u << 8}, "23", "1", -1},
+        {{.opcode = opcode_t::map_key_at, .a = 1, .b = 2, .c = 3, .d = 0, .word = 4u | 5u << 8}, "23", "1", -1},
+        {{.opcode = opcode_t::map_value_at, .a = 1, .b = 2, .c = 3, .d = 0, .word = 4u | 5u << 8}, "23", "1", -1},
+        {{.opcode = opcode_t::map_length, .a = 1, .b = 2, .c = 0, .d = 0, .word = 5u << 8}, "2", "1", -1},
+        {{.opcode = opcode_t::map_contains, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u | 5u << 8}, "23", "1", -1},
+        {{.opcode = opcode_t::map_remove, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u | 5u << 8}, "123", "", -1},
+        {{.opcode = opcode_t::map_clear, .a = 1, .b = 0, .c = 0, .d = 0, .word = 5u << 8}, "1", "", -1},
+        {{.opcode = opcode_t::map_keys, .a = 1, .b = 2, .c = 0, .d = 0, .word = 5u << 8}, "12", "", -1},
+        {{.opcode = opcode_t::map_values, .a = 1, .b = 2, .c = 0, .d = 0, .word = 5u << 8}, "12", "", -1},
+        {{.opcode = opcode_t::map_key_at_record, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u | 5u << 8}, "123", "", -1},
+        {{.opcode = opcode_t::map_value_at_record, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u | 5u << 8}, "123", "", -1},
     };
-    // A slot for each format, the last a program constant's reference (plans/005-data 06 R41).
-    constexpr uint32_t FORMATS = static_cast<uint32_t>(format_t::constant_address) + 1;
+    // A slot for each format, the last a map's method's (plans/005-data 07).
+    constexpr uint32_t FORMATS = static_cast<uint32_t>(format_t::map_method) + 1;
     bytecode::registers_t registers = {};
     uint32_t reads[FORMATS] = {};
     uint32_t writes[FORMATS] = {};
@@ -593,8 +620,9 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         opcode_t opcode = static_cast<opcode_t>(index);
         format_t format = bytecode::opcode_info(opcode).format;
         // A call's and a return's registers are by their counts, an `array_call`'s by its method and a fixed method's
-        // by its row: each held by its own rows above.
-        if (format == format_t::extended || format == format_t::call || format == format_t::return_values || format == format_t::array_call || format == format_t::fixed_method)
+        // and a map's by its row: each held by its own rows above.
+        if (format == format_t::extended || format == format_t::call || format == format_t::return_values || format == format_t::array_call || format == format_t::fixed_method || format == format_t::map_at ||
+            format == format_t::map_method)
         {
             continue;
         }

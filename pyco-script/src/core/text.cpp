@@ -10,10 +10,10 @@ namespace pyco_script
     {
         // ---- the byte hash ------------------------------------------------------------------------------------------
 
-        // rapidhash's three secrets: odd 64-bit constants with about half their bits set.
-        constexpr uint64_t _SECRET_0 = 0x2D358DCCAA6C78A5ull;
-        constexpr uint64_t _SECRET_1 = 0x8BB84B93962EACC9ull;
-        constexpr uint64_t _SECRET_2 = 0x4B33A62ED433D4A3ull;
+        // rapidhash's three secrets (text.h).
+        constexpr uint64_t _SECRET_0 = HASH_SECRETS[0];
+        constexpr uint64_t _SECRET_1 = HASH_SECRETS[1];
+        constexpr uint64_t _SECRET_2 = HASH_SECRETS[2];
 
         // The 128-bit product of two words, folded to 64 bits.
         static uint64_t _mix(uint64_t first, uint64_t second)

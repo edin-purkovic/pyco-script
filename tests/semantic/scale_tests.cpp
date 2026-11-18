@@ -1024,3 +1024,110 @@ void lengths_through_structs_scale_linearly(test::context_t *context)
     // walk with no native stack by the chain's length, each once (a rescan per link would be quadratic).
     _scales_linearly(context, "lengths through structs", _phase_t::check, _write_lengths, _lengths_end_right, 65536);
 }
+
+// ---- a map literal's constant keys (AQ250) --------------------------------------------------------------------------
+
+// The 64-bit inverse of `x` (odd) by Newton's iteration, each step doubling its correct bits.
+static uint64_t _inverse(uint64_t x)
+{
+    uint64_t inverse = x;
+    for (uint32_t step = 0; step < 6; step++)
+    {
+        inverse *= 2 - x * inverse;
+    }
+    return inverse;
+}
+
+// core::mix64's inverse: each `x ^= x >> 33` its own inverse, each product undone by its constant's inverse.
+static uint64_t _unmix64(uint64_t value)
+{
+    value ^= value >> 33;
+    value *= _inverse(0xC4CEB9FE1A85EC53ull);
+    value ^= value >> 33;
+    value *= _inverse(0xFF51AFD7ED558CCDull);
+    value ^= value >> 33;
+    return value;
+}
+
+static void _put_wide(_written_t *written, uint64_t number)
+{
+    char digits[24];
+    int length = snprintf(digits, sizeof(digits), "%llu", static_cast<unsigned long long>(number));
+    written->kept = written->kept && core::append(&written->bytes, {.data = digits, .length = static_cast<uint32_t>(length)});
+}
+
+// `count` struct keys of two uint64s, each `b` chosen so the checker's key hash, mix64(mix64(a) ^ b), is one value for
+// every key, and the first key written again last: E0906 once.
+static void _write_one_hash(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "key :: struct { a uint64, b uint64 }\n\nSCORES :: [");
+    uint64_t target = _unmix64(0x0123456789ABCDEFull);
+    for (uint32_t index = 0; index <= count; index++)
+    {
+        uint64_t a = index < count ? index : 0;
+        _put(written, index == 0 ? "key { .a = " : ", key { .a = ");
+        _put_wide(written, a);
+        _put(written, ", .b = ");
+        _put_wide(written, target ^ core::mix64(a));
+        _put(written, " }: 0");
+    }
+    _put(written, "]\n\nmain :: function() int {\n    return SCORES.length()\n}\n");
+    _end_part(written);
+}
+
+static bool _one_hash_ends_right(const compiled_program_t *compiled, uint32_t count)
+{
+    PYCO_SCRIPT_UNUSED(count);
+    return _ends(compiled, semantic::status_t::failed, 1) && diagnostics::diagnostic(&compiled->diagnostics, 0).code == code_t::e0906;
+}
+
+// `count` struct keys naming one string constant of 32 * `count` bytes beside their numbers.
+static void _write_one_long_name(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "key :: struct { name string, number int }\n\nLONG :: \"");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "abcdefghijklmnopqrstuvwxyzabcdef");
+    }
+    _put(written, "\"\n\nSCORES :: [");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, index == 0 ? "key { .name = LONG, .number = " : ", key { .name = LONG, .number = ");
+        _put_number(written, index);
+        _put(written, " }: 0");
+    }
+    _put(written, "]\n\nmain :: function() int {\n    return SCORES.length()\n}\n");
+    _end_part(written);
+}
+
+static bool _compiles_clean(const compiled_program_t *compiled, uint32_t count)
+{
+    PYCO_SCRIPT_UNUSED(count);
+    return _ends(compiled, semantic::status_t::compiled, 0);
+}
+
+void map_keys_of_one_hash_meet_as_neighbours(test::context_t *context)
+{
+    // AQ250: three struct keys of one checker hash, the first written again last, between them a key of the same hash.
+    // E0906's order is the hash and then the constants' own order, so the two equal keys meet as neighbours: E0906
+    // once. Ordered by the hash alone they keep the written order, and the second is never told. Untimed, beside the
+    // ladder below, so a table's first pass sees it.
+    clock_t ticks = 0;
+    bool right = false;
+    PYCO_SCRIPT_REQUIRE(context, _run(context, _phase_t::check, _write_one_hash, _one_hash_ends_right, 2, &ticks, &right));
+    PYCO_SCRIPT_CHECK(context, right);
+}
+
+void map_literal_keys_scale_linearly(test::context_t *context)
+{
+    // AQ250: a map literal's constant keys cost the checker n log n in the source's bytes, whatever they are. Keys of
+    // one hash meet as neighbours in E0906's order, the hash and then the constants' own order, never as pairs of a
+    // run; and a string constant named by every key is hashed once and compared by its run in the pool, its bytes not
+    // read again.
+    _scales_linearly(context, "map keys of one hash", _phase_t::check, _write_one_hash, _one_hash_ends_right, 8000);
+    _scales_linearly(context, "map keys naming one long string", _phase_t::check, _write_one_long_name, _compiles_clean, 8000);
+}

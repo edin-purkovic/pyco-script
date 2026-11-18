@@ -62,9 +62,10 @@ namespace pyco_script
                     return _append(dump, "(") && semantic::append_type_name(dump->out, &dump->model->types, row.checker_type) && _append(dump, ")") &&
                            (whole || _append(dump, row.which == semantic::RESULT_FAILED ? ".failed" : ".ok"));
                 }
-                if (row.kind == structure_kind_t::array || row.kind == structure_kind_t::fixed || row.kind == structure_kind_t::string)
+                if (row.kind == structure_kind_t::array || row.kind == structure_kind_t::fixed || row.kind == structure_kind_t::string || row.kind == structure_kind_t::map)
                 {
-                    return semantic::append_type_name(dump->out, &dump->model->types, row.checker_type); // `[]int` and `[4]int` (005/06), `string`
+                    // `[]int` and `[4]int` (005/06), `[string: int]` (005/07), `string`.
+                    return semantic::append_type_name(dump->out, &dump->model->types, row.checker_type);
                 }
                 if (row.checker_type._value != 0)
                 {
@@ -231,8 +232,12 @@ namespace pyco_script
             case form_t::array_split:
                 written = written && _append(dump, " ") && _accesses(dump, row, 0);
                 break;
+            case form_t::map_measure:
+                written = written && _append(dump, " ") && _accesses(dump, row, 0);
+                break;
             case form_t::array_call:
-                // Its accesses, then its operands, each by its method (005/06-2c).
+            case form_t::map_call:
+                // Its accesses, then its operands, each by its method (005/06-2c) or its opcode (005/07).
                 written = written && _append(dump, " ") && _accesses(dump, row, 0) && (row.operand_count == 0 || (_append(dump, ", ") && _values(dump, operands, row.operand_count)));
                 break;
             case form_t::array_load:
@@ -294,10 +299,14 @@ namespace pyco_script
             case form_t::text:
             {
                 // Its destination, its value, then its text type, by its name or kind, and its specifier (005/05 R27).
-                static const char *const KINDS[] = {"scalar", "string", "struct", "enum", "cases", "payload", "optional", "result", "distinct", "array", "fixed"};
-                // A name for each kind, the last `fixed` (06-2b: a fixed array's text read past this table, UBSan's
-                // find).
-                static_assert(PYCO_SCRIPT_COUNT_OF(KINDS) == static_cast<uint32_t>(text_kind_t::fixed) + 1, "a name for each text kind");
+                // A name for each kind, from the one list (text_kinds.inc), so no kind reads past it (06-2b's fixed
+                // array and 07-1's map each did, UBSan's finds; AQ249).
+                static const char *const KINDS[] = {
+#define PYCO_SCRIPT_TEXT_KIND(name, written) written,
+#include "../bytecode/text_kinds.inc"
+#undef PYCO_SCRIPT_TEXT_KIND
+                };
+                static_assert(PYCO_SCRIPT_COUNT_OF(KINDS) == bytecode::TEXT_KIND_COUNT, "a name for each text kind");
                 const text_type_t &written_type = text_type(dump->program, row.immediate);
                 written = written && _append(dump, " ") && _accesses(dump, row, 0);
                 written = written && (row.operand_count == 0 || (_append(dump, ", ") && _value(dump, operands[0])));

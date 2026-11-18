@@ -78,10 +78,12 @@ enum class _mutation_t : uint32_t
     text,            // a text form's kind, name, operand, children or child, a format's flags, a text write's built-in or format (05 R27)
     array,           // an array's: its length, a row's element type or record, its word as a scalar, a value its reference (06 R15)
     element,         // an element reference's: a place retargeted under it, its mode, its record, its index (06 R43)
+    map,             // a map's: its length, two keys made equal, a row's record, its word, its cell, a value its reference (07 Q18)
     count,
 };
 
-static const char *const _MUTATION_NAMES[] = {"a bit", "a byte", "a word", "a register", "an opcode of its format", "an opcode byte", "a target", "a second word", "a record's field", "a section's extent", "a table's word", "a table directory's entry", "a debug entry", "a table's switch", "a load's type", "a trap's code", "a parameter's mode", "a read moved into a call's clobber", "two independent instructions swapped", "a register renamed", "the block cut short", "the block misaligned", "a call duplicated", "a memory section's word", "a memory row's operand", "a field reference's offset or window", "an enum's tag, union, case or case list", "an optional's presence, value, store, payload or write", "a string's word, bytes, move or slot", "a text form's, a format's or a text write's", "an array's length, type, record, word or value", "an element reference's place, mode, record or index"};
+static const char *const _MUTATION_NAMES[] = {"a bit", "a byte", "a word", "a register", "an opcode of its format", "an opcode byte", "a target", "a second word", "a record's field", "a section's extent", "a table's word", "a table directory's entry", "a debug entry", "a table's switch", "a load's type", "a trap's code", "a parameter's mode", "a read moved into a call's clobber", "two independent instructions swapped", "a register renamed", "the block cut short", "the block misaligned", "a call duplicated", "a memory section's word", "a memory row's operand", "a field reference's offset or window", "an enum's tag, union, case or case list", "an optional's presence, value, store, payload or write", "a string's word, bytes, move or slot", "a text form's, a format's or a text write's", "an array's length, type, record, word or value", "an element reference's place, mode, record or index",
+                                             "a map's length, keys, record, word, cell or value"};
 static_assert(PYCO_SCRIPT_COUNT_OF(_MUTATION_NAMES) == static_cast<uint32_t>(_mutation_t::count), "a name for each mutation");
 
 // The heap, whose blocks are exactly as large as asked for, as ASan sees them.
@@ -142,6 +144,7 @@ struct _change_t
     uint32_t text_kind;     // a text form's mutation's: which of the nine, from 1 (005/05 R27)
     uint32_t array_kind;    // an array's mutation's: which of the seven, from 1 (005/06 R15, R41, R25)
     uint32_t element_kind;  // an element reference's mutation's: which of the seventeen, from 1 (005/06 R43)
+    uint32_t map_kind;      // a map's mutation's: which of the six, from 1 (005/07 Q18)
 };
 
 constexpr uint32_t _ENUM_KINDS = 5;
@@ -150,6 +153,7 @@ constexpr uint32_t _STRING_KINDS = 6;
 constexpr uint32_t _TEXT_KINDS = 9;
 constexpr uint32_t _ARRAY_KINDS = 7;
 constexpr uint32_t _ELEMENT_KINDS = 17;
+constexpr uint32_t _MAP_KINDS = 6;
 
 // The block's 32-bit word at byte `offset`, read and written through memcpy, as the block's alignment may not hold.
 static uint32_t _word_at(const uint8_t *block, uint32_t offset)
@@ -1063,6 +1067,133 @@ static bool _mutate_array(const bytecode::program_t *program, uint8_t *block, te
         _set_byte(block, offset, 2, instruction.a, change);
         change->expects = true;
         change->expected = bytecode::rule_t::reference_read;
+        return true;
+    }
+}
+
+static bool _has_map(const bytecode::program_t *program)
+{
+    for (uint32_t index = 0; index < bytecode::record_count(program); index++)
+    {
+        if (bytecode::record(program, index).kind == bytecode::record_kind_t::map)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A map's mutation (plans/005-data 07 Q18), one of six: a program map's length one past its bytes (map_pool); a
+// program map's key made the one before it, two equal keys (map_pool, the check-only verifier's and the loader's one
+// verdict, R22); a map row's record, above its second word's low byte, one past it (refused by the first rule it
+// reaches); a map slot's `address_of` made a frame load of its word as a uint64 (memory_access); a map slot's
+// `address_of` made a program constant's cell (`_address_made_a_cell`); and an insert's value made the map's own
+// reference (refused). False when the block has nothing of the kind drawn.
+static bool _mutate_map(const bytecode::verified_program_t *verified, uint8_t *block, test::random_t *random, _change_t *change)
+{
+    const bytecode::program_t *program = bytecode::program(verified);
+    uint32_t kind = change->map_kind > 0 ? change->map_kind - 1 : test::below(random, _MAP_KINDS); // aimed, or drawn here
+    change->map_kind = kind + 1;
+    if (kind == 4)
+    {
+        return _address_made_a_cell(program, block, random, bytecode::record_kind_t::map, change);
+    }
+    uint32_t found = 0;
+    uint32_t offset = 0;
+    instruction_t instruction = {};
+    if (kind <= 1)
+    {
+        const bytecode::_header_t *header = reinterpret_cast<const bytecode::_header_t *>(program->block);
+        const uint32_t *directory = reinterpret_cast<const uint32_t *>(program->block + header->sections[static_cast<uint32_t>(bytecode::_section_t::map_directory)].offset);
+        uint32_t chosen = UINT32_MAX;
+        for (uint32_t index = 0; index < bytecode::map_count(program); index++)
+        {
+            if (bytecode::map_constant(program, index).length > kind && test::below(random, ++found) == 0)
+            {
+                chosen = index;
+            }
+        }
+        if (found == 0)
+        {
+            return false;
+        }
+        const uint32_t *entry = directory + 5 * chosen;
+        if (kind == 0)
+        {
+            // The directory's length word: the entry is five words, its length the third.
+            _set_word(block, static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(entry + 2) - program->block), entry[2] + 1, change);
+        }
+        else
+        {
+            // A key, other than the first, made the one before it: its bytes whole, at the map's first byte.
+            uint32_t key = bytecode::record(program, entry[0]).fields.data[0];
+            uint64_t key_size = key < bytecode::TYPE_COUNT ? bytecode::scalar_layout(static_cast<bytecode::type_t>(key)).size : bytecode::record_layout(verified, key - bytecode::RECORD_BASE).size;
+            uint32_t at = 1 + test::below(random, entry[2] - 1);
+            uint32_t first = header->sections[static_cast<uint32_t>(bytecode::_section_t::map_bytes)].offset + entry[1];
+            change->offset = static_cast<uint32_t>(first + at * key_size);
+            uint64_t shown_bytes = key_size < sizeof(uint64_t) ? key_size : sizeof(uint64_t);
+            change->before = 0;
+            memcpy(&change->before, block + first + at * key_size, static_cast<size_t>(shown_bytes));
+            memmove(block + first + at * key_size, block + first + (at - 1) * key_size, static_cast<size_t>(key_size));
+            change->after = 0;
+            memcpy(&change->after, block + first + at * key_size, static_cast<size_t>(shown_bytes));
+        }
+        change->expects = true;
+        change->expected = bytecode::rule_t::map_pool;
+        return true;
+    }
+    for (uint32_t function = 0; function < bytecode::function_count(program); function++)
+    {
+        bytecode::function_t shown = bytecode::function(program, function);
+        uint32_t words = 0;
+        instruction_t at_hand = {};
+        for (uint32_t at = 0; at < shown.code.count && bytecode::decode(shown.code.data, shown.code.count, at, &at_hand, &words); at += words)
+        {
+            bytecode::format_t format = bytecode::opcode_info(at_hand.opcode).format;
+            bool matches = false;
+            if (kind == 2)
+            {
+                matches = format == bytecode::format_t::map_at || format == bytecode::format_t::map_method;
+            }
+            else if (kind == 3 && at_hand.opcode == bytecode::opcode_t::address_of)
+            {
+                for (uint32_t slot = 0; slot < shown.slots.count && !matches; slot++)
+                {
+                    const bytecode::slot_t &row = shown.slots.data[slot];
+                    matches = row.kind == bytecode::slot_kind_t::memory && row.place == at_hand.word && row.record < bytecode::record_count(program) && bytecode::record(program, row.record).kind == bytecode::record_kind_t::map;
+                }
+            }
+            else if (kind == 5)
+            {
+                matches = at_hand.opcode == bytecode::opcode_t::map_insert;
+            }
+            if (matches && test::below(random, ++found) == 0)
+            {
+                offset = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(shown.code.data + at) - program->block);
+                instruction = at_hand;
+            }
+        }
+    }
+    if (found == 0)
+    {
+        return false;
+    }
+    switch (kind)
+    {
+    case 2:
+        // The record above the second word's low byte, one past it.
+        _set_word(block, offset + 4, instruction.word + (1u << 8), change);
+        change->rejects = true;
+        return true;
+    case 3:
+        _set_word(block, offset, bytecode::code_of(bytecode::opcode_t::load_frame) | static_cast<uint32_t>(instruction.a) << 8 | static_cast<uint32_t>(bytecode::type_t::uint64) << 16, change);
+        change->expects = true;
+        change->expected = bytecode::rule_t::memory_access;
+        return true;
+    default:
+        // The inserted value's register `c` made the map's reference, `a`.
+        _set_byte(block, offset, 3, instruction.a, change);
+        change->rejects = true;
         return true;
     }
 }
@@ -2717,6 +2848,15 @@ static void _mutate(const bytecode::verified_program_t *verified, uint8_t *block
         change->expects = false;
         change->rejects = false;
         break;
+    case _mutation_t::map:
+        if (_mutate_map(verified, block, random, change))
+        {
+            return;
+        }
+        change->map_kind = 0;
+        change->expects = false;
+        change->rejects = false;
+        break;
     case _mutation_t::swapped:
     {
         // Half of them aimed at a pair with a debug entry, a trapping instruction's, so an entry's move is met
@@ -3656,6 +3796,12 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     {
         list.allocator = context->allocator;
     }
+    // And each map kind's (005/07 Q18).
+    core::array_t<uint32_t> mapped_by[_MAP_KINDS] = {};
+    for (core::array_t<uint32_t> &list : mapped_by)
+    {
+        list.allocator = context->allocator;
+    }
     for (core::array_t<uint32_t> &list : enumerated_by)
     {
         list.allocator = context->allocator;
@@ -3746,6 +3892,20 @@ void bytecode_survives_mutated_programs(test::context_t *context)
             }
             PYCO_SCRIPT_REQUIRE(context, !made || core::push(&elemented_by[kind], index));
         }
+        for (uint32_t kind = 0; kind < _MAP_KINDS && _has_map(shown); kind++)
+        {
+            bool made = false;
+            for (uint32_t attempt = 0; attempt < 4 && !made; attempt++)
+            {
+                test::random_t tried = {.state = 7919u * (index + 1) + 31u * (kind + _ENUM_KINDS + _OPTIONAL_KINDS + _STRING_KINDS + _TEXT_KINDS + _ARRAY_KINDS + _ELEMENT_KINDS) + attempt};
+                _change_t probed = {.mutation = _mutation_t::map};
+                probed.map_kind = kind + 1;
+                PYCO_SCRIPT_REQUIRE(context, _copy(shown->block, shown->size, 0, &scratch));
+                made = _mutate_map(&blocks.data[index].program, scratch.program.block, &tried, &probed);
+                _free_copy(&scratch);
+            }
+            PYCO_SCRIPT_REQUIRE(context, !made || core::push(&mapped_by[kind], index));
+        }
         // AQ123: each enum and optional kind's blocks, those where a probe makes it, four tries each, since a kind's
         // own draw may pass over its candidates; a kind is then drawn first and its block from these, so every run
         // makes each kind, where a draw of the block first left one unmade one run in five.
@@ -3791,6 +3951,10 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     {
         PYCO_SCRIPT_CHECK(context, elemented_by[kind].count > 0);
     }
+    for (uint32_t kind = 0; kind < _MAP_KINDS; kind++)
+    {
+        PYCO_SCRIPT_CHECK(context, mapped_by[kind].count > 0);
+    }
     PYCO_SCRIPT_CHECK(context, tabled.count > 0 && trapping.count > 0 && messaged > 0 && structured.count > 0 && fielded.count > 0 && entried.count > 0 && enumerated.count > 0 && optionaled.count > 0 && stringed.count > 0);
     uint64_t seed = test::seed(context);
     test::random_t random = {.state = seed};
@@ -3810,6 +3974,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     uint32_t text_kinds[_TEXT_KINDS] = {};         // a text form's by kind (005/05 R27)
     uint32_t array_kinds[_ARRAY_KINDS] = {};       // an array's by kind (005/06 R15)
     uint32_t element_kinds[_ELEMENT_KINDS] = {};   // an element reference's by kind (005/06 R43)
+    uint32_t map_kinds[_MAP_KINDS] = {};           // a map's by kind (005/07 Q18)
     // Each mutation as made, a structured one finding nothing to change counted as the bit it fell back to.
     uint32_t applied[static_cast<uint32_t>(_mutation_t::count)] = {};
     uint32_t drawings[static_cast<uint32_t>(_mutation_t::count)] = {}; // each mutation's drawings so far
@@ -3830,6 +3995,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
                               : mutation == _mutation_t::text      ? turn % _TEXT_KINDS
                               : mutation == _mutation_t::array     ? turn % _ARRAY_KINDS
                               : mutation == _mutation_t::element   ? turn % _ELEMENT_KINDS
+                              : mutation == _mutation_t::map       ? turn % _MAP_KINDS
                                                                    : 0;
         const core::array_t<uint32_t> *drawn = mutation == _mutation_t::call_duplicated ? &calling
                                                : tabling                                ? &tabled
@@ -3841,6 +4007,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
                                                : mutation == _mutation_t::text            ? &texted_by[kind_drawn]
                                                : mutation == _mutation_t::array           ? &arrayed_by[kind_drawn]
                                                : mutation == _mutation_t::element         ? &elemented_by[kind_drawn]
+                                               : mutation == _mutation_t::map             ? &mapped_by[kind_drawn]
                                                : mutation == _mutation_t::swapped       ? &entried
                                                : memory                                 ? &structured
                                                                                         : nullptr;
@@ -3857,6 +4024,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         change.text_kind = mutation == _mutation_t::text && aimed ? kind_drawn + 1 : 0;
         change.array_kind = mutation == _mutation_t::array && aimed ? kind_drawn + 1 : 0;
         change.element_kind = mutation == _mutation_t::element && aimed ? kind_drawn + 1 : 0;
+        change.map_kind = mutation == _mutation_t::map && aimed ? kind_drawn + 1 : 0;
         PYCO_SCRIPT_REQUIRE(context, _mutate_copy(&chosen.program, mutation, &copy, &random, &change));
         applied[static_cast<uint32_t>(change.mutation)]++;
         trapping_pairs += change.trapping_pairs;
@@ -3866,6 +4034,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         text_kinds[change.text_kind > 0 ? change.text_kind - 1 : 0] += change.mutation == _mutation_t::text && change.text_kind > 0 ? 1 : 0;
         array_kinds[change.array_kind > 0 ? change.array_kind - 1 : 0] += change.mutation == _mutation_t::array && change.array_kind > 0 ? 1 : 0;
         element_kinds[change.element_kind > 0 ? change.element_kind - 1 : 0] += change.mutation == _mutation_t::element && change.element_kind > 0 ? 1 : 0;
+        map_kinds[change.map_kind > 0 ? change.map_kind - 1 : 0] += change.mutation == _mutation_t::map && change.map_kind > 0 ? 1 : 0;
         entries_moved += change.entry_moved ? 1 : 0;
         far_entries += change.mutation == _mutation_t::directory_entry && change.after >= _FAR_ENTRY ? 1 : 0;
         moved_indices += change.expects && change.expected == bytecode::rule_t::table_index ? 1 : 0;
@@ -3873,6 +4042,10 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         // misaligned copy is accepted (block_size), so the block is the allocation, exactly its size.
         bytecode::verified_program_t verified_program = {};
         bytecode::rejection_t rejection = {};
+        // R22's one verdict: the check-only verifier's, run first since the loading one takes the block it accepts, is
+        // the loading one's, a constant map's equal keys among the rules both hold (plans/005-data 07).
+        bytecode::rejection_t checked_rejection = {};
+        bytecode::verified_t checked = bytecode::verify(nullptr, &copy.program, &checked_rejection);
         bytecode::verified_t verified = bytecode::verify(nullptr, &copy.program, &rejection, &verified_program, bytecode::verify_options_t{.audit_pins = true}); // the pins' counts held to their walk (06 R43)
         const char *what = nullptr;
         core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
@@ -3881,9 +4054,13 @@ void bytecode_survives_mutated_programs(test::context_t *context)
             PYCO_SCRIPT_REQUIRE(context, bytecode::program(&verified_program)->block == copy.allocation);
             copy = {};
         }
-        if (verified == bytecode::verified_t::refused)
+        if (verified == bytecode::verified_t::refused || checked == bytecode::verified_t::refused)
         {
             what = "verifying it was refused on the heap";
+        }
+        else if (checked != verified || (verified == bytecode::verified_t::rejected && (checked_rejection.rule != rejection.rule || checked_rejection.function != rejection.function || checked_rejection.offset != rejection.offset)))
+        {
+            what = "the check-only verifier and the loading one gave two verdicts (R22)";
         }
         else if (_keeps_valid(change.mutation) && verified != bytecode::verified_t::accepted)
         {
@@ -3979,6 +4156,13 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     {
         PYCO_SCRIPT_CHECK(context, array_kinds[kind] > 0);
     }
+    printf("pyco-script-spec-tests: the bytecode fuzz's map mutations (005/07 Q18): a map's length %u, two keys made equal %u, a row's record %u, a word loaded as a scalar %u, an address made a constant's cell %u, an "
+           "inserted value its map's reference %u\n",
+           map_kinds[0], map_kinds[1], map_kinds[2], map_kinds[3], map_kinds[4], map_kinds[5]);
+    for (uint32_t kind = 0; kind < _MAP_KINDS && count >= 2000; kind++)
+    {
+        PYCO_SCRIPT_CHECK(context, map_kinds[kind] > 0);
+    }
     printf("pyco-script-spec-tests: the bytecode fuzz's mutations as made:");
     for (uint32_t mutation = 0; mutation < static_cast<uint32_t>(_mutation_t::count); mutation++)
     {
@@ -4042,6 +4226,10 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         core::destroy(&list);
     }
     for (core::array_t<uint32_t> &list : elemented_by)
+    {
+        core::destroy(&list);
+    }
+    for (core::array_t<uint32_t> &list : mapped_by)
     {
         core::destroy(&list);
     }
@@ -4150,9 +4338,9 @@ bool fuzz_block(void *user_data, const uint8_t *data, size_t size)
 // a wide `text`, AQ200's own, appended to a growing string each step and that whole string `per` times into an
 // emptied one, to the budget; many functions of no loop, each doubling a 65,535-wide `text` 8 times, to 16 MB, and
 // appending it `per` times into an emptied string, to the block's largest size, which make their bytes with no step,
-// the first function's past the bound and the rest refused at once; and, making none, the largest
-// fixed array a frame holds copied and compared each step, to the budget. A shape that makes bytes must end at the
-// input's work, else it measured something else.
+// the first function's past the bound and the rest refused at once; and, making none, two fixed arrays of half the
+// run's cap together copied and compared each step, to the unpaid cap (AQ201's class; AQ251). A shape that makes bytes,
+// or does work no step pays, must end at the input's work, else it measured something else.
 enum class _block_kind_t : uint32_t
 {
     arithmetic, // a loop of `per` statements, or a loop calling a function of them
@@ -4178,13 +4366,28 @@ struct _block_shape_t
 // AQ201's shapes' two long equal strings, `s` and `t`: a 65,535-wide `text` doubled 8 times, 16 MB, and a copy.
 #define PYCO_SCRIPT_LONG_STRINGS "    s := \"{n:65535}\"\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    s += s\n    t := \"\"\n    t += s\n"
 
-// The frame shape's fixed arrays' bytes in all, two `[N]int`s: 2^30, half the frame memory a function may hold
-// (E9916), unless `--fuzz-frame-bytes=<n>` measures a smaller one first.
-static uint64_t _frame_bytes = uint64_t{1} << 30;
+// The frame shape's fixed arrays' bytes in all, two `[N]int`s: half the run's cap (differential::RUN_BYTES_MOST), the
+// rest left to the evaluator's own needs, unless `--fuzz-frame-bytes=<n>` measures another first. The frame is made at
+// the call, so a frame past the cap ends every run at the cap and none at the unpaid work the shape is there to
+// measure (AQ251: 2^30, half the frame memory a function may hold, E9916, since 06-2g).
+static uint64_t _frame_bytes = differential::RUN_BYTES_MOST / 2;
 
 void set_frame_bytes(uint64_t bytes)
 {
     _frame_bytes = bytes;
+}
+
+// The cost shapes' filter (`--fuzz-cost-shape=<text>`): a part of a shape's name, or null for every shape.
+static const char *_cost_shape = nullptr;
+
+void set_cost_shape(const char *text)
+{
+    _cost_shape = text;
+}
+
+bool cost_shape_chosen(const char *name)
+{
+    return _cost_shape == nullptr || strstr(name, _cost_shape) != nullptr;
 }
 
 // R43's shape: an array of arrays nested to the record depth's most around a `cell`, a `for &mutable` loop at each
@@ -4355,7 +4558,7 @@ void block_cost(test::context_t *context, uint32_t maximum_size)
                                      {"element writes under reference loops nested to the record depth's most (R43)", false, 200, _block_kind_t::element, nullptr, nullptr, "cell :: struct { x int, y int }\n\n"},
                                      {"a wide text appended whole to the budget (AQ200)", false, 16, _block_kind_t::wide_text},
                                      {"wide texts appended with no step, to the largest size (AQ200)", false, 200, _block_kind_t::straight},
-                                     {"the largest fixed arrays copied and compared to the budget (AQ200)", false, 1, _block_kind_t::frame},
+                                     {"two fixed arrays of half the run's cap copied and compared to the unpaid cap (AQ200, AQ251)", false, 1, _block_kind_t::frame},
                                      {"two long equal strings compared (AQ201)", false, 4, _block_kind_t::unpaid, PYCO_SCRIPT_LONG_STRINGS, "        x += if s == t then 1 else 0\n"},
                                      {"a long text searched for an absent pattern (AQ201)", false, 4, _block_kind_t::unpaid, PYCO_SCRIPT_LONG_STRINGS, "        x += if s.contains(\"      z\") then 1 else 0\n"},
                                      {"an insert and a remove at a large array's front (AQ201)", false, 4, _block_kind_t::unpaid, "    f := [1000000]int{}\n    a := f[0 ..< 1000000]\n",
@@ -4368,11 +4571,20 @@ void block_cost(test::context_t *context, uint32_t maximum_size)
                                      {"long equal strings sorted (AQ201)", false, 1, _block_kind_t::unpaid, PYCO_SCRIPT_LONG_STRINGS "    a := [s, t, s, t, s, t, s, t]\n", "        a.sort()\n"},
                                      {"empty strings' fixed array copied and zeroed (AQ204)", false, 4, _block_kind_t::unpaid, "    a := [100000]string{}\n    b := [100000]string{}\n",
                                       "        b = a\n        b = [100000]string{}\n"},
+                                     // 005/07 R13's, as the source target's (coverage_runs.cpp)
+                                     {"a long string key looked up (R13)", false, 4, _block_kind_t::unpaid, PYCO_SCRIPT_LONG_STRINGS "    m := [s: 1]\n", "        x += m[t] ?? 0\n"},
+                                     {"a map grown at its back and emptied at its front (R13)", false, 4, _block_kind_t::unpaid, "    m := [0: 0]\n    j := 1\n    k := 0\n",
+                                      "        m[j] = j\n        m[j + 1] = j\n        j += 2\n        _ = m.remove(k)\n        k += 1\n"},
+                                     {"a growing map looked up for an absent key (R13)", false, 4, _block_kind_t::unpaid, "    m := [0: 0]\n    j := 1\n", "        m[j] = j\n        j += 1\n        x += m[-1] ?? 0\n"},
                                      {"a struct of strings' fixed array copied and zeroed (AQ204)", false, 4, _block_kind_t::unpaid, "    a := [50000]w{}\n    b := [50000]w{}\n",
                                       "        b = a\n        b = [50000]w{}\n", "w :: struct { a string = \"ab\", b string = \"cd\" }\n\n"}};
     double most = 0;
     for (const _block_shape_t &shape : shapes)
     {
+        if (!cost_shape_chosen(shape.name))
+        {
+            continue;
+        }
         // One function's bytes, then four sizes aimed at an eighth, a quarter, a half and all of the maximum; the
         // shapes that make bytes, and the frame's, one size each: one function to its budget, or the largest block.
         bool passed = false;
@@ -4512,13 +4724,16 @@ void blocks_fuzzed_by_coverage(test::context_t *context)
     PYCO_SCRIPT_REQUIRE(context, _corpus(context, &specification, &blocks, &spread));
     core::array_t<fuzzer::seed_t> seeds = {.allocator = context->allocator};
     uint32_t largest = 0;
+    uint32_t mapped = 0; // the seeds holding a map's record, 09's examples' (005/07 Q18)
     for (uint32_t index = 0; index < blocks.count; index++)
     {
         const bytecode::program_t *program = bytecode::program(&blocks.data[index].program);
         largest = program->size > largest ? program->size : largest;
+        mapped += _has_map(program) ? 1 : 0;
         PYCO_SCRIPT_REQUIRE(context, core::push(&seeds, {.data = program->block, .size = program->size}));
     }
-    printf("pyco-script-spec-tests: the block target's seeds: %u blocks, the largest %u bytes\n", seeds.count, largest);
+    printf("pyco-script-spec-tests: the block target's seeds: %u blocks, %u of them with a map, the largest %u bytes\n", seeds.count, mapped, largest);
+    PYCO_SCRIPT_CHECK(context, mapped > 0);
     fuzzer::options_t options = {.seed = test::seed(context),
                                  .inputs = test::iterations(context, fuzzer::instrumented() ? 20000 : 2000),
                                  .maximum_size = 2 * largest,

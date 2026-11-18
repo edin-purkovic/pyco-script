@@ -293,7 +293,8 @@ namespace pyco_script
                    form == ir::form_t::array_measure || form == ir::form_t::array_load || form == ir::form_t::array_store || form == ir::form_t::array_push || form == ir::form_t::array_pop || form == ir::form_t::array_slice ||
                    form == ir::form_t::array_record_load || form == ir::form_t::array_record_store || form == ir::form_t::array_record_push || form == ir::form_t::array_record_pop || form == ir::form_t::array_split ||
                    form == ir::form_t::fixed_load || form == ir::form_t::fixed_store || form == ir::form_t::fixed_record_load || form == ir::form_t::fixed_record_store || form == ir::form_t::fixed_fill ||
-                   form == ir::form_t::fixed_record_fill || form == ir::form_t::fixed_slice || form == ir::form_t::array_call || form == ir::form_t::element_reference;
+                   form == ir::form_t::fixed_record_fill || form == ir::form_t::fixed_slice || form == ir::form_t::array_call || form == ir::form_t::element_reference || form == ir::form_t::map_call ||
+                   form == ir::form_t::map_measure;
         }
 
         // Whether access `access` of `row` only reads its slot, through a reference that a program constant's
@@ -974,6 +975,9 @@ namespace pyco_script
                     case ir::form_t::fixed_record_fill:
                     case ir::form_t::fixed_slice:
                     case ir::form_t::array_call:
+                    // A map's scalar key and value and a loop's position likewise (005/07).
+                    case ir::form_t::map_call:
+                    case ir::form_t::map_measure:
                         // A string's offsets in registers, a constant loaded into one (005/05), and a text write's
                         // scalar value (R27).
                         for (uint32_t slot = 0; slot < row.operand_count; slot++)
@@ -1679,6 +1683,13 @@ namespace pyco_script
             case ir::opcode_t::fixed_load:
             case ir::opcode_t::return_values:
             case ir::opcode_t::trap_message:
+            case ir::opcode_t::map_length:
+            case ir::opcode_t::map_contains:
+            case ir::opcode_t::map_next:
+            // A key or a value read out of an entry writes its slot when it is a record, its first access; taken as
+            // read, so the slot is zeroed first if anything reads it before, which costs nothing it needs.
+            case ir::opcode_t::map_key_at:
+            case ir::opcode_t::map_value_at:
                 return _slot_effect_t::reads;
             case ir::opcode_t::copy:
             case ir::opcode_t::copy_constant:
@@ -1703,6 +1714,12 @@ namespace pyco_script
             case ir::opcode_t::array_push_record:
             case ir::opcode_t::fixed_store_record:
             case ir::opcode_t::fixed_fill_record:
+            // A map's lookup, keys and values write their destination, its first access, and read the map; an insert
+            // writes the map, its first access, and only reads its key's and value's slots.
+            case ir::opcode_t::map_lookup:
+            case ir::opcode_t::map_keys:
+            case ir::opcode_t::map_values:
+            case ir::opcode_t::map_insert:
                 return _slot_effect_t::writes_first;
             case ir::opcode_t::call:
             case ir::opcode_t::store:
@@ -1718,6 +1735,8 @@ namespace pyco_script
             case ir::opcode_t::array_swap:
             case ir::opcode_t::fixed_store:
             case ir::opcode_t::fixed_fill:
+            case ir::opcode_t::map_remove:
+            case ir::opcode_t::map_clear:
                 return _slot_effect_t::writes_all;
             case ir::opcode_t::zero:
                 return _slot_effect_t::zeroes;

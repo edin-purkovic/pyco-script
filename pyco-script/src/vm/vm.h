@@ -46,6 +46,10 @@ namespace pyco_script
             // and at most the limit, so a host that wants no allocation during a run gives all the limit lets it use.
             uint32_t register_capacity;
             bool relocate_at_every_call; // a test mode (R2): every call moves both stacks to new blocks
+            // The seed a map the run makes hashes its keys under (plans/005-data 07 R21): the VM's internal option, 0
+            // by default, so a default run is the same on every machine; a program's maps are made under 0 whatever
+            // it is. Nothing a program observes turns on it (R3).
+            uint64_t map_seed;
         };
 
         // A frame of the call stack: its function, its registers' base in the register stack, the call instruction in
@@ -88,6 +92,7 @@ namespace pyco_script
             uint32_t recursion_limit;
             uint64_t step_budget;
             bool relocate_at_every_call;
+            uint64_t map_seed; // options_t's
             uint64_t *registers;
             uint32_t register_capacity;
             frame_t *frames;

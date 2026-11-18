@@ -879,6 +879,128 @@ namespace pyco_script
             return true;
         }
 
+        // Whether a map's operation writes a destination whole, its first access, before the map's (005/07): a
+        // lookup's and a removal's `?V`, `keys()`'s and `values()`'s array, and a key's or a value's slot read from an
+        // entry when its type is a record.
+        static bool _map_has_destination(const instruction_t &row)
+        {
+            opcode_t opcode = row.opcode;
+            return opcode == opcode_t::map_lookup || opcode == opcode_t::map_remove || opcode == opcode_t::map_keys || opcode == opcode_t::map_values ||
+                   ((opcode == opcode_t::map_key_at || opcode == opcode_t::map_value_at) && row.access_count == 2);
+        }
+
+        // Whether a map's operation changes its map.
+        static bool _changes_its_map(opcode_t opcode)
+        {
+            return opcode == opcode_t::map_insert || opcode == opcode_t::map_remove || opcode == opcode_t::map_clear;
+        }
+
+        // A key's or a value's place in a map's operation: a slot of its type, the next access, when it is a record,
+        // and an operand of its type, the next operand, when it is a scalar. Advances `access` or `operand` past it.
+        static bool _map_part_held(_verifier_t *verifier, const instruction_t &row, type_t type, uint32_t *access, uint32_t *operand)
+        {
+            const function_t *function = verifier->function;
+            if (is_structure(type))
+            {
+                bool held = *access < row.access_count && same(_access_type(verifier, row, *access), type);
+                (*access)++;
+                return held;
+            }
+            bool held = *operand < row.operand_count && same(function->values.data[function->operands.data[row.first_operand + *operand]._value].type, type);
+            (*operand)++;
+            return held;
+        }
+
+        // A map's operation (005/07, operations.inc): its map access a map's; its destination, key, value, position and
+        // result by its opcode, a scalar key or value an operand and a record's a slot of its type; and no access it
+        // writes inside an optional or an enum.
+        static bool _check_map_call(_verifier_t *verifier, uint32_t instruction)
+        {
+            const function_t *function = verifier->function;
+            const program_t *program = verifier->program;
+            const instruction_t &row = function->instructions.data[instruction];
+            opcode_t opcode = row.opcode;
+            bool destination = _map_has_destination(row);
+            uint32_t map_access = destination ? 1 : 0;
+            if (row.access_count <= map_access || !is_map(program, _access_type(verifier, row, map_access)))
+            {
+                return _fail(verifier, row.block, instruction, "a map's operation reaches no map");
+            }
+            type_t map = _access_type(verifier, row, map_access);
+            type_t key = map_key(program, map);
+            type_t value = map_value(program, map);
+            uint32_t access = map_access + 1;
+            uint32_t operand = 0;
+            uint32_t results = 0;
+            type_t result = TYPE_NONE;
+            bool held = true;
+            switch (opcode)
+            {
+            case opcode_t::map_lookup:
+            case opcode_t::map_remove:
+            {
+                type_t optional = _access_type(verifier, row, 0);
+                held = is_optional(program, optional) && same(optional_value(program, optional), value) && _map_part_held(verifier, row, key, &access, &operand);
+                break;
+            }
+            case opcode_t::map_insert:
+                held = _map_part_held(verifier, row, key, &access, &operand);
+                held = _map_part_held(verifier, row, value, &access, &operand) && held;
+                break;
+            case opcode_t::map_contains:
+                held = _map_part_held(verifier, row, key, &access, &operand);
+                results = 1;
+                result = TYPE_BOOL;
+                break;
+            case opcode_t::map_keys:
+            case opcode_t::map_values:
+            {
+                type_t array = _access_type(verifier, row, 0);
+                held = is_array(program, array) && same(array_element(program, array), opcode == opcode_t::map_keys ? key : value);
+                break;
+            }
+            case opcode_t::map_next:
+                operand = 1;
+                held = row.operand_count == 1 && same(function->values.data[function->operands.data[row.first_operand]._value].type, TYPE_INT32);
+                results = 1;
+                result = TYPE_INT32;
+                break;
+            case opcode_t::map_key_at:
+            case opcode_t::map_value_at:
+            {
+                type_t part = opcode == opcode_t::map_key_at ? key : value;
+                operand = 1;
+                held = row.operand_count == 1 && same(function->values.data[function->operands.data[row.first_operand]._value].type, TYPE_INT32) &&
+                       (is_structure(part) ? destination && same(_access_type(verifier, row, 0), part) : !destination);
+                results = is_structure(part) ? 0 : 1;
+                result = part;
+                break;
+            }
+            default: // map_clear
+                break;
+            }
+            if (row.access_count != access || row.operand_count != operand || row.result_count != results)
+            {
+                return _fail(verifier, row.block, instruction, "a map's operation has another number of operands, results or accesses than its opcode, key and value");
+            }
+            if (!held || (results == 1 && !same(function->values.data[row.first_result].type, result)))
+            {
+                return _fail(verifier, row.block, instruction, "a map's operation's destination, key, value, position or result is not of the types its opcode holds");
+            }
+            // The accesses it writes: the map a writing operation changes, and the destination it writes whole.
+            bool writes = _changes_its_map(opcode);
+            bool tag = false;
+            for (uint32_t index = 0; index < row.access_count; index++)
+            {
+                bool written = (destination && index == 0) || (writes && index == map_access);
+                if (written && (_enters_optional(verifier, row, index) || _enters_enumeration(verifier, row, index, &tag)))
+                {
+                    return _fail(verifier, row.block, instruction, "a map's operation writes into an optional or an enum, which only their whole writes do");
+                }
+            }
+            return true;
+        }
+
         static bool _check_types(_verifier_t *verifier, uint32_t instruction)
         {
             const function_t *function = verifier->function;
@@ -1011,10 +1133,16 @@ namespace pyco_script
                 access_count = 2;
                 break;
             case form_t::array_call:
-                // By its method and element, which _check_array_call holds.
+            case form_t::map_call:
+                // By its method and element, which _check_array_call holds, or by its opcode, key and value, which
+                // _check_map_call holds.
                 operand_count = row.operand_count;
                 result_count = row.result_count;
                 access_count = row.access_count;
+                break;
+            case form_t::map_measure:
+                result_count = 1;
+                access_count = 1;
                 break;
             case form_t::unary:
             case form_t::conversion:
@@ -1466,6 +1594,14 @@ namespace pyco_script
                 return _check_element_reference(verifier, instruction);
             case form_t::array_call:
                 return _check_array_call(verifier, instruction);
+            case form_t::map_call:
+                return _check_map_call(verifier, instruction);
+            case form_t::map_measure:
+                if (!is_map(verifier->program, _access_type(verifier, row, 0)) || !same(result, TYPE_INT32))
+                {
+                    return _fail(verifier, block, instruction, "a map's length reads no map, or gives no int32");
+                }
+                return true;
             case form_t::copy_constant:
                 if (row.immediate >= verifier->program->constants.count || !same(verifier->program->constants.data[row.immediate].type, _access_type(verifier, row, 0)))
                 {
@@ -1866,7 +2002,8 @@ namespace pyco_script
                             form == form_t::find || form == form_t::trim || form == form_t::array_slice || form == form_t::array_split || form == form_t::array_record_load || form == form_t::array_record_pop ||
                             form == form_t::fixed_record_load || form == form_t::fixed_slice || form == form_t::element_reference ||
                             (form == form_t::array_call &&
-                             (held.opcode == opcode_t::array_last || held.opcode == opcode_t::array_index_of || held.opcode == opcode_t::array_reversed || (held.opcode == opcode_t::array_remove && held.access_count == 2))))
+                             (held.opcode == opcode_t::array_last || held.opcode == opcode_t::array_index_of || held.opcode == opcode_t::array_reversed || (held.opcode == opcode_t::array_remove && held.access_count == 2))) ||
+                            (form == form_t::map_call && _map_has_destination(held)))
                         {
                             first_whole = 0; // the destination; a copy's source, its second, is read
                         }
@@ -1993,12 +2130,30 @@ namespace pyco_script
                 }
                 return row.opcode == opcode_t::array_insert ? touch_t::copies : touch_t::reads;
             }
+            case form_t::map_call:
+            {
+                // The destination written; the map changed by a writing operation, its keys and values retained by a
+                // copy out of it (AQ209's rule), read otherwise; a key or a value retained by an insert.
+                uint32_t map_access = _map_has_destination(row) ? 1 : 0;
+                if (index < map_access)
+                {
+                    return touch_t::writes;
+                }
+                if (index == map_access)
+                {
+                    bool retains = row.opcode == opcode_t::map_lookup || row.opcode == opcode_t::map_keys || row.opcode == opcode_t::map_values || row.opcode == opcode_t::map_key_at ||
+                                   row.opcode == opcode_t::map_value_at;
+                    return _changes_its_map(row.opcode) ? touch_t::writes : retains ? touch_t::copies : touch_t::reads;
+                }
+                return row.opcode == opcode_t::map_insert ? touch_t::copies : touch_t::reads;
+            }
             case form_t::trap_message:
             case form_t::load:
             case form_t::compare:
             case form_t::measure:
             case form_t::byte:
             case form_t::decode:
+            case form_t::map_measure:
             case form_t::array_measure:
             case form_t::array_load:
             case form_t::fixed_load:
@@ -2447,52 +2602,79 @@ namespace pyco_script
                     return verified_t::violated;
                 }
             }
-            // The program's leaves partitioned exactly: each struct constant's own, and each array's, its length times
-            // its element's, a run of them each, the constants' and the arrays' each in the order made, the runs
-            // together every leaf. So no constant reads past its own into another's (a `world` of two leaves where its
-            // type has 4,097 passed before, the run reading the leaves after them), and no leaf is no one's.
-            uint64_t next = 0;
-            uint32_t constant = 0;
-            uint32_t array = 0;
-            while (constant < program->constants.count || array < program->arrays.count)
+            // The program's leaves partitioned exactly: each struct constant's own, each array's, its length times its
+            // element's, and each map's, its entries' count times its key's and its value's (005/07), a run of them
+            // each, each kind's runs in the order made, the runs together every leaf. So no constant reads past its own
+            // into another's (a `world` of two leaves where its type has 4,097 passed before, the run reading the
+            // leaves after them), and no leaf is no one's. At one first leaf a run of no leaves goes first (an array of
+            // empty structs made inside the constant that names it), then constants, arrays and maps in that order.
+            for (uint32_t map = 0; map < program->maps.count; map++)
             {
-                // At one first leaf, a run of no leaves first: an array of empty structs, made inside the constant that
-                // names it, both starting where it does.
-                bool constants_first = array == program->arrays.count;
-                if (!constants_first && constant < program->constants.count)
+                if (!is_map(program, program->maps.data[map].map) || program->maps.data[map].length == 0)
                 {
-                    uint32_t at_constant = program->constants.data[constant].first_leaf;
-                    uint32_t at_array = program->arrays.data[array].first_leaf;
-                    constants_first = at_constant < at_array || (at_constant == at_array && _own_leaves(program, constant) == 0);
-                }
-                uint64_t first = 0;
-                uint64_t count = 0;
-                if (constants_first)
-                {
-                    first = program->constants.data[constant].first_leaf;
-                    count = _own_leaves(program, constant);
-                    constant++;
-                }
-                else
-                {
-                    const array_constant_t &row = program->arrays.data[array];
-                    first = row.first_leaf;
-                    count = uint64_t{row.length} * (is_structure(row.element) ? leaf_count(program, row.element) : 1);
-                    array++;
-                }
-                if (first != next)
-                {
-                    bool written = core::append(message, constants_first ? core::text("struct constant ") : core::text("array ")) && core::append_unsigned(message, constants_first ? constant - 1 : array - 1) &&
-                                   core::append(message, core::text("'s leaves start at ")) && core::append_unsigned(message, first) && core::append(message, core::text(", not at ")) &&
-                                   core::append_unsigned(message, next) && core::append(message, core::text(", where the run before it ends: the leaves are not each a run of their own in order"));
+                    bool written = core::append(message, core::text("map ")) && core::append_unsigned(message, map) && core::append(message, core::text(": its type is no map's, or it has no entry (the empty map is leaf 0)"));
                     PYCO_SCRIPT_UNUSED(written);
                     return verified_t::violated;
                 }
-                next = first + count;
+            }
+            uint64_t next = 0;
+            uint32_t heads[3] = {0, 0, 0}; // the next constant, array and map
+            uint32_t totals[3] = {program->constants.count, program->arrays.count, program->maps.count};
+            static const char *const KINDS[3] = {"struct constant ", "array ", "map "};
+            while (heads[0] < totals[0] || heads[1] < totals[1] || heads[2] < totals[2])
+            {
+                uint32_t chosen = 3;
+                uint64_t chosen_first = 0;
+                uint64_t chosen_count = 0;
+                for (uint32_t kind = 0; kind < 3; kind++)
+                {
+                    if (heads[kind] == totals[kind])
+                    {
+                        continue;
+                    }
+                    uint64_t first = 0;
+                    uint64_t count = 0;
+                    if (kind == 0)
+                    {
+                        first = program->constants.data[heads[0]].first_leaf;
+                        count = _own_leaves(program, heads[0]);
+                    }
+                    else if (kind == 1)
+                    {
+                        const array_constant_t &row = program->arrays.data[heads[1]];
+                        first = row.first_leaf;
+                        count = uint64_t{row.length} * (is_structure(row.element) ? leaf_count(program, row.element) : 1);
+                    }
+                    else
+                    {
+                        const map_constant_t &row = program->maps.data[heads[2]];
+                        type_t key = map_key(program, row.map);
+                        type_t value = map_value(program, row.map);
+                        first = row.first_leaf;
+                        count = uint64_t{row.length} * ((is_structure(key) ? leaf_count(program, key) : 1) + (is_structure(value) ? leaf_count(program, value) : 1));
+                    }
+                    bool before = chosen == 3 || first < chosen_first || (first == chosen_first && count == 0 && chosen_count != 0);
+                    if (before)
+                    {
+                        chosen = kind;
+                        chosen_first = first;
+                        chosen_count = count;
+                    }
+                }
+                heads[chosen]++;
+                if (chosen_first != next)
+                {
+                    bool written = core::append(message, core::text(KINDS[chosen])) && core::append_unsigned(message, heads[chosen] - 1) && core::append(message, core::text("'s leaves start at ")) &&
+                                   core::append_unsigned(message, chosen_first) && core::append(message, core::text(", not at ")) && core::append_unsigned(message, next) &&
+                                   core::append(message, core::text(", where the run before it ends: the leaves are not each a run of their own in order"));
+                    PYCO_SCRIPT_UNUSED(written);
+                    return verified_t::violated;
+                }
+                next = chosen_first + chosen_count;
             }
             if (next != program->leaves.count)
             {
-                bool written = core::append(message, core::text("the constants' and arrays' leaves end at ")) && core::append_unsigned(message, next) && core::append(message, core::text(", not at the program's ")) &&
+                bool written = core::append(message, core::text("the constants', arrays' and maps' leaves end at ")) && core::append_unsigned(message, next) && core::append(message, core::text(", not at the program's ")) &&
                                core::append_unsigned(message, program->leaves.count);
                 PYCO_SCRIPT_UNUSED(written);
                 return verified_t::violated;

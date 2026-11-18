@@ -993,7 +993,7 @@ namespace pyco_script
         // at the first difference. Each pair of an array's or a fixed array's elements counts one of compile-time
         // evaluation's steps when it is compared (R38: a repeated form's pair once, R35), past the limit E9903 at
         // `range` and `*within` false.
-        static bool _equal_values(_checker_t *checker, value_t first, value_t second, source::range_t range, bool *within)
+        bool _equal_values(_checker_t *checker, value_t first, value_t second, source::range_t range, bool *within)
         {
             const model_t *model = checker->model;
             struct pair_t
@@ -1069,6 +1069,41 @@ namespace pyco_script
                     for (uint32_t index = walked; index-- > 0 && kept;)
                     {
                         kept = core::push(&pending, pair_t{.left = member(model, left, left_repeated ? 0 : index), .right = member(model, right, right_repeated ? 0 : index), .counted = true});
+                    }
+                    continue;
+                }
+                if (is_map(&model->types, constant.type))
+                {
+                    // By length, then each key of the left looked up in the right, its value compared with the one
+                    // found (11, 005/07 R9): in any order, as a run compares them. Each key compared is a step (R38). A
+                    // key holds no map (E0904), so comparing two keys walks no further than this one level.
+                    uint32_t length = array_length(model, left);
+                    equal = length == array_length(model, right);
+                    for (uint32_t entry = equal ? length : 0; entry-- > 0 && kept && equal;)
+                    {
+                        value_t key = member(model, left, 2 * entry);
+                        bool found = false;
+                        for (uint32_t other = 0; other < length && !found && *within; other++)
+                        {
+                            if (!_fold_within(checker, _fold_limit_t::steps, 1, range))
+                            {
+                                *within = false;
+                                break;
+                            }
+                            bool keys_within = true;
+                            found = _equal_values(checker, key, member(model, right, 2 * other), range, &keys_within);
+                            *within = *within && keys_within;
+                            if (found)
+                            {
+                                kept = core::push(&pending, pair_t{.left = member(model, left, 2 * entry + 1), .right = member(model, right, 2 * other + 1), .counted = false});
+                            }
+                        }
+                        equal = found;
+                    }
+                    if (!*within)
+                    {
+                        equal = false;
+                        break;
                     }
                     continue;
                 }
@@ -1250,7 +1285,8 @@ namespace pyco_script
             // having `==` so far; two constants folded so. A fixed array likewise, its length its type's (06-2). A
             // distinct one's are its base's (16, R39: E0302 there was the checker's).
             type_t compared_base = representation(&checker->model->types, left.operand.type);
-            if (is_array(&checker->model->types, compared_base) || is_fixed(&checker->model->types, compared_base))
+            // A map likewise, by its keys and their values in any order (11, 005/07 R9).
+            if (is_array(&checker->model->types, compared_base) || is_fixed(&checker->model->types, compared_base) || is_map(&checker->model->types, compared_base))
             {
                 if (!equality)
                 {
@@ -1683,7 +1719,8 @@ namespace pyco_script
                 type = _held_optional(checker, _fixed_type(checker, context, node), range);
                 break;
             case syntax::node_kind_t::map_type:
-                _unsupported(checker, feature_t::maps, context.file, range);
+                // `[K: V]` (09, 005/07 R1), checked whole.
+                type = _map_type(checker, context, node);
                 break;
             case syntax::node_kind_t::optional_type:
                 type = _held_optional(checker, _optional_type(checker, _resolve_type(checker, context, syntax::child(context.tree, node, 0))), range);
@@ -2066,6 +2103,54 @@ namespace pyco_script
             return value._value != 0 ? _operand_t{.type = type, .value = value} : ERROR_OPERAND;
         }
 
+        // A literal's elements' type where the context gives none (09, R23): the first typed element's that every
+        // untyped element before it can take (an integer constant any numeric type, a float constant a float type), so
+        // `[1, x]` of an `int8` `x` is `[]int8`; else, with untyped constants alone, theirs as an operator's operands
+        // take one (03), so `[1, 2.5]` and `[2.5, 1]` are `[]float`; else the first element's own, an untyped one's
+        // default, so `[1, "two"]` is `[]int`, its E0903 at `"two"` (09). A map literal's keys take theirs so, and its
+        // values theirs (005/07). TYPE_ERROR when every element is in error.
+        static type_t _common_type(const type_table_t *types, core::view_t<const _operand_t> operands)
+        {
+            type_t element = TYPE_NONE;
+            bool floating = false;
+            bool typed = false;
+            bool untyped = false;
+            for (uint32_t index = 0; index < operands.count && same(element, TYPE_NONE); index++)
+            {
+                type_t type = operands.data[index].type;
+                if (same(type, TYPE_ERROR))
+                {
+                    continue;
+                }
+                if (is_untyped(types, type))
+                {
+                    floating = floating || same(type, TYPE_UNTYPED_FLOAT);
+                    untyped = true;
+                    continue;
+                }
+                typed = true;
+                type_t held = operand_representation(types, type);
+                bool takes = floating ? is_float(types, held) : is_numeric(types, held);
+                bool earlier_untyped = index > 0;
+                element = !earlier_untyped || takes ? type : TYPE_ERROR;
+                if (same(element, TYPE_ERROR))
+                {
+                    element = TYPE_NONE;
+                    break;
+                }
+            }
+            if (same(element, TYPE_NONE) && !typed)
+            {
+                element = !untyped ? TYPE_ERROR : floating ? TYPE_FLOAT32 : TYPE_INT32;
+            }
+            if (same(element, TYPE_NONE))
+            {
+                type_t first = operands.data[0].type;
+                element = same(first, TYPE_ERROR) ? TYPE_ERROR : same(first, TYPE_UNTYPED_FLOAT) ? TYPE_FLOAT32 : same(first, TYPE_UNTYPED_INTEGER) ? TYPE_INT32 : first;
+            }
+            return element;
+        }
+
         // An array literal (09, 005/06): `[a, b, c]` is a `[]T` of the expected array's element where the context
         // gives one, else of its first typed element's, else of its untyped elements' type as an operator's operands
         // take one, `float` beside a float constant and `int` otherwise (R23); each element takes it, one that can't is
@@ -2109,46 +2194,9 @@ namespace pyco_script
                     return ERROR_OPERAND;
                 }
             }
-            // The element's type: the context's; else the first typed element's that every untyped element before it
-            // can take (an integer constant any numeric type, a float constant a float type), so `[1, x]` of an `int8`
-            // `x` is `[]int8`; else, with untyped constants alone, theirs as an operator's operands take one (03, R23),
-            // so `[1, 2.5]` and `[2.5, 1]` are `[]float`; else the first element's own, an untyped one's default, so
-            // `[1, "two"]` is `[]int`, its E0903 at `"two"` (09).
-            bool floating = false;
-            bool typed = false;
-            bool untyped = false;
-            for (uint32_t index = 0; index < count && same(element, TYPE_NONE); index++)
-            {
-                type_t type = core::at(&operands, index).type;
-                if (same(type, TYPE_ERROR))
-                {
-                    continue;
-                }
-                if (is_untyped(types, type))
-                {
-                    floating = floating || same(type, TYPE_UNTYPED_FLOAT);
-                    untyped = true;
-                    continue;
-                }
-                typed = true;
-                type_t held = operand_representation(types, type);
-                bool takes = floating ? is_float(types, held) : is_numeric(types, held);
-                bool earlier_untyped = index > 0;
-                element = !earlier_untyped || takes ? type : TYPE_ERROR;
-                if (same(element, TYPE_ERROR))
-                {
-                    element = TYPE_NONE;
-                    break;
-                }
-            }
-            if (same(element, TYPE_NONE) && !typed)
-            {
-                element = !untyped ? TYPE_ERROR : floating ? TYPE_FLOAT32 : TYPE_INT32;
-            }
             if (same(element, TYPE_NONE))
             {
-                type_t first = core::at(&operands, 0).type;
-                element = same(first, TYPE_ERROR) ? TYPE_ERROR : same(first, TYPE_UNTYPED_FLOAT) ? TYPE_FLOAT32 : same(first, TYPE_UNTYPED_INTEGER) ? TYPE_INT32 : first;
+                element = _common_type(types, {.data = operands.data, .count = operands.count});
             }
             core::array_t<value_t> values = {.allocator = checker->allocator};
             bool constant = !failed;
@@ -2186,6 +2234,289 @@ namespace pyco_script
             return same(array, TYPE_ERROR) ? ERROR_OPERAND : _operand_t{.type = array, .value = value};
         }
 
+        // A string constant's hash, by its bits once a compile (AQ250): its bytes read the first time alone.
+        static uint64_t _key_string_hash(_checker_t *checker, value_t value)
+        {
+            const model_t *model = checker->model;
+            uint64_t bits = model->constants.data[value._value].bits;
+            const uint64_t *found = core::find(&checker->key_string_hashes, bits);
+            if (found != nullptr)
+            {
+                return *found;
+            }
+            uint64_t hash = core::hash(string_constant(model, value), 0);
+            if (!core::insert(&checker->key_string_hashes, bits, hash))
+            {
+                _refused(checker);
+            }
+            return hash;
+        }
+
+        // A constant key's hash, for E0906's order alone (never a run's, R3): its scalars' bits and its strings' hashes
+        // in one walk, by value through a struct's fields and an enum's tag and payload, so two keys
+        // `_constant_key_order` finds equal hash alike. An explicit stack, whatever the key's depth (K3).
+        static uint64_t _constant_key_hash(_checker_t *checker, value_t key)
+        {
+            const model_t *model = checker->model;
+            core::array_t<value_t> pending = {.allocator = checker->allocator};
+            uint64_t running = 0;
+            bool kept = core::push(&pending, key);
+            while (kept && pending.count > 0)
+            {
+                value_t value = pending.data[--pending.count];
+                const constant_t &constant = model->constants.data[value._value];
+                if (is_string(&model->types, constant.type))
+                {
+                    running = core::mix64(running ^ _key_string_hash(checker, value));
+                    continue;
+                }
+                if (is_enumeration(&model->types, constant.type) && has_payloads(&model->types, constant.type))
+                {
+                    uint64_t tag = model->constants.data[member(model, value, 0)._value].bits;
+                    running = core::mix64(running ^ tag);
+                    uint32_t fields = _row(checker, {enumeration_symbol(&model->types, constant.type) + 1 + static_cast<uint32_t>(tag)}).field_count;
+                    for (uint32_t index = fields; index-- > 0 && kept;)
+                    {
+                        kept = core::push(&pending, member(model, value, 1 + index));
+                    }
+                    continue;
+                }
+                if (is_structure(&model->types, constant.type))
+                {
+                    uint32_t fields = _row(checker, _structure_of(checker, constant.type)).field_count;
+                    for (uint32_t index = fields; index-- > 0 && kept;)
+                    {
+                        kept = core::push(&pending, member(model, value, index));
+                    }
+                    continue;
+                }
+                running = core::mix64(running ^ constant.bits);
+            }
+            if (!kept)
+            {
+                _refused(checker);
+            }
+            core::destroy(&pending);
+            return running;
+        }
+
+        // Two constant keys' order (AQ250), a total order whose 0 is equality (11) on the kinds a key may be (R3): part
+        // by part on an explicit stack (K3), a scalar's bits as unsigned; a string's by its length, then its bytes, two
+        // of one run in the pool equal without reading them; an enum's tag, then its case's fields; a struct's fields
+        // in order.
+        static int32_t _constant_key_order(_checker_t *checker, value_t first, value_t second)
+        {
+            const model_t *model = checker->model;
+            struct pair_t
+            {
+                value_t left;
+                value_t right;
+            };
+            core::array_t<pair_t> pending = {.allocator = checker->allocator};
+            bool kept = core::push(&pending, pair_t{.left = first, .right = second});
+            int32_t order = 0;
+            while (kept && order == 0 && pending.count > 0)
+            {
+                pair_t pair = pending.data[--pending.count];
+                const constant_t &left = model->constants.data[pair.left._value];
+                const constant_t &right = model->constants.data[pair.right._value];
+                if (is_string(&model->types, left.type))
+                {
+                    if (left.bits == right.bits)
+                    {
+                        continue;
+                    }
+                    core::string_view_t one = string_constant(model, pair.left);
+                    core::string_view_t other = string_constant(model, pair.right);
+                    int compared = one.length != other.length ? (one.length < other.length ? -1 : 1) : (one.length > 0 ? memcmp(one.data, other.data, one.length) : 0);
+                    order = compared < 0 ? -1 : compared > 0 ? 1 : 0;
+                    continue;
+                }
+                if (is_enumeration(&model->types, left.type) && has_payloads(&model->types, left.type))
+                {
+                    uint64_t tag = model->constants.data[member(model, pair.left, 0)._value].bits;
+                    uint64_t other_tag = model->constants.data[member(model, pair.right, 0)._value].bits;
+                    order = tag < other_tag ? -1 : tag > other_tag ? 1 : 0;
+                    uint32_t fields = order == 0 ? _row(checker, {enumeration_symbol(&model->types, left.type) + 1 + static_cast<uint32_t>(tag)}).field_count : 0;
+                    for (uint32_t index = fields; index-- > 0 && kept;)
+                    {
+                        kept = core::push(&pending, pair_t{.left = member(model, pair.left, 1 + index), .right = member(model, pair.right, 1 + index)});
+                    }
+                    continue;
+                }
+                if (is_structure(&model->types, left.type))
+                {
+                    uint32_t fields = _row(checker, _structure_of(checker, left.type)).field_count;
+                    for (uint32_t index = fields; index-- > 0 && kept;)
+                    {
+                        kept = core::push(&pending, pair_t{.left = member(model, pair.left, index), .right = member(model, pair.right, index)});
+                    }
+                    continue;
+                }
+                order = left.bits < right.bits ? -1 : left.bits > right.bits ? 1 : 0;
+            }
+            if (!kept)
+            {
+                _refused(checker);
+            }
+            core::destroy(&pending);
+            return order;
+        }
+
+        // A map literal's constant key: its hash, its value and its entry's place in the literal.
+        struct _keyed_t
+        {
+            uint64_t hash;
+            value_t value;
+            uint32_t entry;
+        };
+
+        static bool _keyed_before(const _keyed_t &first, const _keyed_t &second, void *user_data)
+        {
+            if (first.hash != second.hash)
+            {
+                return first.hash < second.hash;
+            }
+            return _constant_key_order(static_cast<_checker_t *>(user_data), first.value, second.value) < 0;
+        }
+
+        // E0906 at each constant key equal to an earlier one in the literal (09), at the later (AQ250): the keys sorted
+        // stably by their hashes and then their own order, so equal keys are neighbours in a run in their order, and
+        // each held against the one before it. A literal of n keys costs n log n comparisons, whatever the keys hash
+        // to, each string's bytes hashed once a compile and compared only against a string of its length.
+        static void _check_written_twice(_checker_t *checker, const _context_t &context, uint32_t node, core::view_t<const _operand_t> keys)
+        {
+            core::array_t<_keyed_t> keyed = {.allocator = checker->allocator};
+            bool kept = true;
+            for (uint32_t index = 0; index < keys.count && kept; index++)
+            {
+                if (keys.data[index].value._value != 0)
+                {
+                    kept = core::push(&keyed, _keyed_t{.hash = _constant_key_hash(checker, keys.data[index].value), .value = keys.data[index].value, .entry = index});
+                }
+            }
+            kept = kept && core::stable_sort<_keyed_t>({.data = keyed.data, .count = keyed.count}, _keyed_before, checker, checker->allocator);
+            core::array_t<bool> twice = {.allocator = checker->allocator};
+            kept = kept && core::resize(&twice, keys.count);
+            for (uint32_t at = 1; at < keyed.count && kept; at++)
+            {
+                const _keyed_t &earlier = keyed.data[at - 1];
+                const _keyed_t &later = keyed.data[at];
+                twice.data[later.entry] = earlier.hash == later.hash && _constant_key_order(checker, earlier.value, later.value) == 0;
+            }
+            for (uint32_t index = 0; index < keys.count && kept; index++)
+            {
+                if (twice.data[index])
+                {
+                    uint32_t key = syntax::child(context.tree, syntax::child(context.tree, node, index), 0);
+                    diagnostics::report(checker->diagnostics, code_t::e0906, _range(context, key));
+                }
+            }
+            if (!kept)
+            {
+                _refused(checker);
+            }
+            core::destroy(&keyed);
+            core::destroy(&twice);
+        }
+
+        // A map literal (09, 005/07): `["ana": 3, "bo": 5]` is a `[K: V]` of the expected map's key and value types
+        // where the context gives them, else its keys' type and its values' as an array literal's elements take theirs
+        // (`_common_type`); each key and value takes its type, one that can't is E0903 at it. A key type that is not
+        // hashable is E0904 at the first key (R3); a constant key written twice E0906 at the later (R10: equal keys
+        // that are not constants keep the later value in the earlier's place, no error). A literal of constants is a
+        // constant, the program's (18, W5): its entries in their order, a key and its value each.
+        PYCO_SCRIPT_NOINLINE static _operand_t _map_literal(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
+        {
+            const type_table_t *types = &checker->model->types;
+            uint32_t count = syntax::child_count(context.tree, node);
+            bool typed = is_map(types, expected);
+            type_t key = typed ? map_key(types, expected) : TYPE_NONE;
+            type_t value = typed ? map_value(types, expected) : TYPE_NONE;
+            core::array_t<_operand_t> keys = {.allocator = checker->allocator};
+            core::array_t<_operand_t> values = {.allocator = checker->allocator};
+            bool failed = false;
+            bool kept = true;
+            for (uint32_t index = 0; index < count && kept; index++)
+            {
+                uint32_t entry = syntax::child(context.tree, node, index);
+                _operand_t written_key = _expression(checker, context, syntax::child(context.tree, entry, 0), key);
+                _operand_t written_value = _expression(checker, context, syntax::child(context.tree, entry, 1), value);
+                failed = failed || same(written_key.type, TYPE_ERROR) || same(written_value.type, TYPE_ERROR);
+                kept = core::push(&keys, written_key) && core::push(&values, written_value);
+            }
+            if (!kept || count == 0)
+            {
+                // No entry: the parser gives none to a map literal, but a refusal ends it alike.
+                if (!kept)
+                {
+                    _refused(checker);
+                }
+                core::destroy(&keys);
+                core::destroy(&values);
+                return ERROR_OPERAND;
+            }
+            if (same(key, TYPE_NONE))
+            {
+                key = _common_type(types, {.data = keys.data, .count = keys.count});
+            }
+            if (same(value, TYPE_NONE))
+            {
+                value = _common_type(types, {.data = values.data, .count = values.count});
+            }
+            bool constant = !failed;
+            core::array_t<value_t> entries = {.allocator = checker->allocator};
+            for (uint32_t index = 0; index < count && !same(key, TYPE_ERROR) && !same(value, TYPE_ERROR); index++)
+            {
+                uint32_t entry = syntax::child(context.tree, node, index);
+                for (uint32_t side = 0; side < 2; side++)
+                {
+                    _operand_t &operand = side == 0 ? keys.data[index] : values.data[index];
+                    if (same(operand.type, TYPE_ERROR))
+                    {
+                        continue;
+                    }
+                    uint32_t child = syntax::child(context.tree, entry, side);
+                    type_t wanted = side == 0 ? key : value;
+                    _adapted_t adapted = _adapt(checker, context, child, _range(context, child), &operand, wanted);
+                    if (adapted == _adapted_t::mismatch || (adapted == _adapted_t::adapted && !same(operand.type, wanted)))
+                    {
+                        diagnostics::report(checker->diagnostics, code_t::e0903, _range(context, child));
+                        failed = true;
+                    }
+                    failed = failed || adapted == _adapted_t::failed;
+                    constant = constant && operand.value._value != 0;
+                    if (constant && !core::push(&entries, operand.value))
+                    {
+                        _refused(checker);
+                        failed = true;
+                    }
+                }
+            }
+            type_t map = TYPE_ERROR;
+            if (!same(key, TYPE_ERROR) && !same(value, TYPE_ERROR))
+            {
+                if (!intern_map(&checker->model->types, key, value, &map))
+                {
+                    _refused(checker);
+                    map = TYPE_ERROR;
+                }
+            }
+            if (!same(map, TYPE_ERROR))
+            {
+                uint32_t first_key = syntax::child(context.tree, syntax::child(context.tree, node, 0), 0);
+                if (_key_is_hashable(checker, key, _range(context, first_key)))
+                {
+                    _check_written_twice(checker, context, node, {.data = keys.data, .count = keys.count});
+                }
+            }
+            value_t made = !failed && !same(map, TYPE_ERROR) && constant ? _map_value(checker, map, {.data = entries.data, .count = entries.count}) : value_t{0};
+            core::destroy(&keys);
+            core::destroy(&values);
+            core::destroy(&entries);
+            return failed || same(map, TYPE_ERROR) ? ERROR_OPERAND : _operand_t{.type = map, .value = made};
+        }
+
         // Every form that does not recurse: the leaves, `_`, and the constructs beyond M3's subset, each ended
         // `unsupported` with its feature (R5) and its parts checked.
         PYCO_SCRIPT_NOINLINE static _operand_t _other_expression(_checker_t *checker, const _context_t &context, uint32_t node)
@@ -2212,9 +2543,6 @@ namespace pyco_script
             }
             case syntax::node_kind_t::interpolated_string:
                 return _interpolated_string(checker, context, node);
-            case syntax::node_kind_t::map_literal:
-                _unsupported(checker, feature_t::maps, context.file, range);
-                break;
             case syntax::node_kind_t::struct_literal:
             {
                 // `T { ... }` goes by its type (06): a scalar's default value, a struct's or an optional's literal,
@@ -2231,8 +2559,7 @@ namespace pyco_script
                 }
                 if (type == syntax::node_kind_t::map_type)
                 {
-                    _unsupported(checker, feature_t::maps, context.file, range);
-                    break;
+                    return _array_default(checker, context, node); // `[K: V]{}` the empty map (09), its type unsupported below the checker
                 }
                 return _struct_literal(checker, context, node);
             }
@@ -2492,6 +2819,9 @@ namespace pyco_script
                 break;
             case syntax::node_kind_t::array_literal:
                 result = _array_literal(checker, context, node, expected);
+                break;
+            case syntax::node_kind_t::map_literal:
+                result = _map_literal(checker, context, node, expected);
                 break;
             case syntax::node_kind_t::unary:
                 result = _unary(checker, context, node, expected);

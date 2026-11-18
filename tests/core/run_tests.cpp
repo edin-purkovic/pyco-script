@@ -222,6 +222,7 @@ static const test::case_t CASES[] = {
     {"interner_refusal_changes_nothing", interner_refusal_changes_nothing},
     {"byte_hash_avalanches", byte_hash_avalanches},
     {"byte_hash_has_no_collisions_on_dense_keys", byte_hash_has_no_collisions_on_dense_keys},
+    {"byte_hash_secrets_lie_in_no_string", byte_hash_secrets_lie_in_no_string},
     {"string_views_key_a_hash_map", string_views_key_a_hash_map},
     {"float_parse_hard_cases_are_exact", float_parse_hard_cases_are_exact},
     {"float_parse_long_digit_strings_are_exact", float_parse_long_digit_strings_are_exact},

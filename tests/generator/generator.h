@@ -86,7 +86,8 @@ namespace pyco_script
         constexpr uint32_t FEATURE_RESULTS = 1u << 26;        // results, `fail`, `try` on one and their forms (04 R10)
         constexpr uint32_t FEATURE_STRINGS = 1u << 27;        // string locals, `+`, `+=`, slices, `length`, `byte` and `for` (005/05)
         constexpr uint32_t FEATURE_ARRAYS = 1u << 28;         // dynamic arrays by value, their rows and their `for` (005/06-1)
-        constexpr uint32_t FEATURE_ALL = (1u << 29) - 1;
+        constexpr uint32_t FEATURE_MAPS = 1u << 29;           // maps by value, their rows, `==`, text and `for` (005/07-1)
+        constexpr uint32_t FEATURE_ALL = (1u << 30) - 1;
 
         struct options_t
         {
@@ -315,6 +316,14 @@ namespace pyco_script
                                   // and inserted, copied, a deep leaf written, compared, searched, as text (06 R25)
             tree_walked,          // a chain of `t_N` built in a loop, then walked down by `kids[0]`, `pop()`, `remove(0)`
                                   // or `last()`, the walk's start compared and written as text (06 R25, R29's order)
+            map_local,            // a local of `[int: int]`, `[string: int]` or `[int: []int]` (005/07-1)
+            map_literal,          // a literal of one to three entries, its keys distinct literals, or `[K: V]{}`
+            map_insert,           // `m[k] = v`, a new key or a present one's value, in loops too
+            map_remove,           // `_ = m.remove(k)`, present or not, or `m.clear()`
+            map_read,             // `m.length()`, `m[k] ?? d`, `m.contains(k)`, `m == m2` or its text, into a local
+            map_loop,             // `for k, x in m`, its body free to write `m`, which walks the map as it began (R6)
+            bound_index,          // an index written through, a store's or a `&mutable` argument's, a `match` binding
+                                  // payloads (AQ245)
             count,
         };
 

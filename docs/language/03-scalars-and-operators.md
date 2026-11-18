@@ -344,7 +344,9 @@ main :: function() int {
 - **`/`** truncates toward zero. **`%`** gives the remainder with the sign of the dividend, so that
   `a == (a / b) * b + a % b` for every `a` and every nonzero `b`.
 - **Division or remainder by zero traps with `division_by_zero`.** A divisor that is a constant zero is an error
-  (E0306), in any expression.
+  (E0306), in any expression. A divisor with a call in it, a method's such as `length()` among them, is no constant
+  outside the places that require one ([18](18-compile-time-evaluation.md#constant-expressions)), so it traps when it
+  is zero.
 - **The smallest signed value divided by -1 traps with `integer_overflow`**, because the result does not fit. The
   remainder of that division is 0, which does fit, so it does not trap.
 
@@ -390,6 +392,12 @@ main :: function() int {
 main :: function() int {
     count := 7
     return count / 0   # expect error E0306 at "0"
+}
+```
+
+```pyco
+main :: function() int {
+    return 7 / ("abc".length() - 3)   # expect trap division_by_zero
 }
 ```
 

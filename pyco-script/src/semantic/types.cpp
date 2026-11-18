@@ -215,6 +215,19 @@ namespace pyco_script
             return _intern(table, type_kind_t::fixed, {.data = operands, .count = 2}, fixed);
         }
 
+        bool intern_map(type_table_t *table, type_t key, type_t value, type_t *map)
+        {
+            const uint32_t operands[] = {key._value, value._value};
+            return _intern(table, type_kind_t::map, {.data = operands, .count = 2}, map);
+        }
+
+        bool find_map(const type_table_t *table, type_t key, type_t value, type_t *map)
+        {
+            const uint32_t operands[] = {key._value, value._value};
+            *map = {_found(table, type_kind_t::map, {.data = operands, .count = 2})};
+            return map->_value != 0;
+        }
+
         type_kind_t kind_of(const type_table_t *table, type_t type)
         {
             return core::at(&table->rows, type._value).kind;
@@ -324,6 +337,23 @@ namespace pyco_script
         {
             PYCO_SCRIPT_ASSERT(is_fixed(table, fixed), "a fixed array");
             return _operand(table, fixed, 1);
+        }
+
+        bool is_map(const type_table_t *table, type_t type)
+        {
+            return type._value >= BUILT_IN_TYPE_COUNT && kind_of(table, type) == type_kind_t::map;
+        }
+
+        type_t map_key(const type_table_t *table, type_t map)
+        {
+            PYCO_SCRIPT_ASSERT(is_map(table, map), "a map");
+            return {_operand(table, map, 0)};
+        }
+
+        type_t map_value(const type_table_t *table, type_t map)
+        {
+            PYCO_SCRIPT_ASSERT(is_map(table, map), "a map");
+            return {_operand(table, map, 1)};
         }
 
         bool is_result(const type_table_t *table, type_t type)
@@ -471,6 +501,7 @@ namespace pyco_script
             case type_kind_t::result:
             case type_kind_t::array:
             case type_kind_t::fixed:
+            case type_kind_t::map:
                 return 0;
             }
             return 0;
@@ -522,6 +553,7 @@ namespace pyco_script
             case type_kind_t::result:
             case type_kind_t::array:
             case type_kind_t::fixed:
+            case type_kind_t::map:
                 return {};
             }
             return {};
@@ -576,6 +608,11 @@ namespace pyco_script
             if (kind == type_kind_t::fixed)
             {
                 return core::append(out, core::text("[")) && core::append_unsigned(out, fixed_length(table, type)) && core::append(out, core::text("]")) && append_type_name(out, table, fixed_element(table, type));
+            }
+            if (kind == type_kind_t::map)
+            {
+                return core::append(out, core::text("[")) && append_type_name(out, table, map_key(table, type)) && core::append(out, core::text(": ")) && append_type_name(out, table, map_value(table, type)) &&
+                       core::append(out, core::text("]"));
             }
             if (kind == type_kind_t::result)
             {

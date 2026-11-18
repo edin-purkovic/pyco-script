@@ -323,6 +323,111 @@ void byte_hash_avalanches(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, balanced);
 }
 
+// Whether `count` bytes could lie somewhere in valid UTF-8, read generously, so a "no" is sure: up to three
+// continuation bytes first, which a character begun before them could own; then valid UTF-8 from a character's start,
+// whose last character the bytes' end may cut, as a lead byte and fewer continuation bytes than it needs.
+static bool _could_lie_in_utf8(const uint8_t *bytes, uint32_t count)
+{
+    uint32_t at = 0;
+    while (at < count && at < 3 && (bytes[at] & 0xC0) == 0x80)
+    {
+        at++;
+    }
+    if (at < count && (bytes[at] & 0xC0) == 0x80)
+    {
+        return false;
+    }
+    uint32_t valid = core::valid_utf8_length(reinterpret_cast<const char *>(bytes + at), count - at);
+    if (valid == count - at)
+    {
+        return true;
+    }
+    uint32_t cut = at + valid;
+    uint8_t lead = bytes[cut];
+    uint32_t needs = lead >= 0xF0 && lead <= 0xF4 ? 4 : lead >= 0xE0 && lead <= 0xEF ? 3 : lead >= 0xC2 && lead <= 0xDF ? 2 : 0;
+    if (needs == 0 || count - cut >= needs)
+    {
+        return false;
+    }
+    for (uint32_t index = cut + 1; index < count; index++)
+    {
+        if ((bytes[index] & 0xC0) != 0x80)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The key's hash under three seeds, 0, 1 and a random one, alike: a product its seed never reached was 0.
+static bool _hashes_alike_under_seeds(const uint8_t *key, uint32_t length, uint64_t seed)
+{
+    uint64_t first = core::hash_bytes(key, length, 0);
+    return core::hash_bytes(key, length, 1) == first && core::hash_bytes(key, length, seed) == first;
+}
+
+void byte_hash_secrets_lie_in_no_string(test::context_t *context)
+{
+    // AQ243: a key holding a secret's bytes where a multiply reads them hashes alike under every seed, so a map's
+    // seed rests on no string holding them there. Each secret is put at every place in keys of 1 to 112 bytes, its
+    // eight bytes at each offset and its halves at a short key's two ends, the rest random; every key that hashes
+    // alike under three seeds holds the secret's bytes where they could lie in no valid UTF-8, and such keys are
+    // found (the search sees the multiplies' reads: a new read or a changed secret fails here).
+    test::random_t random = {.state = test::seed(context)};
+    uint8_t key[112];
+    uint32_t found = 0;
+    bool held = true;
+    for (uint32_t secret = 0; secret < 3; secret++)
+    {
+        uint8_t bytes[8];
+        for (uint32_t index = 0; index < 8; index++)
+        {
+            bytes[index] = static_cast<uint8_t>(core::HASH_SECRETS[secret] >> (8 * index));
+        }
+        for (uint32_t length = 1; length <= sizeof(key); length++)
+        {
+            for (uint32_t offset = 0; offset <= length; offset++)
+            {
+                for (uint32_t index = 0; index < length; index++)
+                {
+                    key[index] = static_cast<uint8_t>(test::next(&random));
+                }
+                bool halves = offset == length;
+                if (halves && length >= 4 && length <= 16)
+                {
+                    // The short form's first word: the secret's high half at the start, its low half at the end.
+                    memcpy(key, bytes + 4, 4);
+                    memcpy(key + length - 4, bytes, 4);
+                }
+                else if (!halves && offset + 8 <= length)
+                {
+                    memcpy(key + offset, bytes, 8);
+                }
+                else
+                {
+                    continue;
+                }
+                if (_hashes_alike_under_seeds(key, length, test::next(&random)))
+                {
+                    found++;
+                    bool lies = halves ? _could_lie_in_utf8(bytes + 4, 4) && _could_lie_in_utf8(bytes, 4) : _could_lie_in_utf8(bytes, 8);
+                    if (lies)
+                    {
+                        printf("secret %u at %u of %u bytes%s: a seed-free key that valid UTF-8 could hold\n", secret, offset, length, halves ? " (halves)" : "");
+                        held = false;
+                    }
+                }
+            }
+        }
+    }
+    printf("pyco-script-core-tests: the secrets' seed-free keys: %u found, each where no string's bytes can be\n", found);
+    PYCO_SCRIPT_CHECK(context, held && found > 0);
+    // The reading is a sure "no": UTF-8 that is valid, cut, or begun before the bytes, could lie there.
+    const uint8_t SOME[] = {0x61, 0xC3, 0xA9, 0xE2, 0x82};
+    const uint8_t STRAY[] = {0x61, 0x80};
+    PYCO_SCRIPT_CHECK(context, _could_lie_in_utf8(SOME, 5) && _could_lie_in_utf8(SOME + 2, 3) && !_could_lie_in_utf8(STRAY, 2));
+}
+
 void byte_hash_has_no_collisions_on_dense_keys(test::context_t *context)
 {
     // Every 2-byte key, and a million identifier-shaped ones: no two 64-bit hashes alike. Each length from 0 to 64

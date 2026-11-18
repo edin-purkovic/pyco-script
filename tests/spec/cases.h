@@ -33,6 +33,7 @@ void comparison_is_exact_within_the_reach(pyco_script::test::context_t *context)
 void verdicts_follow_v16(pyco_script::test::context_t *context);
 void examples_are_judged_whole(pyco_script::test::context_t *context);
 void an_example_past_the_interpreters_cap_fails(pyco_script::test::context_t *context);
+void a_deep_tree_is_written_whole(pyco_script::test::context_t *context);
 void a_refused_judgement_is_no_mismatch(pyco_script::test::context_t *context);
 void errors_are_accounted_for(pyco_script::test::context_t *context);
 void manifest_hash_is_fnv1a_of_the_block_as_written(pyco_script::test::context_t *context);
@@ -70,7 +71,14 @@ bool fuzz_source(void *user_data, const uint8_t *data, size_t size);
 // 54,000,000 inputs (seed 2959577450903466556), so 1,622.7 ms, rounded up to 1,700; the source target's 574.6 ms of
 // 3,150,000 (seed 13211787200927124914), so 1,723.8 ms, rounded up to 1,800. The next calibration is M4a stage 11's,
 // when the block target's bound is redone (plans/005-data).
-constexpr uint32_t SOURCE_INPUT_MILLISECONDS = 1800;
+//
+// Since 005/07-1 (the auditor's ruling of 2026-11-17), each bound is also at least twice the worst whole time of any
+// cost shape alone, floor included, at the largest input the target makes, rounded up to 100 ms, so a shape's own cost
+// never eats the bound's margin. The calibration's fourth run, alone on `fuzz` (2026-11-18, 00:08:43 to 00:11:34): the
+// source target's worst 1,115.9 ms (a long string key looked up, 32 KB; its floor at an unpaid bound of 0, 826.9 ms,
+// the compile and the IR's passes of 32 KB), so 2,500, the bound 1,800 short of it since 06 (501a854's shapes ran
+// alike); the block target's worst 889.0 ms (calls to the budget, 736 KB), so 1,800.
+constexpr uint32_t SOURCE_INPUT_MILLISECONDS = 2500;
 // The source target's step budget for an input (AQ177): clamp(WORK / its bytes, SOURCE_FLOOR_STEPS,
 // SOURCE_MOST_STEPS), one number for every run of the input, a function of its bytes alone, so a replay gets the same.
 // A step's cost grows with what a loop's body or a called function runs, and a flat 10,000 steps made a 32 KB loop's
@@ -92,7 +100,7 @@ uint32_t source_runs_unpaid_interpreter(); // of them the interpreter's side's
 // coverage_runs.cpp: one text through the source target, its processor time and whether it reached a run; the cost
 // calibration's measure, and its self-test's.
 bool source_text_cost(pyco_script::test::context_t *context, pyco_script::fuzzer::target_t target, const char *text, uint32_t length, double *nanoseconds, bool *ran);
-constexpr uint32_t BLOCK_INPUT_MILLISECONDS = 1700;
+constexpr uint32_t BLOCK_INPUT_MILLISECONDS = 1800;
 // The block target's step budget for each function it runs (AQ177, ruled for blocks as for sources): clamp(WORK / the
 // block's bytes, BLOCK_FLOOR_STEPS, BLOCK_MOST_STEPS), one number a block. A function's cost grows with its loop's
 // body, and a 603,240-byte block of loops calling 200-statement functions cost 7.8 s on debug at a flat 2,000. WORK is
@@ -136,8 +144,11 @@ void bytecode_survives_mutated_programs(pyco_script::test::context_t *context);
 bool fuzz_block(void *user_data, const uint8_t *data, size_t size);
 // --fuzz-block-cost: blocks that run to their budget, at sizes up to the target's `maximum_size`, timed (AQ178).
 void block_cost(pyco_script::test::context_t *context, uint32_t maximum_size);
-// Its frame shape's arrays' bytes in all (AQ200), the largest a frame holds unless set.
+// Its frame shape's arrays' bytes in all (AQ200, AQ251), half the run's cap unless set.
 void set_frame_bytes(uint64_t bytes);
+// The block and source costs' shapes measured: those whose name holds `text`, or every one when it is null.
+void set_cost_shape(const char *text);
+bool cost_shape_chosen(const char *name);
 // AQ178 for blocks: the block cost's measure tells a shape whose functions return at once from one whose functions run
 // to their budget; and the block target's budget falls with its size as the source target's does (AQ177).
 void a_block_shape_not_run_to_its_budget_is_caught(pyco_script::test::context_t *context);
@@ -169,7 +180,9 @@ size_t mutate_block(void *user_data, pyco_script::test::random_t *random, uint8_
 //   --fuzz-source-work=<n>
 //   --fuzz-work-bytes=<n>     another bound on each side's bytes over an input (differential's WORK_BYTES_MOST, AQ200)
 //   --fuzz-unpaid-bytes=<n>   another bound on each oracle's unpaid work over an input (UNPAID_BYTES_MOST, AQ201)
-//   --fuzz-frame-bytes=<n>    the block cost's frame shape at <n> bytes of fixed arrays, not the largest (AQ200)
+//   --fuzz-frame-bytes=<n>    the block cost's frame shape at <n> bytes of fixed arrays, not half the run's cap
+//                             (AQ200, AQ251)
+//   --fuzz-cost-shape=<text>  the block or source cost's shapes whose name holds <text>, alone
 //   --fuzz-source-cost        no run: the target's processor time on main.pyco texts of its maximum size built to each
 //                             of the compiler's limits, printed, never asserted, and not the hang bound's source
 //                             (sources_fuzzed_by_coverage)

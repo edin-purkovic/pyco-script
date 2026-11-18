@@ -7,6 +7,7 @@
 #include "cases.h"
 
 #include <stdio.h>
+#include <string.h>
 
 using namespace pyco_script;
 
@@ -199,6 +200,75 @@ static void _fail_listing(test::context_t *context, const spec::specification_t 
     core::destroy(&message);
 }
 
+// Whether two arrays hold the same items, and a copy of one.
+template <typename T>
+static bool _same_items(const core::array_t<T> &first, const core::array_t<T> &second)
+{
+    return first.count == second.count && (first.count == 0 || memcmp(first.data, second.data, sizeof(T) * first.count) == 0);
+}
+
+template <typename T>
+static bool _copy_items(core::array_t<T> *into, const core::array_t<T> &from)
+{
+    if (!core::resize(into, from.count))
+    {
+        return false;
+    }
+    if (from.count > 0)
+    {
+        memcpy(into->data, from.data, sizeof(T) * from.count);
+    }
+    return true;
+}
+
+static void every_example_runs_alike_under_any_seed(test::context_t *context)
+{
+    // plans/005-data 07 R3, R21: the seed a run's maps hash their keys under changes nothing a program observes: every
+    // example that runs gives the VM's results, trap and message alike under seed 0 (the judge's), 1 and the case's
+    // random one, its maps' text forms, orders and equality among them.
+    spec::specification_t specification = {};
+    PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification));
+    test::random_t random = {.state = test::seed(context)};
+    const uint64_t seeds[2] = {1, test::next(&random)};
+    uint32_t ran = 0;
+    uint32_t differ = 0;
+    for (uint32_t example = 0; example < specification.examples.count; example++)
+    {
+        spec::compiled_t compiled = {.allocator = context->allocator};
+        PYCO_SCRIPT_REQUIRE(context, spec::compile(&specification, example, &compiled));
+        if (!compiled.ran || compiled.internal.bytes.count > 0)
+        {
+            spec::destroy(&compiled);
+            continue;
+        }
+        ran++;
+        core::array_t<uint64_t> results = {.allocator = context->allocator};
+        core::array_t<uint8_t> text = {.allocator = context->allocator};
+        core::array_t<uint64_t> elements = {.allocator = context->allocator};
+        bool copied = _copy_items(&results, compiled.vm_results) && _copy_items(&text, compiled.vm_text) && _copy_items(&elements, compiled.vm_elements);
+        PYCO_SCRIPT_REQUIRE(context, copied);
+        bytecode::trap_t trap = compiled.vm_trap;
+        for (uint64_t seed : seeds)
+        {
+            PYCO_SCRIPT_REQUIRE(context, spec::rerun_vm(&compiled, seed));
+            bool alike = compiled.internal.bytes.count == 0 && compiled.vm_trap == trap && _same_items(compiled.vm_results, results) && _same_items(compiled.vm_text, text) && _same_items(compiled.vm_elements, elements);
+            if (!alike)
+            {
+                const spec::fence_t &fence = specification.fences.data[specification.examples.data[example].fence];
+                fail_at(context, specification.documents.data[fence.document].path, fence.line, core::text("the example's run differs under another seed"));
+                differ++;
+            }
+        }
+        core::destroy(&results);
+        core::destroy(&text);
+        core::destroy(&elements);
+        spec::destroy(&compiled);
+    }
+    printf("pyco-script-spec-tests: %u examples run alike under seeds 0, 1 and %llu\n", ran, static_cast<unsigned long long>(seeds[1]));
+    PYCO_SCRIPT_CHECK(context, differ == 0 && ran > 100); // 145 at 07-1, the rest compiled only or failing as tagged
+    spec::destroy(&specification);
+}
+
 static void every_example_agrees_with_its_tags(test::context_t *context)
 {
     // V16's accounting, amended by R3: each example passes, is pending, fails or is listed, and the counts are printed;
@@ -289,6 +359,7 @@ static void the_manifest_is_exact(test::context_t *context)
 static const test::case_t CASES[] = {
     {"docs_read_without_problems", docs_read_without_problems},
     {"every_example_agrees_with_its_tags", every_example_agrees_with_its_tags},
+    {"every_example_runs_alike_under_any_seed", every_example_runs_alike_under_any_seed},
     {"the_manifest_is_exact", the_manifest_is_exact},
     {"the_specification_is_well_formed", the_specification_is_well_formed},
     {"reader_orders_files_by_the_chapter_table", reader_orders_files_by_the_chapter_table},
@@ -302,6 +373,7 @@ static const test::case_t CASES[] = {
     {"verdicts_follow_v16", verdicts_follow_v16},
     {"examples_are_judged_whole", examples_are_judged_whole},
     {"an_example_past_the_interpreters_cap_fails", an_example_past_the_interpreters_cap_fails},
+    {"a_deep_tree_is_written_whole", a_deep_tree_is_written_whole},
     {"a_refused_judgement_is_no_mismatch", a_refused_judgement_is_no_mismatch},
     {"errors_are_accounted_for", errors_are_accounted_for},
     {"manifest_hash_is_fnv1a_of_the_block_as_written", manifest_hash_is_fnv1a_of_the_block_as_written},

@@ -175,6 +175,8 @@ namespace pyco_script
             uint32_t defers;                                // the deferred blocks around the statement being checked
             core::hash_map_t<core::name_t, bool> undefined; // E0202 and E0203, once per name of a body (V3)
             bool dead;                                      // the statement being checked can never run, which a block's W0401 has said already
+            bool writing_target;                            // an assignment's target is being checked: a write through a map's element is E0905 (005/07 R4)
+            bool map_insert;                                // the target just checked is a map's index, `scores[key]`, an insert (R4)
             // E0203's search (05 R1) by lookup: each block's declarations, read at its first failed lookup, by the
             // block's node and a name, to the first statement declaring the name there (003-05-2's AL2 sweep).
             core::hash_map_t<uint32_t, bool> indexed;
@@ -237,6 +239,13 @@ namespace pyco_script
             uint32_t node;  // the second import
             uint32_t first; // the first import
             uint32_t bound; // the second's bound name
+        };
+
+        // A map's key type written at `range`, its E0904 check waiting for the structs' fields (005/07 R3).
+        struct _pending_key_t
+        {
+            type_t key;
+            source::range_t range;
         };
 
         struct _checker_t
@@ -307,6 +316,16 @@ namespace pyco_script
             // a cycle or a diamond of names ends.
             core::array_t<uint32_t> shape_road_walks;
             core::array_t<uint32_t> shape_road_added;
+            // A map's key type held to E0904 (005/07 R3) where it is written: those written before the structs' fields
+            // are typed, queued until containment; and the key walk's mark on each record, its walk's number, so a
+            // record met twice in one walk is walked once.
+            core::array_t<_pending_key_t> pending_keys;
+            core::array_t<uint32_t> key_marks;
+            uint32_t key_walks;
+            // A string constant's hash by its bits, its run in the pool, made once a compile for E0906's order, so a
+            // long string named by many keys is read once (005/07 AQ250).
+            core::hash_map_t<uint64_t, uint64_t> key_string_hashes;
+            bool keys_at_once; // set once the queue is checked: every key written later is checked where it is written
             // Compile-time evaluation's limits on folding (18, R38, AQ182): the bytes of strings and the elements of
             // arrays every constant expression has made, and the pairs of elements its comparisons have compared,
             // summed over the compile; and whether E9903 is reported, once a compile, after which no fold makes more.
@@ -426,6 +445,24 @@ namespace pyco_script
         // `[N]T` written at `node` (09, 005/06 R2, R34): its element's type, then its length checked as a constant, of
         // any integer type and 0 or more (E0913), interned; TYPE_ERROR when either is in error or refused.
         type_t _fixed_type(_checker_t *checker, const _context_t &context, uint32_t node);
+        // `[K: V]` written at `node` (09, 005/07 R1): its key's and its value's types, interned; its key held to E0904
+        // (R3) at the key's type, at once or, before the structs' fields are typed, once containment has run.
+        // TYPE_ERROR when either type is in error or refused.
+        type_t _map_type(_checker_t *checker, const _context_t &context, uint32_t node);
+        // E0904 at `range` when `key` holds a part that is not hashable, its note naming the part and why (R3): false
+        // then, true when every part is hashable.
+        bool _key_is_hashable(_checker_t *checker, type_t key, source::range_t range);
+        // Whether two constants of one type are equal (11 "Equality"), each pair of an array's elements a step of
+        // compile-time evaluation (R38), past its limit E9903 at `range` and `*within` false.
+        bool _equal_values(_checker_t *checker, value_t first, value_t second, source::range_t range, bool *within);
+        // The first suffix of `postfix` before suffix `end` that indexes a map (005/07 R4), by the map's type the
+        // checker recorded at it, so read once the suffixes before `end` are checked; 0 when none does, or `postfix` is
+        // none.
+        uint32_t _map_index_suffix(const _checker_t *checker, const _context_t &context, uint32_t postfix, uint32_t end);
+        // E0905 at `range` for a write through a map's element (R4: `scores[key].x = 1`, `scores[key][0] = 1`,
+        // `scores[key].push(1)`, `&mutable scores[key]`), its note writing the fix: the value read out, changed and
+        // assigned back.
+        void _written_through_map(_checker_t *checker, source::range_t range);
         // A written optional, result or fixed array type held to E9918 and E9915 once containment has laid the records
         // out (005/04 R17, 06 R2), reported at `range`: TYPE_ERROR then, else the type itself. Before containment, a
         // field's is the struct's.
@@ -697,6 +734,9 @@ namespace pyco_script
         // An array constant (005/06): its elements in the model's members, its first in its bits' low 32 bits, so
         // `member` reads it as a struct's, its length in their high 32.
         value_t _array_value(_checker_t *checker, type_t type, core::view_t<const value_t> elements);
+        // A map's constant (005/07 R10): its entries in their order, each its key's value then its value's, a run of
+        // members.
+        value_t _map_value(_checker_t *checker, type_t type, core::view_t<const value_t> entries);
         // A string constant of `text`'s bytes (005/05 R1), below 2^31 of them.
         value_t _string_value(_checker_t *checker, core::string_view_t text);
 

@@ -34,7 +34,14 @@ spec suite) runs every `.block` file here through `fuzz_block` each time, listin
   methods' rows) its version byte alone again, since its code holds no extended instruction, and at version 11
   (005/06 R41: the extended page's `constant_address`, each constant's cell made at verify) its version byte alone,
   and at version 12 (005/06-3: an element's reference rows, before `constant_address` on the extended page) its
-  version byte alone again, since its code holds no extended instruction.
+  version byte alone again, since its code holds no extended instruction. At version 13 (005/07-1: maps, their
+  records, rows and the program's maps) every block here was remade by a scratch tool: the header gained the two new
+  sections' extents, the maps' directory and bytes, both empty after `constant_references`; every section moved by the
+  16 bytes, laid out again as `lay_out_block` lays it out, each section's bytes as they were; and each instruction
+  decoded by 501a854's tables and encoded again by its name, since the map rows moved the primary codes after
+  `fixed_slice` and the extended codes after `fixed_swap`. Each decodes by the new tables to the instructions it held,
+  each 16 bytes on: `debug_paths_past_their_size.block`'s 17 with no word changed, each `wide_text_appended_whole`
+  block's 43 with 15 words recoded.
 - **`wide_text_appended_whole.block` and `wide_text_appended_whole_2.block`** (AQ200): the coverage long runs' inputs
   on 9fab195, blocks_3's and blocks_4's, each as its run's mapped file kept it, unreduced (the reducer's candidates took
   about 5 s each, nearly all of it the target's seeds), its version byte made 12 by hand, every instruction the same at

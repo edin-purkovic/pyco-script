@@ -232,6 +232,7 @@ namespace pyco_script
             source::range_t vm_range;
             core::array_t<uint8_t> vm_message; // its trap's message's bytes (005/05 R28), when vm_has_message
             bool vm_has_message;
+            uint64_t map_seed; // the seed the VM's run hashes its maps' keys under (005/07 R21): 0, the judge's
             interpreter::outcome_t optimized;      // the optimized run's, which is `outcome` when nothing is `internal`
             bytecode::verified_program_t bytecode; // the entry's program's at O0, which the optimized one names alike (AQ10)
             core::string_builder_t internal;       // why it could not run, or ran unlike itself: the verifier's first violation,
@@ -240,6 +241,9 @@ namespace pyco_script
 
         // False when an allocator refused.
         bool compile(const specification_t *specification, uint32_t example, compiled_t *compiled);
+        // The VM's run of a compiled example made again under `map_seed` (plans/005-data 07 R3, R21), into its `vm_`
+        // fields. False when an allocator refused.
+        bool rerun_vm(compiled_t *compiled, uint64_t map_seed);
         // A run's results in 10's text form, as an `# expect:` line writes them: `1, 2.5, true`, and a struct as
         // `point { .x = 1, .y = 2 }`, its type's module's path before it when that is not the root (`geometry.point`).
         // The runner's own writer, from the IR's types and the model's names, which the library's text form (stage

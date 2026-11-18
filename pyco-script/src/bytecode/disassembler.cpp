@@ -59,7 +59,12 @@ namespace pyco_script
 
         static void _specifier(_disassembly_t *disassembly, const text_format_t &format);
 
-        static const char *const _TEXT_KINDS[] = {"scalar", "string", "struct", "enum", "cases", "payload", "optional", "result", "distinct", "array", "fixed"};
+        // Each text kind's name, from the one list (text_kinds.inc, AQ249).
+        static const char *const _TEXT_KINDS[] = {
+#define PYCO_SCRIPT_TEXT_KIND(name, written) written,
+#include "text_kinds.inc"
+#undef PYCO_SCRIPT_TEXT_KIND
+        };
         static_assert(PYCO_SCRIPT_COUNT_OF(_TEXT_KINDS) == TEXT_KIND_COUNT, "a name for each text kind");
 
         // A text name, or its place as numbers when it passes the names (an unverified program's).
@@ -655,6 +660,32 @@ namespace pyco_script
                 }
                 _record_of(disassembly, instruction);
                 return;
+            case format_t::map_at:
+            case format_t::map_method:
+            {
+                // `map_insert r1, r2, r3, record 4` (005/07): the registers its row uses, the map's record.
+                registers_t used = {};
+                registers_of(instruction, &used);
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                if (instruction.opcode != opcode_t::map_clear)
+                {
+                    _text(disassembly, core::text(", "));
+                    _register(disassembly, instruction.b);
+                }
+                if (used.read_count + used.write_count == 3)
+                {
+                    _text(disassembly, core::text(", "));
+                    _register(disassembly, instruction.c);
+                }
+                if (instruction.opcode == opcode_t::map_key_at || instruction.opcode == opcode_t::map_value_at)
+                {
+                    _text(disassembly, core::text(", "));
+                    _type_word(disassembly, map_part_type(instruction));
+                }
+                _record_of(disassembly, instruction);
+                return;
+            }
             case format_t::fixed_slice:
                 // `fixed_slice r1, r2, r3 ..< r4, record 5` (AQ184): the end past the last element kept.
                 _text(disassembly, core::text(" "));
@@ -892,6 +923,11 @@ namespace pyco_script
                 {
                     _text(disassembly, core::text(" array of"));
                 }
+                else if (row.kind == record_kind_t::map)
+                {
+                    // `record 6: map of string, int32` (005/07): its key, then its value.
+                    _text(disassembly, core::text(" map of"));
+                }
                 else if (row.kind == record_kind_t::fixed)
                 {
                     // `record 4: fixed 16 of int32` (005/06 R2).
@@ -993,6 +1029,28 @@ namespace pyco_script
                 _type_word(disassembly, held.element);
                 _text(disassembly, core::text(" x"));
                 _unsigned(disassembly, held.length);
+                _text(disassembly, core::text(held.bytes.count > 0 ? "," : ""));
+                for (uint32_t byte = 0; byte < held.bytes.count; byte++)
+                {
+                    _text(disassembly, core::text(" "));
+                    disassembly->kept = disassembly->kept && core::append_unsigned(disassembly->out, held.bytes.data[byte], {.base = 16, .width = 2, .zero_pad = true});
+                }
+                _text(disassembly, core::text("\n"));
+            }
+            // The maps (plans/005-data 07 R15, R22): `map 0: record 4 x2 after 1 array, 01 00 ...`, its keys and then
+            // its values as the block has them.
+            for (uint32_t index = 0; index < map_count(disassembly->program); index++)
+            {
+                map_constant_t held = map_constant(disassembly->program, index);
+                _text(disassembly, core::text("map "));
+                _unsigned(disassembly, index);
+                _text(disassembly, core::text(": record "));
+                _unsigned(disassembly, held.record);
+                _text(disassembly, core::text(" x"));
+                _unsigned(disassembly, held.length);
+                _text(disassembly, core::text(" after "));
+                _unsigned(disassembly, held.arrays_before);
+                _text(disassembly, core::text(held.arrays_before == 1 ? " array" : " arrays"));
                 _text(disassembly, core::text(held.bytes.count > 0 ? "," : ""));
                 for (uint32_t byte = 0; byte < held.bytes.count; byte++)
                 {

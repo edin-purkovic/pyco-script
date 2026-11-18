@@ -70,3 +70,6 @@ bool runs_as(pyco_script::test::context_t *context, const char *text, const char
 bool runs_as(pyco_script::test::context_t *context, const char *text, const pyco_script::interpreter::limits_t &limits, const char *expected, const char *name);
 // The diagnostics as `E9908 main.pyco 1:1`, one per line.
 bool listing(const built_program_t *built, pyco_script::core::string_builder_t *out);
+// A program of one function returning a fixed array of `length` elements listed, each `value` but the last, `last`,
+// and `main` reading its first and its last after writing its second, 1 (005/07-1: `fixed_fill`'s scalar source).
+bool listed_fixed_program(pyco_script::core::string_builder_t *out, uint32_t length, int32_t value, int32_t last);

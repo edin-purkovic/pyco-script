@@ -189,6 +189,30 @@ PYCO_SCRIPT_OPERATION(fixed_slice, "fixed_slice", fixed_slice, none, TRAP_INDEX_
 // bounds, which may run out of memory. The slot then reads and writes the element where it stands until its binding's
 // last use, and nothing writes the array meanwhile (R43's pin, which the bytecode verifier holds).
 PYCO_SCRIPT_OPERATION(element_reference, "element_reference", element_reference, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none)
+// A map's slot (005/07 R1, R2, R8): one counted leaf, read and written by these, by `copy`, `copy_constant`, `zero` and
+// `move`, and compared key by key by `equal_structures` (R9). A key or a value is an operand when its type is a scalar
+// and a slot of its type when it is a record; each access order below puts a destination written whole first, then the
+// map, then the key's slot, then the value's. A writing operation makes its map its own first (a shared one copied, and
+// compacted as it is copied); an entry past 2^31 - 1, bytes past 2^32 - 1, or the allocator's refusal traps with
+// `out_of_memory`, decided before anything changes. A removal on a map of its own compacts in place and allocates
+// nothing (R14). `map_lookup` the `?V` written whole, the map, the key; `map_insert` the map, the key, the value (a
+// present key's value replaced in its place, a new one appended); `map_remove` the `?V` written whole, the map, the
+// key; `map_contains` the map, the key, a bool; `map_clear` the map; `map_keys` and `map_values` a `[]K` or a `[]V`
+// written whole, the map, in insertion order. A by-value loop (R6) walks a copy of the map, the snapshot: `map_next`
+// the map and an int32 position, the first live entry's at or after it, or -1; `map_key_at` and `map_value_at` the map
+// and a live entry's position, its key or value (a record's written whole into a slot before the map), a position that
+// names no live entry trapping with `index_out_of_bounds`, which the loop never gives.
+PYCO_SCRIPT_OPERATION(map_length, "map_length", map_measure, none, 0, none)
+PYCO_SCRIPT_OPERATION(map_lookup, "map_lookup", map_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(map_insert, "map_insert", map_call, none, TRAP_OUT_OF_MEMORY, none)
+PYCO_SCRIPT_OPERATION(map_remove, "map_remove", map_call, none, TRAP_OUT_OF_MEMORY, none)
+PYCO_SCRIPT_OPERATION(map_contains, "map_contains", map_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(map_clear, "map_clear", map_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(map_keys, "map_keys", map_call, none, TRAP_OUT_OF_MEMORY, none)
+PYCO_SCRIPT_OPERATION(map_values, "map_values", map_call, none, TRAP_OUT_OF_MEMORY, none)
+PYCO_SCRIPT_OPERATION(map_next, "map_next", map_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(map_key_at, "map_key_at", map_call, none, TRAP_INDEX_OUT_OF_BOUNDS, none)
+PYCO_SCRIPT_OPERATION(map_value_at, "map_value_at", map_call, none, TRAP_INDEX_OUT_OF_BOUNDS, none)
 // A struct moved whole (R3): the destination gets the source's leaves, and the source is left zero, a string in it
 // "", so its counts move with it and none changes.
 PYCO_SCRIPT_OPERATION(move, "move", move, none, 0, none)

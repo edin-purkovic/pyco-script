@@ -201,6 +201,10 @@ namespace pyco_script
             // then one to the array or fixed array that holds it; an index of any integer type; the immediate 1 when it
             // is bound for writing, which makes a dynamic array its own first, after the bounds.
             element_reference,
+            // Maps (005/07 R1): each map access a map slot's; a key or a value an operand when it is a scalar and a
+            // slot of its type when it is a record (as an array's element is in `array_call`).
+            map_measure, // one access to a map; its length, an int32
+            map_call,    // a map's operation, its accesses, operands and results by its opcode: see operations.inc
         };
 
         // What an operation's value operands may be.
@@ -464,6 +468,7 @@ namespace pyco_script
             string, // a string (005/05 R1): no fields and one leaf, the word that points at its bytes, counted below
             array,  // a dynamic array (005/06 R1): one field, its element's type, and one leaf, its word, counted below
             fixed,  // a fixed array (005/06 R2): one field, its element's type, `length` of them inline, its leaves theirs
+            map,    // a map (005/07 R1): two fields, its key's type and its value's, and one leaf, its word, counted below
         };
 
         // A program's struct (005/01 R3): its definition's symbol, for its name and its module's (a payload's: its
@@ -484,6 +489,7 @@ namespace pyco_script
             uint32_t which; // a result's payload's case: semantic::RESULT_OK or RESULT_FAILED
             bool strings;   // it is a string or an array or holds one in a field, so its writes count (005/05 R4, 06 R3)
             bool arrays;    // it is an array or holds one in a field (005/06), CAPABILITY_ARRAYS's
+            bool maps;      // it is a map or holds one in a field (005/07), CAPABILITY_MAPS's
             // Its bytes and alignment as 20 lays it out (bytecode::lay_out and its kin), so a constant's node is
             // decided by its type alone (005/06 R36).
             uint64_t bytes;
@@ -498,6 +504,17 @@ namespace pyco_script
         struct array_constant_t
         {
             type_t element;
+            uint32_t length;
+            uint32_t first_leaf;
+        };
+
+        // A map the program holds (005/07 R1): its type, its entries' count, and its entries' leaves from `first_leaf`
+        // on in the program's `leaves`, each entry its key's then its value's in field order, as an array's elements,
+        // a string's leaf a string's index, an array's an array's and a map's an earlier map's. Its keys are distinct
+        // (E0906). A map's leaf in a struct constant is its index here plus 1, the empty map's 0.
+        struct map_constant_t
+        {
+            type_t map;
             uint32_t length;
             uint32_t first_leaf;
         };
@@ -556,22 +573,19 @@ namespace pyco_script
         //   result       no name     two: `ok`'s payload and `failed`'s, each a `payload` text type
         //   distinct     its name    none; `base` its base's text type
         //   array        its type's  one: its element's text type (005/06 R12)
+        //   fixed        its type's  one: its element's text type, its elements in place (005/06 R12)
+        //   map          its type's  two: its key's text type and its value's (005/07)
         //
         // `type` is its value's IR type: a scalar, or a struct (a string's, an enum's, an optional's, a payload's). A
         // name is the one 10 writes, a type of another module than the root module's with its module's path.
+        //
+        // Its kinds are the bytecode's, from one list (`../bytecode/text_kinds.inc`), so codegen's conversion is their
+        // value and a kind added has its dump's name (AQ249).
         enum class text_kind_t : uint32_t
         {
-            scalar = 0,
-            string,
-            structure,
-            enumeration,
-            cases,
-            payload,
-            optional,
-            result,
-            distinct,
-            array,
-            fixed, // 005/06 R12: its elements in place, its length its structure's
+#define PYCO_SCRIPT_TEXT_KIND(name, written) name,
+#include "../bytecode/text_kinds.inc"
+#undef PYCO_SCRIPT_TEXT_KIND
         };
 
         struct text_type_t
@@ -610,9 +624,11 @@ namespace pyco_script
             core::array_t<uint8_t> string_bytes;                // their bytes, valid UTF-8 (005/05 R1)
             type_t string_type;                                 // the string's structure, TYPE_NONE when none is used
             core::array_t<array_constant_t> arrays;             // the program's arrays, an array leaf their index (005/06)
+            core::array_t<map_constant_t> maps;                 // the program's maps, a map leaf their index (005/07)
             core::hash_map_t<uint32_t, uint32_t> _by_structure; // a checker's struct type to its type here
             core::hash_map_t<uint32_t, uint32_t> _by_constant;  // a checker's struct value to its constant here
             core::hash_map_t<uint32_t, uint32_t> _by_array;     // a checker's array value to its array here (005/06)
+            core::hash_map_t<uint32_t, uint32_t> _by_map;       // a checker's map value to its map here (005/07)
             core::hash_map_t<uint32_t, uint32_t> _by_optional;  // a checker's type to the IR's type of its optional
             core::array_t<type_t> types;                        // the signatures'
             core::array_t<semantic::parameter_mode_t> modes;    // the signatures' parameters', one each
@@ -688,6 +704,10 @@ namespace pyco_script
         // Whether a type is a dynamic array's structure, and its element's type (005/06 R1).
         bool is_array(const program_t *program, type_t type);
         type_t array_element(const program_t *program, type_t type);
+        // A map (005/07 R1): its structure's two fields, its key's type and its value's.
+        bool is_map(const program_t *program, type_t type);
+        type_t map_key(const program_t *program, type_t type);
+        type_t map_value(const program_t *program, type_t type);
         // A fixed array's (005/06 R2): its structure's kind, and its one field's type; its length is the structure's.
         bool is_fixed(const program_t *program, type_t type);
         type_t fixed_element(const program_t *program, type_t type);
@@ -795,7 +815,8 @@ namespace pyco_script
         constexpr uint32_t CAPABILITY_ENUMERATIONS = 1u << 7; // an enum with payloads: a slot of one or of a payload (005/03 R9)
         constexpr uint32_t CAPABILITY_STRINGS = 1u << 8;      // a string: a slot or a signature's type that holds one (005/05)
         constexpr uint32_t CAPABILITY_ARRAYS = 1u << 9;       // an array: a slot or a signature's type that holds one (005/06)
-        constexpr uint32_t CAPABILITY_COUNT = 10;
+        constexpr uint32_t CAPABILITY_MAPS = 1u << 10;        // a map: a slot or a signature's type that holds one (005/07)
+        constexpr uint32_t CAPABILITY_COUNT = 11;
         // Bytecode, the one target built, declares every capability, structs' since stage 01's compiler (005/01 R20's
         // 01-3): a struct's slots are frame memory and references (R17, R19, R22); an enum with payloads' since 03-2's
         // (005/03 R9), its record of its cases' payloads, made and unpacked by `make_case` and `unpack_case`; strings'

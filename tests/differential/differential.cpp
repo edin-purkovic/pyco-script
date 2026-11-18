@@ -196,10 +196,11 @@ namespace pyco_script
         {
             const bytecode::array_header_t *array; // an open array's, else nullptr
             uint32_t record;                       // a record's
-            uint32_t field;                        // a record's next field, an array's next element
+            uint32_t field;                        // a record's next field, an array's next element, a map's next part
             const uint8_t *at;                     // a record's bytes, nullptr for an inactive case's (its leaves zero)
-            uint32_t start;                        // an array's: its gathered leaves' first in the scratch
-            uint32_t place;                        // an array's: its own leaf's
+            uint32_t start;                        // an array's or a map's: its gathered leaves' first in the scratch
+            uint32_t place;                        // an array's or a map's: its own leaf's
+            const bytecode::map_header_t *map;     // an open map's (005/07): its live entries' keys and values, in order
         };
 
         bool record_leaves(const bytecode::verified_program_t *program, uint32_t record, const uint8_t *bytes, core::array_t<uint64_t> *leaves, core::array_t<uint8_t> *text, core::array_t<uint64_t> *elements)
@@ -208,11 +209,50 @@ namespace pyco_script
             core::array_t<_leaf_entry_t> walk = {.allocator = elements->allocator};
             core::array_t<uint64_t> scratch = {.allocator = elements->allocator};
             uint32_t arrays = 0; // the arrays open, whose leaves go to the scratch
-            bool kept = core::push(&walk, _leaf_entry_t{.array = nullptr, .record = record, .field = 0, .at = bytes, .start = 0, .place = 0});
+            bool kept = core::push(&walk, _leaf_entry_t{.array = nullptr, .record = record, .field = 0, .at = bytes, .start = 0, .place = 0, .map = nullptr});
             while (kept && walk.count > 0)
             {
                 _leaf_entry_t top = walk.data[walk.count - 1];
                 core::array_t<uint64_t> *into = arrays > 0 ? &scratch : leaves;
+                if (top.map != nullptr)
+                {
+                    // Its live entries in order, each key's leaves then its value's, as an array's elements; a dead
+                    // entry's two parts passed together.
+                    const bytecode::map_header_t *map = top.map;
+                    const uint8_t *entries = reinterpret_cast<const uint8_t *>(map + 1);
+                    uint32_t position = top.field / 2;
+                    uint64_t stored = 0;
+                    while (top.field % 2 == 0 && position < map->used && (memcpy(&stored, entries + uint64_t{position} * map->entry_bytes, sizeof(stored)), stored == bytecode::MAP_DEAD))
+                    {
+                        position++;
+                        top.field += 2;
+                        walk.data[walk.count - 1].field = top.field;
+                    }
+                    if (position == map->used)
+                    {
+                        uint32_t first = elements->count;
+                        for (uint32_t leaf = top.start; leaf < scratch.count && kept; leaf++)
+                        {
+                            kept = core::push(elements, scratch.data[leaf]);
+                        }
+                        scratch.count = top.start;
+                        walk.count--;
+                        arrays--;
+                        (arrays > 0 ? &scratch : leaves)->data[top.place] = uint64_t{first} << 32 | map->length;
+                        continue;
+                    }
+                    walk.data[walk.count - 1].field++;
+                    bool key = top.field % 2 == 0;
+                    uint32_t type = key ? map->key : map->value;
+                    const uint8_t *at = entries + uint64_t{position} * map->entry_bytes + (key ? bytecode::MAP_KEY_OFFSET : map->value_offset);
+                    if (type < bytecode::TYPE_COUNT)
+                    {
+                        kept = core::push(&scratch, _scalar_bits(at, static_cast<bytecode::type_t>(type)));
+                        continue;
+                    }
+                    kept = core::push(&walk, _leaf_entry_t{.array = nullptr, .record = type - bytecode::RECORD_BASE, .field = 0, .at = at, .start = 0, .place = 0, .map = nullptr});
+                    continue;
+                }
                 if (top.array != nullptr)
                 {
                     if (top.field == top.array->length)
@@ -238,7 +278,7 @@ namespace pyco_script
                         continue;
                     }
                     uint32_t held = element - bytecode::RECORD_BASE;
-                    kept = core::push(&walk, _leaf_entry_t{.array = nullptr, .record = held, .field = 0, .at = top.array->elements + uint64_t{top.field} * bytecode::record_layout(program, held).size, .start = 0, .place = 0});
+                    kept = core::push(&walk, _leaf_entry_t{.array = nullptr, .record = held, .field = 0, .at = top.array->elements + uint64_t{top.field} * bytecode::record_layout(program, held).size, .start = 0, .place = 0, .map = nullptr});
                     continue;
                 }
                 uint32_t held = top.record;
@@ -278,7 +318,28 @@ namespace pyco_script
                     kept = core::push(into, uint64_t{elements->count} << 32); // the empty array's leaf as it stands
                     if (kept && header != nullptr && header->length > 0)
                     {
-                        kept = core::push(&walk, _leaf_entry_t{.array = header, .record = 0, .field = 0, .at = nullptr, .start = scratch.count, .place = place});
+                        kept = core::push(&walk, _leaf_entry_t{.array = header, .record = 0, .field = 0, .at = nullptr, .start = scratch.count, .place = place, .map = nullptr});
+                        arrays += kept ? 1 : 0;
+                    }
+                    continue;
+                }
+                if (row.kind == bytecode::record_kind_t::map)
+                {
+                    // Its word the VM's block's address, or 0 for the empty map, as an inactive case's is.
+                    walk.count--;
+                    uint64_t word = 0;
+                    if (base != nullptr)
+                    {
+                        memcpy(&word, base, sizeof(word));
+                    }
+                    const bytecode::map_header_t *header = reinterpret_cast<const bytecode::map_header_t *>(static_cast<uintptr_t>(word));
+                    // Every block a run gives holds R15's rules, the tests' one check of it (plans/005-data 07 R15).
+                    PYCO_SCRIPT_ASSERT(header == nullptr || bytecode::map_block_holds(program, header), "a map's block holds its rules (map_block_holds)");
+                    uint32_t place = into->count;
+                    kept = core::push(into, uint64_t{elements->count} << 32); // the empty map's leaf as it stands
+                    if (kept && header != nullptr && header->length > 0)
+                    {
+                        kept = core::push(&walk, _leaf_entry_t{.array = nullptr, .record = 0, .field = 0, .at = nullptr, .start = scratch.count, .place = place, .map = header});
                         arrays += kept ? 1 : 0;
                     }
                     continue;
@@ -308,12 +369,12 @@ namespace pyco_script
                         memcpy(&tag, base, sizeof(tag));
                     }
                     kept = (field != 0 || core::push(into, uint64_t{tag})) &&
-                           core::push(&walk, _leaf_entry_t{.array = nullptr, .record = type - bytecode::RECORD_BASE, .field = 0, .at = field == tag ? at : nullptr, .start = 0, .place = 0});
+                           core::push(&walk, _leaf_entry_t{.array = nullptr, .record = type - bytecode::RECORD_BASE, .field = 0, .at = field == tag ? at : nullptr, .start = 0, .place = 0, .map = nullptr});
                     continue;
                 }
                 if (type >= bytecode::TYPE_COUNT)
                 {
-                    kept = core::push(&walk, _leaf_entry_t{.array = nullptr, .record = type - bytecode::RECORD_BASE, .field = 0, .at = at, .start = 0, .place = 0});
+                    kept = core::push(&walk, _leaf_entry_t{.array = nullptr, .record = type - bytecode::RECORD_BASE, .field = 0, .at = at, .start = 0, .place = 0, .map = nullptr});
                     continue;
                 }
                 kept = core::push(into, at == nullptr ? uint64_t{0} : _scalar_bits(at, static_cast<bytecode::type_t>(type)));
@@ -472,7 +533,17 @@ namespace pyco_script
                 // told from R1's out_of_memory as the run's is (AQ161).
                 core::tracking_allocator_t stacks = {.parent = allocator};
                 vm::context_t context = {};
-                vm::options_t options = {.allocator = core::allocator_of(&stacks), .recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget, .register_capacity = mode == 1 ? 1u : 0u, .relocate_at_every_call = mode == 1};
+                // The second run's maps hash their keys under a seed of the program's own bytes (plans/005-data 07 R3,
+                // R21), so every program compared runs under seed 0 and another, each alike the oracles, which hash
+                // nothing.
+                const bytecode::program_t *block = bytecode::program(program);
+                uint64_t map_seed = mode == 1 ? core::hash_bytes(block->block, block->size, 0) : 0;
+                vm::options_t options = {.allocator = core::allocator_of(&stacks),
+                                         .recursion_limit = limits.recursion_limit,
+                                         .step_budget = limits.step_budget,
+                                         .register_capacity = mode == 1 ? 1u : 0u,
+                                         .relocate_at_every_call = mode == 1,
+                                         .map_seed = map_seed};
                 if (!vm::create(options, &context))
                 {
                     core::destroy(&stacks);

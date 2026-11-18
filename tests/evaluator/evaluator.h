@@ -59,7 +59,7 @@ namespace pyco_script
         core::string_view_t assumption_name(assumption_t assumption);
 
         // AQ201's and AQ204's classes of unpaid work (unpaid_class_t, below).
-        constexpr uint32_t UNPAID_CLASSES = 4;
+        constexpr uint32_t UNPAID_CLASSES = 7;
 
         // How an entry ended: its results' bits, the write-backs included, or the trap it raised, where, and in which
         // function: the trapping instruction's debug range, or the function's name for a trap at the entry, both
@@ -140,6 +140,7 @@ namespace pyco_script
             frame,
             method,
             built_in,
+            map, // 005/07: a map's row, by its own formula (`_map_row`), in R13's classes
         };
 
         // AQ201's classes, by the code that works a counted byte and its rate, each with its weight: bytes moved or
@@ -148,15 +149,33 @@ namespace pyco_script
         // (`counted`, AQ204), wherever it is called from. A weight is the least power of two at which its class's worst
         // shape, run through the block target to UNPAID_BYTES_MOST, costs at most half the smaller hang bound with the
         // runs' spread (tests/spec/cases.h carries the figures).
+        //
+        // A map's work (plans/005-data 07 R13) in three classes of its own, counted as the VM does the work, whatever
+        // the oracle's own model: a key's strings' bytes hashed (`hashed`); the keys a search compares, at most every
+        // live one's bytes, a known seed's worst (`probed`); and an entry's bytes moved by a removal or appended, and
+        // the index's slots an insert's growth remakes, two a key amortized (`rebuilt`). A copy on write and `keys()`
+        // and `values()` are `copied`. Their weights are the calibration's (005/07-1, the auditor's ruling of
+        // 2026-11-17): each the least power of two at which every shape's unpaid part, its time alone less its floor
+        // (the same text at an unpaid bound of 0), at every size, is at most UNPAID_PART_MOST_*_MILLISECONDS. Here
+        // `probed` 4: the block target's growing map looked up for an absent key, its scan `_map_find`, 547.4 ms at 2
+        // and 281.8 to 283.2 ms at 4 (tests/spec/cases.h carries the rest).
         enum class unpaid_class_t : uint8_t
         {
             copied = 0,
             walked,
             searched,
             counted,
+            hashed,
+            probed,
+            rebuilt,
         };
 
-        constexpr uint64_t UNPAID_WEIGHTS[UNPAID_CLASSES] = {1, 16, 4, 4};
+        constexpr uint64_t UNPAID_WEIGHTS[UNPAID_CLASSES] = {1, 16, 4, 4, 1, 4, 1};
+        // The most a shape's unpaid part may cost alone on `fuzz`, both oracles' weights held to it: a quarter of each
+        // target's hang bound as it stood when R13's weights were set (1,800 and 1,700 ms), fixed, so a bound raised
+        // later does not raise what the weights allow (the auditor's ruling of 2026-11-17).
+        constexpr uint32_t UNPAID_PART_MOST_SOURCE_MILLISECONDS = 450;
+        constexpr uint32_t UNPAID_PART_MOST_BLOCK_MILLISECONDS = 425;
 
         unpaid_t unpaid_of(bytecode::opcode_t opcode);
         unpaid_t unpaid_of(bytecode::array_method_t method);

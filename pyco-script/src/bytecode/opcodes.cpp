@@ -162,7 +162,7 @@ namespace pyco_script
                    format == format_t::trap_message || format == format_t::array_record_at || format == format_t::array_record_put || format == format_t::array_record_push ||
                    format == format_t::array_record_pop || format == format_t::array_split || format == format_t::fixed_record_at || format == format_t::fixed_record_put || format == format_t::fixed_fill || format == format_t::fixed_record_fill ||
                    format == format_t::array_call || format == format_t::fixed_method || format == format_t::array_insert || format == format_t::array_reserve ||
-                   format == format_t::constant_address || format == format_t::element_at;
+                   format == format_t::constant_address || format == format_t::element_at || format == format_t::map_method;
         }
 
         static constexpr _pages_t _layout()
@@ -364,6 +364,32 @@ namespace pyco_script
             // `fixed_reversed` copies b's elements into a's fixed array; the rest compare, sort or swap in place.
             case format_t::fixed_method:
                 return instruction.opcode == opcode_t::fixed_reversed ? retains_t::b : retains_t::none;
+            // A map's rows (005/07): a lookup, `keys`, `values` and an entry's key or value copy out of b's map; an
+            // insert copies its key and its value in, each a record's slot or a register (whose bits hold no place);
+            // a removal moves its value out, b written; the rest read lengths, keys and positions.
+            case format_t::map_at:
+                switch (instruction.opcode)
+                {
+                case opcode_t::map_lookup:
+                case opcode_t::map_key_at:
+                case opcode_t::map_value_at:
+                    return retains_t::b;
+                case opcode_t::map_insert:
+                    return retains_t::b_and_c;
+                default:
+                    return retains_t::none;
+                }
+            case format_t::map_method:
+                switch (instruction.opcode)
+                {
+                case opcode_t::map_keys:
+                case opcode_t::map_values:
+                case opcode_t::map_key_at_record:
+                case opcode_t::map_value_at_record:
+                    return retains_t::b;
+                default:
+                    return retains_t::none;
+                }
             }
             return retains_t::unlisted;
         }
@@ -438,6 +464,31 @@ namespace pyco_script
                 return 2;
             }
             return 0;
+        }
+
+        // A map row's registers (005/07, opcodes.inc): `a` written for a row giving a scalar (`map_next`, `map_length`,
+        // `map_contains`, `map_key_at` and `map_value_at`), else read, a reference written through or not; then b and c
+        // as the row reads them.
+        static void _map_registers(const instruction_t &instruction, registers_t *registers)
+        {
+            opcode_t opcode = instruction.opcode;
+            bool scalar = opcode == opcode_t::map_next || opcode == opcode_t::map_length || opcode == opcode_t::map_contains || opcode == opcode_t::map_key_at || opcode == opcode_t::map_value_at;
+            if (scalar)
+            {
+                registers->writes[registers->write_count++] = instruction.a;
+            }
+            else
+            {
+                registers->reads[registers->read_count++] = instruction.a;
+            }
+            if (opcode != opcode_t::map_clear)
+            {
+                registers->reads[registers->read_count++] = instruction.b;
+            }
+            if (opcode != opcode_t::map_clear && opcode != opcode_t::map_length && opcode != opcode_t::map_keys && opcode != opcode_t::map_values)
+            {
+                registers->reads[registers->read_count++] = instruction.c;
+            }
         }
 
         void registers_of(const instruction_t &instruction, registers_t *registers)
@@ -676,6 +727,10 @@ namespace pyco_script
                 registers->reads[registers->read_count++] = instruction.b;
                 registers->reads[registers->read_count++] = instruction.c;
                 registers->reads[registers->read_count++] = fixed_slice_end(instruction);
+                break;
+            case format_t::map_at:
+            case format_t::map_method:
+                _map_registers(instruction, registers);
                 break;
             }
         }

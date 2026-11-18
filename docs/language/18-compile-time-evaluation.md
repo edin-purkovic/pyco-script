@@ -31,7 +31,16 @@ those calls run when the program does. The universe's scalar functions and conve
 arguments are ([03](03-scalars-and-operators.md#built-in-functions)), as `min(1, 2)` is in a function body. The checks
 that look at constant operands, such as a division by a constant zero ([03](03-scalars-and-operators.md#integers)) or a
 constant index outside a fixed array ([09](09-arrays-and-maps.md#indexing-and-slicing)), follow the same line: they
-look at expressions without such calls, and at constants, which a call may define.
+look at expressions without such calls, and at constants, which a call may define. A step through an optional that
+calls a method is such a call even when the optional is a constant `none` and the call never runs.
+
+```pyco
+EMPTY :: ?string{}
+
+main :: function() int {
+    return 10 / (EMPTY?.find("a") ?? 0)   # expect trap division_by_zero
+}
+```
 
 ```pyco
 point :: struct { x int, y int }

@@ -40,10 +40,23 @@ bool build_unverified(const allocator_t *allocator, const hand_function_t *funct
         uint32_t at = 0;
         kept = bytecode::add_string(&builder, memory->strings.data[index], &at) && at == index;
     }
-    for (uint32_t index = 0; memory && index < memory->arrays.count && kept; index++)
+    // The arrays and the maps in their one order (005/07 R22): a map once as many arrays as it says are added.
+    uint32_t arrays_added = 0;
+    for (uint32_t index = 0; memory && index < memory->maps.count && kept; index++)
+    {
+        const hand_map_t &map = memory->maps.data[index];
+        for (; arrays_added < map.arrays_before && arrays_added < memory->arrays.count && kept; arrays_added++)
+        {
+            uint32_t at = 0;
+            kept = bytecode::add_array(&builder, memory->arrays.data[arrays_added].element, memory->arrays.data[arrays_added].length, memory->arrays.data[arrays_added].bytes, &at) && at == arrays_added;
+        }
+        uint32_t at = 0;
+        kept = kept && bytecode::add_map(&builder, map.record, map.length, map.bytes, &at) && at == index;
+    }
+    for (; memory && arrays_added < memory->arrays.count && kept; arrays_added++)
     {
         uint32_t at = 0;
-        kept = bytecode::add_array(&builder, memory->arrays.data[index].element, memory->arrays.data[index].length, memory->arrays.data[index].bytes, &at) && at == index;
+        kept = bytecode::add_array(&builder, memory->arrays.data[arrays_added].element, memory->arrays.data[arrays_added].length, memory->arrays.data[arrays_added].bytes, &at) && at == arrays_added;
     }
     for (uint32_t index = 0; memory && index < memory->constants.count && kept; index++)
     {
@@ -675,6 +688,85 @@ const hand_function_t ARRAY_BOUNDS_FUNCTIONS[1] = {
 const hand_function_t ARRAY_FUNCTIONS[1] = {
     {.name = "main", .parameters = {}, .results = {ARRAY_RESULTS, 9}, .write_back_count = 0, .frame_size = 32, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
      .code = {ARRAY_CODE, PYCO_SCRIPT_COUNT_OF(ARRAY_CODE)}, .name_range = {}, .modes = {}, .slots = {ARRAY_SLOTS, 8}, .memory_size = 72, .counted_first = 0, .counted_count = 8},
+};
+
+// ---- a map program (plans/005-data 07)
+// -------------------------------------------------------------------------------
+//
+// Records: 0 a string; 1 [string: int32]; 2 the payload { int32 }; 3 ?int32; 4 []string; 5 []int32. Strings: 0 "ab", 1
+// "c", 2 "" (named by no word). Map 0 ["ab": 3, "c": 5], its keys' words at 0 and its values at 16 of the maps' bytes,
+// 24 bytes, made after no array. Constants: 0 the map 0 word, 1 the "c" word. `main`'s slots: s0 the map at 0, s1 a
+// string at 8, s2 []string at 16, s3 []int32 at 24, counted; s4 ?int32 at 32. It copies map 0 into s0 and "c" into s1,
+// looks "c" up (5), replaces its value by 7 (a copy of the program's), measures it (2), asks for "c" (true), takes its
+// keys and its values and measures the values (2), finds the first live position (0) and its value (3), removes "c"
+// (7), clears the map and measures it (0): (5, 2, true, 2, 0, 3, 7, 0). Its words: s0's lookup at 14, its load at 16,
+// the insert at 20, the length at 22, `contains` at 24, `keys` at 26, `values` at 28, `map_next` at 33, `map_value_at`
+// at 35, the removal at 37, the clear at 41 and the length at 43.
+
+namespace
+{
+    using bytecode::instruction_t;
+    using bytecode::opcode_t;
+    using bytecode::slot_kind_t;
+    using bytecode::type_t;
+
+    const uint32_t MAP_STRING_INT[] = {bytecode::RECORD_BASE + 0, static_cast<uint32_t>(type_t::int32)};
+    const uint32_t MAP_PAYLOAD[] = {static_cast<uint32_t>(type_t::int32)};
+    const uint32_t MAP_OPTIONAL[] = {bytecode::RECORD_BASE + 2};
+    const uint32_t MAP_KEYS[] = {bytecode::RECORD_BASE + 0};
+    const uint32_t MAP_VALUES[] = {static_cast<uint32_t>(type_t::int32)};
+    const hand_record_t MAP_RECORDS[] = {{{nullptr, 0}, bytecode::record_kind_t::string},   {{MAP_STRING_INT, 2}, bytecode::record_kind_t::map}, {{MAP_PAYLOAD, 1}},
+                                         {{MAP_OPTIONAL, 1}, bytecode::record_kind_t::optional}, {{MAP_KEYS, 1}, bytecode::record_kind_t::array},       {{MAP_VALUES, 1}, bytecode::record_kind_t::array}};
+    const core::string_view_t MAP_TEXTS[] = {core::text("ab"), core::text("c"), core::text("")};
+    // The keys' words, "ab" and "c" (their indexes plus 1), then the values 3 and 5 from the next multiple of 8 (R15).
+    const uint8_t MAP_0_BYTES[] = {1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 5, 0, 0, 0};
+    const hand_map_t MAP_MAPS[] = {{1, 2, {MAP_0_BYTES, 24}, 0}};
+    const uint8_t MAP_0_WORD[] = {1, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t MAP_C_WORD[] = {2, 0, 0, 0, 0, 0, 0, 0};
+    const hand_constant_t MAP_CONSTANTS[] = {{1, {MAP_0_WORD, 8}}, {0, {MAP_C_WORD, 8}}};
+    constexpr uint8_t MAP_INT32 = static_cast<uint8_t>(type_t::int32);
+    const type_t MAP_RESULTS[] = {type_t::int32, type_t::int32, type_t::boolean, type_t::int32, type_t::int32, type_t::int32, type_t::int32, type_t::int32};
+    const bytecode::slot_t MAP_SLOTS[] = {{slot_kind_t::memory, 1, 0}, {slot_kind_t::memory, 0, 8}, {slot_kind_t::memory, 4, 16}, {slot_kind_t::memory, 5, 24}, {slot_kind_t::memory, 3, 32}};
+    const instruction_t MAP_CODE[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 8},
+        {.opcode = opcode_t::address_of, .a = 2, .b = 0, .c = 0, .d = 0, .word = 16},
+        {.opcode = opcode_t::address_of, .a = 3, .b = 0, .c = 0, .d = 0, .word = 24},
+        {.opcode = opcode_t::address_of, .a = 4, .b = 0, .c = 0, .d = 0, .word = 32},
+        {.opcode = opcode_t::copy_constant, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::copy_constant, .a = 1, .b = 0, .c = 0, .d = 0, .word = 1},
+        {.opcode = opcode_t::map_lookup, .a = 4, .b = 0, .c = 1, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::load_through, .a = 5, .b = 4, .c = MAP_INT32, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_immediate, .a = 6, .b = MAP_INT32, .c = 0, .d = 0, .word = 7},
+        {.opcode = opcode_t::map_insert, .a = 0, .b = 1, .c = 6, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::map_length, .a = 7, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::map_contains, .a = 8, .b = 0, .c = 1, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::map_keys, .a = 2, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::map_values, .a = 3, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::array_length, .a = 9, .b = 3, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_immediate, .a = 10, .b = MAP_INT32, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::map_next, .a = 11, .b = 0, .c = 10, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::map_value_at, .a = 12, .b = 0, .c = 11, .d = 0, .word = MAP_INT32 | 1u << 8},
+        {.opcode = opcode_t::map_remove, .a = 4, .b = 0, .c = 1, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::load_through, .a = 13, .b = 4, .c = MAP_INT32, .d = 0, .word = 0},
+        {.opcode = opcode_t::map_clear, .a = 0, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::map_length, .a = 14, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::move, .a = 20, .b = 5, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 21, .b = 7, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 22, .b = 8, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 23, .b = 9, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 24, .b = 11, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 25, .b = 12, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 26, .b = 13, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 27, .b = 14, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 20, .b = 8, .c = 0, .d = 0, .word = 0},
+    };
+} // namespace
+
+const hand_memory_t MAP_MEMORY = {.records = {MAP_RECORDS, 6}, .constants = {MAP_CONSTANTS, 2}, .strings = {MAP_TEXTS, 3}, .text_forms = {}, .text_formats = {}, .arrays = {}, .maps = {MAP_MAPS, 1}};
+const hand_function_t MAP_FUNCTIONS[1] = {
+    {.name = "main", .parameters = {}, .results = {MAP_RESULTS, 8}, .write_back_count = 0, .frame_size = 28, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {MAP_CODE, PYCO_SCRIPT_COUNT_OF(MAP_CODE)}, .name_range = {}, .modes = {}, .slots = {MAP_SLOTS, 5}, .memory_size = 40, .counted_first = 0, .counted_count = 4},
 };
 
 // ---- a fixed program (005/06-2b) ------------------------------------------------------------------------------------

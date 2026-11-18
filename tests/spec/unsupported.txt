@@ -24,13 +24,8 @@
 
 06-structs-and-methods.md#struct-definitions 00ccaaf1b341cbac vectors
 06-structs-and-methods.md#struct-definitions 24fb3a94770e0a24 compile_time_calls
-09-arrays-and-maps.md#types-and-literals 9f3eb563fd2cb7b3 maps
-09-arrays-and-maps.md#indexing-and-slicing e7ef82faea11d1e8 maps
-09-arrays-and-maps.md#operations 5e0bdae055678642 maps
-09-arrays-and-maps.md#operations 547fcaf4583db814 maps
+09-arrays-and-maps.md#operations 547fcaf4583db814 vectors
 09-arrays-and-maps.md#operations cf3da605a06d45b3 function_values
-09-arrays-and-maps.md#operations fcd90ad4bf240b02 maps
-09-arrays-and-maps.md#iteration ac873932cbbbd642 arrays
 10-strings.md#the-text-form-of-a-value 30e07474594ebf15 vectors
 10-strings.md#the-text-form-of-a-value 157c40e10ada0a19 function_values
 11-values-and-references.md#spans a3d61a31e54d3665 spans
@@ -43,7 +38,7 @@
 12-functions-as-parameters.md#non-escaping b37d664ab102eebe function_values
 12-functions-as-parameters.md#non-escaping 1717aab7f4a33f19 function_values
 12-functions-as-parameters.md#non-escaping 0712acc1f7c749a7 function_values
-12-functions-as-parameters.md#non-escaping f9b639f0e03e5fdb maps
+12-functions-as-parameters.md#non-escaping f9b639f0e03e5fdb function_values
 13-interfaces.md#interface-values 786b3ad940a2b8d1 interfaces
 13-interfaces.md#interface-values 5f38b6b0829e3b1a interfaces
 13-interfaces.md#interface-values 8e8b1bd46f344641 interfaces

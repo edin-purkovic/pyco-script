@@ -89,7 +89,7 @@ namespace pyco_script
         // E1003 and the limit E9921 (R7, R26), E1004 waiting for a function's value (M4's function_values); from
         // 005/06-1, 09's E0903, E0907, E0910, E0911 and E0912 and 10's E1005; from 005/06-2, E0908 (R13); from
         // 005/06-2b, the fixed arrays' E0901, E0902 and E0913 (R2, R8, R34); from 005/06-3, the reference loops' E0909,
-        // E0915 (AQ210) and E1101 (R4) (E0904 to E0906 are the maps', stage 07's).
+        // E0915 (AQ210) and E1101 (R4); from 005/07-1, the maps' E0904 to E0906.
         static bool _checker_reports(code_t code)
         {
             if (_within(code, code_t::e0201, code_t::e0213) || _within(code, code_t::e0301, code_t::e0310) || _within(code, code_t::e0315, code_t::e0318) || _within(code, code_t::e0401, code_t::e0409) ||
@@ -174,6 +174,9 @@ namespace pyco_script
             case code_t::e0913:
             case code_t::e0914:
             case code_t::e0903:
+            case code_t::e0904:
+            case code_t::e0905:
+            case code_t::e0906:
             case code_t::e0907:
             case code_t::e0908:
             case code_t::e0909:
@@ -383,7 +386,8 @@ namespace pyco_script
             uint32_t entry = static_cast<uint32_t>(compiled->ir.entry);
             const bytecode::function_t function = bytecode::function(program, entry);
             vm::context_t machine = {};
-            if (!vm::create({.allocator = compiled->allocator, .recursion_limit = RUNNER_RECURSION_LIMIT, .step_budget = RUNNER_STEP_BUDGET, .register_capacity = 0, .relocate_at_every_call = false}, &machine))
+            if (!vm::create({.allocator = compiled->allocator, .recursion_limit = RUNNER_RECURSION_LIMIT, .step_budget = RUNNER_STEP_BUDGET, .register_capacity = 0, .relocate_at_every_call = false, .map_seed = compiled->map_seed},
+                            &machine))
             {
                 return false;
             }
@@ -467,6 +471,13 @@ namespace pyco_script
             core::destroy(&area_record);
             vm::destroy(&machine);
             return kept;
+        }
+
+        bool rerun_vm(compiled_t *compiled, uint64_t map_seed)
+        {
+            compiled->map_seed = map_seed;
+            core::clear(&compiled->vm_message);
+            return _run_vm(compiled);
         }
 
         // The compiled program's IR, each function verified, then its entry run under the runner's limits, at O0 and
@@ -718,46 +729,15 @@ namespace pyco_script
             return written && core::append_byte(out, '"');
         }
 
-        static bool _append_structure(core::string_builder_t *out, const compiled_t *compiled, ir::type_t type, core::view_t<const uint64_t> results, core::view_t<const uint8_t> text, core::view_t<const uint64_t> elements,
-                                      uint32_t *leaf);
-
-        // An array in 10's form, `[1, 2]` or `[]int{}` (005/06): its leaf its elements' first in `elements` above their
-        // count, each element's leaves there, its element's leaf count apart, a record element's written as a struct
-        // is, so once for each level of its type's nesting.
-        static bool _append_array(core::string_builder_t *out, const compiled_t *compiled, const ir::structure_t &row, uint64_t bits, core::view_t<const uint8_t> text, core::view_t<const uint64_t> elements)
-        {
-            uint32_t first = static_cast<uint32_t>(bits >> 32);
-            uint32_t length = static_cast<uint32_t>(bits);
-            ir::type_t element = compiled->ir.fields.data[row.first_field];
-            uint32_t stride = ir::is_structure(element) ? ir::leaf_count(&compiled->ir, element) : 1;
-            if (uint64_t{first} + uint64_t{length} * stride > elements.count)
-            {
-                return false; // elements past the list, which no run gives
-            }
-            if (length == 0)
-            {
-                // The empty array with its type, `[]int{}` (10, R12; AQ169).
-                return semantic::append_written_type(out, &compiled->model, &compiled->program, row.checker_type) && core::append(out, core::text("{}"));
-            }
-            semantic::type_t declared = semantic::array_element(&compiled->model.types, row.checker_type);
-            bool written = core::append_byte(out, '[');
-            for (uint32_t index = 0; index < length && written; index++)
-            {
-                uint32_t opened = 0;
-                uint32_t at = first + index * stride;
-                written = (index == 0 || core::append(out, core::text(", "))) && _open_distinct(out, compiled, declared, &opened);
-                written = written && (ir::is_structure(element) ? _append_structure(out, compiled, element, elements, text, elements, &at) : _append_declared(out, compiled, declared, elements.data[at], element));
-                written = written && _close(out, opened);
-            }
-            return written && core::append_byte(out, ']');
-        }
-
-        // A struct's scalars from `*leaf` on in 10's form, `point { .x = 1, .y = 2 }`, a field of a struct its own; an
-        // enum with payloads in 07's, `shape.circle(2.0)` or `shape.empty`, its tag's case alone, its payload's values
-        // positional, every other case's leaves zero and passed over (005/03 R9); an optional in 10's, `none` or its
-        // value's text, `some(...)` around a value that is an optional itself, and a result as `ok(42)`, `ok(1, 2)` or
-        // `failed(parse_error.empty)` (005/04 R4): on a stack of the struct and its next field, whatever the nesting's
-        // depth.
+        // A struct's scalars from `cursor->at` on in 10's form, `point { .x = 1, .y = 2 }`, a field of a struct its
+        // own; an enum with payloads in 07's, `shape.circle(2.0)` or `shape.empty`, its tag's case alone, its payload's
+        // values positional, every other case's leaves zero and passed over (005/03 R9); an optional in 10's, `none` or
+        // its value's text, `some(...)` around a value that is an optional itself, and a result as `ok(42)`, `ok(1, 2)`
+        // or `failed(parse_error.empty)` (005/04 R4): on a stack of the struct and its next field, whatever the
+        // nesting's depth. An array in 10's form, `[1, 2]` or `[]int{}` (005/06), is a frame of the same stack: its
+        // leaf its elements' first in `elements` above their count, each element's leaves there, its element's leaf
+        // count apart, read through a cursor of its own, so no array or record nested in one calls back into this
+        // writer (AQ231).
         static bool _append_structure(core::string_builder_t *out, const compiled_t *compiled, ir::type_t type, core::view_t<const uint64_t> results, core::view_t<const uint8_t> text, core::view_t<const uint64_t> elements,
                                       uint32_t *leaf)
         {
@@ -768,31 +748,158 @@ namespace pyco_script
                 uint32_t opened; // a distinct struct field's parentheses, closed after it
                 bool payload;    // a case's payload, positional, its enum's later cases' leaves `skipped` after it
                 uint32_t skipped; // its leaves passed over once it ends: a payload's later cases', an optional's presence
+                uint32_t cursor;  // the cursor it reads its leaves through: the results', or an array element's
+                uint32_t first;   // an array's: its first element's leaf in `elements`, its length, and the cursors
+                uint32_t length;  // below its elements'
+                uint32_t below;
+            };
+            // Where a frame's leaves are read: the results at `cursor->at`, or an array's element at its leaves in
+            // `elements`.
+            struct cursor_t
+            {
+                core::view_t<const uint64_t> leaves;
+                uint32_t at;
             };
             core::array_t<open_t> open = {.allocator = compiled->allocator};
-            bool written = core::push(&open, {.type = type, .next = 0, .opened = 0, .payload = false, .skipped = 0});
+            core::array_t<cursor_t> cursors = {.allocator = compiled->allocator};
+            bool written = core::push(&cursors, {.leaves = results, .at = *leaf}) && core::push(&open, {.type = type, .next = 0, .opened = 0, .payload = false, .skipped = 0, .cursor = 0});
             while (written && open.count > 0)
             {
                 open_t &top = open.data[open.count - 1];
                 const ir::structure_t &row = ir::structure(&compiled->ir, top.type);
+                uint32_t here = top.cursor;
+                cursor_t *cursor = &cursors.data[here];
                 if (row.kind == ir::structure_kind_t::string)
                 {
                     // Its one leaf, then what it ends passes over, as an optional's presence (AQ131: added before, so
                     // `some("hello")` read its presence as its word).
                     uint32_t opened = top.opened;
-                    written = *leaf < results.count && _append_quoted(out, text, results.data[(*leaf)++]) && _close(out, opened);
-                    *leaf += top.skipped;
+                    written = cursor->at < cursor->leaves.count && _append_quoted(out, text, cursor->leaves.data[cursor->at++]) && _close(out, opened);
+                    cursor->at += top.skipped;
                     open.count--;
                     continue;
                 }
                 if (row.kind == ir::structure_kind_t::array)
                 {
-                    // Its one leaf, then what it ends passes over, as a string's.
-                    uint32_t opened = top.opened;
-                    uint32_t skipped = top.skipped;
-                    open.count--;
-                    written = *leaf < results.count && _append_array(out, compiled, row, results.data[(*leaf)++], text, elements) && _close(out, opened);
-                    *leaf += skipped;
+                    ir::type_t element = compiled->ir.fields.data[row.first_field];
+                    semantic::type_t declared = semantic::array_element(&compiled->model.types, row.checker_type);
+                    uint32_t stride = ir::is_structure(element) ? ir::leaf_count(&compiled->ir, element) : 1;
+                    if (top.next == 0 && top.below == 0)
+                    {
+                        // Its one leaf, then what it ends passes over, as a string's; its elements after.
+                        if (cursor->at >= cursor->leaves.count)
+                        {
+                            written = false;
+                            break;
+                        }
+                        uint64_t bits = cursor->leaves.data[cursor->at++];
+                        cursor->at += top.skipped;
+                        top.first = static_cast<uint32_t>(bits >> 32);
+                        top.length = static_cast<uint32_t>(bits);
+                        top.below = cursors.count;
+                        if (uint64_t{top.first} + uint64_t{top.length} * stride > elements.count)
+                        {
+                            written = false; // elements past the list, which no run gives
+                            break;
+                        }
+                        if (top.length == 0)
+                        {
+                            // The empty array with its type, `[]int{}` (10, R12; AQ169).
+                            uint32_t opened = top.opened;
+                            open.count--;
+                            written = semantic::append_written_type(out, &compiled->model, &compiled->program, row.checker_type) && core::append(out, core::text("{}")) && _close(out, opened);
+                            continue;
+                        }
+                        written = core::append_byte(out, '[');
+                    }
+                    // The element before, if any, has ended: its cursor goes.
+                    cursors.count = top.below;
+                    if (top.next == top.length)
+                    {
+                        uint32_t opened = top.opened;
+                        open.count--;
+                        written = written && core::append_byte(out, ']') && _close(out, opened);
+                        continue;
+                    }
+                    uint32_t at = top.first + top.next * stride;
+                    written = written && (top.next == 0 || core::append(out, core::text(", ")));
+                    top.next++;
+                    uint32_t opened = 0;
+                    written = written && _open_distinct(out, compiled, declared, &opened);
+                    if (written && ir::is_structure(element))
+                    {
+                        uint32_t made = cursors.count;
+                        written = core::push(&cursors, {.leaves = elements, .at = at}) && core::push(&open, {.type = element, .next = 0, .opened = opened, .payload = false, .skipped = 0, .cursor = made});
+                    }
+                    else if (written)
+                    {
+                        written = _append_declared(out, compiled, declared, elements.data[at], element) && _close(out, opened);
+                    }
+                    continue;
+                }
+                if (row.kind == ir::structure_kind_t::map)
+                {
+                    // A map in 10's form (005/07), `["ana": 4, "cy": 1]`, read as an array of its entries, each its
+                    // key's leaves then its value's; the empty map with its type, `[string: int]{}`. Its `next` counts
+                    // twice an entry: its key, then `: ` and its value.
+                    ir::type_t key = ir::map_key(&compiled->ir, top.type);
+                    ir::type_t value = ir::map_value(&compiled->ir, top.type);
+                    semantic::type_t declared_key = semantic::map_key(&compiled->model.types, row.checker_type);
+                    semantic::type_t declared_value = semantic::map_value(&compiled->model.types, row.checker_type);
+                    uint32_t key_leaves = ir::is_structure(key) ? ir::leaf_count(&compiled->ir, key) : 1;
+                    uint32_t stride = key_leaves + (ir::is_structure(value) ? ir::leaf_count(&compiled->ir, value) : 1);
+                    if (top.next == 0 && top.below == 0)
+                    {
+                        if (cursor->at >= cursor->leaves.count)
+                        {
+                            written = false;
+                            break;
+                        }
+                        uint64_t bits = cursor->leaves.data[cursor->at++];
+                        cursor->at += top.skipped;
+                        top.first = static_cast<uint32_t>(bits >> 32);
+                        top.length = static_cast<uint32_t>(bits);
+                        top.below = cursors.count;
+                        if (uint64_t{top.first} + uint64_t{top.length} * stride > elements.count)
+                        {
+                            written = false; // elements past the list, which no run gives
+                            break;
+                        }
+                        if (top.length == 0)
+                        {
+                            uint32_t opened = top.opened;
+                            open.count--;
+                            written = semantic::append_written_type(out, &compiled->model, &compiled->program, row.checker_type) && core::append(out, core::text("{}")) && _close(out, opened);
+                            continue;
+                        }
+                        written = core::append_byte(out, '[');
+                    }
+                    // The part before, if any, has ended: its cursor goes.
+                    cursors.count = top.below;
+                    if (top.next == 2 * top.length)
+                    {
+                        uint32_t opened = top.opened;
+                        open.count--;
+                        written = written && core::append_byte(out, ']') && _close(out, opened);
+                        continue;
+                    }
+                    bool is_key = top.next % 2 == 0;
+                    uint32_t at = top.first + (top.next / 2) * stride + (is_key ? 0 : key_leaves);
+                    written = written && (is_key ? top.next == 0 || core::append(out, core::text(", ")) : core::append(out, core::text(": ")));
+                    top.next++;
+                    ir::type_t part = is_key ? key : value;
+                    semantic::type_t declared = is_key ? declared_key : declared_value;
+                    uint32_t opened = 0;
+                    written = written && _open_distinct(out, compiled, declared, &opened);
+                    if (written && ir::is_structure(part))
+                    {
+                        uint32_t made = cursors.count;
+                        written = core::push(&cursors, {.leaves = elements, .at = at}) && core::push(&open, {.type = part, .next = 0, .opened = opened, .payload = false, .skipped = 0, .cursor = made});
+                    }
+                    else if (written)
+                    {
+                        written = _append_declared(out, compiled, declared, elements.data[at], part) && _close(out, opened);
+                    }
                     continue;
                 }
                 if (row.kind == ir::structure_kind_t::fixed)
@@ -805,7 +912,7 @@ namespace pyco_script
                     {
                         bool empty = row.length == 0;
                         uint32_t opened = top.opened;
-                        *leaf += top.skipped;
+                        cursor->at += top.skipped;
                         open.count--;
                         written = (empty ? semantic::append_written_type(out, &compiled->model, &compiled->program, row.checker_type) && core::append(out, core::text("{}")) : core::append_byte(out, ']')) && _close(out, opened);
                         continue;
@@ -816,18 +923,18 @@ namespace pyco_script
                     written = written && _open_distinct(out, compiled, declared, &opened);
                     if (written && ir::is_structure(element))
                     {
-                        written = core::push(&open, {.type = element, .next = 0, .opened = opened, .payload = false, .skipped = 0});
+                        written = core::push(&open, {.type = element, .next = 0, .opened = opened, .payload = false, .skipped = 0, .cursor = here});
                     }
                     else if (written)
                     {
-                        written = *leaf < results.count && _append_declared(out, compiled, declared, results.data[(*leaf)++], element) && _close(out, opened);
+                        written = cursor->at < cursor->leaves.count && _append_declared(out, compiled, declared, cursor->leaves.data[cursor->at++], element) && _close(out, opened);
                     }
                     continue;
                 }
                 if (top.next == 0 && row.kind == ir::structure_kind_t::optional)
                 {
                     // Its presence after its value's leaves.
-                    uint64_t present = *leaf + row.leaves - 1 < results.count ? results.data[*leaf + row.leaves - 1] : 2;
+                    uint64_t present = cursor->at + row.leaves - 1 < cursor->leaves.count ? cursor->leaves.data[cursor->at + row.leaves - 1] : 2;
                     if (present > 1)
                     {
                         written = false; // a presence neither 0 nor 1, which no verified program makes
@@ -837,7 +944,7 @@ namespace pyco_script
                     uint32_t skipped = top.skipped;
                     if (present == 0)
                     {
-                        *leaf += row.leaves + skipped;
+                        cursor->at += row.leaves + skipped;
                         written = core::append(out, core::text("none")) && _close(out, opened);
                         open.count--;
                         continue;
@@ -853,17 +960,17 @@ namespace pyco_script
                     opened += (nested ? 1 : 0) + distincts;
                     if (written && ir::is_structure(value))
                     {
-                        top = {.type = value, .next = 0, .opened = opened, .payload = false, .skipped = skipped + 1};
+                        top = {.type = value, .next = 0, .opened = opened, .payload = false, .skipped = skipped + 1, .cursor = here};
                         continue;
                     }
-                    written = written && _append_declared(out, compiled, declared, results.data[(*leaf)++], value) && _close(out, opened);
-                    *leaf += 1 + skipped;
+                    written = written && _append_declared(out, compiled, declared, cursor->leaves.data[cursor->at++], value) && _close(out, opened);
+                    cursor->at += 1 + skipped;
                     open.count--;
                     continue;
                 }
                 if (top.next == 0 && !top.payload && row.kind == ir::structure_kind_t::enumeration)
                 {
-                    uint64_t tag = *leaf < results.count ? results.data[(*leaf)++] : UINT64_MAX;
+                    uint64_t tag = cursor->at < cursor->leaves.count ? cursor->leaves.data[cursor->at++] : UINT64_MAX;
                     if (tag + 1 >= row.field_count)
                     {
                         written = false; // a tag of no case, which no verified program makes
@@ -884,20 +991,20 @@ namespace pyco_script
                     for (uint32_t index = 1; index < row.field_count; index++)
                     {
                         uint32_t count = ir::leaf_count(&compiled->ir, compiled->ir.fields.data[row.first_field + index]);
-                        *leaf += index - 1 < tag ? count : 0;
+                        cursor->at += index - 1 < tag ? count : 0;
                         skipped += index - 1 > tag ? count : 0;
                     }
                     ir::type_t payload = compiled->ir.fields.data[row.first_field + 1 + static_cast<uint32_t>(tag)];
                     uint32_t opened = top.opened;
                     if (ir::structure(&compiled->ir, payload).field_count == 0)
                     {
-                        *leaf += skipped;
+                        cursor->at += skipped;
                         written = written && _close(out, opened);
                         open.count--;
                         continue;
                     }
                     written = written && core::append(out, core::text("("));
-                    top = {.type = payload, .next = 0, .opened = opened, .payload = true, .skipped = skipped};
+                    top = {.type = payload, .next = 0, .opened = opened, .payload = true, .skipped = skipped, .cursor = here};
                     continue;
                 }
                 if (top.next == 0 && !top.payload)
@@ -906,7 +1013,7 @@ namespace pyco_script
                 }
                 if (written && top.next == row.field_count)
                 {
-                    *leaf += top.skipped;
+                    cursor->at += top.skipped;
                     written = core::append(out, top.payload ? core::text(")") : (row.field_count == 0 ? core::text("}") : core::text(" }"))) && _close(out, top.opened);
                     open.count--;
                     continue;
@@ -931,14 +1038,16 @@ namespace pyco_script
                 written = written && _open_distinct(out, compiled, declared, &opened);
                 if (written && ir::is_structure(held))
                 {
-                    written = core::push(&open, {.type = held, .next = 0, .opened = opened, .payload = false, .skipped = 0});
+                    written = core::push(&open, {.type = held, .next = 0, .opened = opened, .payload = false, .skipped = 0, .cursor = here});
                 }
                 else if (written)
                 {
-                    written = *leaf < results.count && _append_declared(out, compiled, declared, results.data[(*leaf)++], held) && _close(out, opened);
+                    written = cursor->at < cursor->leaves.count && _append_declared(out, compiled, declared, cursor->leaves.data[cursor->at++], held) && _close(out, opened);
                 }
             }
+            *leaf = cursors.count > 0 ? cursors.data[0].at : *leaf;
             core::destroy(&open);
+            core::destroy(&cursors);
             return written;
         }
 

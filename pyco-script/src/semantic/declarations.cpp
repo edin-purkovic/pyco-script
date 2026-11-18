@@ -226,6 +226,31 @@ namespace pyco_script
             }
         }
 
+        uint32_t _map_index_suffix(const _checker_t *checker, const _context_t &context, uint32_t postfix, uint32_t end)
+        {
+            if (_kind(context, postfix) != syntax::node_kind_t::postfix)
+            {
+                return 0;
+            }
+            uint32_t count = syntax::child_count(context.tree, postfix);
+            for (uint32_t index = 1; index < count && index < end; index++)
+            {
+                uint32_t suffix = syntax::child(context.tree, postfix, index);
+                if (_kind(context, suffix) == syntax::node_kind_t::bracket && is_map(&checker->model->types, core::at(&context.side->types, suffix)))
+                {
+                    return index;
+                }
+            }
+            return 0;
+        }
+
+        void _written_through_map(_checker_t *checker, source::range_t range)
+        {
+            diagnostics::report(checker->diagnostics, code_t::e0905, range);
+            diagnostics::note(checker->diagnostics, core::text("a map's index reads a copy of its value as an optional: read the value out with `if value := scores[key]`, change it, and "
+                                                               "assign it back with `scores[key] = value`"));
+        }
+
         void _record_symbol(const _context_t &context, uint32_t node, symbol_t symbol)
         {
             core::at(&context.side->symbols, node) = symbol;
@@ -2027,6 +2052,200 @@ namespace pyco_script
             return array;
         }
 
+        // ---- map types (005/07 R1, R3) ------------------------------------------------------------------------------
+
+        // A part of a key's type that is not hashable, and why (R3's list, closed as 09 has it).
+        static const char *_unhashable_reason(const type_table_t *types, type_t part)
+        {
+            switch (kind_of(types, part))
+            {
+            case type_kind_t::float32:
+            case type_kind_t::float64:
+                return "a float is not hashable: NaN is unequal to itself and -0.0 equal to 0.0, so neither could be found again reliably";
+            case type_kind_t::optional:
+                return "an optional is not hashable: `scores[key]` already gives `none` for a key that is absent";
+            case type_kind_t::result:
+                return "a result is not hashable";
+            case type_kind_t::array:
+            case type_kind_t::fixed:
+            case type_kind_t::map:
+                return "a container is not hashable: its hash and its comparison would cost its whole length at every lookup";
+            case type_kind_t::none:
+            case type_kind_t::error:
+            case type_kind_t::boolean:
+            case type_kind_t::int8:
+            case type_kind_t::int16:
+            case type_kind_t::int32:
+            case type_kind_t::int64:
+            case type_kind_t::uint8:
+            case type_kind_t::uint16:
+            case type_kind_t::uint32:
+            case type_kind_t::uint64:
+            case type_kind_t::untyped_integer:
+            case type_kind_t::untyped_float:
+            case type_kind_t::string:
+            case type_kind_t::signature:
+            case type_kind_t::results:
+            case type_kind_t::structure:
+            case type_kind_t::distinct:
+            case type_kind_t::enumeration:
+                break;
+            }
+            return "a function is not hashable";
+        }
+
+        // One part of a key's walk: its type, the path's length before it, the field that names it (0 for the key) and,
+        // for a payload's field, its case (0 otherwise).
+        struct _key_part_t
+        {
+            type_t type;
+            uint32_t above;
+            symbol_t field;
+            symbol_t case_symbol;
+        };
+
+        // The first part of `key` that is not hashable (R3), walking by value in declaration order through structs'
+        // fields and an enum's payloads, a distinct type to its base: that part's type, and the path to it in `path`,
+        // the key's type's name then each field's (`point.coordinates.x`, a payload's under its case,
+        // `shape.circle.r`). TYPE_NONE when every part is hashable, and for a part in error. A record is walked once a
+        // walk, so a cycle of records by value (E0603's) ends it. An explicit stack, so no type's depth reaches the C++
+        // stack (06 R46).
+        static type_t _unhashable_part(_checker_t *checker, type_t key, core::string_builder_t *path)
+        {
+            const type_table_t *types = &checker->model->types;
+            uint32_t symbols = static_cast<uint32_t>(checker->model->symbols.count);
+            if (checker->key_marks.count < symbols && !core::resize(&checker->key_marks, symbols))
+            {
+                _refused(checker);
+                return TYPE_NONE;
+            }
+            uint32_t walk = ++checker->key_walks;
+            core::array_t<_key_part_t> stack = {.allocator = checker->allocator};
+            type_t found = TYPE_NONE;
+            bool kept = core::push(&stack, _key_part_t{.type = key, .above = 0, .field = {0}, .case_symbol = {0}});
+            while (kept && stack.count > 0 && same(found, TYPE_NONE))
+            {
+                _key_part_t part = stack.data[--stack.count];
+                path->bytes.count = part.above;
+                if (part.field._value == 0)
+                {
+                    kept = append_type_name(path, types, part.type);
+                }
+                else
+                {
+                    kept = (part.case_symbol._value == 0 || (core::append_byte(path, '.') && core::append(path, core::text_of(checker->interner, _row(checker, part.case_symbol).name)))) &&
+                           core::append_byte(path, '.') && core::append(path, core::text_of(checker->interner, _row(checker, part.field).name));
+                }
+                uint32_t here = path->bytes.count;
+                type_t type = part.type;
+                while (is_distinct(types, type))
+                {
+                    type = distinct_base(types, type);
+                }
+                type_kind_t kind = kind_of(types, type);
+                bool record = kind == type_kind_t::structure || (kind == type_kind_t::enumeration && has_payloads(types, type));
+                if (!record)
+                {
+                    bool hashable = kind == type_kind_t::error || kind == type_kind_t::boolean || kind == type_kind_t::string || kind == type_kind_t::enumeration || is_integer(types, type);
+                    found = hashable ? TYPE_NONE : type;
+                    continue;
+                }
+                symbol_t symbol = kind == type_kind_t::structure ? _structure_of(checker, type) : symbol_t{enumeration_symbol(types, type)};
+                if (symbol._value >= symbols || checker->key_marks.data[symbol._value] == walk || (_row(checker, symbol).flags & SYMBOL_ERRONEOUS))
+                {
+                    continue;
+                }
+                checker->key_marks.data[symbol._value] = walk;
+                const symbol_row_t &row = _row(checker, symbol);
+                // Pushed last first, so the first case's first field is walked first.
+                bool enumeration = kind == type_kind_t::enumeration;
+                uint32_t groups = enumeration ? row.field_count : 1;
+                for (uint32_t group = groups; group > 0 && kept; group--)
+                {
+                    symbol_t case_symbol = enumeration ? symbol_t{symbol._value + group} : symbol_t{0};
+                    const symbol_row_t &holder = enumeration ? _row(checker, case_symbol) : row;
+                    uint32_t first = enumeration ? holder.first_field : symbol._value + 1;
+                    for (uint32_t field = first + holder.field_count; field > first && kept; field--)
+                    {
+                        kept = core::push(&stack, _key_part_t{.type = _row(checker, {field - 1}).type, .above = here, .field = {field - 1}, .case_symbol = case_symbol});
+                    }
+                }
+            }
+            core::destroy(&stack);
+            if (!kept)
+            {
+                _refused(checker);
+                return TYPE_NONE;
+            }
+            return found;
+        }
+
+        bool _key_is_hashable(_checker_t *checker, type_t key, source::range_t range)
+        {
+            core::string_builder_t *path = _scratch(checker);
+            type_t part = _unhashable_part(checker, key, path);
+            if (same(part, TYPE_NONE) || checker->refused)
+            {
+                return true;
+            }
+            diagnostics::report(checker->diagnostics, code_t::e0904, range);
+            core::string_builder_t note = {.bytes = {.allocator = checker->allocator}};
+            bool whole = same(part, key);
+            bool written = whole || (core::append(&note, core::text("`")) && core::append(&note, core::view(path)) && core::append(&note, core::text("` is `")) && append_type_name(&note, &checker->model->types, part) &&
+                                     core::append(&note, core::text("`, and ")));
+            written = written && core::append(&note, core::text(_unhashable_reason(&checker->model->types, part)));
+            if (!written)
+            {
+                core::destroy(&note.bytes);
+                _refused(checker);
+                return false;
+            }
+            diagnostics::note(checker->diagnostics, core::view(&note));
+            core::destroy(&note.bytes);
+            return false;
+        }
+
+        type_t _map_type(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            uint32_t key_node = syntax::child(context.tree, node, 0);
+            type_t key = _resolve_type(checker, context, key_node);
+            type_t value = _resolve_type(checker, context, syntax::child(context.tree, node, 1));
+            if (same(key, TYPE_ERROR) || same(value, TYPE_ERROR))
+            {
+                return TYPE_ERROR;
+            }
+            type_t map = TYPE_ERROR;
+            if (!intern_map(&checker->model->types, key, value, &map))
+            {
+                _refused(checker);
+                return TYPE_ERROR;
+            }
+            source::range_t range = _range(context, key_node);
+            if (!checker->keys_at_once)
+            {
+                // Before containment a struct's fields may not have their types yet: checked once they do.
+                if (!core::push(&checker->pending_keys, _pending_key_t{.key = key, .range = range}))
+                {
+                    _refused(checker);
+                }
+                return map;
+            }
+            PYCO_SCRIPT_UNUSED(_key_is_hashable(checker, key, range));
+            return map;
+        }
+
+        // The keys written before containment, each checked as `_map_type` checks one after it (R3).
+        static void _check_pending_keys(_checker_t *checker)
+        {
+            for (uint32_t index = 0; index < checker->pending_keys.count && !checker->refused; index++)
+            {
+                const _pending_key_t &pending = checker->pending_keys.data[index];
+                PYCO_SCRIPT_UNUSED(_key_is_hashable(checker, pending.key, pending.range));
+            }
+            core::clear(&checker->pending_keys);
+            checker->keys_at_once = true;
+        }
+
         // The most a fixed array's length is held as: 2^31, past which its size reaches E9915's 2^31 bytes whatever its
         // element (each at least a byte), so a length beyond it is held there and reported by the size.
         constexpr uint64_t _LENGTH_HELD_MOST = uint64_t{1} << 31;
@@ -2385,6 +2604,13 @@ namespace pyco_script
                 // the block's array record is: the element's record is laid out on its own turn, which a type that
                 // holds an array of itself puts after this one. (AQ166: a struct's array field fell to the scalar arm,
                 // whose fallback lays it out in no bytes.)
+                return {.size = 8, .alignment = 8, .depth = 1};
+            }
+            if (is_map(types, held))
+            {
+                // One word, its keys and values in its block (005/07 R1), one level deep whatever they are, as the
+                // block's map record is and as the shape walk counts a map type (AQ166's lesson: a struct's map field
+                // fell to the scalar arm).
                 return {.size = 8, .alignment = 8, .depth = 1};
             }
             if (is_fixed(types, held))
@@ -3489,6 +3715,7 @@ namespace pyco_script
             {
                 _check_containment(checker, collected);
             }
+            _check_pending_keys(checker);
             // An alias's or a distinct type's optional, resolved before containment laid the records out (R17).
             for (uint32_t index = model->first_declared; index < collected && !checker->refused; index++)
             {
@@ -3680,6 +3907,9 @@ namespace pyco_script
             core::destroy(&checker->shape_depths);
             core::destroy(&checker->shape_road_walks);
             core::destroy(&checker->shape_road_added);
+            core::destroy(&checker->pending_keys);
+            core::destroy(&checker->key_marks);
+            core::destroy(&checker->key_string_hashes);
             core::destroy(&checker->parameter_names);
             core::destroy(&checker->definition_uses);
             core::destroy(&checker->unreachable);
@@ -3724,6 +3954,8 @@ namespace pyco_script
                          .defers = 0,
                          .undefined = {.allocator = allocator, .seed = options.map_seed},
                          .dead = false,
+                         .writing_target = false,
+                         .map_insert = false,
                          .indexed = {.allocator = allocator, .seed = options.map_seed},
                          .declarations = {.allocator = allocator, .seed = options.map_seed}},
                 .misplaced = {.allocator = allocator},
@@ -3754,6 +3986,11 @@ namespace pyco_script
                 .shape_depths = {.allocator = allocator},
                 .shape_road_walks = {.allocator = allocator},
                 .shape_road_added = {.allocator = allocator},
+                .pending_keys = {.allocator = allocator},
+                .key_marks = {.allocator = allocator},
+                .key_walks = 0,
+                .key_string_hashes = {.allocator = allocator, .seed = options.map_seed},
+                .keys_at_once = false,
                 .folded_bytes = 0,
                 .folded_pairs = 0,
                 .fold_limited = false,

@@ -106,6 +106,21 @@ namespace pyco_script
             core::array_t<uint8_t> bytes; // an array's own elements, `capacity` of them; a slice's none
         };
 
+        // A map the run holds (plans/005-data 07 R1), the oracle's own: its count, _PROGRAMS for a program's, 0 for a
+        // free entry; its key's and its value's type words; its entries in insertion order, each its key's bytes then
+        // its value's, every one live, a removal shifting the later ones down, so a loop's position is an entry's index
+        // among them. Its word in memory is its entry's index plus 1, or 0 for the empty map; the program's maps are
+        // the first entries. A key is found by its equality, entry by entry, by no hash, so the VM's index is checked
+        // independently.
+        struct _map_t
+        {
+            uint32_t count;
+            uint32_t key;
+            uint32_t value;
+            uint32_t length;
+            core::array_t<uint8_t> bytes;
+        };
+
         struct _machine_t
         {
             const bytecode::program_t *program;
@@ -147,6 +162,9 @@ namespace pyco_script
             // Arrays (plans/005-data 06): every array of the run, the program's first; the entries freed, for reuse.
             core::array_t<_array_t> arrays;
             core::array_t<uint32_t> free_arrays;
+            // Maps (plans/005-data 07): every map of the run, the program's first; the entries freed, for reuse.
+            core::array_t<_map_t> maps;
+            core::array_t<uint32_t> free_maps;
             // The storages released to 0 whose elements are still to release (06 R25), a word, each linked through its
             // entry's `owner` to the next; and whether the outermost release is draining it.
             uint64_t release_queue;
@@ -364,9 +382,11 @@ namespace pyco_script
             case format_t::array_insert:
             case format_t::array_reserve:
             case format_t::fixed_method:
+            case format_t::map_at:
+            case format_t::map_method:
             {
-                // Each register a string's, an array's or a fixed array's row names, its slice's bounds among them
-                // (005/05, 06).
+                // Each register a string's, an array's, a fixed array's or a map's row names, its slice's bounds among
+                // them (005/05, 06, 07).
                 bytecode::registers_t named = {};
                 bytecode::registers_of(instruction, &named);
                 bool inside = true;
@@ -434,7 +454,8 @@ namespace pyco_script
         {
             return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
                    format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field ||
-                   format == format_t::memory_case || format == format_t::element_at || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format);
+                   format == format_t::memory_case || format == format_t::element_at || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format) || format == format_t::map_at ||
+                   format == format_t::map_method;
         }
 
         // Every register an instruction reads written on every path to it, so since its frame began, and its set within
@@ -595,17 +616,23 @@ namespace pyco_script
                 bool optional = row.kind == bytecode::record_kind_t::optional;
                 bool string = row.kind == bytecode::record_kind_t::string;
                 bool array = row.kind == bytecode::record_kind_t::array;
+                bool map = row.kind == bytecode::record_kind_t::map;
+                // A map's key no float (07 R3): a scalar but a float, or a record.
+                if (!_assumed(machine, assumption_t::memory, !map || (types.count == 2 && (types.data[0] >= bytecode::RECORD_BASE || !bytecode::is_float(static_cast<bytecode::type_t>(types.data[0]))))))
+                {
+                    return true;
+                }
                 if (!_assumed(machine, assumption_t::memory, !enumeration || (types.count > 0 && types.count <= bytecode::CASES_MAXIMUM)) || !_assumed(machine, assumption_t::memory, !optional || types.count == 1) ||
                     !_assumed(machine, assumption_t::memory, !string || types.count == 0) || !_assumed(machine, assumption_t::memory, !array || types.count == 1) ||
                     !_assumed(machine, assumption_t::memory, row.kind != bytecode::record_kind_t::fixed || types.count == 1) || !_assumed(machine, assumption_t::memory, row.kind == bytecode::record_kind_t::fixed || row.length == 0))
                 {
                     return true;
                 }
-                machine->counted.data[index] = string || array ? 1 : 0;
-                // Its counted leaves' bytes, an upper bound on `_count`'s walk: a word for a string or an array, a
-                // struct's fields' together, a fixed array's element's times its length, an optional's value's, and
+                machine->counted.data[index] = string || array || map ? 1 : 0;
+                // Its counted leaves' bytes, an upper bound on `_count`'s walk: a word for a string, an array or a map,
+                // a struct's fields' together, a fixed array's element's times its length, an optional's value's, and
                 // an enum's largest case's.
-                machine->counted_bytes.data[index] = string || array ? sizeof(uint64_t) : 0;
+                machine->counted_bytes.data[index] = string || array || map ? sizeof(uint64_t) : 0;
                 for (uint32_t field = 0; field < types.count; field++)
                 {
                     uint32_t type = types.data[field];
@@ -620,7 +647,7 @@ namespace pyco_script
                     machine->counted.data[index] = machine->counted.data[index] != 0 || (earlier && machine->counted.data[type - bytecode::RECORD_BASE] != 0) ? 1 : 0;
                     // An array's bound is its word alone: `_count` never enters its storage, whose elements the release
                     // queue walks (06 R25), and its element's record may stand after it.
-                    uint64_t inner = earlier && !array ? machine->counted_bytes.data[type - bytecode::RECORD_BASE] : 0;
+                    uint64_t inner = earlier && !array && !map ? machine->counted_bytes.data[type - bytecode::RECORD_BASE] : 0;
                     uint64_t &held = machine->counted_bytes.data[index];
                     held = row.kind == bytecode::record_kind_t::fixed ? inner * row.length : enumeration ? (inner > held ? inner : held) : held + inner;
                     if (enumeration || optional)
@@ -1200,6 +1227,10 @@ namespace pyco_script
         };
 
         static bool _count(_machine_t *machine, uint32_t record, uint8_t *bytes, _counting_t counting);
+        static bool _map_of(_machine_t *machine, uint64_t word, _map_t **map);
+        static bool _release_map(_machine_t *machine, uint64_t word);
+        static bool _equal(_machine_t *machine, uint32_t record, const uint8_t *left, const uint8_t *right, bool *equal);
+        static uint64_t _key_text(_machine_t *machine, uint32_t type, const uint8_t *at);
 
         // An array's word released (R5): its count down, and at 0 a slice's entry freed and its owner released (owners
         // never chain), a storage with no counted elements freed, and one with them queued through its entry's `owner`,
@@ -1283,6 +1314,38 @@ namespace pyco_script
                 uint32_t held = static_cast<uint32_t>(top >> 32);
                 uint32_t field = static_cast<uint32_t>(top);
                 bytecode::record_t row = bytecode::record(machine->program, held);
+                if (row.kind == bytecode::record_kind_t::map)
+                {
+                    // A map's word (005/07): a program's index plus 1 as it stands, translated; retained or released.
+                    walk_count -= 2;
+                    uint64_t word = 0;
+                    memcpy(&word, bytes + base, sizeof(word));
+                    if (counting == _counting_t::translate)
+                    {
+                        if (!_assumed(machine, assumption_t::memory, word == 0 || word - 1 < bytecode::map_count(machine->program)))
+                        {
+                            return false;
+                        }
+                        continue;
+                    }
+                    _map_t *map = nullptr;
+                    if (!_map_of(machine, word, &map))
+                    {
+                        return false;
+                    }
+                    if (counting == _counting_t::retain)
+                    {
+                        if (map != nullptr && map->count != _PROGRAMS)
+                        {
+                            map->count++;
+                        }
+                    }
+                    else if (!_release_map(machine, word))
+                    {
+                        return false;
+                    }
+                    continue;
+                }
                 if (row.kind == bytecode::record_kind_t::string || row.kind == bytecode::record_kind_t::array)
                 {
                     walk_count -= 2;
@@ -1421,6 +1484,9 @@ namespace pyco_script
             uint64_t capacity = 4;
             while (capacity < wanted)
             {
+                // A shared array's room, refused above as an owned one's is, so a refusal put back fails here at once
+                // too (AQ242: AM22 spun this loop to its case's limit).
+                PYCO_SCRIPT_ASSERT(capacity <= bytecode::ARRAY_LENGTH_MAXIMUM, "a storage's room within R1's bound (AQ223)");
                 capacity *= 2;
             }
             if (length > bytecode::ARRAY_LENGTH_MAXIMUM || capacity > bytecode::ARRAY_LENGTH_MAXIMUM || sizeof(bytecode::array_header_t) + capacity * stride > bytecode::ARRAY_BYTES_MAXIMUM)
@@ -1455,6 +1521,239 @@ namespace pyco_script
                 return nullptr;
             }
             return &machine->arrays.data[made - 1];
+        }
+
+        // ---- maps (plans/005-data 07) -------------------------------------------------------------------------------
+
+        // A map's word's entry: a live one, or null for the empty map, which the memory assumption holds.
+        static bool _map_of(_machine_t *machine, uint64_t word, _map_t **map)
+        {
+            *map = nullptr;
+            if (word == 0)
+            {
+                return true;
+            }
+            bool live = word - 1 < machine->maps.count && machine->maps.data[word - 1].count != 0;
+            *map = live ? &machine->maps.data[word - 1] : nullptr;
+            return _assumed(machine, assumption_t::memory, live);
+        }
+
+        static uint32_t _length_of(const _map_t *map)
+        {
+            return map == nullptr ? 0 : map->length;
+        }
+
+        // An entry's size: its key's, then its value's, packed.
+        static uint64_t _entry_size(const _machine_t *machine, const _map_t *map)
+        {
+            return _stride_of(machine, map->key) + _stride_of(machine, map->value);
+        }
+
+        static uint8_t *_entry_of(_machine_t *machine, _map_t *map, uint32_t position)
+        {
+            return map->bytes.data + uint64_t{position} * _entry_size(machine, map);
+        }
+
+        // A key's or a value's counts, a record's alone.
+        static bool _count_part(_machine_t *machine, uint32_t type, uint8_t *at, _counting_t counting)
+        {
+            return type < bytecode::RECORD_BASE || _count(machine, type - bytecode::RECORD_BASE, at, counting);
+        }
+
+        // A new empty map of the run's, counted once: its word, or 0 when refused.
+        static uint64_t _new_map(_machine_t *machine, uint32_t key, uint32_t value)
+        {
+            uint32_t index = 0;
+            if (machine->free_maps.count > 0)
+            {
+                index = machine->free_maps.data[--machine->free_maps.count];
+            }
+            else
+            {
+                index = machine->maps.count;
+                if (!core::push(&machine->maps, _map_t{.count = 0, .key = 0, .value = 0, .length = 0, .bytes = {.allocator = machine->maps.allocator}}))
+                {
+                    return 0;
+                }
+                if (!core::reserve(&machine->free_maps, machine->maps.capacity))
+                {
+                    machine->maps.count = index;
+                    return 0;
+                }
+            }
+            _map_t &made = machine->maps.data[index];
+            made = {.count = 1, .key = key, .value = value, .length = 0, .bytes = {.allocator = machine->maps.allocator}};
+            return uint64_t{index} + 1;
+        }
+
+        static void _free_map(_machine_t *machine, uint64_t word)
+        {
+            _map_t &held = machine->maps.data[word - 1];
+            core::destroy(&held.bytes);
+            held = {.count = 0, .key = 0, .value = 0, .length = 0, .bytes = {.allocator = machine->maps.allocator}};
+            machine->free_maps.data[machine->free_maps.count++] = static_cast<uint32_t>(word - 1);
+        }
+
+        // A map's word released (R8): its count down, and at 0 each entry's counted key and value released, then it
+        // freed. A map's types are smaller than it (a map of itself is 07-2's), so the nesting bounds the recursion.
+        static bool _release_map(_machine_t *machine, uint64_t word)
+        {
+            _map_t *map = nullptr;
+            if (!_map_of(machine, word, &map))
+            {
+                return false;
+            }
+            if (map == nullptr || map->count == _PROGRAMS || --map->count != 0)
+            {
+                return true;
+            }
+            // A release frees entries but never grows the table, so `map` and its bytes stand through the walk.
+            bool held = true;
+            uint64_t key_size = _stride_of(machine, map->key);
+            for (uint32_t position = 0; position < map->length && held; position++)
+            {
+                uint8_t *entry = _entry_of(machine, map, position);
+                held = _count_part(machine, map->key, entry, _counting_t::release) && _count_part(machine, map->value, entry + key_size, _counting_t::release);
+            }
+            _free_map(machine, word);
+            return held;
+        }
+
+        // The map at `slot` made its own (R8): itself when its count is 1; else a new map of its entries, each counted
+        // key and value retained, the old released. Null past R1's length when `growing` (`*limited`), or when refused.
+        static _map_t *_own_map(_machine_t *machine, uint8_t *slot, uint32_t key, uint32_t value, bool growing, bool *limited)
+        {
+            uint64_t word = 0;
+            memcpy(&word, slot, sizeof(word));
+            _map_t *map = nullptr;
+            if (!_map_of(machine, word, &map))
+            {
+                return nullptr;
+            }
+            *limited = growing && uint64_t{_length_of(map)} + 1 > bytecode::MAP_LENGTH_MAXIMUM;
+            if (*limited)
+            {
+                return nullptr;
+            }
+            if (map != nullptr && map->count == 1)
+            {
+                return map;
+            }
+            uint64_t made = _new_map(machine, key, value);
+            if (made == 0)
+            {
+                return nullptr;
+            }
+            // The table may have moved: the old entry is found again by its word.
+            _map_t *old = word == 0 ? nullptr : &machine->maps.data[word - 1];
+            _map_t *own = &machine->maps.data[made - 1];
+            uint32_t length = _length_of(old);
+            uint64_t bytes = uint64_t{length} * _entry_size(machine, own);
+            if (bytes > UINT32_MAX || !core::resize(&own->bytes, static_cast<uint32_t>(bytes)))
+            {
+                _free_map(machine, made);
+                return nullptr;
+            }
+            if (bytes > 0)
+            {
+                memcpy(own->bytes.data, old->bytes.data, static_cast<size_t>(bytes));
+            }
+            own->length = length;
+            uint64_t key_size = _stride_of(machine, key);
+            for (uint32_t position = 0; position < length; position++)
+            {
+                uint8_t *entry = _entry_of(machine, &machine->maps.data[made - 1], position);
+                if (!_count_part(machine, key, entry, _counting_t::retain) || !_count_part(machine, value, entry + key_size, _counting_t::retain))
+                {
+                    return nullptr;
+                }
+            }
+            memcpy(slot, &made, sizeof(made));
+            if (!_release_map(machine, word))
+            {
+                return nullptr;
+            }
+            return &machine->maps.data[made - 1];
+        }
+
+        // The position of the entry whose key equals `key` in `map`, or its length when none does: a scalar's by its
+        // bytes, which hold no float (07 R3), a record's by the oracle's `==`. False when refused.
+        static bool _map_find(_machine_t *machine, _map_t *map, const uint8_t *key, uint32_t *position)
+        {
+            *position = _length_of(map);
+            if (map == nullptr)
+            {
+                return true;
+            }
+            uint64_t key_size = _stride_of(machine, map->key);
+            for (uint32_t at = 0; at < map->length; at++)
+            {
+                const uint8_t *held = _entry_of(machine, map, at);
+                bool equal = false;
+                if (map->key < bytecode::TYPE_COUNT)
+                {
+                    equal = memcmp(held, key, static_cast<size_t>(key_size)) == 0;
+                }
+                else if (!_equal(machine, map->key - bytecode::RECORD_BASE, held, key, &equal))
+                {
+                    return false;
+                }
+                if (equal)
+                {
+                    *position = at;
+                    return true;
+                }
+            }
+            return true;
+        }
+
+        // The program's maps as the run's first entries (R15): each inside the block, its record a map's, its size its
+        // keys' rounded up to 8 and its values', its words translated, as the loader's blocks hold them. False when the
+        // allocator refused.
+        static bool _prepare_maps(_machine_t *machine)
+        {
+            uint32_t count = bytecode::map_count(machine->program);
+            if (!core::reserve(&machine->maps, count) || !core::reserve(&machine->free_maps, count))
+            {
+                return false;
+            }
+            for (uint32_t index = 0; index < count; index++)
+            {
+                bytecode::map_constant_t held = bytecode::map_constant(machine->program, index);
+                bool typed = held.record < machine->layouts.count && bytecode::record(machine->program, held.record).kind == bytecode::record_kind_t::map;
+                if (!_assumed(machine, assumption_t::structure, _inside(machine, held.bytes.data, held.bytes.count)) || !_assumed(machine, assumption_t::memory, typed))
+                {
+                    return true;
+                }
+                core::view_t<const uint32_t> types = bytecode::record(machine->program, held.record).fields;
+                uint32_t key = types.data[0];
+                uint32_t value = types.data[1];
+                uint64_t key_size = _stride_of(machine, key);
+                uint64_t value_size = _stride_of(machine, value);
+                uint64_t values_at = bytecode::map_values_offset(held.length, key_size);
+                if (!_assumed(machine, assumption_t::memory, held.bytes.count == (held.length == 0 ? 0 : values_at + uint64_t{held.length} * value_size)))
+                {
+                    return true;
+                }
+                _map_t made = {.count = _PROGRAMS, .key = key, .value = value, .length = held.length, .bytes = {.allocator = machine->maps.allocator}};
+                uint64_t bytes = uint64_t{held.length} * (key_size + value_size);
+                if (bytes > UINT32_MAX || !core::resize(&made.bytes, static_cast<uint32_t>(bytes)) || !core::push(&machine->maps, made))
+                {
+                    core::destroy(&made.bytes);
+                    return false;
+                }
+                for (uint32_t position = 0; position < held.length; position++)
+                {
+                    uint8_t *entry = _entry_of(machine, &machine->maps.data[index], position);
+                    memcpy(entry, held.bytes.data + position * key_size, static_cast<size_t>(key_size));
+                    memcpy(entry + key_size, held.bytes.data + values_at + position * value_size, static_cast<size_t>(value_size));
+                    if (!_count_part(machine, key, entry, _counting_t::translate) || !_count_part(machine, value, entry + key_size, _counting_t::translate))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return true;
         }
 
         // The program's arrays as the run's first entries (R1): each inside the block, its element a scalar or a
@@ -1620,14 +1919,19 @@ namespace pyco_script
         // array is open, else in `leaves`.
         constexpr uint32_t _ARRAY_ENTRY = UINT32_MAX;
 
+        // A map's entries, gathered as an array's elements are: each key's leaves, then its value's (005/07), as the
+        // interpreter's outcome holds them.
+        constexpr uint32_t _MAP_ENTRY = UINT32_MAX - 1;
+
         struct _leaf_entry_t
         {
-            uint32_t record;       // _ARRAY_ENTRY for an array
-            uint32_t field;        // a record's next field, an array's next element
+            uint32_t record;       // _ARRAY_ENTRY for an array, _MAP_ENTRY for a map
+            uint32_t field;        // a record's next field, an array's next element, a map's next key or value
             const uint8_t *at;     // a record's bytes, nullptr for an inactive case's (its leaves zero)
             const _array_t *array; // an array's
-            uint32_t start;        // an array's: its gathered leaves' first in the scratch
-            uint32_t place;        // an array's: its own leaf's
+            uint32_t start;        // an array's or a map's: its gathered leaves' first in the scratch
+            uint32_t place;        // an array's or a map's: its own leaf's
+            uint64_t map;          // a map's word
         };
 
         static bool _leaves_of(_machine_t *machine, uint32_t record, const uint8_t *bytes, core::array_t<uint64_t> *leaves, core::array_t<uint8_t> *text, core::array_t<uint64_t> *elements)
@@ -1635,12 +1939,37 @@ namespace pyco_script
             core::array_t<_leaf_entry_t> walk = {.allocator = elements->allocator};
             core::array_t<uint64_t> scratch = {.allocator = elements->allocator};
             uint32_t arrays = 0; // the arrays open, whose leaves go to the scratch
-            bool kept = core::push(&walk, _leaf_entry_t{.record = record, .field = 0, .at = bytes, .array = nullptr, .start = 0, .place = 0});
+            bool kept = core::push(&walk, _leaf_entry_t{.record = record, .field = 0, .at = bytes, .array = nullptr, .start = 0, .place = 0, .map = 0});
             bool broken = false; // a broken assumption ends the walk; the outcome is the assumption's
             while (kept && !broken && walk.count > 0)
             {
                 _leaf_entry_t top = walk.data[walk.count - 1];
                 core::array_t<uint64_t> *into = arrays > 0 ? &scratch : leaves;
+                if (top.record == _MAP_ENTRY)
+                {
+                    _map_t *map = &machine->maps.data[top.map - 1];
+                    if (top.field == 2 * map->length)
+                    {
+                        // Closed as an array is: its gathered leaves to `elements`, its own leaf at its place.
+                        uint32_t first = elements->count;
+                        for (uint32_t leaf = top.start; leaf < scratch.count && kept; leaf++)
+                        {
+                            kept = core::push(elements, scratch.data[leaf]);
+                        }
+                        scratch.count = top.start;
+                        walk.count--;
+                        arrays--;
+                        (arrays > 0 ? &scratch : leaves)->data[top.place] = uint64_t{first} << 32 | map->length;
+                        continue;
+                    }
+                    walk.data[walk.count - 1].field++;
+                    bool key = top.field % 2 == 0;
+                    uint32_t type = key ? map->key : map->value;
+                    const uint8_t *at = _entry_of(machine, map, top.field / 2) + (key ? 0 : _stride_of(machine, map->key));
+                    kept = type < bytecode::TYPE_COUNT ? core::push(&scratch, _field_bits(at, type))
+                                                       : core::push(&walk, _leaf_entry_t{.record = type - bytecode::RECORD_BASE, .field = 0, .at = at, .array = nullptr, .start = 0, .place = 0, .map = 0});
+                    continue;
+                }
                 if (top.record == _ARRAY_ENTRY)
                 {
                     if (top.field == top.array->length)
@@ -1660,7 +1989,7 @@ namespace pyco_script
                     walk.data[walk.count - 1].field++;
                     uint32_t type = top.array->element;
                     const uint8_t *at = _elements_of(machine, top.array) + top.field * _stride_of(machine, type);
-                    kept = type < bytecode::TYPE_COUNT ? core::push(&scratch, _field_bits(at, type)) : core::push(&walk, _leaf_entry_t{.record = type - bytecode::RECORD_BASE, .field = 0, .at = at, .array = nullptr, .start = 0, .place = 0});
+                    kept = type < bytecode::TYPE_COUNT ? core::push(&scratch, _field_bits(at, type)) : core::push(&walk, _leaf_entry_t{.record = type - bytecode::RECORD_BASE, .field = 0, .at = at, .array = nullptr, .start = 0, .place = 0, .map = 0});
                     continue;
                 }
                 uint32_t held = top.record;
@@ -1691,6 +2020,29 @@ namespace pyco_script
                     }
                     continue;
                 }
+                if (bytecode::record(machine->program, held).kind == bytecode::record_kind_t::map)
+                {
+                    walk.count--;
+                    uint64_t word = 0;
+                    if (base != nullptr)
+                    {
+                        memcpy(&word, base, sizeof(word));
+                    }
+                    _map_t *map = nullptr;
+                    if (!_map_of(machine, word, &map))
+                    {
+                        broken = true;
+                        break;
+                    }
+                    uint32_t place = into->count;
+                    kept = core::push(into, uint64_t{elements->count} << 32); // the empty map's leaf as it stands
+                    if (kept && _length_of(map) > 0)
+                    {
+                        kept = core::push(&walk, _leaf_entry_t{.record = _MAP_ENTRY, .field = 0, .at = nullptr, .array = nullptr, .start = scratch.count, .place = place, .map = word});
+                        arrays += kept ? 1 : 0;
+                    }
+                    continue;
+                }
                 if (bytecode::record(machine->program, held).kind == bytecode::record_kind_t::array)
                 {
                     walk.count--;
@@ -1709,7 +2061,7 @@ namespace pyco_script
                     kept = core::push(into, uint64_t{elements->count} << 32); // the empty array's leaf as it stands
                     if (kept && _length_of(array) > 0)
                     {
-                        kept = core::push(&walk, _leaf_entry_t{.record = _ARRAY_ENTRY, .field = 0, .at = nullptr, .array = array, .start = scratch.count, .place = place});
+                        kept = core::push(&walk, _leaf_entry_t{.record = _ARRAY_ENTRY, .field = 0, .at = nullptr, .array = array, .start = scratch.count, .place = place, .map = 0});
                         arrays += kept ? 1 : 0;
                     }
                     continue;
@@ -1734,7 +2086,7 @@ namespace pyco_script
                 {
                     uint32_t tag = base == nullptr ? 0 : static_cast<uint32_t>(_field_bits(base, static_cast<uint32_t>(bytecode::type_t::uint32)));
                     kept = (field != 0 || core::push(into, uint64_t{tag})) &&
-                           core::push(&walk, _leaf_entry_t{.record = type - bytecode::RECORD_BASE, .field = 0, .at = field == tag ? at : nullptr, .array = nullptr, .start = 0, .place = 0});
+                           core::push(&walk, _leaf_entry_t{.record = type - bytecode::RECORD_BASE, .field = 0, .at = field == tag ? at : nullptr, .array = nullptr, .start = 0, .place = 0, .map = 0});
                     continue;
                 }
                 if (type < bytecode::TYPE_COUNT)
@@ -1742,7 +2094,7 @@ namespace pyco_script
                     kept = core::push(into, at == nullptr ? 0 : _field_bits(at, type));
                     continue;
                 }
-                kept = core::push(&walk, _leaf_entry_t{.record = type - bytecode::RECORD_BASE, .field = 0, .at = at, .array = nullptr, .start = 0, .place = 0});
+                kept = core::push(&walk, _leaf_entry_t{.record = type - bytecode::RECORD_BASE, .field = 0, .at = at, .array = nullptr, .start = 0, .place = 0, .map = 0});
             }
             core::destroy(&scratch);
             core::destroy(&walk);
@@ -1833,11 +2185,11 @@ namespace pyco_script
                 uint32_t field = static_cast<uint32_t>(top);
                 core::view_t<const uint32_t> types = bytecode::record(machine->program, held).fields;
                 bytecode::record_kind_t kind = bytecode::record(machine->program, held).kind;
-                if (kind == bytecode::record_kind_t::string || kind == bytecode::record_kind_t::array)
+                if (kind == bytecode::record_kind_t::string || kind == bytecode::record_kind_t::array || kind == bytecode::record_kind_t::map)
                 {
                     // A string's word 0 for "" and else its index among the program's strings plus 1 (005/05 W5),
-                    // an array's likewise among the program's arrays (005/06 R1), the empty one 0 alone (rule 1,
-                    // 06-2b).
+                    // an array's likewise among the program's arrays (005/06 R1), a map's among its maps, of its record
+                    // (005/07 R15), the empty one 0 alone (rule 1, 06-2b).
                     uint64_t word = 0;
                     memcpy(&word, bytes + base, sizeof(word));
                     for (uint64_t padding = covered; padding < base && *canonical; padding++)
@@ -1845,8 +2197,11 @@ namespace pyco_script
                         *canonical = bytes[padding] == 0;
                     }
                     bool string = kind == bytecode::record_kind_t::string;
-                    uint32_t count = string ? bytecode::string_count(machine->program) : bytecode::array_count(machine->program);
-                    bool named = word == 0 || (word - 1 < count && (string ? bytecode::string(machine->program, static_cast<uint32_t>(word - 1))->length : bytecode::array_constant(machine->program, static_cast<uint32_t>(word - 1)).length) > 0);
+                    bool map = kind == bytecode::record_kind_t::map;
+                    uint32_t count = string ? bytecode::string_count(machine->program) : map ? bytecode::map_count(machine->program) : bytecode::array_count(machine->program);
+                    bool named = word == 0 || (word - 1 < count && (string ? bytecode::string(machine->program, static_cast<uint32_t>(word - 1))->length
+                                                                    : map  ? (bytecode::map_constant(machine->program, static_cast<uint32_t>(word - 1)).record == held ? bytecode::map_constant(machine->program, static_cast<uint32_t>(word - 1)).length : 0)
+                                                                           : bytecode::array_constant(machine->program, static_cast<uint32_t>(word - 1)).length) > 0);
                     if (!*canonical || !named)
                     {
                         *canonical = false;
@@ -1963,6 +2318,7 @@ namespace pyco_script
             uint32_t next;
             uint32_t count;
             bool elements;
+            bool map; // two maps of one length (07 R9): `left` and `right` their words' entries, `type` the map's record
         };
 
         // Two records of `record` equal, walked depth first in field and element order on a stack of the oracle's own
@@ -1981,10 +2337,54 @@ namespace pyco_script
                 return false;
             }
             core::array_t<_equal_entry_t> walk = {.allocator = machine->arrays.allocator};
-            bool kept = core::push(&walk, {.left = left, .right = right, .type = record, .next = 0, .count = 0, .elements = false});
+            bool kept = core::push(&walk, {.left = left, .right = right, .type = record, .next = 0, .count = 0, .elements = false, .map = false});
             while (kept && walk.count > 0 && *equal)
             {
                 _equal_entry_t &top = walk.data[walk.count - 1];
+                if (top.map)
+                {
+                    // Each key of the left found in the right, a step a key, the differing one included (R9, R33), in
+                    // the left's order; its value compared with the one found, a record's pushed.
+                    if (top.next == top.count)
+                    {
+                        walk.count--;
+                        continue;
+                    }
+                    if (++*machine->steps > machine->step_budget)
+                    {
+                        machine->exhausted = true;
+                        *equal = false;
+                        break;
+                    }
+                    _map_t *maps[2] = {};
+                    PYCO_SCRIPT_UNUSED(_map_of(machine, reinterpret_cast<uintptr_t>(top.left), &maps[0]) && _map_of(machine, reinterpret_cast<uintptr_t>(top.right), &maps[1]));
+                    uint32_t position = top.next++;
+                    uint32_t found = 0;
+                    const uint8_t *key = _entry_of(machine, maps[0], position);
+                    if (!_pay(machine, unpaid_class_t::probed, uint64_t{maps[1]->length} * _stride_of(machine, maps[1]->key)) || !_pay(machine, unpaid_class_t::hashed, _key_text(machine, maps[1]->key, key)) ||
+                        !_map_find(machine, maps[1], key, &found))
+                    {
+                        kept = false;
+                        break;
+                    }
+                    if (found == maps[1]->length)
+                    {
+                        *equal = false;
+                        continue;
+                    }
+                    uint64_t key_size = _stride_of(machine, maps[0]->key);
+                    const uint8_t *mine = key + key_size;
+                    const uint8_t *theirs = _entry_of(machine, maps[1], found) + key_size;
+                    uint32_t value = maps[0]->value;
+                    if (value < bytecode::TYPE_COUNT)
+                    {
+                        *equal = _scalars_equal(mine, theirs, value);
+                        continue;
+                    }
+                    kept = _pay(machine, unpaid_class_t::walked, _record_size(machine, value - bytecode::RECORD_BASE)) &&
+                           core::push(&walk, {.left = mine, .right = theirs, .type = value - bytecode::RECORD_BASE, .next = 0, .count = 0, .elements = false, .map = false});
+                    continue;
+                }
                 if (top.elements)
                 {
                     if (top.next == top.count)
@@ -2009,7 +2409,7 @@ namespace pyco_script
                         continue;
                     }
                     kept = _pay(machine, unpaid_class_t::walked, _record_size(machine, element - bytecode::RECORD_BASE)) &&
-                           core::push(&walk, {.left = one, .right = other, .type = element - bytecode::RECORD_BASE, .next = 0, .count = 0, .elements = false});
+                           core::push(&walk, {.left = one, .right = other, .type = element - bytecode::RECORD_BASE, .next = 0, .count = 0, .elements = false, .map = false});
                     continue;
                 }
                 uint32_t held = top.type;
@@ -2018,6 +2418,26 @@ namespace pyco_script
                 const uint8_t *base_right = top.right;
                 core::view_t<const uint32_t> types = bytecode::record(machine->program, held).fields;
                 bytecode::record_kind_t kind = bytecode::record(machine->program, held).kind;
+                if (kind == bytecode::record_kind_t::map)
+                {
+                    // By their lengths, then each key of the left looked up in the right (07 R9), never by their words:
+                    // a value may be a NaN. The walk holds their words, which no row run inside it changes.
+                    walk.count--;
+                    uint64_t words[2] = {};
+                    memcpy(&words[0], base_left, sizeof(uint64_t));
+                    memcpy(&words[1], base_right, sizeof(uint64_t));
+                    _map_t *maps[2] = {};
+                    if (!_map_of(machine, words[0], &maps[0]) || !_map_of(machine, words[1], &maps[1]))
+                    {
+                        break;
+                    }
+                    *equal = _length_of(maps[0]) == _length_of(maps[1]);
+                    if (*equal && _length_of(maps[0]) > 0)
+                    {
+                        kept = core::push(&walk, {.left = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(words[0])), .right = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(words[1])), .type = held, .next = 0, .count = _length_of(maps[0]), .elements = false, .map = true});
+                    }
+                    continue;
+                }
                 if (kind == bytecode::record_kind_t::string || kind == bytecode::record_kind_t::array)
                 {
                     // A string by its bytes (005/05 R4), an array by its elements (06 R10).
@@ -2035,7 +2455,7 @@ namespace pyco_script
                         *equal = _length_of(arrays[0]) == _length_of(arrays[1]);
                         if (*equal && _length_of(arrays[0]) > 0)
                         {
-                            kept = core::push(&walk, {.left = _elements_of(machine, arrays[0]), .right = _elements_of(machine, arrays[1]), .type = types.data[0], .next = 0, .count = _length_of(arrays[0]), .elements = true});
+                            kept = core::push(&walk, {.left = _elements_of(machine, arrays[0]), .right = _elements_of(machine, arrays[1]), .type = types.data[0], .next = 0, .count = _length_of(arrays[0]), .elements = true, .map = false});
                         }
                         continue;
                     }
@@ -2065,7 +2485,7 @@ namespace pyco_script
                     *equal = base_left[presence] == base_right[presence];
                     if (*equal && base_left[presence] != 0)
                     {
-                        kept = core::push(&walk, {.left = base_left, .right = base_right, .type = types.data[0] - bytecode::RECORD_BASE, .next = 0, .count = 0, .elements = false});
+                        kept = core::push(&walk, {.left = base_left, .right = base_right, .type = types.data[0] - bytecode::RECORD_BASE, .next = 0, .count = 0, .elements = false, .map = false});
                     }
                     continue;
                 }
@@ -2077,7 +2497,7 @@ namespace pyco_script
                     if (*equal)
                     {
                         uint64_t at = machine->offsets.data[machine->field_first.data[held] + tag];
-                        kept = core::push(&walk, {.left = base_left + at, .right = base_right + at, .type = types.data[tag] - bytecode::RECORD_BASE, .next = 0, .count = 0, .elements = false});
+                        kept = core::push(&walk, {.left = base_left + at, .right = base_right + at, .type = types.data[tag] - bytecode::RECORD_BASE, .next = 0, .count = 0, .elements = false, .map = false});
                     }
                     continue;
                 }
@@ -2089,7 +2509,7 @@ namespace pyco_script
                     *equal = _scalars_equal(base_left + at, base_right + at, type);
                     continue;
                 }
-                kept = core::push(&walk, {.left = base_left + at, .right = base_right + at, .type = type - bytecode::RECORD_BASE, .next = 0, .count = 0, .elements = false});
+                kept = core::push(&walk, {.left = base_left + at, .right = base_right + at, .type = type - bytecode::RECORD_BASE, .next = 0, .count = 0, .elements = false, .map = false});
             }
             core::destroy(&walk);
             return kept;
@@ -2852,6 +3272,426 @@ namespace pyco_script
         static bool _optional_of(const _machine_t *machine, uint32_t record, uint32_t element)
         {
             return _is_optional(machine, record) && bytecode::record(machine->program, _payload_of(machine, record)).fields.data[0] == element;
+        }
+
+        // The bytes of the strings a key holds, which the VM's hash reads (R13's `hashed`): a string's own, a struct's
+        // and an enum's case's strings' together; a scalar's none. A key's nesting bounds the recursion (E9918).
+        static uint64_t _key_text(_machine_t *machine, uint32_t type, const uint8_t *at)
+        {
+            if (type < bytecode::RECORD_BASE)
+            {
+                return 0;
+            }
+            uint32_t record = type - bytecode::RECORD_BASE;
+            bytecode::record_t row = bytecode::record(machine->program, record);
+            if (row.kind == bytecode::record_kind_t::string)
+            {
+                uint64_t word = 0;
+                memcpy(&word, at, sizeof(word));
+                _text_t *text = nullptr;
+                return _text_of(machine, word, &text) ? _length_of(text) : 0;
+            }
+            if (row.kind == bytecode::record_kind_t::enumeration)
+            {
+                uint32_t tag = static_cast<uint32_t>(_field_bits(at, static_cast<uint32_t>(bytecode::type_t::uint32)));
+                return tag < row.fields.count ? _key_text(machine, row.fields.data[tag], at + machine->offsets.data[machine->field_first.data[record] + tag]) : 0;
+            }
+            uint64_t bytes = 0;
+            for (uint32_t field = 0; field < row.fields.count; field++)
+            {
+                uint32_t held = 0;
+                uint64_t place = _field_place(machine, record, field, &held);
+                bytes += _key_text(machine, held, at + place);
+            }
+            return bytes;
+        }
+
+        // A map's row (plans/005-data 07, opcodes.inc): its record a map's (R1's 9), the low byte the row's (a scalar
+        // key's or value's type for `map_key_at` and `map_value_at`, 0 for the other primary rows, a method's `c` or 0
+        // where it reads none); its map a live reference to a written slot of that record, mutable where the row
+        // changes it; a destination a mutable reference to a slot of its record (a `?V`, an array of the keys or the
+        // values, the part's), written or whole; a record key's or value's slot a live reference to a written slot of
+        // its record, a scalar's a register within its type; a position an int32 (the memory and type assumptions).
+        // Then the row's work as the IR's interpreter does it, its trap decided before anything changes (R4, R8): a
+        // writing row makes its map its own, `out_of_memory` past R1's length. A position naming no entry traps with
+        // `index_out_of_bounds` (R22). False when the allocator refused.
+        static bool _map_row(_machine_t *machine, outcome_t *outcome, const _frame_t *frame, uint64_t *registers, uint8_t *shadows, const instruction_t &instruction, uint32_t at)
+        {
+            opcode_t opcode = instruction.opcode;
+            uint32_t named = bytecode::record_of(instruction);
+            bool fits = named < machine->layouts.count && bytecode::record(machine->program, named).kind == bytecode::record_kind_t::map;
+            core::view_t<const uint32_t> types = fits ? bytecode::record(machine->program, named).fields : core::view_t<const uint32_t>{};
+            uint32_t key = fits ? types.data[0] : 0;
+            uint32_t value = fits ? types.data[1] : 0;
+            uint8_t low = static_cast<uint8_t>(instruction.word);
+            bool scalar_part = opcode == opcode_t::map_key_at || opcode == opcode_t::map_value_at;
+            bool record_part = opcode == opcode_t::map_key_at_record || opcode == opcode_t::map_value_at_record;
+            uint32_t part = opcode == opcode_t::map_key_at || opcode == opcode_t::map_key_at_record ? key : value;
+            if (fits && scalar_part)
+            {
+                fits = part < bytecode::TYPE_COUNT && low == part;
+            }
+            else if (fits && (opcode == opcode_t::map_lookup || opcode == opcode_t::map_insert || opcode == opcode_t::map_next))
+            {
+                fits = low == 0;
+            }
+            else if (fits && record_part)
+            {
+                fits = part >= bytecode::RECORD_BASE;
+            }
+            else if (fits && (opcode == opcode_t::map_length || opcode == opcode_t::map_clear || opcode == opcode_t::map_keys || opcode == opcode_t::map_values))
+            {
+                fits = instruction.c == 0;
+            }
+            if (!_assumed(machine, assumption_t::operands, fits))
+            {
+                return true;
+            }
+            // The map: `a`'s for an insert and `clear`, `b`'s for the rest; mutable where it is changed.
+            bool map_in_a = opcode == opcode_t::map_insert || opcode == opcode_t::map_clear;
+            bool changes = map_in_a || opcode == opcode_t::map_remove;
+            uint8_t map_register = map_in_a ? instruction.a : instruction.b;
+            _referred_t map_place = {};
+            bool live = (changes ? shadows[map_register] == _MUTABLE : _is_reference(shadows[map_register])) && _resolve(machine, registers[map_register], &map_place);
+            if (!_assumed(machine, assumption_t::memory, live && map_place.record == named && *map_place.written != 0))
+            {
+                return true;
+            }
+            // The destination a row writes whole: a lookup's and a removal's `?V`, `keys()`'s and `values()`'s array,
+            // an entry's record part.
+            bool destination = opcode == opcode_t::map_lookup || opcode == opcode_t::map_remove || opcode == opcode_t::map_keys || opcode == opcode_t::map_values || record_part;
+            _referred_t other = {};
+            if (destination)
+            {
+                bool held = shadows[instruction.a] == _MUTABLE && _resolve(machine, registers[instruction.a], &other) && (*other.written != 0 || !other.field);
+                if (held && (opcode == opcode_t::map_lookup || opcode == opcode_t::map_remove))
+                {
+                    held = _optional_of(machine, other.record, value);
+                }
+                else if (held && (opcode == opcode_t::map_keys || opcode == opcode_t::map_values))
+                {
+                    bytecode::record_t array = bytecode::record(machine->program, other.record);
+                    held = array.kind == bytecode::record_kind_t::array && array.fields.data[0] == (opcode == opcode_t::map_keys ? key : value);
+                }
+                else if (held)
+                {
+                    held = other.record == part - bytecode::RECORD_BASE;
+                }
+                if (!_assumed(machine, assumption_t::memory, held))
+                {
+                    return true;
+                }
+            }
+            // The key's and the value's places: a record's slot, or a scalar's register.
+            uint8_t key_register = opcode == opcode_t::map_insert ? instruction.b : instruction.c;
+            bool takes_key = opcode == opcode_t::map_lookup || opcode == opcode_t::map_remove || opcode == opcode_t::map_contains || opcode == opcode_t::map_insert;
+            bool takes_value = opcode == opcode_t::map_insert;
+            uint8_t operands[2] = {key_register, instruction.c};
+            uint32_t operand_types[2] = {key, value};
+            bool taken[2] = {takes_key, takes_value};
+            uint64_t scalars[2] = {};
+            const uint8_t *places[2] = {};
+            for (uint32_t which = 0; which < 2; which++)
+            {
+                if (!taken[which])
+                {
+                    continue;
+                }
+                uint32_t type = operand_types[which];
+                if (type >= bytecode::RECORD_BASE)
+                {
+                    _referred_t place = {};
+                    bool held = _is_reference(shadows[operands[which]]) && _resolve(machine, registers[operands[which]], &place) && place.record == type - bytecode::RECORD_BASE && *place.written != 0;
+                    if (!_assumed(machine, assumption_t::memory, held))
+                    {
+                        return true;
+                    }
+                    places[which] = place.bytes;
+                    continue;
+                }
+                if (!_assumed(machine, assumption_t::types, _is_set(shadows[operands[which]]) && bytecode::set_within(_set_of(shadows[operands[which]]), static_cast<bytecode::type_t>(type))))
+                {
+                    return true;
+                }
+                memcpy(&scalars[which], &registers[operands[which]], sizeof(uint64_t)); // little-endian: its low bytes its value
+                places[which] = reinterpret_cast<const uint8_t *>(&scalars[which]);
+            }
+            // A position: an int32.
+            bool positioned = opcode == opcode_t::map_next || scalar_part || record_part;
+            if (positioned && !_assumed(machine, assumption_t::types, _is_set(shadows[instruction.c]) && bytecode::set_within(_set_of(shadows[instruction.c]), bytecode::type_t::int32)))
+            {
+                return true;
+            }
+            uint64_t word = 0;
+            memcpy(&word, map_place.bytes, sizeof(word));
+            _map_t *map = nullptr;
+            if (!_map_of(machine, word, &map))
+            {
+                return true;
+            }
+            uint32_t length = _length_of(map);
+            uint64_t key_size = _stride_of(machine, key);
+            uint64_t value_size = _stride_of(machine, value);
+            uint64_t entry_size = key_size + value_size;
+            // R13, AQ201: a search's keys compared, the VM's probes at most them (`probed`), and its key's strings
+            // hashed (`hashed`), before it; a record key's comparisons pay their own walks.
+            if (takes_key && (!_pay(machine, unpaid_class_t::probed, uint64_t{length} * key_size) || !_pay(machine, unpaid_class_t::hashed, _key_text(machine, key, places[0]))))
+            {
+                return false;
+            }
+            uint32_t found = length;
+            if (takes_key && !_map_find(machine, map, places[0], &found))
+            {
+                return false;
+            }
+            // The row's work, paid whole before any of it (AQ201, AQ204): a copy on write's entries and their counted
+            // parts retained; a removal's later entries moved, an insert's entry appended and its share of the index's
+            // growth; a value, a part, the keys or the values copied out; and every counted walk the row makes.
+            uint64_t key_walk = key >= bytecode::RECORD_BASE ? machine->counted_bytes.data[key - bytecode::RECORD_BASE] : 0;
+            uint64_t value_walk = value >= bytecode::RECORD_BASE ? machine->counted_bytes.data[value - bytecode::RECORD_BASE] : 0;
+            uint64_t destination_walk = destination ? machine->counted_bytes.data[other.record] : 0;
+            uint64_t copied = 0;
+            uint64_t rebuilt = 0;
+            uint64_t walks = 0;
+            uint64_t rehashed = 0;
+            if ((opcode == opcode_t::map_insert || (opcode == opcode_t::map_remove && found < length)) && map != nullptr && map->count != 1)
+            {
+                copied += uint64_t{length} * entry_size;
+                walks += uint64_t{length} * (key_walk + value_walk);
+                // A program's map is seeded 0 and its copy the run's seed, so the VM hashes each key again (AQ248):
+                // their strings paid, whatever the run's seed, which the oracle does not hold.
+                for (uint32_t entry = 0; entry < length && map->count == _PROGRAMS; entry++)
+                {
+                    rehashed += _key_text(machine, key, _entry_of(machine, map, entry));
+                }
+            }
+            switch (opcode)
+            {
+            case opcode_t::map_lookup:
+                copied += value_size;
+                walks += value_walk + destination_walk;
+                break;
+            case opcode_t::map_insert:
+                copied += found < length ? value_size : 0;
+                rebuilt += found < length ? 0 : entry_size + 2 * sizeof(uint64_t);
+                walks += found < length ? 2 * value_walk : key_walk + value_walk;
+                break;
+            case opcode_t::map_remove:
+                copied += found < length ? value_size : 0;
+                rebuilt += found < length ? uint64_t{length - found - 1} * entry_size : 0;
+                walks += destination_walk + (found < length ? key_walk : 0);
+                break;
+            case opcode_t::map_clear:
+                walks += map != nullptr && map->count == 1 ? uint64_t{length} * (key_walk + value_walk) : 0;
+                break;
+            case opcode_t::map_keys:
+            case opcode_t::map_values:
+                copied += uint64_t{length} * (opcode == opcode_t::map_keys ? key_size : value_size);
+                walks += uint64_t{length} * (opcode == opcode_t::map_keys ? key_walk : value_walk) + destination_walk;
+                break;
+            case opcode_t::map_key_at_record:
+            case opcode_t::map_value_at_record:
+                copied += _stride_of(machine, part);
+                walks += 2 * (opcode == opcode_t::map_key_at_record ? key_walk : value_walk);
+                break;
+            default:
+                break;
+            }
+            if (!_pay(machine, unpaid_class_t::copied, copied) || !_pay(machine, unpaid_class_t::rebuilt, rebuilt) || !_pay(machine, unpaid_class_t::counted, walks) ||
+                !_pay(machine, unpaid_class_t::hashed, rehashed))
+            {
+                return false;
+            }
+            switch (opcode)
+            {
+            case opcode_t::map_length:
+                PYCO_SCRIPT_UNUSED(_write(machine, registers, shadows, instruction, length));
+                return true;
+            case opcode_t::map_contains:
+                PYCO_SCRIPT_UNUSED(_write(machine, registers, shadows, instruction, found < length ? 1 : 0));
+                return true;
+            case opcode_t::map_next:
+            {
+                int64_t position = static_cast<int32_t>(registers[instruction.c]);
+                int64_t next = position >= 0 && position < length ? position : -1;
+                PYCO_SCRIPT_UNUSED(_write(machine, registers, shadows, instruction, static_cast<uint64_t>(next)));
+                return true;
+            }
+            case opcode_t::map_key_at:
+            case opcode_t::map_value_at:
+            case opcode_t::map_key_at_record:
+            case opcode_t::map_value_at_record:
+            {
+                int64_t position = static_cast<int32_t>(registers[instruction.c]);
+                if (position < 0 || position >= length)
+                {
+                    _trapped(machine, outcome, bytecode::trap_t::index_out_of_bounds, frame->function, at, false);
+                    return true;
+                }
+                bool is_key = opcode == opcode_t::map_key_at || opcode == opcode_t::map_key_at_record;
+                uint8_t *from = _entry_of(machine, map, static_cast<uint32_t>(position)) + (is_key ? 0 : key_size);
+                if (scalar_part)
+                {
+                    PYCO_SCRIPT_UNUSED(_write(machine, registers, shadows, instruction, _field_bits(from, part)));
+                    return true;
+                }
+                // A record part copied whole: retained, then what the slot held released, then the bytes.
+                uint32_t record = part - bytecode::RECORD_BASE;
+                if (!_count(machine, record, from, _counting_t::retain) || !_count(machine, record, other.bytes, _counting_t::release))
+                {
+                    return false;
+                }
+                memcpy(other.bytes, from, static_cast<size_t>(_record_size(machine, record)));
+                *other.written = 1;
+                return true;
+            }
+            case opcode_t::map_lookup:
+            {
+                // The `?V` written whole: the value's copy retained, what it held released, then its bytes and
+                // presence.
+                uint8_t *from = found < length ? _entry_of(machine, map, found) + key_size : nullptr;
+                if ((from != nullptr && !_count_part(machine, value, from, _counting_t::retain)) || !_count(machine, other.record, other.bytes, _counting_t::release))
+                {
+                    return false;
+                }
+                memset(other.bytes, 0, static_cast<size_t>(_record_size(machine, other.record)));
+                if (from != nullptr)
+                {
+                    memcpy(other.bytes, from, static_cast<size_t>(value_size));
+                    other.bytes[_presence_of(machine, other.record)] = 1;
+                }
+                *other.written = 1;
+                return true;
+            }
+            case opcode_t::map_insert:
+            {
+                bool limited = false;
+                _map_t *own = _own_map(machine, map_place.bytes, key, value, found == length, &limited);
+                if (own == nullptr)
+                {
+                    if (limited)
+                    {
+                        _trapped(machine, outcome, bytecode::trap_t::out_of_memory, frame->function, at, false);
+                        return true;
+                    }
+                    return false;
+                }
+                if (!_count_part(machine, value, const_cast<uint8_t *>(places[1]), _counting_t::retain))
+                {
+                    return false;
+                }
+                if (found < length)
+                {
+                    // Replaced in its place: the new value retained, the old released, then the bytes.
+                    uint8_t *entry = _entry_of(machine, own, found);
+                    if (!_count_part(machine, value, entry + key_size, _counting_t::release))
+                    {
+                        return false;
+                    }
+                    memmove(entry + key_size, places[1], static_cast<size_t>(value_size));
+                    return true;
+                }
+                // Appended: its key retained too.
+                if (!_count_part(machine, key, const_cast<uint8_t *>(places[0]), _counting_t::retain) || own->bytes.count + entry_size > UINT32_MAX || !core::resize(&own->bytes, static_cast<uint32_t>(own->bytes.count + entry_size)))
+                {
+                    return false;
+                }
+                uint8_t *entry = _entry_of(machine, own, own->length);
+                memcpy(entry, places[0], static_cast<size_t>(key_size));
+                memcpy(entry + key_size, places[1], static_cast<size_t>(value_size));
+                own->length++;
+                return true;
+            }
+            case opcode_t::map_remove:
+            {
+                if (found == length)
+                {
+                    // None: the map unchanged, made its own by nothing (R8).
+                    if (!_count(machine, other.record, other.bytes, _counting_t::release))
+                    {
+                        return false;
+                    }
+                    memset(other.bytes, 0, static_cast<size_t>(_record_size(machine, other.record)));
+                    *other.written = 1;
+                    return true;
+                }
+                bool limited = false;
+                _map_t *own = _own_map(machine, map_place.bytes, key, value, false, &limited);
+                if (own == nullptr)
+                {
+                    return false;
+                }
+                // The value moved out, its counts with it; the key released; the later entries shifted down.
+                uint8_t *entry = _entry_of(machine, own, found);
+                if (!_count(machine, other.record, other.bytes, _counting_t::release) || !_count_part(machine, key, entry, _counting_t::release))
+                {
+                    return false;
+                }
+                memset(other.bytes, 0, static_cast<size_t>(_record_size(machine, other.record)));
+                memcpy(other.bytes, entry + key_size, static_cast<size_t>(value_size));
+                other.bytes[_presence_of(machine, other.record)] = 1;
+                *other.written = 1;
+                memmove(entry, entry + entry_size, static_cast<size_t>(uint64_t{own->length - found - 1} * entry_size));
+                own->length--;
+                own->bytes.count = static_cast<uint32_t>(uint64_t{own->length} * entry_size);
+                return true;
+            }
+            case opcode_t::map_clear:
+            {
+                if (map == nullptr)
+                {
+                    return true;
+                }
+                if (map->count != 1)
+                {
+                    uint64_t zero = 0;
+                    memcpy(map_place.bytes, &zero, sizeof(zero));
+                    return _release_map(machine, word);
+                }
+                for (uint32_t position = 0; position < length; position++)
+                {
+                    uint8_t *entry = _entry_of(machine, map, position);
+                    if (!_count_part(machine, key, entry, _counting_t::release) || !_count_part(machine, value, entry + key_size, _counting_t::release))
+                    {
+                        return false;
+                    }
+                }
+                map = &machine->maps.data[word - 1];
+                map->length = 0;
+                map->bytes.count = 0;
+                return true;
+            }
+            default: // map_keys, map_values
+            {
+                bool keys = opcode == opcode_t::map_keys;
+                uint32_t element = keys ? key : value;
+                uint64_t stride = keys ? key_size : value_size;
+                uint64_t made = 0;
+                if (length > 0)
+                {
+                    made = _new_array(machine, element, length, length);
+                    if (made == 0)
+                    {
+                        return false;
+                    }
+                    map = &machine->maps.data[word - 1]; // the tables apart: an array's push moves no map
+                    for (uint32_t position = 0; position < length; position++)
+                    {
+                        uint8_t *into = machine->arrays.data[made - 1].bytes.data + position * stride;
+                        memcpy(into, _entry_of(machine, map, position) + (keys ? 0 : key_size), static_cast<size_t>(stride));
+                        if (!_count_part(machine, element, into, _counting_t::retain))
+                        {
+                            return false;
+                        }
+                    }
+                }
+                uint64_t old = 0;
+                memcpy(&old, other.bytes, sizeof(old));
+                memcpy(other.bytes, &made, sizeof(made));
+                *other.written = 1;
+                return _release_array(machine, old);
+            }
+            }
         }
 
         // 09's other methods (005/06-2c): an `array_call` row, `insert`'s and `reserve`'s rows, and a fixed array's
@@ -3746,6 +4586,7 @@ namespace pyco_script
             fixed,
             array,
             fields,
+            entries, // a map's (005/07): `count` twice its length, each key then `: ` and its value
         };
 
         struct _text_open_t
@@ -3756,7 +4597,8 @@ namespace pyco_script
             bytecode::text_form_t form; // a record's, its children's forms
             bytecode::record_t record;  // a record's, its fields' types
             uint32_t record_index;      // a record's, its fields' offsets
-            uint32_t element;           // an array's or a fixed array's element form
+            uint32_t element;           // an array's or a fixed array's element form, a map's key's
+            uint32_t value;             // a map's value's form
             const uint8_t *at;          // a fixed array's or a record's bytes
             uint64_t word;              // an array's
             uint64_t stride;            // an array's or a fixed array's
@@ -3864,6 +4706,9 @@ namespace pyco_script
                 case bytecode::text_kind_t::fixed:
                     fits = fits && record.kind == bytecode::record_kind_t::fixed && form.child_count == 1;
                     break;
+                case bytecode::text_kind_t::map:
+                    fits = fits && record.kind == bytecode::record_kind_t::map && form.child_count == 2;
+                    break;
                 default:
                     fits = false;
                     break;
@@ -3889,7 +4734,48 @@ namespace pyco_script
                     }
                     uint64_t stride = _stride_of(machine, record.fields.data[0]);
                     return _text_write(writer, core::text("[")) &&
-                           core::push(open, _text_open_t{.kind = _text_open_kind_t::fixed, .named = false, .index = index, .form = form, .record = record, .record_index = form.operand, .element = child.form, .at = at, .word = 0, .stride = stride, .next = 0, .count = record.length, .closings = closings});
+                           core::push(open, _text_open_t{.kind = _text_open_kind_t::fixed, .named = false, .index = index, .form = form, .record = record, .record_index = form.operand, .element = child.form, .value = 0, .at = at, .word = 0, .stride = stride, .next = 0, .count = record.length, .closings = closings});
+                }
+                if (form.kind == bytecode::text_kind_t::map)
+                {
+                    // `[k: v, k2: v2]` in insertion order, each key and value by its form; the empty map with its type,
+                    // `[string: int]{}` (005/07). Its key's and value's forms are earlier ones.
+                    bytecode::text_child_t key = {};
+                    bytecode::text_child_t value = {};
+                    uint32_t key_type = 0;
+                    uint32_t value_type = 0;
+                    if (!_text_child_at(writer, form, 0, &key) || !_text_child_at(writer, form, 1, &value) || !_text_type(writer, key.form, &key_type) || !_text_type(writer, value.form, &value_type) ||
+                        !_assumed(machine, assumption_t::memory, key.form < index && value.form < index && key_type == record.fields.data[0] && value_type == record.fields.data[1]))
+                    {
+                        writer->broken = true;
+                        return false;
+                    }
+                    uint64_t word = 0;
+                    memcpy(&word, at, sizeof(word));
+                    _map_t *map = nullptr;
+                    if (!_map_of(machine, word, &map))
+                    {
+                        writer->broken = true;
+                        return false;
+                    }
+                    if (_length_of(map) == 0)
+                    {
+                        return _text_write_name(writer, form.name_first, form.name_length) && _text_write(writer, core::text("{}")) && _text_close(writer, closings);
+                    }
+                    return _text_write(writer, core::text("[")) && core::push(open, _text_open_t{.kind = _text_open_kind_t::entries,
+                                                                                               .named = false,
+                                                                                               .index = index,
+                                                                                               .form = form,
+                                                                                               .record = record,
+                                                                                               .record_index = form.operand,
+                                                                                               .element = key.form,
+                                                                                               .value = value.form,
+                                                                                               .at = nullptr,
+                                                                                               .word = word,
+                                                                                               .stride = 0,
+                                                                                               .next = 0,
+                                                                                               .count = 2 * map->length,
+                                                                                               .closings = closings});
                 }
                 if (form.kind == bytecode::text_kind_t::array)
                 {
@@ -3917,7 +4803,7 @@ namespace pyco_script
                     }
                     uint64_t stride = _stride_of(machine, record.fields.data[0]);
                     return _text_write(writer, core::text("[")) &&
-                           core::push(open, _text_open_t{.kind = _text_open_kind_t::array, .named = false, .index = index, .form = form, .record = record, .record_index = form.operand, .element = child.form, .at = nullptr, .word = word, .stride = stride, .next = 0, .count = length, .closings = closings});
+                           core::push(open, _text_open_t{.kind = _text_open_kind_t::array, .named = false, .index = index, .form = form, .record = record, .record_index = form.operand, .element = child.form, .value = 0, .at = nullptr, .word = word, .stride = stride, .next = 0, .count = length, .closings = closings});
                 }
                 if (form.kind == bytecode::text_kind_t::optional)
                 {
@@ -4004,7 +4890,7 @@ namespace pyco_script
                     }
                 }
                 return written &&
-                       core::push(open, _text_open_t{.kind = _text_open_kind_t::fields, .named = form.kind == bytecode::text_kind_t::structure, .index = index, .form = form, .record = record, .record_index = record_index, .element = 0, .at = at, .word = 0, .stride = 0, .next = 0, .count = children, .closings = closings});
+                       core::push(open, _text_open_t{.kind = _text_open_kind_t::fields, .named = form.kind == bytecode::text_kind_t::structure, .index = index, .form = form, .record = record, .record_index = record_index, .element = 0, .value = 0, .at = at, .word = 0, .stride = 0, .next = 0, .count = children, .closings = closings});
             }
         }
 
@@ -4031,6 +4917,16 @@ namespace pyco_script
                 if (container.kind == _text_open_kind_t::fixed)
                 {
                     written = (which == 0 || _text_write(writer, core::text(", "))) && _text_begin(writer, &open, container.element, container.at + which * container.stride, 0, false, false, nullptr, 0);
+                    continue;
+                }
+                if (container.kind == _text_open_kind_t::entries)
+                {
+                    // The table may not move while a text is written: nothing here makes a map.
+                    _map_t *map = &machine->maps.data[container.word - 1];
+                    bool key = which % 2 == 0;
+                    const uint8_t *entry = _entry_of(machine, map, which / 2);
+                    written = key ? (which == 0 || _text_write(writer, core::text(", "))) && _text_begin(writer, &open, container.element, entry, 0, false, false, nullptr, 0)
+                                  : _text_write(writer, core::text(": ")) && _text_begin(writer, &open, container.value, entry + _stride_of(machine, map->key), 0, false, false, nullptr, 0);
                     continue;
                 }
                 if (container.kind == _text_open_kind_t::array)
@@ -4312,6 +5208,8 @@ namespace pyco_script
                                   .counted_bytes = {.allocator = allocator},
                                   .arrays = {.allocator = allocator},
                                   .free_arrays = {.allocator = allocator},
+                                  .maps = {.allocator = allocator},
+                                  .free_maps = {.allocator = allocator},
                                   .release_queue = 0,
                                   .releasing = false,
                                   .steps = &outcome->steps,
@@ -4324,7 +5222,8 @@ namespace pyco_script
                                   .unpaid_spent = false, .ended = false};
             ran_t ran = ran_t::ran;
             const bytecode::function_t entry = bytecode::function(program, function);
-            bool refused = !_mark_starts(&machine) || !_lay_out(&machine) || (machine.broken == assumption_t::none && (!_prepare_texts(&machine) || !_hold_texts(&machine) || !_prepare_arrays(&machine)));
+            bool refused = !_mark_starts(&machine) || !_lay_out(&machine) ||
+                           (machine.broken == assumption_t::none && (!_prepare_texts(&machine) || !_hold_texts(&machine) || !_prepare_arrays(&machine) || !_prepare_maps(&machine)));
             // The host's call of the entry counts one level, then one step (06 R5), as the IR interpreter does.
             if (refused)
             {
@@ -4921,16 +5820,16 @@ namespace pyco_script
                 }
                 case format_t::constant_address:
                 {
-                    // A program constant read in place (plans/005-data 06 R41): a string's or an array's constant of
-                    // one word and no node, its cell the word a `copy_constant` of it leaves (`_count`'s translate),
-                    // the machine's own; a read-only reference to it, which no write takes.
+                    // A program constant read in place (plans/005-data 06 R41, 07): a string's, an array's or a map's
+                    // constant of one word and no node, its cell the word a `copy_constant` of it leaves (`_count`'s
+                    // translate), the machine's own; a read-only reference to it, which no write takes.
                     if (!_assumed(&machine, assumption_t::operands, instruction.word < bytecode::memory_constant_count(program)))
                     {
                         break;
                     }
                     bytecode::memory_constant_t constant = bytecode::memory_constant(program, instruction.word);
                     bytecode::record_kind_t kind = bytecode::record(program, constant.record).kind;
-                    bool cell = (kind == bytecode::record_kind_t::string || kind == bytecode::record_kind_t::array) && constant.bytes.count == sizeof(uint64_t) && constant.references.count == 0;
+                    bool cell = (kind == bytecode::record_kind_t::string || kind == bytecode::record_kind_t::array || kind == bytecode::record_kind_t::map) && constant.bytes.count == sizeof(uint64_t) && constant.references.count == 0;
                     if (!_assumed(&machine, assumption_t::operands, cell))
                     {
                         break;
@@ -5279,6 +6178,10 @@ namespace pyco_script
                 case format_t::fixed_method:
                     ran = _method_row(&machine, outcome, frame, registers, shadows, instruction, at) ? ran : ran_t::refused;
                     break;
+                case format_t::map_at:
+                case format_t::map_method:
+                    ran = _map_row(&machine, outcome, frame, registers, shadows, instruction, at) ? ran : ran_t::refused;
+                    break;
                 case format_t::extended:
                     PYCO_SCRIPT_UNUSED(_assumed(&machine, assumption_t::decoding, false)); // decoding gives the row, never `extended`
                     break;
@@ -5308,6 +6211,14 @@ namespace pyco_script
             for (uint32_t index = 0; index < machine.texts.count; index++)
             {
                 _text_t &held = machine.texts.data[index];
+                if (held.count == _PROGRAMS || !clean)
+                {
+                    core::destroy(&held.bytes);
+                }
+            }
+            for (uint32_t index = 0; index < machine.maps.count; index++)
+            {
+                _map_t &held = machine.maps.data[index];
                 if (held.count == _PROGRAMS || !clean)
                 {
                     core::destroy(&held.bytes);
@@ -5350,6 +6261,8 @@ namespace pyco_script
             core::destroy(&machine.counted_bytes);
             core::destroy(&machine.arrays);
             core::destroy(&machine.free_arrays);
+            core::destroy(&machine.maps);
+            core::destroy(&machine.free_maps);
             return ran;
         }
 
@@ -5433,6 +6346,9 @@ namespace pyco_script
             case format_t::array_call:
             case format_t::fixed_method:
                 return unpaid_t::method;
+            case format_t::map_at:
+            case format_t::map_method:
+                return unpaid_t::map;
             }
             return unpaid_t::unlisted;
         }

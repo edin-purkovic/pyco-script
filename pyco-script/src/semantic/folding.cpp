@@ -124,6 +124,29 @@ namespace pyco_script
             return value;
         }
 
+        value_t _map_value(_checker_t *checker, type_t type, core::view_t<const value_t> entries)
+        {
+            PYCO_SCRIPT_ASSERT(entries.count % 2 == 0, "a key and a value for each entry");
+            model_t *model = checker->model;
+            uint32_t first = model->members.count;
+            for (uint32_t index = 0; index < entries.count; index++)
+            {
+                if (!core::push(&model->members, entries.data[index]))
+                {
+                    model->members.count = first;
+                    _refused(checker);
+                    return {0};
+                }
+            }
+            // Its first member, and its entries' count above it, as an array's length is.
+            value_t value = _add_value(checker, {.type = type, .bits = first | (uint64_t{entries.count / 2} << 32)}, {});
+            if (value._value == 0)
+            {
+                model->members.count = first;
+            }
+            return value;
+        }
+
         value_t _integer_value(_checker_t *checker, const core::exact_integer_t &integer)
         {
             return _add_value(checker, {.type = TYPE_UNTYPED_INTEGER, .integer = integer}, {});
@@ -279,6 +302,7 @@ namespace pyco_script
             case type_kind_t::result:
             case type_kind_t::array:
             case type_kind_t::fixed:
+            case type_kind_t::map:
                 break;
             }
             PYCO_SCRIPT_ASSERT(false, "folding is of scalar types, a distinct type's on its representation");

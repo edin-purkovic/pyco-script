@@ -357,6 +357,14 @@ static const _diagnosis_t DIAGNOSES[] = {
     {"HUGE :: float64(1e300)\nX :: float(HUGE)", "E0309 2 `float(HUGE)`\n"},
     {"X :: 7 / 0", "E0306 1 `0`\n"},
     {"X :: int(7) % 0", "E0306 1 `0`\n"},
+    // 18, AQ244: a method's call is constant only where a constant is required, a `?.` step's through an empty
+    // optional too; in a body no check on a constant operand sees one, so each divisor below traps at run time.
+    {"X :: 7 / (\"abc\".length() - 3)", "E0306 1 `(\"abc\".length() - 3)`\n"},
+    {"main :: function() int {\n    return 7 / (\"abc\".length() - 3)\n}", ""},
+    {"main :: function() int {\n    return 7 / ([1, 2].length() - 2)\n}", ""},
+    {"main :: function() int {\n    cells := [4]int{}\n    return 7 / (cells.length() - 4)\n}", ""},
+    {"EMPTY :: ?string{}\nmain :: function() int {\n    return 7 / (EMPTY?.find(\"a\") ?? 0)\n}", ""},
+    {"main :: function() int {\n    return 7 / ((?int{}) ?? \"abc\".length() - 3)\n}", ""},
     {"X :: int(1) << 32", "E0307 1 `32`\n"},
     {"X :: 1 << -1", "E0307 1 `-1`\n"},
     {"X :: uint8(1) >> int8(-1)", "E0307 1 `int8(-1)`\n"},
@@ -513,6 +521,14 @@ static const _diagnosis_t FIXES[] = {
     {"main :: function() []int {\n    return []\n}", "machine: main :: function() []int {\n    return []int{}\n}\n"},
     {"main :: function() int {\n    items := [1]\n    return items.len()\n}", "machine: main :: function() int {\n    items := [1]\n    return items.length()\n}\n"},
     {"main :: function() int {\n    items := [1]\n    return items.length\n}", "machine: main :: function() int {\n    items := [1]\n    return items.length()\n}\n"},
+
+    // 005/07 R4: E0905's fix assigns the value read with a default, the value type's zero as a literal writes it, an
+    // increment's or a decrement's 1 added or taken.
+    {"main :: function() [string: int] {\n    counts := [\"a\": 1]\n    counts[\"a\"] += 2\n    return counts\n}", "machine: main :: function() [string: int] {\n    counts := [\"a\": 1]\n    counts[\"a\"] = (counts[\"a\"] ?? 0) + 2\n    return counts\n}\n"},
+    {"main :: function() [string: float] {\n    counts := [\"a\": 1.0]\n    counts[\"a\"] -= 0.5\n    return counts\n}", "machine: main :: function() [string: float] {\n    counts := [\"a\": 1.0]\n    counts[\"a\"] = (counts[\"a\"] ?? 0.0) - 0.5\n    return counts\n}\n"},
+    {"main :: function() [string: string] {\n    counts := [\"a\": \"x\"]\n    counts[\"a\"] += \"y\"\n    return counts\n}", "machine: main :: function() [string: string] {\n    counts := [\"a\": \"x\"]\n    counts[\"a\"] = (counts[\"a\"] ?? \"\") + \"y\"\n    return counts\n}\n"},
+    {"main :: function() [string: int] {\n    counts := [\"a\": 1]\n    counts[\"a\"]++\n    return counts\n}", "machine: main :: function() [string: int] {\n    counts := [\"a\": 1]\n    counts[\"a\"] = (counts[\"a\"] ?? 0) + 1\n    return counts\n}\n"},
+    {"main :: function() [string: uint8] {\n    counts := [\"a\": 1]\n    counts[\"a\"]--\n    return counts\n}", "machine: main :: function() [string: uint8] {\n    counts := [\"a\": 1]\n    counts[\"a\"] = (counts[\"a\"] ?? 0) - 1\n    return counts\n}\n"},
 };
 
 void diagnostics_carry_their_fixes(test::context_t *context)
@@ -619,12 +635,12 @@ void untyped_floats_are_computed_in_each_type(test::context_t *context)
         // A constant used by another is not unused: its default type stands in only where nothing uses it.
         {"LARGE :: 1e300\nTWICE :: LARGE * 2.0\nX :: float64(TWICE)", "", ""},
         {"LARGE :: 1e300\nTWICE :: LARGE * 2.0", "E0304 2 `LARGE`\n", ""},
-        // Every use must be known first: every body is checked, so a body's use counts (05 R6), and an unsupported
-        // construct may hold one it skipped.
+        // Every use must be known first: every body is checked, so a body's use counts (05 R6).
         {"UNUSED :: 1e40\nmain :: function() {\n}", "E0304 1 `1e40`\n", ""},
         {"USED :: 1e40\nmain :: function() float64 {\n    return USED\n}", "", ""},
-        {"UNUSED :: 1e40\nTEXT :: [\"a\": UNUSED]", "", ""},
-        // An array literal gives an untyped constant its default type, `float`, where nothing else does (005/06).
+        // An array literal, and a map literal's values, give an untyped constant its default type, `float`, where
+        // nothing else does (005/06, 005/07).
+        {"UNUSED :: 1e40\nTEXT :: [\"a\": UNUSED]", "E0304 2 `UNUSED`\n", ""},
         {"WIDE :: 1e40\nTEXT :: [WIDE]", "E0304 2 `WIDE`\n", ""},
         // An interpolation gives an untyped constant its default type, `float`, which no use gives (005/05 R7).
         {"WIDE :: 1e40\nTEXT :: \"{WIDE}\"", "E0304 2 `WIDE`\n", ""},
@@ -666,9 +682,9 @@ static const _unsupported_t UNSUPPORTED[] = {
     {"point :: struct { x int }\n\npoint.wait :: async function() {\n}", "coroutines", "point.wait :: async function() {\n}"},
     {"pair :: struct { x int }\n\npair[T].swap :: function() {\n}", "generics", "[T]"},
     {"shape :: interface { area :: function() int }\n\nshape.name :: function() int {\n    return 1\n}", "interfaces", "shape :: interface { area :: function() int }"},
-    {"X :: [\"a\": 1]", "maps", "[\"a\": 1]"},
+    // A map by value is 07-1's; a reference loop over one is 07-2's (R19).
+    {"f :: function() {\n    scores := [\"a\": 1]\n    for &value in scores {\n    }\n}", "maps", "&value"},
     {"area :: function(side vec3) {\n}", "vectors", "vec3"},
-    {"area :: function(side [int: int]) {\n}", "maps", "[int: int]"},
     {"area :: function(side span[int]) {\n}", "spans", "span[int]"},
     {"area :: function(each function(int) int) {\n}", "function_values", "function(int) int"},
     {"identity :: function[T](value T) T {\n    return value\n}", "generics", "[T]"},
@@ -716,10 +732,10 @@ void unsupported_compilations_report_what_they_check(test::context_t *context)
         const char *listing;
     };
     const order_t ORDERS[] = {
-        // Collection meets the interface before any constant's expression is checked, but the map stands first.
-        {"X :: [\"a\": 1]\nshape :: interface { area :: function() int }", "maps", ""},
+        // Collection meets the interface before any constant's expression is checked, but the call stands first.
+        {"X :: helper()\nhelper :: function() int {\n    return 1\n}\nshape :: interface { area :: function() int }", "compile_time_calls", ""},
         {"shape :: interface { area :: function() int }\nmax_health :: 100", "interfaces", "E0206 2 `max_health`\n"},
-        {"X :: [\"a\": 1]\nY :: X + 1\nZ :: int8(100) * int8(2)", "maps", "E0308 3 `int8(100) * int8(2)`\n"},
+        {"X :: [\"a\": 1]\nY :: X + 1\nZ :: int8(100) * int8(2)\nshape :: interface { area :: function() int }", "interfaces", "E0302 2 `X + 1`\nE0308 3 `int8(100) * int8(2)`\n"},
         // A use of an unsupported definition is quiet.
         {"shape :: interface { area :: function() int }\narea :: function(at shape) {\n}\nORIGIN :: shape.area", "interfaces", ""},
         // A definition's name is checked by what it defines, supported or not.
@@ -727,7 +743,7 @@ void unsupported_compilations_report_what_they_check(test::context_t *context)
         // `NAME :: type` is an alias (02), named as a type is. Aliases of aliases and their cycles, which stage 02-2
         // builds, are type_definition_tests.cpp's.
         {"shape :: interface { area :: function() int }\nORIGIN :: shape", "interfaces", "E0207 2 `ORIGIN`\n"},
-        {"X :: [\"a\": 1] + [\"b\": 2]", "maps", ""},
+        {"X :: [\"a\": 1] + [\"b\": 2]\nshape :: interface { area :: function() int }", "interfaces", "E0302 1 `[\"a\": 1] + [\"b\": 2]`\n"},
     };
     uint32_t rows = 0;
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(ORDERS); index++)

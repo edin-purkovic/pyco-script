@@ -89,9 +89,14 @@ for preset in debug dev release sanitize debug-switch fuzz; do
         grep 'NEARING ITS LIMIT' "$LOGS/$preset-$suite.log" | sed "s/^/  $suite: /"
         reap "build/$preset/bin/pyco-script-$suite-tests"
     done
+    # AQ258: ctest's entry for a suite run whole is that suite again (tests/CMakeLists.txt's add_test of each target),
+    # so it leaves out the whole runs of the suites run above and keeps every other entry; the entries stay in CMake
+    # for a person's ctest. Its count on a line of its own, since verify.sh reads the ctest line as it ends.
+    whole="^pyco-script-($(echo $suites | tr ' ' '|'))-tests\$"
     if [ -n "${SUITES:-}" ] || [ "$preset" = "debug-switch" ]; then
         for binary in build/$preset/bin/pyco-script-*-tests; do reap "$binary"; done
-        echo "  ctest: $(ctest --preset "$preset" -R "$regex" 2>&1 | grep -E 'tests passed|tests failed|\*\*\*|Failed' | tr '\n' ' ')"
+        echo "  ctest: $(ctest --preset "$preset" -R "$regex" -E "$whole" 2>&1 | grep -E 'tests passed|tests failed|\*\*\*|Failed' | tr '\n' ' ')"
+        echo "  ctest left out $(echo $suites | wc -w | tr -d ' ') suites' whole runs, run above"
         continue
     fi
     grep -E "the generator.s census|slowest|hang bound" "$LOGS/$preset-generator.log" | head -4 | cut -c1-400 | sed "s/^/  generator: /"
@@ -105,7 +110,8 @@ for preset in debug dev release sanitize debug-switch fuzz; do
     stack=$(perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 600 lldb --batch -o "process launch -X false" -k "bt 6" -k quit -- "build/$preset/bin/pyco-script-codegen-tests" codegen_stack_at_the_nesting_limit < /dev/null 2>&1 | grep -iE 'stack|bytes|stop reason|FAIL' | grep -v '^(lldb)\|Process' | head -3 | tr '\n' ' ')
     echo "  codegen stack: $stack"
     for binary in build/$preset/bin/pyco-script-*-tests; do reap "$binary"; done
-    echo "  ctest: $(ctest --preset "$preset" 2>&1 | grep -E 'tests passed|tests failed|\*\*\*|Failed' | tr '\n' ' ')"
+    echo "  ctest: $(ctest --preset "$preset" -E "$whole" 2>&1 | grep -E 'tests passed|tests failed|\*\*\*|Failed' | tr '\n' ' ')"
+    echo "  ctest left out $(echo $suites | wc -w | tr -d ' ') suites' whole runs, run above"
 done
 give
 # The coverage preset's one entry (plans/003 10 R5), from an empty build directory too.

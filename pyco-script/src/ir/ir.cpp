@@ -319,6 +319,7 @@ namespace pyco_script
             core::destroy(&program->_by_constant);
             core::destroy(&program->_by_array);
             core::destroy(&program->_by_map);
+            core::destroy(&program->_by_string);
             core::destroy(&program->arrays);
             core::destroy(&program->maps);
             core::destroy(&program->_by_optional);

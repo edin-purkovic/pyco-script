@@ -427,6 +427,7 @@ namespace pyco_script
             ir->_by_constant = {.allocator = ir->allocator, .seed = options.map_seed};
             ir->_by_array = {.allocator = ir->allocator, .seed = options.map_seed};
             ir->_by_map = {.allocator = ir->allocator, .seed = options.map_seed};
+            ir->_by_string = {.allocator = ir->allocator, .seed = options.map_seed};
             ir->arrays.allocator = ir->allocator;
             ir->maps.allocator = ir->allocator;
             ir->_by_optional = {.allocator = ir->allocator, .seed = options.map_seed};
@@ -682,8 +683,9 @@ namespace pyco_script
         {
             uint32_t variable;
             _place_t items;
-            value_t index;
+            value_t index; // an array's index, or a map's live position (005/07 R7)
             bool fixed;
+            bool map;
         };
 
         // A call's argument through an element, made after every argument is evaluated (06 R4.4): its path, its index
@@ -1060,8 +1062,9 @@ namespace pyco_script
             }
         }
 
-        // A declaration's names, each a variable of its type or a struct slot, declared at `depth`, which writes it.
-        static void _walk_names(_builder_t *builder, uint32_t bindings, uint32_t depth)
+        // A declaration's names, each a variable of its type or a struct slot, declared at `depth`, which writes it; a
+        // struct's slot of kind `structures`, an element slot for a reference binding's record value (07 R20).
+        static void _walk_names(_builder_t *builder, uint32_t bindings, uint32_t depth, slot_kind_t structures = slot_kind_t::local)
         {
             for (uint32_t index = 0; index < _count(builder, bindings); index++)
             {
@@ -1072,7 +1075,7 @@ namespace pyco_script
                     type_t type = _lowered(builder->model, builder->ir, semantic::symbol(builder->model, symbol).type);
                     if (is_structure(type))
                     {
-                        _declare_structure(builder, symbol, type, slot_kind_t::local, 0);
+                        _declare_structure(builder, symbol, type, structures, 0);
                         continue;
                     }
                     _write(builder, _declare_variable(builder, symbol, type, depth));
@@ -1114,9 +1117,11 @@ namespace pyco_script
             }
             if (kind == node_kind_t::binding_condition)
             {
-                // `if value := maybe`: its value, then its names, its block's (005/04 R3).
+                // `if value := maybe`: its value, then its names, its block's (005/04 R3); `if &value := scores[key]`'s
+                // record value the value itself, an element slot bound in the block (07 R20).
+                bool reference = (_node(builder, node).flags & syntax::NODE_REFERENCE) != 0;
                 _walk_expression(builder, _child(builder, node, 1), depth);
-                _walk_names(builder, _child(builder, node, 0), depth);
+                _walk_names(builder, _child(builder, node, 0), depth, reference ? slot_kind_t::element : slot_kind_t::local);
                 return;
             }
             if (kind == node_kind_t::try_expression && _walk_passes_chain(builder, UINT32_MAX))
@@ -1296,10 +1301,11 @@ namespace pyco_script
                 type_t iterated = text ? _type(builder, range) : TYPE_NONE;
                 bool fixed = is_fixed(builder->ir, iterated);
                 bool array = is_array(builder->ir, iterated) || fixed;
-                // A reference loop's record element is the element itself, an element slot bound at each step (06 R4).
-                bool reference = array && (_node(builder, node).flags & syntax::NODE_REFERENCE) != 0;
                 // A map's (005/07 R6): with two names its key, then its value; with one its value.
                 bool map = is_map(builder->ir, iterated);
+                // A reference loop's record element is the element itself, an element slot bound at each step (06 R4),
+                // and a map's record value likewise (R7), its key a local copied at each step.
+                bool reference = (array || map) && (_node(builder, node).flags & syntax::NODE_REFERENCE) != 0;
                 for (uint32_t name = 0; name < _count(builder, bindings); name++)
                 {
                     uint32_t binding = _child(builder, bindings, name);
@@ -2082,10 +2088,15 @@ namespace pyco_script
 
         // A string constant's bytes as one of the program's strings (005/05 R1, W5), the leaf a struct constant holds
         // its index plus 1, and "" leaf 0, no string of the program's: a constant's zero bits are the empty string, as
-        // a run's are (rule 1 of R35's ruling, 06-2b), so "all zero" is one fact in the IR and the block.
+        // a run's are (rule 1 of R35's ruling, 06-2b), so "all zero" is one fact in the IR and the block. Once a
+        // checker's value (AQ252): a constant named by n others is one string here, its bytes copied once.
         static uint32_t _string_leaf(_builder_t *builder, semantic::value_t value)
         {
             program_t *ir = builder->ir;
+            if (const uint32_t *found = core::find(&ir->_by_string, value._value))
+            {
+                return *found;
+            }
             core::string_view_t text = semantic::string_constant(builder->model, value);
             if (text.length == 0)
             {
@@ -2103,6 +2114,10 @@ namespace pyco_script
             }
             ir->string_bytes.count = first + static_cast<uint32_t>(text.length);
             _push(builder, &ir->strings, string_constant_t{.first = first, .length = static_cast<uint32_t>(text.length)});
+            if (!_stopped(builder) && !core::insert(&ir->_by_string, value._value, ir->strings.count))
+            {
+                _refused(builder);
+            }
             return ir->strings.count;
         }
 
@@ -2513,7 +2528,8 @@ namespace pyco_script
                 {
                     value_t operands[2] = {element.index, value};
                     _place_t items = element.items;
-                    _emit_places(builder, element.fixed ? opcode_t::fixed_store : opcode_t::array_store, operands, 2, nullptr, 0, 0, range, &items, 1);
+                    opcode_t store = element.map ? opcode_t::map_value_store : element.fixed ? opcode_t::fixed_store : opcode_t::array_store;
+                    _emit_places(builder, store, operands, 2, nullptr, 0, 0, range, &items, 1);
                     return;
                 }
             }
@@ -3209,7 +3225,8 @@ namespace pyco_script
         // array of itself names its own text type through the array's).
         struct _text_fill_t
         {
-            uint32_t index; // the array's text type
+            uint32_t index; // the array's or the map's text type
+            uint32_t child; // its child the fill sets: an array's element, 0, or a map's value, 1 (07 R12)
             _text_item_t element;
         };
 
@@ -3348,10 +3365,10 @@ namespace pyco_script
                     uint32_t built = _built_text(builder, _text_child_item(builder, item, at));
                     if (built == _TEXT_OPEN)
                     {
-                        // An array's element still being built below it on the stack, a type that holds an array of
-                        // itself (06 R25): the child filled in once the element's row is made.
-                        PYCO_SCRIPT_ASSERT(made.kind == text_kind_t::array, "a text type's children built before it, but an array's element");
-                        _push(builder, fills, _text_fill_t{.index = ir->text_types.count, .element = _text_child_item(builder, item, at)});
+                        // An array's element or a map's value still being built below it on the stack, a type that
+                        // holds an array or a map of itself (06 R25, 07 R12): the child filled in once its row is made.
+                        PYCO_SCRIPT_ASSERT(made.kind == text_kind_t::array || (made.kind == text_kind_t::map && at == 1), "a text type's children built before it, but an array's element or a map's value");
+                        _push(builder, fills, _text_fill_t{.index = ir->text_types.count, .child = at, .element = _text_child_item(builder, item, at)});
                         built = 0;
                     }
                     PYCO_SCRIPT_ASSERT(built != UINT32_MAX, "a text type's children built before it");
@@ -3425,7 +3442,7 @@ namespace pyco_script
             {
                 uint32_t element = _built_text(builder, fills.data[fill].element);
                 PYCO_SCRIPT_ASSERT(element != UINT32_MAX && element != _TEXT_OPEN, "an array's element's text type, made on the walk that made the array's");
-                ir->text_children.data[ir->text_types.data[fills.data[fill].index].first_child].text_type = element;
+                ir->text_children.data[ir->text_types.data[fills.data[fill].index].first_child + fills.data[fill].child].text_type = element;
             }
             core::destroy(&open);
             core::destroy(&fills);
@@ -6956,6 +6973,13 @@ namespace pyco_script
             {
                 operands[operand_count++] = value;
             }
+            if (is_structure(value_type))
+            {
+                // A record value whose place holds the map's word, or a word of a storage the map lies in, copied
+                // first, so no storage holds itself (07 R12, 06 R47: `tree.children[name] = tree`), by the IR
+                // verifier's own test (`_apart_from`).
+                places[place_count - 1] = _apart_from(builder, places[place_count - 1], map_place, value_type, range);
+            }
             _emit_places(builder, opcode_t::map_insert, operands, operand_count, nullptr, 0, 0, range, places, place_count);
         }
 
@@ -7240,6 +7264,89 @@ namespace pyco_script
             _bind_taken(builder, _child(builder, declaration, 0), taken, fields);
         }
 
+        // `if &value := scores[key]` and `if &mutable value := scores[key]` (09, 07 R20): the key, after the map path's
+        // indexes, then the map's place itself, through its elements as a reference loop's subject is, made its own
+        // first for `&mutable` (`map_own`), then the key's live position (`map_find`): whether it is 0 or more, the
+        // branch's condition; the map's place and the position in `*entries` and `*position`.
+        static value_t _found_in_map(_builder_t *builder, uint32_t condition, _place_t *entries, value_t *position)
+        {
+            const semantic::model_t *model = builder->model;
+            uint32_t value = _child(builder, condition, 1);
+            uint32_t end = _count(builder, value) - 1;
+            uint32_t suffix = _child(builder, value, end);
+            type_t map = _lowered(model, builder->ir, semantic::representation(&model->types, semantic::type_of(model, builder->file, suffix)));
+            source::range_t range = _range(builder, value);
+            bool writable = (_node(builder, condition).flags & syntax::NODE_MUTABLE) != 0;
+            *entries = _no_place(builder);
+            *position = value_t{0};
+            if (_stopped(builder) || !is_map(builder->ir, map))
+            {
+                return value_t{0};
+            }
+            uint32_t first_index = builder->deferred_indexes.count;
+            bool through = _through_element(builder, value, end);
+            if (through)
+            {
+                _path_indexes(builder, value, end, &builder->deferred_indexes);
+            }
+            _place_t places[2] = {};
+            uint32_t place_count = 1;
+            value_t operands[1] = {};
+            uint32_t operand_count = 0;
+            _map_part(builder, _child(builder, suffix, 0), map_key(builder->ir, map), places, &place_count, operands, &operand_count);
+            if (_stopped(builder))
+            {
+                return value_t{0};
+            }
+            places[0] = through ? _written_place(builder, value, end, builder->deferred_indexes.data + first_index, writable) : _written_place(builder, value, end, nullptr, writable);
+            builder->deferred_indexes.count = first_index;
+            *entries = places[0];
+            if (writable)
+            {
+                _emit_places(builder, opcode_t::map_own, nullptr, 0, nullptr, 0, 0, range, entries, 1);
+            }
+            uint32_t instruction = _emit_places(builder, opcode_t::map_find, operands, operand_count, &TYPE_INT32, 1, 0, range, places, place_count);
+            *position = instruction == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, instruction).first_result};
+            return _binary_operation(builder, opcode_t::less_equal, _constant(builder, TYPE_INT32, 0), *position, TYPE_BOOL, range);
+        }
+
+        // A reference binding's name in its block (R20): a record value bound where it is (`element_reference` over the
+        // map), a scalar's read at its position, and for `&mutable` every write of its variable stored there
+        // (`map_value_store`), pushed onto the element variables, which the caller pops after the block.
+        static void _bind_found(_builder_t *builder, uint32_t condition, _place_t entries, value_t position)
+        {
+            uint32_t binding = _child(builder, _child(builder, condition, 0), 0);
+            if (_stopped(builder) || builder->current == NO_BLOCK || entries.slot == 0 || _kind(builder, binding) != node_kind_t::name)
+            {
+                return;
+            }
+            bool writable = (_node(builder, condition).flags & syntax::NODE_MUTABLE) != 0;
+            source::range_t range = _range(builder, binding);
+            semantic::symbol_t symbol = _symbol(builder, binding);
+            type_t value = map_value(builder->ir, _place_type(builder, entries));
+            if (is_structure(value))
+            {
+                uint32_t slot = _structure_slot(builder, symbol);
+                if (slot != 0)
+                {
+                    _place_t places[2] = {{.slot = slot, .first = builder->path.count, .count = 0}, entries};
+                    _emit_places(builder, opcode_t::element_reference, &position, 1, nullptr, 0, writable ? 1 : 0, range, places, 2);
+                }
+                return;
+            }
+            uint32_t variable = _variable(builder, symbol);
+            if (variable == _NO_VARIABLE)
+            {
+                return;
+            }
+            uint32_t instruction = _emit_places(builder, opcode_t::map_value_at, &position, 1, &value, 1, 0, range, &entries, 1);
+            core::at(&builder->values, variable) = instruction == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, instruction).first_result};
+            if (writable)
+            {
+                _push(builder, &builder->element_variables, _element_variable_t{.variable = variable, .items = entries, .index = position, .fixed = false, .map = true});
+            }
+        }
+
         // `if`, its `else if`s and its `else` (04): each condition, a branch to its block and to the next part, which
         // a join of that one edge restores to what the branch saw, and every block that ends jumping to the merge.
         PYCO_SCRIPT_NOINLINE static void _if(_builder_t *builder, uint32_t node)
@@ -7259,7 +7366,10 @@ namespace pyco_script
                     break;
                 }
                 _bound_t bound = {};
-                value_t condition = _condition(builder, part, &bound);
+                bool found = _kind(builder, part) == node_kind_t::binding_condition && (_node(builder, part).flags & syntax::NODE_REFERENCE) != 0;
+                _place_t entries = {};
+                value_t position = {0};
+                value_t condition = found ? _found_in_map(builder, part, &entries, &position) : _condition(builder, part, &bound);
                 if (selection == UINT32_MAX)
                 {
                     selection = _open_region(builder, region_kind_t::selection, builder->current);
@@ -7268,8 +7378,17 @@ namespace pyco_script
                 uint32_t otherwise = last ? merge : _join(builder, selection, variables, 0, TYPE_NONE, 0);
                 _branch(builder, condition, otherwise, false, value_t{0}, _range(builder, part));
                 uint32_t block = _child(builder, node, index + 1);
-                _bind_case(builder, bound.pattern, bound.place, bound.type);
+                uint32_t elements = builder->element_variables.count;
+                if (found)
+                {
+                    _bind_found(builder, part, entries, position);
+                }
+                else
+                {
+                    _bind_case(builder, bound.pattern, bound.place, bound.type);
+                }
                 _block(builder, block);
+                builder->element_variables.count = elements;
                 uint32_t edge = _terminate(builder, opcode_t::jump, nullptr, 0, 1, 0, _range(builder, block));
                 _edge_to_join(builder, edge, merge, value_t{0});
                 if (!last)
@@ -7734,7 +7853,7 @@ namespace pyco_script
             if (reference && writable && value_variable != _NO_VARIABLE)
             {
                 // A scalar element (R43's Q1): every write of its variable stored into the element at this index.
-                _push(builder, &builder->element_variables, _element_variable_t{.variable = value_variable, .items = items, .index = current, .fixed = fixed});
+                _push(builder, &builder->element_variables, _element_variable_t{.variable = value_variable, .items = items, .index = current, .fixed = fixed, .map = false});
             }
             _push_loop(builder, {.node = node, .region = loop, .merge = merge, .continue_join = advance, .header = NO_BLOCK, .header_variables = variables});
             _block(builder, _child(builder, node, count - 1));
@@ -7766,8 +7885,8 @@ namespace pyco_script
         // leaves as it was), then its first live entry's position by `map_next`, a guard, the body's entry, the loop's
         // header, with the position and every variable the body writes, where the entry's key and value are the
         // variables': a scalar's read, a record's copied into its variable's slot, so each step's are copies. The
-        // continue target goes on to the next live entry after the position while there is one. A reference loop over a
-        // map is 07-2's (R7).
+        // continue target goes on to the next live entry after the position while there is one. A reference loop (R7)
+        // walks the map itself, as below.
         PYCO_SCRIPT_NOINLINE static void _for_map(_builder_t *builder, uint32_t node, uint32_t bindings, uint32_t subject)
         {
             uint32_t count = _count(builder, node);
@@ -7776,12 +7895,23 @@ namespace pyco_script
             type_t value = map_value(builder->ir, type);
             source::range_t keyword = _keyword(builder, node);
             source::range_t range = _range(builder, subject);
-            _place_t entries = _place(builder, subject);
-            if (entries.slot == 0 || entries.count != 0 || core::at(&builder->function->slots, entries.slot).kind != slot_kind_t::temporary)
+            // A reference loop walks the map where it is (R7), the checker holding it to the loop (E1101) and E0909 its
+            // subject to a place; a subject through an element is that element itself, bound for writing for a
+            // `&mutable` loop, which makes the map its own before its first position (`map_own`): a copy compacts, so
+            // a position taken on a shared block would name another entry once a write had copied it (the auditor's
+            // condition of 2026-11-18).
+            bool reference = (_node(builder, node).flags & syntax::NODE_REFERENCE) != 0;
+            bool writable = reference && (_node(builder, node).flags & syntax::NODE_MUTABLE) != 0;
+            _place_t entries = reference && _through_element(builder, subject, _count(builder, subject)) ? _written_place(builder, subject, _count(builder, subject), nullptr, writable) : _place(builder, subject);
+            if (!reference && (entries.slot == 0 || entries.count != 0 || core::at(&builder->function->slots, entries.slot).kind != slot_kind_t::temporary))
             {
                 _place_t copy = _temporary(builder, type);
                 _copy(builder, copy, entries, range);
                 entries = copy;
+            }
+            if (writable)
+            {
+                _emit_places(builder, opcode_t::map_own, nullptr, 0, nullptr, 0, 0, range, &entries, 1);
             }
             value_t zero = _constant(builder, TYPE_INT32, 0);
             uint32_t instruction = _emit_places(builder, opcode_t::map_next, &zero, 1, &TYPE_INT32, 1, 0, range, &entries, 1);
@@ -7820,14 +7950,21 @@ namespace pyco_script
                 row.body = header;
             }
             _emit(builder, opcode_t::step, nullptr, 0, nullptr, 0, 0, keyword);
-            // The key, then the value, each a scalar's read or a record's copied into its variable's slot.
+            // The key, then the value, each a scalar's read or a record's copied into its variable's slot; a reference
+            // loop's record value bound where it is (R7, 06 R4), its key always by value, since a changed key would
+            // sit under its old hash.
             for (uint32_t part = 0; part < 2; part++)
             {
                 bool is_key = part == 0;
                 uint32_t slot = is_key ? key_slot : value_slot;
                 uint32_t variable = is_key ? key_variable : value_variable;
                 opcode_t opcode = is_key ? opcode_t::map_key_at : opcode_t::map_value_at;
-                if (slot != 0)
+                if (slot != 0 && reference && !is_key)
+                {
+                    _place_t places[2] = {{.slot = slot, .first = builder->path.count, .count = 0}, entries};
+                    _emit_places(builder, opcode_t::element_reference, &current, 1, nullptr, 0, writable ? 1 : 0, keyword, places, 2);
+                }
+                else if (slot != 0)
                 {
                     _place_t places[2] = {{.slot = slot, .first = builder->path.count, .count = 0}, entries};
                     _emit_places(builder, opcode, &current, 1, nullptr, 0, 0, keyword, places, 2);
@@ -7841,8 +7978,16 @@ namespace pyco_script
             }
             uint32_t advance = _join(builder, loop, variables, 0, TYPE_NONE, 0);
             uint32_t loops = builder->loops.count;
+            uint32_t elements = builder->element_variables.count;
+            if (writable && value_variable != _NO_VARIABLE)
+            {
+                // A scalar value (R7, as 06 R43's Q1): every write of its variable stored into the entry at this
+                // position (`map_value_store`).
+                _push(builder, &builder->element_variables, _element_variable_t{.variable = value_variable, .items = entries, .index = current, .fixed = false, .map = true});
+            }
             _push_loop(builder, {.node = node, .region = loop, .merge = merge, .continue_join = advance, .header = NO_BLOCK, .header_variables = variables});
             _block(builder, _child(builder, node, count - 1));
+            builder->element_variables.count = elements;
             uint32_t edge = _terminate(builder, opcode_t::jump, nullptr, 0, 1, 0, keyword);
             _edge_to_join(builder, edge, advance, value_t{0});
             builder->loops.count = loops; // its own, which a refused push never added

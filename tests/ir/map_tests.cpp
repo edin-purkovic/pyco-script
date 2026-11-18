@@ -78,6 +78,19 @@ void maps_run_as_values(test::context_t *context)
          "bag :: struct { name string, counts [string: int], total int }\n\nmain :: function() (bag, int) {\n    held := bag { .name = \"a\", .counts = [\"x\": 1], .total = 2 }\n    held.counts[\"y\"] = 3\n"
          "    copied := held\n    copied.counts[\"z\"] = 4\n    return held, copied.counts.length()\n}\n",
          "returned bag { \"a\", [\"x\": 1, \"y\": 3], 2 }, 3"},
+        // R7: a reference loop over a map, its values where they are: a `&` loop reads them, a `&mutable` one writes
+        // a scalar back and a record in place, its key by value; and, the auditor's condition, a shared map with a
+        // removed entry before its live ones, made its own before the loop's first position, so each step names the
+        // entry it writes and the other holder keeps its own.
+        {"a `&` loop reads values in place", "main :: function() int {\n    scores := [\"a\": 1, \"b\": 2]\n    total := 0\n    for &value in scores {\n        total += value\n    }\n    return total\n}\n", "returned 3"},
+        {"a `&mutable` loop writes scalar values", "main :: function() [string: int] {\n    scores := [\"a\": 1, \"b\": 2, \"c\": 3]\n    for key, &mutable value in scores {\n        if key == \"b\" {\n            continue\n        }\n        value *= 10\n    }\n    return scores\n}\n",
+         "returned [\"a\": 10, \"b\": 2, \"c\": 30]"},
+        {"a `&mutable` loop writes record values in place", "point :: struct { x int, y int }\n\nmain :: function() [string: point] {\n    spots := [\"a\": point { .x = 1, .y = 2 }, \"b\": point { .x = 3, .y = 4 }]\n    for &mutable spot in spots {\n        spot.x += 100\n    }\n    return spots\n}\n",
+         "returned [\"a\": point { 101, 2 }, \"b\": point { 103, 4 }]"},
+        {"a shared map with a removed entry, scalar values", "main :: function() ([string: int], [string: int]) {\n    scores := [\"a\": 1, \"b\": 2, \"c\": 3]\n    _ = scores.remove(\"a\")\n    kept := scores\n    for &mutable value in scores {\n        value += 100\n    }\n    return scores, kept\n}\n",
+         "returned [\"b\": 102, \"c\": 103], [\"b\": 2, \"c\": 3]"},
+        {"a shared map with a removed entry, record values", "point :: struct { x int, y int }\n\nmain :: function() ([string: point], [string: point]) {\n    spots := [\"a\": point { .x = 1, .y = 2 }, \"b\": point { .x = 3, .y = 4 }, \"c\": point { .x = 5, .y = 6 }]\n    _ = spots.remove(\"a\")\n    kept := spots\n    for &mutable spot in spots {\n        spot.y = 0\n    }\n    return spots, kept\n}\n",
+         "returned [\"b\": point { 3, 0 }, \"c\": point { 5, 0 }], [\"b\": point { 3, 4 }, \"c\": point { 5, 6 }]"},
     };
     for (const _map_row_t &row : ROWS)
     {
@@ -156,6 +169,30 @@ void a_maps_text_is_dumped_by_its_kind(test::context_t *context)
         printf("a map's text: %.*s\n", static_cast<int>(out.bytes.count), out.bytes.data);
     }
     PYCO_SCRIPT_CHECK(context, named);
+    core::destroy(&out.bytes);
+    destroy(&built);
+}
+
+void a_map_written_through_this_builds(test::context_t *context)
+{
+    // AQ260: an insert into a map that is a field of `this`, in a mutable method, built a `map_insert` whose operand
+    // was no value.
+    built_program_t built = {};
+    build_text(context->allocator, "tally :: struct { counts [string: int] }\n\ntally.add :: mutable function(word string) {\n    this.counts[word] = 1\n}\n\nmain :: function() int {\n    words := tally {}\n    words.add(\"a\")\n    return words.counts[\"a\"] ?? 0\n}\n", &built);
+    if (!built.built)
+    {
+        printf("AQ260: %.*s\n", static_cast<int>(built.violation.bytes.count), built.violation.bytes.data);
+        core::string_builder_t dump = {.bytes = {.allocator = context->allocator}};
+        if (built.compiled && ir_dump(&built, &dump))
+        {
+            printf("%.*s\n", static_cast<int>(dump.bytes.count), dump.bytes.data);
+        }
+        core::destroy(&dump.bytes);
+    }
+    PYCO_SCRIPT_REQUIRE(context, built.built);
+    core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+    PYCO_SCRIPT_CHECK(context, run_text(context, &built, {.recursion_limit = 64, .step_budget = 1000}, &out));
+    PYCO_SCRIPT_CHECK(context, core::equal(core::view(&out), core::text("returned 1")));
     core::destroy(&out.bytes);
     destroy(&built);
 }

@@ -46,10 +46,15 @@ void pushes_grow_their_room_by_doubling(pyco_script::test::context_t *context);
 // tests/vm/map_tests.cpp: a map's block (plans/005-data 07).
 void inserts_grow_a_maps_block_by_doubling(pyco_script::test::context_t *context);
 void a_queue_holds_its_level_and_allocates_nothing_more(pyco_script::test::context_t *context);
+void items_grouped_through_a_binding_grow_their_list_by_doubling(pyco_script::test::context_t *context);
 void each_map_allocation_refused_ends_out_of_memory(pyco_script::test::context_t *context);
 void constants_of_each_nesting_read_with_no_allocation(pyco_script::test::context_t *context);
 void a_position_naming_no_entry_traps_alike(pyco_script::test::context_t *context);
 void a_constant_maps_cell_is_read_in_place(pyco_script::test::context_t *context);
+void positions_name_the_vms_entries_alike(pyco_script::test::context_t *context);
+void a_shared_blocks_position_is_its_own_after_a_copy(pyco_script::test::context_t *context);
+void a_found_position_is_its_own_after_a_copy(pyco_script::test::context_t *context);
+void a_shared_blocks_value_is_bound_after_a_copy(pyco_script::test::context_t *context);
 void equal_keys_hash_alike(pyco_script::test::context_t *context);
 void a_collided_key_set_spreads_under_another_seed(pyco_script::test::context_t *context);
 void a_written_constant_map_takes_the_runs_seed(pyco_script::test::context_t *context);

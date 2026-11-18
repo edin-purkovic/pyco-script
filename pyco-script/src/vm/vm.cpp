@@ -1833,8 +1833,32 @@ namespace pyco_script
         // An element by reference (plans/005-data 06 R4, R43): its address, where it stands, into `*place`. The bounds
         // first, then a `_mutable` row's dynamic array made its own (R5), so a trap is decided before anything moves.
         // An array row names its element's record, a fixed one its fixed array's, whose length bounds the index.
+        static uint8_t *_live_entry(uint64_t word, uint64_t position);
+
         static bytecode::trap_t _element_place(const context_t *context, uint32_t code, uint8_t *container, uint64_t index, uint32_t record, uint64_t *place)
         {
+            if (code == bytecode::code_of(opcode_t::map_value_element) || code == bytecode::code_of(opcode_t::map_value_element_mutable))
+            {
+                // A map's record value (005/07 R7), the row naming the map's record: a `_mutable` row's map made its
+                // own first, then the live entry at the position found in the block it owns, none
+                // `index_out_of_bounds`.
+                if (code == bytecode::code_of(opcode_t::map_value_element_mutable) && _word_at(container) != 0)
+                {
+                    bytecode::record_t map = bytecode::record(bytecode::program(context->program), record);
+                    if (_own_map(context, container, map.fields.data[0], map.fields.data[1], false) == nullptr)
+                    {
+                        return bytecode::trap_t::out_of_memory;
+                    }
+                }
+                uint64_t word = _word_at(container);
+                uint8_t *entry = _live_entry(word, index);
+                if (entry == nullptr)
+                {
+                    return bytecode::trap_t::index_out_of_bounds;
+                }
+                *place = reinterpret_cast<uint64_t>(_entry_value(_map(word), entry));
+                return bytecode::trap_t::none;
+            }
             bool fixed = code == bytecode::code_of(opcode_t::fixed_element) || code == bytecode::code_of(opcode_t::fixed_element_mutable);
             if (fixed)
             {
@@ -3137,7 +3161,8 @@ namespace pyco_script
                 }
                 return opcode_t::map_value_at;
             }
-            const opcode_t EXTENDED[] = {opcode_t::map_length, opcode_t::map_contains, opcode_t::map_remove, opcode_t::map_clear, opcode_t::map_keys, opcode_t::map_values, opcode_t::map_key_at_record};
+            const opcode_t EXTENDED[] = {opcode_t::map_length, opcode_t::map_contains, opcode_t::map_remove, opcode_t::map_clear,         opcode_t::map_keys,
+                                         opcode_t::map_values, opcode_t::map_key_at_record, opcode_t::map_own, opcode_t::map_value_store, opcode_t::map_find};
             for (opcode_t row : EXTENDED)
             {
                 if (code == bytecode::code_of(row))
@@ -3172,6 +3197,15 @@ namespace pyco_script
                 registers[a] = _map_entry_of(context, _word_at(reinterpret_cast<const uint8_t *>(registers[b])), types.key, _part_bytes(types.key, registers[c], buffer)) != UINT32_MAX ? 1 : 0;
                 return bytecode::trap_t::none;
             }
+            case opcode_t::map_find:
+            {
+                // The key's entry's number in its block, a live position, or -1 (R20).
+                _map_types_t types = _map_types(context, record);
+                uint8_t buffer[8] = {};
+                uint32_t entry = _map_entry_of(context, _word_at(reinterpret_cast<const uint8_t *>(registers[b])), types.key, _part_bytes(types.key, registers[c], buffer));
+                registers[a] = entry != UINT32_MAX ? entry : UINT64_MAX; // -1, an int32's canonical bits
+                return bytecode::trap_t::none;
+            }
             case opcode_t::map_remove:
                 return _map_remove(context, reinterpret_cast<uint8_t *>(registers[a]), reinterpret_cast<uint8_t *>(registers[b]), registers[c], record);
             case opcode_t::map_clear:
@@ -3197,6 +3231,30 @@ namespace pyco_script
             case opcode_t::map_key_at_record:
             case opcode_t::map_value_at_record:
                 return _map_part_at(context, reinterpret_cast<uint8_t *>(registers[a]), _word_at(reinterpret_cast<const uint8_t *>(registers[b])), registers[c], opcode == opcode_t::map_key_at_record, record);
+            case opcode_t::map_own:
+            case opcode_t::map_value_store:
+            {
+                // A reference loop's (R7): a's map made its own, an empty one left so; then a store's live entry at
+                // position b found in the block it owns, none `index_out_of_bounds`, its scalar value c written.
+                uint8_t *slot = reinterpret_cast<uint8_t *>(registers[a]);
+                _map_types_t types = _map_types(context, record);
+                if (_word_at(slot) != 0 && _own_map(context, slot, types.key, types.value, false) == nullptr)
+                {
+                    return bytecode::trap_t::out_of_memory;
+                }
+                if (opcode == opcode_t::map_own)
+                {
+                    return bytecode::trap_t::none;
+                }
+                uint64_t word = _word_at(slot);
+                uint8_t *entry = _live_entry(word, registers[b]);
+                if (entry == nullptr)
+                {
+                    return bytecode::trap_t::index_out_of_bounds;
+                }
+                _store_field(_entry_value(_map(word), entry), static_cast<uint8_t>(types.value), registers[c]);
+                return bytecode::trap_t::none;
+            }
             default:
                 PYCO_SCRIPT_UNREACHABLE();
             }

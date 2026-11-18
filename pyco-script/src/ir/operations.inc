@@ -213,6 +213,17 @@ PYCO_SCRIPT_OPERATION(map_values, "map_values", map_call, none, TRAP_OUT_OF_MEMO
 PYCO_SCRIPT_OPERATION(map_next, "map_next", map_call, none, 0, none)
 PYCO_SCRIPT_OPERATION(map_key_at, "map_key_at", map_call, none, TRAP_INDEX_OUT_OF_BOUNDS, none)
 PYCO_SCRIPT_OPERATION(map_value_at, "map_value_at", map_call, none, TRAP_INDEX_OUT_OF_BOUNDS, none)
+// A reference loop over a map (005/07 R7): `map_own` the map, made its own (R8) before a `&mutable` loop's first
+// `map_next`, so a position it gives names the entry it will (a copy compacts); `map_value_store` the map, a live
+// entry's position and a scalar value, its value replaced, the map made its own first, a position that names no live
+// entry trapping with `index_out_of_bounds`: a `&mutable` loop's scalar value written back, as `array_store` writes an
+// array's. A record value is bound by `element_reference` over the map.
+PYCO_SCRIPT_OPERATION(map_own, "map_own", map_call, none, TRAP_OUT_OF_MEMORY, none)
+PYCO_SCRIPT_OPERATION(map_value_store, "map_value_store", map_call, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none)
+// One key's value bound in place (005/07 R20): `map_find` the map and the key, an int32, the key's live entry's
+// position, or -1 when it is absent; `if &value := scores[key]` binds the value there as a reference loop does, a
+// `&mutable` binding's map made its own (`map_own`) before it, so the position names the entry it will.
+PYCO_SCRIPT_OPERATION(map_find, "map_find", map_call, none, 0, none)
 // A struct moved whole (R3): the destination gets the source's leaves, and the source is left zero, a string in it
 // "", so its counts move with it and none changes.
 PYCO_SCRIPT_OPERATION(move, "move", move, none, 0, none)

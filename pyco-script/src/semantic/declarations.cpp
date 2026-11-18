@@ -247,8 +247,9 @@ namespace pyco_script
         void _written_through_map(_checker_t *checker, source::range_t range)
         {
             diagnostics::report(checker->diagnostics, code_t::e0905, range);
-            diagnostics::note(checker->diagnostics, core::text("a map's index reads a copy of its value as an optional: read the value out with `if value := scores[key]`, change it, and "
-                                                               "assign it back with `scores[key] = value`"));
+            // The binding changes the value in place (07 R20), where reading it out and assigning it back copies it.
+            diagnostics::note(checker->diagnostics, core::text("a map's index reads a copy of its value as an optional: change the value where the map holds it with "
+                                                               "`if &mutable value := scores[key] { ... }`"));
         }
 
         void _record_symbol(const _context_t &context, uint32_t node, symbol_t symbol)

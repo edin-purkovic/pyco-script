@@ -237,7 +237,7 @@ increment         = postfix ( "++" | "--" ) .
 
 ```grammar
 if_statement    = "if" condition block [ "else" ( if_statement | block ) ] .
-condition       = [ identifier_list ":=" ] expression .
+condition       = [ ( identifier_list | "&" [ "mutable" ] binding ) ":=" ] expression .
 while_statement = [ label ":" ] "while" [ expression ] block .
 for_statement   = [ label ":" ] "for" [ binding "," ] [ "&" [ "mutable" ] ] binding "in" iterable block .
 iterable        = expression [ ( "..<" | "..=" ) expression [ "by" expression ] ] .
@@ -245,7 +245,8 @@ iterable        = expression [ ( "..<" | "..=" ) expression [ "by" expression ] 
 
 - `if_statement`: [04](04-statements.md#if).
 - `condition`: a condition ([04](04-statements.md#if)), or with `:=` the binding of an optional's value, or of each
-  value of a result's success ([08](08-optionals-and-results.md#getting-the-value-out)).
+  value of a result's success ([08](08-optionals-and-results.md#getting-the-value-out)); with `&` or `&mutable`, one
+  key's value where its map holds it, the expression a map's index ([09](09-arrays-and-maps.md#indexing-and-slicing)).
 - `while_statement`: [04](04-statements.md#while).
 - `for_statement`, `iterable`: a range ([04](04-statements.md#for)), or a collection with an optional position and a
   reference ([09](09-arrays-and-maps.md#iteration)).

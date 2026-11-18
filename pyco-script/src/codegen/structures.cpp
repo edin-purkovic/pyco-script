@@ -23,6 +23,9 @@ namespace pyco_script
             return ir::is_structure(type) ? state->structure_layouts.data[_structure_index(type)] : bytecode::scalar_layout(type_of(type));
         }
 
+        // A fill's mark that its record is a map's, whose value it sets, not an array's element (07 R12).
+        constexpr uint64_t _MAP_FILL = uint64_t{1} << 63;
+
         bool _record_of(_function_state_t *state, ir::type_t type, uint32_t *record)
         {
             const ir::program_t *ir = state->ir;
@@ -33,7 +36,8 @@ namespace pyco_script
                 return true;
             }
             // The struct and every struct it holds by value without a record yet, each made once all its fields'
-            // records are: a field's record always comes before its own (R6). An array's record waits on nothing (06
+            // records are: a field's record always comes before its own (R6). A map's waits on its key alone and is
+            // made as an array's is (07 R12). An array's record waits on nothing (06
             // R25): it is made as soon as it is reached, its element's word 0 when the element has no record yet, the
             // element then made next and set into it (`record_fills`); so the walk follows by-value edges alone, which
             // the checker holds acyclic, and a type that holds an array of itself, whatever stands between the array
@@ -74,6 +78,42 @@ namespace pyco_script
                     PYCO_SCRIPT_ASSERT(ir->structures.data[top].bytes == 8 && ir->structures.data[top].alignment == 8, "the IR's layout of an array, codegen's");
                     state->record_stack.count--;
                     if (later && (!core::push(&state->record_fills, uint64_t{added} << 32 | _structure_index(element)) || !core::push(&state->record_stack, _structure_index(element))))
+                    {
+                        return false;
+                    }
+                    continue;
+                }
+                if (row.kind == ir::structure_kind_t::map)
+                {
+                    // One word as an array is (005/07 R12, R25): its key's record first, since a key holds no map of
+                    // its own type (R3) and the verifier asks an earlier key; its value's may come later, its word 0
+                    // until it is made and set into it (`record_fills`, the map's mark the fill's top bit).
+                    ir::type_t key = ir->fields.data[row.first_field];
+                    ir::type_t value = ir->fields.data[row.first_field + 1];
+                    if (ir::is_structure(key) && state->structure_records.data[_structure_index(key)] == _NONE)
+                    {
+                        if (!core::push(&state->record_stack, _structure_index(key)))
+                        {
+                            return false;
+                        }
+                        continue;
+                    }
+                    bool later = ir::is_structure(value) && state->structure_records.data[_structure_index(value)] == _NONE;
+                    const uint32_t words[2] = {ir::is_structure(key) ? bytecode::RECORD_BASE + state->structure_records.data[_structure_index(key)] : static_cast<uint32_t>(type_of(key)),
+                                               later ? 0 : (ir::is_structure(value) ? bytecode::RECORD_BASE + state->structure_records.data[_structure_index(value)] : static_cast<uint32_t>(type_of(value)))};
+                    uint32_t added = 0;
+                    bytecode::built_t built = bytecode::add_record(state->builder, bytecode::record_kind_t::map, {.data = words, .count = 2}, &added);
+                    if (built != bytecode::built_t::kept)
+                    {
+                        state->records_past = built == bytecode::built_t::limited;
+                        return false;
+                    }
+                    state->structure_records.data[top] = added;
+                    state->structure_layouts.data[top] = {.size = 8, .alignment = 8, .depth = 1};
+                    state->field_offsets.data[row.first_field] = 0;
+                    state->field_offsets.data[row.first_field + 1] = 0;
+                    state->record_stack.count--;
+                    if (later && (!core::push(&state->record_fills, _MAP_FILL | uint64_t{added} << 32 | _structure_index(value)) || !core::push(&state->record_stack, _structure_index(value))))
                     {
                         return false;
                     }
@@ -185,12 +225,22 @@ namespace pyco_script
                 PYCO_SCRIPT_ASSERT(state->structure_layouts.data[top].size == ir->structures.data[top].bytes && state->structure_layouts.data[top].alignment == ir->structures.data[top].alignment, "the IR's layout of a structure, codegen's");
                 state->record_stack.count--;
             }
-            // The arrays made before their elements' records, each filled with its element's now (R25).
+            // The arrays and maps made before their elements' and values' records, each filled with its own now (R25,
+            // 07 R12).
             for (uint32_t fill = 0; fill < state->record_fills.count; fill++)
             {
-                uint32_t element = state->structure_records.data[static_cast<uint32_t>(state->record_fills.data[fill])];
-                PYCO_SCRIPT_ASSERT(element != _NONE, "an array's element's record, made on the walk that made the array's");
-                bytecode::set_array_element(state->builder, static_cast<uint32_t>(state->record_fills.data[fill] >> 32), bytecode::RECORD_BASE + element);
+                uint64_t entry = state->record_fills.data[fill];
+                uint32_t held = state->structure_records.data[static_cast<uint32_t>(entry)];
+                uint32_t made = static_cast<uint32_t>((entry & ~_MAP_FILL) >> 32);
+                PYCO_SCRIPT_ASSERT(held != _NONE, "an array's element's or a map's value's record, made on the walk that made the array's or the map's");
+                if ((entry & _MAP_FILL) != 0)
+                {
+                    bytecode::set_map_value(state->builder, made, bytecode::RECORD_BASE + held);
+                }
+                else
+                {
+                    bytecode::set_array_element(state->builder, made, bytecode::RECORD_BASE + held);
+                }
             }
             *record = state->structure_records.data[index];
             return true;
@@ -271,8 +321,12 @@ namespace pyco_script
                 }
                 const ir::text_type_t &row = ir::text_type(ir, top);
                 bool array = row.kind == ir::text_kind_t::array;
-                uint32_t element = array ? ir::text_child(ir, row, 0).text_type : 0;
-                bool later = array && state->text_forms.data[element] == _NONE;
+                // A map's form waits on its key's alone, its value's made later when it has none yet (07 R12), as an
+                // array's element's is.
+                bool map = row.kind == ir::text_kind_t::map;
+                uint32_t held_child = map ? 1 : 0;
+                uint32_t element = array || map ? ir::text_child(ir, row, held_child).text_type : 0;
+                bool later = (array || map) && state->text_forms.data[element] == _NONE;
                 bool pending = false;
                 bool distinct = row.kind == ir::text_kind_t::distinct;
                 if (distinct && state->text_forms.data[row.base] == _NONE)
@@ -283,7 +337,7 @@ namespace pyco_script
                         return false;
                     }
                 }
-                for (uint32_t child = 0; child < row.child_count && row.kind != ir::text_kind_t::enumeration && !array && !pending; child++)
+                for (uint32_t child = 0; child < (map ? held_child : row.child_count) && row.kind != ir::text_kind_t::enumeration && !array && !pending; child++)
                 {
                     uint32_t named = ir::text_child(ir, row, child).text_type;
                     if (state->text_forms.data[named] == _NONE)
@@ -328,7 +382,7 @@ namespace pyco_script
                 {
                     const ir::text_child_t &held = ir::text_child(ir, row, child);
                     bytecode::text_child_input_t made = {.name = ir::text_name(ir, held.name_first, held.name_length), .form = 0, .value = held.value};
-                    made.form = row.kind == ir::text_kind_t::enumeration || later ? 0 : state->text_forms.data[held.text_type];
+                    made.form = row.kind == ir::text_kind_t::enumeration || (later && child == held_child) ? 0 : state->text_forms.data[held.text_type];
                     if (!core::push(&state->text_children, made))
                     {
                         return false;
@@ -343,17 +397,19 @@ namespace pyco_script
                 }
                 state->text_forms.data[top] = added;
                 state->text_stack.count--;
-                if (later && (!core::push(&state->text_fills, uint64_t{added} << 32 | element) || !core::push(&state->text_stack, element)))
+                if (later && (!core::push(&state->text_fills, (map ? _MAP_FILL : 0) | uint64_t{added} << 32 | element) || !core::push(&state->text_stack, element)))
                 {
                     return false;
                 }
             }
-            // The array forms made before their elements' forms, each filled with its element's now (R25).
+            // The array and map forms made before their elements' or values' forms, each filled with its own now (R25,
+            // 07 R12): an array's child 0, a map's child 1.
             for (uint32_t fill = 0; fill < state->text_fills.count; fill++)
             {
-                uint32_t made = state->text_forms.data[static_cast<uint32_t>(state->text_fills.data[fill])];
-                PYCO_SCRIPT_ASSERT(made != _NONE, "an array's element's form, made on the walk that made the array's");
-                bytecode::set_text_child_form(state->builder, static_cast<uint32_t>(state->text_fills.data[fill] >> 32), 0, made);
+                uint64_t entry = state->text_fills.data[fill];
+                uint32_t made = state->text_forms.data[static_cast<uint32_t>(entry)];
+                PYCO_SCRIPT_ASSERT(made != _NONE, "an array's element's or a map's value's form, made on the walk that made the array's or the map's");
+                bytecode::set_text_child_form(state->builder, static_cast<uint32_t>((entry & ~_MAP_FILL) >> 32), (entry & _MAP_FILL) != 0 ? 1 : 0, made);
             }
             *form = state->text_forms.data[text];
             return true;
@@ -361,6 +417,22 @@ namespace pyco_script
 
         static bool _array_of(_function_state_t *state, uint32_t array, uint32_t *index);
         static bool _map_of(_function_state_t *state, uint32_t map, uint32_t *index);
+
+        // An IR string as one of the block's, its bytes given to the pool once (AQ252): a constant naming one long
+        // string n times, or n constants naming it, cost its bytes once, not n times, as an array's and a map's do.
+        static bool _string_of(_function_state_t *state, uint32_t string, uint32_t *index)
+        {
+            if (state->string_indices.data[string] != _NONE)
+            {
+                *index = state->string_indices.data[string];
+                return true;
+            }
+            const ir::program_t *ir = state->ir;
+            const ir::string_constant_t &row = ir->strings.data[string];
+            bool kept = bytecode::add_string(state->builder, {.data = reinterpret_cast<const char *>(ir->string_bytes.data) + row.first, .length = row.length}, index);
+            state->string_indices.data[string] = kept ? *index : _NONE;
+            return kept;
+        }
 
         // A string's, an array's or a map's word in a constant's bytes from its IR leaf (rule 1 of R35's ruling,
         // 06-2b): 0 for the empty one, as its run's word is, else its index among the block's strings, arrays or maps
@@ -373,9 +445,8 @@ namespace pyco_script
             {
                 return true;
             }
-            const ir::program_t *ir = state->ir;
             uint32_t index = 0;
-            bool kept = kind == ir::structure_kind_t::string ? bytecode::add_string(state->builder, {.data = reinterpret_cast<const char *>(ir->string_bytes.data) + ir->strings.data[leaf - 1].first, .length = ir->strings.data[leaf - 1].length}, &index)
+            bool kept = kind == ir::structure_kind_t::string ? _string_of(state, static_cast<uint32_t>(leaf - 1), &index)
                         : kind == ir::structure_kind_t::array ? _array_of(state, static_cast<uint32_t>(leaf - 1), &index)
                                                               : _map_of(state, static_cast<uint32_t>(leaf - 1), &index);
             *word = index + 1;

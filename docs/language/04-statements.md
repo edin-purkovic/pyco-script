@@ -180,13 +180,15 @@ main :: function() int {
 
 ```grammar
 if_statement = "if" condition block [ "else" ( if_statement | block ) ] .
-condition    = [ identifier_list ":=" ] expression .
+condition    = [ ( identifier_list | "&" [ "mutable" ] binding ) ":=" ] expression .
 ```
 
 The condition is a `bool` (E0401 otherwise; the fix for an integer writes `count != 0`). It needs no parentheses,
 and the bodies always have braces. `else if` chains as many conditions as are needed; the first that holds runs its
 block, and the rest are not evaluated. A header written `if name := value` binds an optional's value instead, and
-`if shape, count := value` each value of a result's success ([08](08-optionals-and-results.md#getting-the-value-out)).
+`if shape, count := value` each value of a result's success ([08](08-optionals-and-results.md#getting-the-value-out)),
+and `if &mutable count := scores[key]` one key's value where its map holds it
+([09](09-arrays-and-maps.md#indexing-and-slicing)).
 
 ```pyco
 classify :: function(value int) int {

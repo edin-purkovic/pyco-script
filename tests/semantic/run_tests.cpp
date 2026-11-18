@@ -298,6 +298,7 @@ static const test::case_t CASES[] = {
     {"map_keys_are_hashable_and_written_once", map_keys_are_hashable_and_written_once},
     {"map_values_are_read_and_written", map_values_are_read_and_written},
     {"map_methods_loops_and_equality_are_checked", map_methods_loops_and_equality_are_checked},
+    {"map_reference_bindings_are_checked", map_reference_bindings_are_checked},
     {"map_constants_fold", map_constants_fold},
     {"conversions_cover_every_pair", conversions_cover_every_pair},
     {"strings_give_their_bytes_and_characters", strings_give_their_bytes_and_characters},

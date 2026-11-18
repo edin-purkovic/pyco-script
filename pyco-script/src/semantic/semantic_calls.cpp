@@ -1370,7 +1370,7 @@ namespace pyco_script
             {
                 source::range_t at = last > 0 ? _through(context, node, last) : _range(context, _kind(context, node) == syntax::node_kind_t::postfix ? syntax::child(context.tree, node, 0) : node);
                 diagnostics::report(checker->diagnostics, code_t::e1101, at);
-                diagnostics::label(checker->diagnostics, _range(context, clash->subject), core::text("the reference loop holds it here"));
+                diagnostics::label(checker->diagnostics, _range(context, clash->subject), clash->binding ? core::text("the reference binding holds it here") : core::text("the reference loop holds it here"));
             }
         }
 

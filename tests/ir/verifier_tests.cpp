@@ -878,12 +878,12 @@ static bool _source_onto_holder(ir::function_t *function, ir::opcode_t opcode, u
 
 void the_verifier_refuses_a_record_from_its_arrays_holder(test::context_t *context)
 {
-    // 06 R25, AQ227: a record pushed, stored or inserted into an array from a place that holds the array's word is
-    // refused, the storage else holding itself. Each program verifies as built, since the builder copies such a source
-    // to a temporary (the checker's mark); each source access then turned back onto the array's own holder, the
-    // instruction's array slot whole, fails naming the rule. The chain case: the array inside an element slot, its
-    // holder the slot the element was bound in.
-    static const char RULE[] = "a record stored, pushed or inserted into an array from a place that holds the array's word";
+    // 06 R25, AQ227, 07 R12: a record pushed, stored or inserted into an array or a map from a place that holds its
+    // word is refused, the storage else holding itself. Each program verifies as built, since the builder copies such
+    // a source to a temporary (`_apart_from`); each source access then turned back onto the array's or the map's own
+    // holder, the instruction's array or map slot whole, fails naming the rule. The chain case: the array inside an
+    // element slot, its holder the slot the element was bound in.
+    static const char RULE[] = "a record stored, pushed or inserted into an array or a map from a place that holds its word";
     struct row_t
     {
         const char *name;
@@ -899,6 +899,9 @@ void the_verifier_refuses_a_record_from_its_arrays_holder(test::context_t *conte
          ir::opcode_t::array_store_record, 0, 1},
         {"an insert of the tree into its children", "node :: struct { value int, children []node }\n\nmain :: function() int {\n    tree := node{ .value = 1 }\n    tree.children.insert(0, tree)\n    return tree.children.length()\n}\n",
          ir::opcode_t::array_insert, 0, 1},
+        // 07 R12: a map's insert likewise, its map access 0, its string key 1 and its value 2.
+        {"a map insert of the tree into its children", "node :: struct { value int, children [string: node] }\n\nmain :: function() int {\n    tree := node{ .value = 1 }\n    tree.children[\"self\"] = tree\n    return tree.children.length()\n}\n",
+         ir::opcode_t::map_insert, 0, 2},
     };
     for (const row_t &row : ROWS)
     {

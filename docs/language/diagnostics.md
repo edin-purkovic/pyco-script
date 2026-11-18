@@ -119,7 +119,7 @@ what the fix does, and which kind it is.
 | E0405 | `break` or `continue` outside a loop | | [break and continue](04-statements.md#break-and-continue) |
 | E0406 | A `break` or `continue` naming a label no enclosing loop has | | [Labels](04-statements.md#labels) |
 | E0407 | A loop reusing the label of a loop that encloses it | | [Labels](04-statements.md#labels) |
-| E0408 | An assignment to a loop variable | | [for](04-statements.md#for) |
+| E0408 | An assignment to a loop variable, a `&` binding of a map's value included | | [for](04-statements.md#for) |
 | E0409 | Range bounds that are not integers, a distinct type's among them | | [for](04-statements.md#for) |
 | E0410 | `..`, which is not a range operator | manual: `..<` or `..=` | [for](04-statements.md#for) |
 | E0411 | A C-style `for init; condition; step` loop | for a counting loop, a range: machine when its bound holds no call, `await` or `async` and the body neither writes the counter or a name in the bound nor calls a method on one, manual otherwise | [for](04-statements.md#for) |
@@ -229,13 +229,14 @@ what the fix does, and which kind it is.
 | E0906 | A constant key written twice in a map literal | | [Types and literals](09-arrays-and-maps.md#types-and-literals) |
 | E0907 | A `for` over something that can't be iterated; for a distinct type over an array or a fixed array, the note writes the conversion to its base | | [Iteration](09-arrays-and-maps.md#iteration) |
 | E0908 | A `by` step that is a constant zero | | [Iteration](09-arrays-and-maps.md#iteration) |
-| E0909 | A reference loop over something that is not a variable, or a field or element of one | | [Iteration](09-arrays-and-maps.md#iteration) |
+| E0909 | A reference loop over something that is not a variable, or a field or element of one, or a reference binding into such a map | | [Iteration](09-arrays-and-maps.md#iteration) |
 | E0910 | An index that is not an integer | | [Indexing and slicing](09-arrays-and-maps.md#indexing-and-slicing) |
 | E0911 | `len()`, `size()`, `count` or `length` without parentheses | machine: `length()` | [Operations](09-arrays-and-maps.md#operations) |
 | E0912 | An empty array literal `[]` | machine where the context gives the type: `[]T{}` | [Types and literals](09-arrays-and-maps.md#types-and-literals) |
 | E0913 | A fixed array's length that is no integer, or below 0 | | [Types and literals](09-arrays-and-maps.md#types-and-literals) |
 | E0914 | An index or a slice of a value of no array, fixed array, string or map type; for a distinct type over an array or a fixed array, the note writes the conversion to its base, or through an alias of a written base | | [Indexing and slicing](09-arrays-and-maps.md#indexing-and-slicing) |
-| E0915 | A `&mutable` loop over a collection that can't be assigned: a `&` or by-value parameter, a by-value or `&` loop's variable, a constant, or `this` in a plain method, or a field or element of one | | [Iteration](09-arrays-and-maps.md#iteration) |
+| E0915 | A `&mutable` loop over a collection that can't be assigned, or a `&mutable` binding into such a map: a `&` or by-value parameter, a by-value or `&` loop's variable, a constant, or `this` in a plain method, or a field or element of one | | [Iteration](09-arrays-and-maps.md#iteration) |
+| E0916 | A reference binding, `if &name :=` or `if &mutable name :=`, of anything but a map's index | | [Indexing and slicing](09-arrays-and-maps.md#indexing-and-slicing) |
 
 ## 10 Strings
 
@@ -252,7 +253,7 @@ what the fix does, and which kind it is.
 
 | Code | Meaning | Fix | Defined in |
 |---|---|---|---|
-| E1101 | A use, inside a reference loop, of a path that overlaps the collection it iterates | | [Exclusivity](11-values-and-references.md#exclusivity) |
+| E1101 | A use, inside a reference loop or a reference binding's block, of a path that overlaps the collection it holds | | [Exclusivity](11-values-and-references.md#exclusivity) |
 | E1102 | A span parameter passed by value | machine: `&` | [Spans](11-values-and-references.md#spans) |
 | E1103 | A span, function value or reference stored, returned or captured; the message names the escape | | [Value semantics](11-values-and-references.md#value-semantics) |
 

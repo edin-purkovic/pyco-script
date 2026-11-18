@@ -172,7 +172,9 @@ number of values, and one for an optional (E0515).
 - **`if value := maybe { ... } else { ... }`.** In an `if` header, `:=` binds the value when there is one, and runs
   the first block; the name, which obeys the shadowing ban, is visible in that block only. The `else` block runs when
   there is none. The expression must be an optional or a result (E0803). `if shape, count := parse(text)` binds each
-  value of the success.
+  value of the success. With `&` or `&mutable` before one name, `if &mutable count := scores[key]`, the expression is
+  a map's index and the name is the key's value where the map holds it, not a copy
+  ([09](09-arrays-and-maps.md#indexing-and-slicing)).
 - **`maybe ?? fallback`** is the value, or `fallback` when there is none. `fallback` has type `T` and is evaluated
   only when needed. `??` binds below arithmetic, bitwise operators and shifts and above the comparisons, and chains to
   the right ([03](03-scalars-and-operators.md#precedence)): `lookup(key) ?? 0 > limit` is `(lookup(key) ?? 0) > limit`,

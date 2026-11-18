@@ -322,6 +322,10 @@ namespace pyco_script
             map_remove,           // `_ = m.remove(k)`, present or not, or `m.clear()`
             map_read,             // `m.length()`, `m[k] ?? d`, `m.contains(k)`, `m == m2` or its text, into a local
             map_loop,             // `for k, x in m`, its body free to write `m`, which walks the map as it began (R6)
+            map_reference_loop,   // `for k, &x in m` or `for k, &mutable x in m`, the body never naming `m` (07 R7)
+            map_binding,          // `if &mutable v := m[k] { } else { m[k] = x }`, the block never naming `m` (07 R20)
+            map_this_write,       // a mutable method's map in `this` written by a loop of calls: an insert, a binding, a
+                                  // `contains` read back, a reference walk, a removal, a `&` binding's read (AQ260)
             bound_index,          // an index written through, a store's or a `&mutable` argument's, a `match` binding
                                   // payloads (AQ245)
             count,

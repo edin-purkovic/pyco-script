@@ -130,7 +130,8 @@ namespace pyco_script
                                                        "arrays into optionals", "typed slice bounds", "range steps", "wide structs", "wide enums", "wide optionals", "wide arrays",
                                                        "fixed locals", "fixed comparisons", "fixed fields", "fixed fills", "fixed slices", "fixed empties", "array methods", "array searches", "fixed methods",
                                                        "array reference loops", "element arguments", "trees built", "trees walked", "map locals", "map literals", "map inserts", "map removals",
-                                                       "map reads", "map loops", "bound indexes"};
+                                                       "map reads", "map loops", "map reference loops", "map bindings", "map writes through this",
+                                                       "bound indexes"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -324,6 +325,8 @@ namespace pyco_script
             uint32_t fixed[_FIXED_NAMES]; // the root's fixed family (005/06-2b), with FEATURE_ARRAYS and FEATURE_STRUCTS
             uint32_t tree_number;       // the root's tree, `t_N :: struct { v int, kids []t_N }` (06 R25), with
                                         // FEATURE_ARRAYS and FEATURE_STRUCTS, or 0
+            uint32_t counter_number;    // the root's counter, `k_N :: struct { m [int: int] }` and its mutable methods
+                                        // (AQ260), with FEATURE_MAPS and FEATURE_STRUCTS, or 0
             uint64_t unbudgeted;        // the wide family's bytes, its declarations' and its statements', outside the budget
             bool kept;                // false once an allocator refused
         };
@@ -710,6 +713,43 @@ namespace pyco_script
             _count_type(state, type);
         }
 
+        // A variable a reference holds (06-3's walk, 07 R7's and R20's), hidden from the draws while the reference is
+        // live: its scope entry, below `marked`, given no type and made not assignable, so no draw by type, a swap's
+        // among them, can name it (E1101); its type and assignability kept to restore. `index` UINT32_MAX when it is
+        // not in scope below `marked`.
+        struct _hidden_t
+        {
+            uint32_t index;
+            type_t type;
+            bool assignable;
+        };
+
+        static _hidden_t _hide(_state_t *state, uint32_t number, uint32_t marked)
+        {
+            _hidden_t hidden = {.index = UINT32_MAX, .type = ir::TYPE_NONE, .assignable = false};
+            for (uint32_t index = 0; index < marked; index++)
+            {
+                hidden.index = state->scope.data[index].number == number ? index : hidden.index;
+            }
+            if (hidden.index != UINT32_MAX)
+            {
+                hidden.type = state->scope.data[hidden.index].type;
+                hidden.assignable = state->scope.data[hidden.index].assignable;
+                state->scope.data[hidden.index].type = ir::TYPE_NONE;
+                state->scope.data[hidden.index].assignable = false;
+            }
+            return hidden;
+        }
+
+        static void _unhide(_state_t *state, _hidden_t hidden)
+        {
+            if (hidden.index != UINT32_MAX)
+            {
+                state->scope.data[hidden.index].type = hidden.type;
+                state->scope.data[hidden.index].assignable = hidden.assignable;
+            }
+        }
+
         // Whether a call being written lends variable `number` (`lent`).
         static bool _lent(const _state_t *state, uint32_t number)
         {
@@ -721,6 +761,19 @@ namespace pyco_script
                 }
             }
             return false;
+        }
+
+        // `number` lent while an argument of a method that writes it is written, so the argument never writes it too
+        // (E0511: `v.push(v.pop())`); the count to restore after. Only an argument written past depth 0 reads an array
+        // (`_array_value`), so a binding's push onto its bound list lends it (07 R20); an array statement's needs not.
+        static uint32_t _lend(_state_t *state, uint32_t number)
+        {
+            uint32_t before = state->lent_count;
+            if (state->lent_count < 256)
+            {
+                state->lent[state->lent_count++] = number;
+            }
+            return before;
         }
 
         // A variable of `type` in scope, assignable when asked and then none a call being written lends, picked at
@@ -3093,6 +3146,43 @@ namespace pyco_script
             state->unbudgeted += state->out.bytes.count - before;
         }
 
+        // The counter (AQ260), with FEATURE_MAPS and FEATURE_STRUCTS: `k_N :: struct { m [int: int] }`, a map in a
+        // struct, and its mutable methods, each writing `this.m`: an insert (`put`), a binding's write or the `else`'s
+        // insert (`bump`), `contains` and the value read back (`tally`), a reference walk then an insert (`shift`), a
+        // removal then an insert (`drop`), and an insert after a `&` binding's block, its read returned (`peek`). Kept
+        // out of the structs the other productions walk, so only `_counter_statement` writes it; outside the budget, as
+        // the tree is.
+        static void _write_counter(_state_t *state)
+        {
+            state->counter_number = 0;
+            if (!_has(state, FEATURE_MAPS) || !_has(state, FEATURE_STRUCTS))
+            {
+                return;
+            }
+            uint64_t before = state->out.bytes.count;
+            state->counter_number = _name(state);
+            static const char *const METHODS[] = {
+                ".put :: mutable function(key int, value int) {\n    this.m[key] = value\n}\n\n",
+                ".bump :: mutable function(key int, value int) {\n    if &mutable held := this.m[key] {\n        held = held ^ value\n    } else {\n"
+                "        this.m[key] = value\n    }\n}\n\n",
+                ".tally :: mutable function(key int, value int) {\n    if this.m.contains(key) {\n        this.m[key] = (this.m[key] ?? 0) ^ value\n"
+                "    } else {\n        this.m[key] = value\n    }\n}\n\n",
+                ".shift :: mutable function(key int, value int) {\n    for k, &mutable held in this.m {\n        held = held ^ k\n    }\n"
+                "    this.m[key] = value\n}\n\n",
+                ".drop :: mutable function(key int, value int) {\n    _ = this.m.remove(key)\n    this.m[key ^ value] = value\n}\n\n",
+                ".peek :: mutable function(key int, value int) int {\n    seen := 0\n    if &held := this.m[key] {\n        seen = held\n    }\n"
+                "    this.m[key] = (this.m[key] ?? 0) ^ value\n    return seen\n}\n\n",
+            };
+            _write_name(state, "k_", state->counter_number);
+            _write(state, " :: struct { m [int: int] }\n\n");
+            for (const char *method : METHODS)
+            {
+                _write_name(state, "k_", state->counter_number);
+                _write(state, method);
+            }
+            state->unbudgeted += state->out.bytes.count - before;
+        }
+
         // A literal's digits, from 1 to 99: a wide struct's leaves are not zero, so its node holds them.
         static void _write_leaf_value(_state_t *state)
         {
@@ -3876,24 +3966,9 @@ namespace pyco_script
             _write_name(state, "v_", variable.number);
             _write(state, " ");
             _count(state, reference != 0 ? construct_t::array_reference_loop : construct_t::array_loop);
-            uint32_t hidden = UINT32_MAX;
-            for (uint32_t index = 0; index < marked && reference != 0; index++)
-            {
-                hidden = state->scope.data[index].number == variable.number ? index : hidden;
-            }
-            // Hidden as no type and not assignable, so no draw by type, a swap's among them, can name it.
-            bool assignable = hidden != UINT32_MAX && state->scope.data[hidden].assignable;
-            if (hidden != UINT32_MAX)
-            {
-                state->scope.data[hidden].type = ir::TYPE_NONE;
-                state->scope.data[hidden].assignable = false;
-            }
+            _hidden_t hidden = _hide(state, variable.number, reference != 0 ? marked : 0);
             _loop_body(state, depth, label, 0, 0);
-            if (hidden != UINT32_MAX)
-            {
-                state->scope.data[hidden].type = type;
-                state->scope.data[hidden].assignable = assignable;
-            }
+            _unhide(state, hidden);
             state->scope.count = marked;
         }
 
@@ -5820,6 +5895,76 @@ namespace pyco_script
             _write(state, " }");
         }
 
+        // Whether the counter may be written where the generator is: in the root's file, outside a twin.
+        static bool _counter_here(const _state_t *state)
+        {
+            return state->counter_number != 0 && state->module == 0 && state->twin == _twin_mode_t::none;
+        }
+
+        // The counter's statement (AQ260), in a block of its own: a counter local, then a loop of 1 to 40 steps, each
+        // calling two of its methods, drawn, the key the step modulo 2 to 9, so keys repeat, and the value an `int`
+        // expression drawn; then its length, a lookup, `peek` and its text's length folded into an `int` local.
+        // False when there is no `int` local to fold into.
+        static bool _counter_statement(_state_t *state)
+        {
+            _variable_t sink = {};
+            if (!_pick_variable(state, ir::TYPE_INT32, true, &sink))
+            {
+                return false;
+            }
+            static const char *const CALLS[] = {".put(", ".bump(", ".tally(", ".shift(", ".drop(", ".peek("};
+            uint64_t before = state->out.bytes.count;
+            _write(state, "{\n");
+            state->indent++;
+            uint32_t counter = _wide_local(state);
+            _write_name(state, "k_", state->counter_number);
+            _write(state, "{}\n");
+            uint32_t index = _name(state);
+            _write_indent(state);
+            _write_name(state, "for v_", index);
+            _write(state, " in 0 ..< ");
+            _write_unsigned(state, 1 + _below(state, 40));
+            _write(state, " {\n");
+            state->indent++;
+            uint32_t modulo = 2 + _below(state, 8);
+            for (uint32_t call = 0; call < 2; call++)
+            {
+                uint32_t method = _below(state, 6);
+                _write_indent(state);
+                _write_name(state, method == 5 ? "_ = v_" : "v_", counter);
+                _write(state, CALLS[method]);
+                _write_name(state, "v_", index);
+                _write(state, " % ");
+                _write_unsigned(state, modulo);
+                _write(state, ", ");
+                _expression(state, ir::TYPE_INT32, 0);
+                _write(state, ")\n");
+            }
+            state->indent--;
+            _write_indent(state);
+            _write(state, "}\n");
+            _write_indent(state);
+            _write_name(state, "v_", sink.number);
+            _write_name(state, " = v_", sink.number);
+            _write_name(state, " ^ v_", counter);
+            _write_name(state, ".m.length() ^ (v_", counter);
+            _write(state, ".m[");
+            _write_unsigned(state, _below(state, modulo));
+            _write_name(state, "] ?? 0) ^ v_", counter);
+            _write(state, ".peek(");
+            _write_unsigned(state, _below(state, modulo));
+            _write(state, ", ");
+            _expression(state, ir::TYPE_INT32, 0);
+            _write_name(state, ") ^ \"{v_", counter);
+            _write(state, "}\".length()\n");
+            state->indent--;
+            _write_indent(state);
+            _write(state, "}");
+            _count(state, construct_t::map_this_write);
+            state->unbudgeted += state->out.bytes.count - before; // outside the budget, as its declaration is
+            return true;
+        }
+
         // A tree's statement (06 R25), in a block of its own, folded into an `int` local:
         // - built: a tree given a child, pushed into that child's children and the child inserted before itself (each
         //   source meeting its destination, so copied first: AQ227), copied, a leaf three deep written in the copy, the
@@ -6098,6 +6243,54 @@ namespace pyco_script
                 _declare_as(state, number, type);
                 return;
             }
+            if (pick == 0 && !deep && _below(state, 2) == 0)
+            {
+                // One insert in two through a binding (07 R20): `if &mutable v := m[k]`, the value written where the
+                // map holds it, an `int` by `^` and a list pushed to, the map hidden in the block as a reference walk
+                // hides its collection (E1101); the key absent, inserted by the `else`, which holds nothing.
+                bool lists = ir::same(type, _MAP_LISTS);
+                uint32_t marked = state->scope.count;
+                uint32_t bound = state->next_name + 1;
+                _write_name(state, "if &mutable v_", bound);
+                state->next_name++;
+                _write_name(state, " := v_", variable.number);
+                _write(state, "[");
+                _map_key(state, type);
+                _write(state, "] {\n");
+                _declare_as(state, bound, lists ? _ARRAY_INT : ir::TYPE_INT32);
+                _hidden_t hidden = _hide(state, variable.number, marked);
+                state->indent++;
+                _write_indent(state);
+                _write_name(state, "v_", bound);
+                _write(state, lists ? ".push(" : " = ");
+                if (!lists)
+                {
+                    _write_name(state, "v_", bound);
+                    _write(state, " ^ ");
+                }
+                uint32_t lent = _lend(state, bound);
+                PYCO_SCRIPT_UNUSED(_expression(state, ir::TYPE_INT32, 1));
+                state->lent_count = lent;
+                _write(state, lists ? ")\n" : "\n");
+                state->indent--;
+                _unhide(state, hidden);
+                state->scope.count = marked;
+                _write_indent(state);
+                _write(state, "} else {\n");
+                state->indent++;
+                _write_indent(state);
+                _write_name(state, "v_", variable.number);
+                _write(state, "[");
+                _map_key(state, type);
+                _write(state, "] = ");
+                _map_value(state, type);
+                _write(state, "\n");
+                state->indent--;
+                _write_indent(state);
+                _write(state, "}");
+                _count(state, construct_t::map_binding);
+                return;
+            }
             if (pick == 0)
             {
                 _write_name(state, "v_", variable.number);
@@ -6190,18 +6383,23 @@ namespace pyco_script
                 _count(state, construct_t::map_read);
                 return;
             }
-            // A walk by value, its key and value locals of the loop; its body may write the walked map.
+            // A walk by value, its key and value locals of the loop, its body free to write the walked map; or one time
+            // in three a reference walk (07 R7), `&` or `&mutable` alike, its key by value, its map out of scope in the
+            // body, which E1101 refuses to name it, and a `&mutable` one's value assignable.
             uint32_t label = _label(state);
             uint32_t marked = state->scope.count;
+            uint32_t reference = _below(state, 3) == 0 ? 1 + _below(state, 2) : 0;
             _write(state, "for ");
             _write_name(state, "v_", _declare(state, ir::same(type, _MAP_STRING) ? _STRING : ir::TYPE_INT32, false));
-            _write(state, ", ");
-            _write_name(state, "v_", _declare(state, ir::same(type, _MAP_LISTS) ? _ARRAY_INT : ir::TYPE_INT32, false));
+            _write(state, reference == 2 ? ", &mutable " : reference == 1 ? ", &" : ", ");
+            _write_name(state, "v_", _declare(state, ir::same(type, _MAP_LISTS) ? _ARRAY_INT : ir::TYPE_INT32, reference == 2));
             _write(state, " in ");
             _write_name(state, "v_", variable.number);
             _write(state, " ");
-            _count(state, construct_t::map_loop);
+            _count(state, reference != 0 ? construct_t::map_reference_loop : construct_t::map_loop);
+            _hidden_t hidden = _hide(state, variable.number, reference != 0 ? marked : 0);
             _loop_body(state, depth, label, 0, 0);
+            _unhide(state, hidden);
             state->scope.count = marked;
         }
 
@@ -6223,7 +6421,10 @@ namespace pyco_script
             // A map's one time in six, where they may be written (005/07-1), and one in three while a map local is
             // held, so a map once declared is worked on; drawn last, so a program without the feature draws as before.
             bool maps = !strings && !arrays && !wide && !fixed && !tree && _maps_here(state) && _below(state, _holds_map(state) ? 3 : 6) == 0;
-            uint32_t pick = strings || arrays || wide || fixed || tree || maps ? 0 : _below(state, 20);
+            // The counter's one time in twelve, where it is (AQ260); drawn last, so a program without it draws as
+            // before.
+            bool counter = !strings && !arrays && !wide && !fixed && !tree && !maps && _counter_here(state) && _below(state, 12) == 0;
+            uint32_t pick = strings || arrays || wide || fixed || tree || maps || counter ? 0 : _below(state, 20);
             bool deep = depth >= state->options.statement_depth || _spent(state);
             if (strings)
             {
@@ -6242,7 +6443,10 @@ namespace pyco_script
             else if (tree && _tree_statement(state))
             {
             }
-            else if (wide || fixed || tree)
+            else if (counter && _counter_statement(state))
+            {
+            }
+            else if (wide || fixed || tree || counter)
             {
                 _declaration(state, depth);
             }
@@ -7093,6 +7297,7 @@ namespace pyco_script
             _write_wide(state);
             _write_fixed(state);
             _write_tree(state);
+            _write_counter(state);
             _write_enumerations(state);
             if (_has(state, FEATURE_OPTIONALS))
             {

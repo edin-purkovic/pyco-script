@@ -108,6 +108,10 @@ void array_methods_and_loops_are_checked(test::context_t *context)
         // assignment reaches the storage.
         _one("a `&mutable` loop's element given the array's holder", "node :: struct { value int, children []node }\n\nmain :: function() int {\n    tree := node{}\n    tree.children.push(node{})\n    for &mutable child in tree.children {\n        child = tree\n    }\n    return tree.children.length()\n}\n",
              "E1101 main.pyco:7 `tree`\n  label main.pyco:6 `tree.children` the reference loop holds it here\n"),
+        // An element of the walked array written in the body is one use of it, one E1101 (AQ256: the target's path was
+        // checked twice, as an expression and as a target).
+        _one("an element of the walked array written", "main :: function() int {\n    values := [1, 2]\n    for &n in values {\n        values[0] = n\n    }\n    return values.length()\n}\n",
+             "E1101 main.pyco:4 `values[0]`\n  label main.pyco:3 `values` the reference loop holds it here\n"),
         // A `&mutable` loop's collection assignable (E0915, AQ210), as a mutable method's receiver is: over a by-value
         // parameter, a `&` one, a by-value loop's variable and `this` in a plain method refused; over a `&mutable`
         // parameter's field and `this` in a mutable method allowed.
@@ -117,6 +121,13 @@ void array_methods_and_loops_are_checked(test::context_t *context)
         _one("a `&mutable` loop over `this` in a plain method", "pile :: struct { cells []int }\n\npile.bump :: function() int {\n    for &mutable cell in this.cells {\n        cell += 1\n    }\n    return this.cells.length()\n}\n\nmain :: function() int {\n    p := pile{ .cells = [1] }\n    return p.bump()\n}\n", "E0915 main.pyco:4 `this.cells`\n"),
         _one("a `&mutable` loop over a `&mutable` parameter's field", "pile :: struct { cells []int }\n\nbump :: function(&mutable p pile) {\n    for &mutable cell in p.cells {\n        cell += 1\n    }\n}\n\nmain :: function() int {\n    p := pile{ .cells = [1] }\n    bump(&mutable p)\n    return p.cells[0]\n}\n", ""),
         _one("a `&mutable` loop over `this` in a mutable method", "pile :: struct { cells []int }\n\npile.bump :: mutable function() {\n    for &mutable cell in this.cells {\n        cell += 1\n    }\n}\n\nmain :: function() int {\n    p := pile{ .cells = [1] }\n    p.bump()\n    return p.cells[0]\n}\n", ""),
+        // A module's constant names a place (09, AQ253): a `&` loop reads it in place, its field and its element too,
+        // and a `&mutable` one is E0915 at it, never E0909.
+        _one("a `&` loop over a constant", "BASE :: [1, 2]\n\nmain :: function() int {\n    total := 0\n    for &value in BASE {\n        total += value\n    }\n    return total\n}\n", ""),
+        _one("a `&` loop over a constant fixed array", "CELLS :: [3]int{}\n\nmain :: function() int {\n    total := 0\n    for &cell in CELLS {\n        total += cell\n    }\n    return total\n}\n", ""),
+        _one("a `&` loop over a constant's field and element", "pile :: struct { cells []int }\n\nORIGIN :: pile{ .cells = [1, 2] }\nGRID :: [[1], [2, 3]]\n\nmain :: function() int {\n    total := 0\n    for &cell in ORIGIN.cells {\n        total += cell\n    }\n    for &cell in GRID[1] {\n        total += cell\n    }\n    return total\n}\n", ""),
+        _one("a `&mutable` loop over a constant", "BASE :: [1, 2]\n\nmain :: function() int {\n    for &mutable value in BASE {\n        value += 1\n    }\n    return 0\n}\n", "E0915 main.pyco:4 `BASE`\n"),
+        _one("a `&mutable` loop over a constant's field", "pile :: struct { cells []int }\n\nORIGIN :: pile{ .cells = [1, 2] }\n\nmain :: function() int {\n    for &mutable cell in ORIGIN.cells {\n        cell += 1\n    }\n    return 0\n}\n", "E0915 main.pyco:6 `ORIGIN.cells`\n"),
         _one("a scalar iterated", "main :: function() int {\n    for item in 5 {\n    }\n    return 0\n}\n", "E0907 main.pyco:2 `5`\n"),
         _one("split", "main :: function() []string {\n    text := \"a,b\"\n    return text.split(\",\")\n}\n", ""),
         _one("split by nothing", "main :: function() []string {\n    text := \"a,b\"\n    return text.split(\"\")\n}\n", "E1005 main.pyco:3 `\"\"`\n"),

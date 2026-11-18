@@ -9,6 +9,8 @@ using namespace pyco_script;
 
 static const test::case_t CASES[] = {
     {"a_host_compiles_a_program_of_its_files", a_host_compiles_a_program_of_its_files},
+    {"one_long_string_named_n_times_compiles_linearly", one_long_string_named_n_times_compiles_linearly, true},
+    {"a_compile_ends_refused_only_when_its_allocator_refuses", a_compile_ends_refused_only_when_its_allocator_refuses},
     {"one_text_compiles_as_its_files_do", one_text_compiles_as_its_files_do},
     {"diagnostics_read_back_as_structs_text_and_json", diagnostics_read_back_as_structs_text_and_json},
     {"an_unsupported_construct_is_named", an_unsupported_construct_is_named},

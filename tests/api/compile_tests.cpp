@@ -10,6 +10,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 using namespace pyco_script;
 
@@ -595,4 +596,94 @@ void every_limit_is_decided_alike_at_both_levels(test::context_t *context)
     printf("pyco-script-api-tests: AQ136's boundary, %u locals live at once, compiles at both levels and %u is E9909 at both\n", boundary, boundary + 1);
     PYCO_SCRIPT_CHECK(context, held);
     destroy(compiler);
+}
+
+namespace
+{
+    // AQ252's ladder: `count` structs naming one string constant of 32 * `count` bytes, in one array constant, so a
+    // compile that reads the string's bytes once a use is n squared in the text, and linear when it reads them once a
+    // pass. The whole public compile is timed, the checker's, the IR's and codegen's together.
+    struct _long_constant_t
+    {
+        uint32_t largest;
+        bool compiled;
+    };
+
+    bool _measure_long_constant(test::context_t *context, void *user_data, uint32_t count, double *seconds)
+    {
+        _long_constant_t *measured = static_cast<_long_constant_t *>(user_data);
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        bool written = core::append(&text, core::text("key :: struct { name string, number int }\n\nLONG :: \""));
+        for (uint32_t index = 0; index < count && written; index++)
+        {
+            written = core::append(&text, core::text("abcdefghijklmnopqrstuvwxyzabcdef"));
+        }
+        written = written && core::append(&text, core::text("\"\n\nITEMS :: ["));
+        for (uint32_t index = 0; index < count && written; index++)
+        {
+            written = core::append(&text, core::text(index == 0 ? "key{ .name = LONG, .number = " : ", key{ .name = LONG, .number = ")) && core::append_unsigned(&text, index) &&
+                      core::append(&text, core::text(" }"));
+        }
+        written = written && core::append(&text, core::text("]\n\nmain :: function() int {\n    return ITEMS.length()\n}\n"));
+        compiler_t *compiler = written ? create_compiler({.allocator = context->allocator}) : nullptr;
+        program_t *program = nullptr;
+        bool compiled = false;
+        if (compiler != nullptr)
+        {
+            clock_t started = clock();
+            compiled = compile_text(compiler, {.data = text.bytes.data, .length = text.bytes.count}, {}, &program) == compiled_t::compiled;
+            seconds[0] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
+            destroy(program);
+            destroy(compiler);
+        }
+        measured->compiled = count == measured->largest ? compiled : measured->compiled;
+        core::destroy(&text);
+        return compiler != nullptr;
+    }
+} // namespace
+
+void one_long_string_named_n_times_compiles_linearly(test::context_t *context)
+{
+    // AQ252: a string constant's bytes are read once a pass, the IR's string kept by its checker's value and codegen's
+    // by its IR string, as arrays and maps are; the largest size compiles.
+    const char *const names[] = {"compiling an array of structs naming one long string constant"};
+    _long_constant_t measured = {.largest = 8000, .compiled = false};
+    if (test::grows_linearly(context, names, 1, _measure_long_constant, &measured, measured.largest))
+    {
+        PYCO_SCRIPT_CHECK(context, measured.compiled);
+    }
+}
+
+void a_compile_ends_refused_only_when_its_allocator_refuses(test::context_t *context)
+{
+    // AQ254: `refused` is a compile's verdict only for an allocator that gave nothing. Types that hold a map of
+    // themselves (07 R12), whose records' walk once grew its stack until an allocation failed, compile at both levels
+    // through the case's allocator, which refuses nothing, and end `compiled`. So do a mutable method's writes of a map
+    // that is a field of `this` (AQ260), checked as the read's `?V`, which ended `faulted` or `refused`.
+    static const char *const TEXTS[] = {
+        "node :: struct { value int, children [string: node] }\n\nmain :: function() int {\n    root := node{ .value = 1 }\n    root.children[\"a\"] = node{ .value = 2 }\n    return root.children.length()\n}\n",
+        "node :: struct { value int, next ?[int: node] }\n\nmain :: function() int {\n    n := node{ .value = 1 }\n    return n.value\n}\n",
+        "node :: struct { children [string: []node] }\n\nmain :: function() int {\n    n := node{}\n    n.children[\"a\"] = [node{}]\n    return n.children.length()\n}\n",
+        "tally :: struct { counts [string: int] }\n\ntally.add :: mutable function(word string) {\n    this.counts[word] = 1\n}\n\nmain :: function() int {\n    words := tally {}\n    words.add(\"a\")\n    return words.counts[\"a\"] ?? 0\n}\n",
+        "tally :: struct { counts [string: int] }\n\ntally.add :: mutable function(word string) {\n    if this.counts.contains(word) {\n        this.counts[word] = (this.counts[word] ?? 0) + 1\n    } else {\n        this.counts[word] = 1\n    }\n}\n\nmain :: function() int {\n    words := tally {}\n    words.add(\"a\")\n    words.add(\"a\")\n    return words.counts[\"a\"] ?? 0\n}\n",
+        "tally :: struct { counts [string: int] }\n\ntally.add :: mutable function(word string) {\n    if &count := this.counts[word] {\n        _ = count\n    }\n    this.counts[word] = (this.counts[word] ?? 0) + 10\n}\n\nmain :: function() int {\n    words := tally {}\n    words.add(\"a\")\n    return words.counts[\"a\"] ?? 0\n}\n",
+    };
+    for (const char *text : TEXTS)
+    {
+        for (uint32_t level = 0; level < 2; level++)
+        {
+            compiler_t *compiler = create_compiler({.allocator = context->allocator});
+            PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+            program_t *program = nullptr;
+            compiled_t compiled = compile_text(compiler, text_of(text), {.root = {}, .files = {}, .required_entry = {}, .unoptimized = level == 1, .without_debug_info = false, .warnings_as_errors = false}, &program);
+            if (compiled != compiled_t::compiled)
+            {
+                text_t why = compiled == compiled_t::failed ? diagnostics_text(compiler) : compiled == compiled_t::unsupported ? unsupported_feature(compiler) : fault(compiler);
+                printf("%s at %s: ended %u: %.*s\n", text, level == 1 ? "O0" : "optimized", static_cast<uint32_t>(compiled), static_cast<int>(why.length), why.data);
+            }
+            PYCO_SCRIPT_CHECK(context, compiled == compiled_t::compiled);
+            destroy(program);
+            destroy(compiler);
+        }
+    }
 }

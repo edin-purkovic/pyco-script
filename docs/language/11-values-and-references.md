@@ -91,7 +91,8 @@ same storage**, or the function would see one thing under two names, one of them
   `cells[i].grow()`, is found last the same way, after the call's arguments ([06](06-structs-and-methods.md#methods)).
 - **Reference loops.** A `for &item` or `for &mutable item` loop holds its collection exclusively while it runs: any
   other use of a path that overlaps it, inside the body, is an error (E1101), reads included. That is what lets `item`
-  be the element itself ([09](09-arrays-and-maps.md#iteration)).
+  be the element itself ([09](09-arrays-and-maps.md#iteration)). An `if &value := scores[key]` binding holds its map
+  the same way in its first block ([09](09-arrays-and-maps.md#indexing-and-slicing)).
 
 ```pyco
 add_into :: function(&mutable target int, &amount int) {

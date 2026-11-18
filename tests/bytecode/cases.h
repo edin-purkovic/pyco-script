@@ -223,8 +223,11 @@ void memory_rules_hold_on_their_own_programs(pyco_script::test::context_t *conte
 void field_references_hold_their_rules(pyco_script::test::context_t *context);
 // 06 R43: the element rule's three rules, each by a hand program, and their accepted neighbours.
 void an_elements_pins_hold(pyco_script::test::context_t *context);
+// 07 R7: a reference into an array or a map in a map's value pins the map by its chain.
+void a_reference_inside_a_maps_value_pins_its_map(pyco_script::test::context_t *context);
 void array_records_name_any_record_but_a_cycle_of_arrays_alone(pyco_script::test::context_t *context);
 void a_record_pushed_from_its_arrays_holder_is_refused(pyco_script::test::context_t *context);
+void a_record_inserted_from_its_maps_holder_is_refused(pyco_script::test::context_t *context);
 // R43 under R19: the pin pass linear in the code, 240 references live through a growing function of many blocks.
 void verifying_pins_is_linear(pyco_script::test::context_t *context);
 // R43: the pass at the ladder's top, flat and nested to the depth's most, for the auditor's figures.

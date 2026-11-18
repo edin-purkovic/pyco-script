@@ -2301,9 +2301,9 @@ namespace pyco_script
         }
 
         // Two constant keys' order (AQ250), a total order whose 0 is equality (11) on the kinds a key may be (R3): part
-        // by part on an explicit stack (K3), a scalar's bits as unsigned; a string's by its length, then its bytes, two
-        // of one run in the pool equal without reading them; an enum's tag, then its case's fields; a struct's fields
-        // in order.
+        // by part on an explicit stack (K3), a scalar's bits as unsigned; a string's by its length, its kept hash
+        // (AQ252), then its bytes, two of one run in the pool equal without reading them; an enum's tag, then its
+        // case's fields; a struct's fields in order.
         static int32_t _constant_key_order(_checker_t *checker, value_t first, value_t second)
         {
             const model_t *model = checker->model;
@@ -2328,7 +2328,16 @@ namespace pyco_script
                     }
                     core::string_view_t one = string_constant(model, pair.left);
                     core::string_view_t other = string_constant(model, pair.right);
-                    int compared = one.length != other.length ? (one.length < other.length ? -1 : 1) : (one.length > 0 ? memcmp(one.data, other.data, one.length) : 0);
+                    if (one.length != other.length)
+                    {
+                        order = one.length < other.length ? -1 : 1;
+                        continue;
+                    }
+                    // Two of one length by their kept hashes first (AQ252), so keys naming two long constants of one
+                    // length read no byte; their bytes only when the hashes are equal.
+                    uint64_t hash = _key_string_hash(checker, pair.left);
+                    uint64_t other_hash = _key_string_hash(checker, pair.right);
+                    int compared = hash != other_hash ? (hash < other_hash ? -1 : 1) : (one.length > 0 ? memcmp(one.data, other.data, one.length) : 0);
                     order = compared < 0 ? -1 : compared > 0 ? 1 : 0;
                     continue;
                 }

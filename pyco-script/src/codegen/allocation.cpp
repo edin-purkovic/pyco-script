@@ -1685,6 +1685,7 @@ namespace pyco_script
             case ir::opcode_t::trap_message:
             case ir::opcode_t::map_length:
             case ir::opcode_t::map_contains:
+            case ir::opcode_t::map_find:
             case ir::opcode_t::map_next:
             // A key or a value read out of an entry writes its slot when it is a record, its first access; taken as
             // read, so the slot is zeroed first if anything reads it before, which costs nothing it needs.
@@ -1737,6 +1738,9 @@ namespace pyco_script
             case ir::opcode_t::fixed_fill:
             case ir::opcode_t::map_remove:
             case ir::opcode_t::map_clear:
+            // A reference loop's map made its own, and its scalar value stored at a position (005/07 R7).
+            case ir::opcode_t::map_own:
+            case ir::opcode_t::map_value_store:
                 return _slot_effect_t::writes_all;
             case ir::opcode_t::zero:
                 return _slot_effect_t::zeroes;

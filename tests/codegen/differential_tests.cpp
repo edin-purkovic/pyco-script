@@ -1370,3 +1370,128 @@ void targets_with_bindings_run_alike(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
     }
 }
+
+void a_type_holding_a_map_of_itself_runs_alike(test::context_t *context)
+{
+    // 005/07 R12, AQ254: a struct that holds a map of its own type, its record made as an array's (R25): built,
+    // walked, copied, written, compared, written as text and released alike on the interpreter, the evaluator and the
+    // VM, at O0 and optimized, nothing left live. Chains 50,000 deep are released and compared, and one 5,000 deep
+    // written as text, with no recursion on the native stack (06 R47's queue and stacks); and a tree stored in its own
+    // map is copied apart first (R47: no storage reaches itself).
+    struct program_row_t
+    {
+        const char *name;
+        const char *text;
+    };
+#define PYCO_SCRIPT_NODE "node :: struct { value int, children [string: node] }\n\ntotal :: function(&tree node) int {\n    sum := tree.value\n    for child in tree.children {\n        sum += total(child)\n    }\n    return sum\n}\n\n"
+    static const program_row_t PROGRAMS[] = {
+        {"a tree of three", PYCO_SCRIPT_NODE "main :: function() int {\n    root := node{ .value = 1 }\n    leaf := node{ .value = 2 }\n    root.children[\"a\"] = leaf\n    root.children[\"b\"] = node{ .value = 3 }\n    return total(root)\n}\n"},
+        {"a chain 50,000 deep", PYCO_SCRIPT_NODE "main :: function() int {\n    chain := node{ .value = 0 }\n    for step in 1 ..< 50000 {\n        next := node{ .value = step }\n        next.children[\"next\"] = chain\n        chain = next\n    }\n    return chain.value + chain.children.length()\n}\n"},
+        {"a tree stored in its own map", PYCO_SCRIPT_NODE "main :: function() int {\n    tree := node{ .value = 1 }\n    tree.children[\"a\"] = node{ .value = 2 }\n    tree.children[\"self\"] = tree\n    return total(tree)\n}\n"},
+        {"two chains 50,000 deep compared", PYCO_SCRIPT_NODE "chain :: function(depth int) node {\n    made := node{ .value = 0 }\n    for step in 1 ..< depth {\n        next := node{ .value = step }\n        next.children[\"next\"] = made\n        made = next\n    }\n    return made\n}\n\nmain :: function() (bool, bool) {\n    a := chain(50000)\n    b := chain(50000)\n    c := chain(49999)\n    return a == b, a == c\n}\n"},
+        {"a chain 5,000 deep written as text", PYCO_SCRIPT_NODE "main :: function() int {\n    made := node{ .value = 0 }\n    for step in 1 ..< 5000 {\n        next := node{ .value = step % 10 }\n        next.children[\"n\"] = made\n        made = next\n    }\n    return \"{made}\".length()\n}\n"},
+        {"a copy written apart", PYCO_SCRIPT_NODE "main :: function() (int, int) {\n    root := node{ .value = 1 }\n    root.children[\"a\"] = node{ .value = 2 }\n    copy := root\n    copy.children[\"b\"] = node{ .value = 5 }\n    return total(root), total(copy)\n}\n"},
+    };
+#undef PYCO_SCRIPT_NODE
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
+    }
+}
+
+void map_reference_bindings_run_alike(test::context_t *context)
+{
+    // 005/07 R20: `if &value := scores[key]` and `if &mutable value := scores[key]`, one key's value bound where the
+    // map holds it, alike on the interpreter, the evaluator and the VM at O0 and optimized: 09's grouping example, a
+    // scalar written back (`map_value_store`) and a record in place (`map_value_element_mutable`), `&` reads, `else
+    // if`, the `else` that inserts, a map through a field and an element with a struct key, writes kept through
+    // `return` and `break`, and, the auditor's condition, a shared map with removed entries, made its own (`map_own`)
+    // before the key's position is taken (`map_find`), so the binding writes the entry it names and the other holder
+    // keeps its own; and an absent key on such a map under `&mutable` and under `&`, the map inserted into after the
+    // `if`, where the hold has ended.
+    struct program_row_t
+    {
+        const char *name;
+        const char *text;
+    };
+#define PYCO_SCRIPT_POINT "point :: struct { x int, y int }\n\n"
+    static const program_row_t PROGRAMS[] = {
+        {"the grouping example", "main :: function() [string: []int] {\n    groups := [string: []int]{}\n    for item in [1, 2, 3, 4, 5] {\n        key := if item % 2 == 0 then \"even\" else \"odd\"\n        if &mutable group := groups[key] {\n            group.push(item)\n        } else {\n            groups[key] = [item]\n        }\n    }\n    return groups\n}\n"},
+        {"a scalar counted in place", "main :: function() [string: int] {\n    counts := [\"a\": 1]\n    for word in [\"a\", \"b\", \"a\", \"c\", \"b\"] {\n        if &mutable count := counts[word] {\n            count += 1\n        } else {\n            counts[word] = 1\n        }\n    }\n    return counts\n}\n"},
+        {"a `&` binding reads", PYCO_SCRIPT_POINT "main :: function() (int, int) {\n    spots := [\"a\": point { .x = 1, .y = 2 }, \"b\": point { .x = 3, .y = 4 }]\n    scores := [\"a\": 10]\n    total := 0\n    if &spot := spots[\"b\"] {\n        total += spot.x + spot.y\n    }\n    if &score := scores[\"z\"] {\n        total += score\n    } else {\n        total += 1000\n    }\n    return total, spots.length()\n}\n"},
+        {"a record written in place, `else if` beside it", PYCO_SCRIPT_POINT "main :: function() [string: point] {\n    spots := [\"a\": point { .x = 1, .y = 2 }]\n    if &mutable spot := spots[\"z\"] {\n        spot.x = 50\n    } else if &mutable other := spots[\"a\"] {\n        other.y += 100\n    } else {\n        spots[\"n\"] = point {}\n    }\n    return spots\n}\n"},
+        {"a shared map with removed entries, scalars", "main :: function() ([string: int], [string: int]) {\n    scores := [\"a\": 1, \"b\": 2, \"c\": 3, \"d\": 4]\n    _ = scores.remove(\"a\")\n    _ = scores.remove(\"b\")\n    kept := scores\n    if &mutable value := scores[\"d\"] {\n        value += 100\n    }\n    return scores, kept\n}\n"},
+        {"a shared map with removed entries, records", PYCO_SCRIPT_POINT "main :: function() ([string: point], [string: point]) {\n    spots := [\"a\": point { .x = 1 }, \"b\": point { .x = 2 }, \"c\": point { .x = 3 }]\n    _ = spots.remove(\"a\")\n    kept := spots\n    if &mutable spot := spots[\"c\"] {\n        spot.y = 9\n    }\n    return spots, kept\n}\n"},
+        {"through a field and an element, a struct key", PYCO_SCRIPT_POINT "holder :: struct { maps [][point: int] }\n\nmain :: function() holder {\n    h := holder { .maps = [[point { .x = 1 }: 5]] }\n    if &mutable n := h.maps[0][point { .x = 1 }] {\n        n *= 3\n    }\n    got := 0\n    if &n := h.maps[0][point { .x = 1 }] {\n        got = n\n    } else {\n        h.maps[0][point { .x = 3 }] = 1\n    }\n    if &n := h.maps[0][point { .x = 2 }] {\n        got += n\n    } else {\n        h.maps[0][point { .x = 3 }] = got\n    }\n    return h\n}\n"},
+        {"an absent key on a shared map with removed entries, both modes, the hold ended with the block", "main :: function() ([string: int], [string: int], int) {\n    scores := [\"a\": 1, \"b\": 2, \"c\": 3]\n    _ = scores.remove(\"a\")\n    kept := scores\n    other := kept\n    got := 0\n    if &mutable value := scores[\"a\"] {\n        value = 100\n    } else {\n        got = -1\n    }\n    if &value := kept[\"c\"] {\n        got += value\n    }\n    if &value := other[\"zz\"] {\n        got += value\n    } else {\n        got -= 10\n    }\n    scores[\"d\"] = 4\n    return scores, kept, got\n}\n"},
+        {"a write kept through `return` and `break`", "bump :: function(&mutable counts [int: int], key int) int {\n    for step in 0 ..< 3 {\n        if &mutable count := counts[key] {\n            count += step\n            if step == 1 {\n                return count\n            }\n        }\n    }\n    return 0\n}\n\nmain :: function() ([int: int], int) {\n    counts := [1: 10, 2: 20]\n    got := bump(&mutable counts, 2)\n    for _ in 0 ..< 2 {\n        if &mutable count := counts[1] {\n            count = 7\n            break\n        }\n    }\n    return counts, got\n}\n"},
+    };
+#undef PYCO_SCRIPT_POINT
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
+    }
+}
+
+void maps_written_through_this_run_alike(test::context_t *context)
+{
+    // AQ260: a map that is a field of `this`, written in a mutable method, alike on the interpreter, the evaluator and
+    // the VM at O0 and optimized. The checker took `this.counts[word]` as the read's `?V`, not an insert of a `V`, so
+    // the value was checked as an optional and the build failed (`faulted`, or `refused`). An insert of a scalar by a
+    // string key and of a record by an int key, a count kept with and without a binding, an insert after a `&`
+    // binding's block, and a reference loop over the map then an insert.
+    struct program_row_t
+    {
+        const char *name;
+        const char *text;
+    };
+#define PYCO_SCRIPT_TALLY "tally :: struct { counts [string: int] }\n\n"
+#define PYCO_SCRIPT_WORDS "main :: function() tally {\n    words := tally {}\n    for word in [\"a\", \"b\", \"a\", \"c\", \"a\"] {\n        words.add(word)\n    }\n    return words\n}\n"
+    static const program_row_t PROGRAMS[] = {
+        {"a scalar inserted by a string key", PYCO_SCRIPT_TALLY "tally.add :: mutable function(word string) {\n    this.counts[word] = 1\n}\n\nmain :: function() int {\n    words := tally {}\n    words.add(\"a\")\n    return words.counts[\"a\"] ?? 0\n}\n"},
+        {"a record inserted by an int key", "point :: struct { x int, y int }\n\ngrid :: struct { cells [int: point] }\n\ngrid.put :: mutable function(key int, x int) {\n    this.cells[key] = point { .x = x, .y = key }\n}\n\nmain :: function() grid {\n    g := grid {}\n    g.put(1, 10)\n    g.put(2, 20)\n    g.put(1, 30)\n    return g\n}\n"},
+        {"a count kept through a binding", PYCO_SCRIPT_TALLY "tally.add :: mutable function(word string) {\n    if &mutable count := this.counts[word] {\n        count += 1\n    } else {\n        this.counts[word] = 1\n    }\n}\n\n" PYCO_SCRIPT_WORDS},
+        {"a count kept without a binding", PYCO_SCRIPT_TALLY "tally.add :: mutable function(word string) {\n    if this.counts.contains(word) {\n        this.counts[word] = (this.counts[word] ?? 0) + 1\n    } else {\n        this.counts[word] = 1\n    }\n}\n\n" PYCO_SCRIPT_WORDS},
+        {"an insert after a `&` binding's block", PYCO_SCRIPT_TALLY "tally.add :: mutable function(word string) int {\n    seen := 0\n    if &count := this.counts[word] {\n        seen = count\n    }\n    this.counts[word] = (this.counts[word] ?? 0) + 10\n    return seen\n}\n\nmain :: function() (tally, int) {\n    words := tally {}\n    seen := 0\n    for word in [\"a\", \"b\", \"a\"] {\n        seen += words.add(word)\n    }\n    return words, seen\n}\n"},
+        {"a reference loop over the map, then an insert", PYCO_SCRIPT_TALLY "tally.bump :: mutable function() {\n    for key, &mutable count in this.counts {\n        count += key.length()\n    }\n    this.counts[\"z\"] = 5\n}\n\nmain :: function() tally {\n    words := tally { .counts = [\"a\": 1, \"bb\": 2] }\n    words.bump()\n    words.bump()\n    return words\n}\n"},
+        {"a record written in place through a binding, else inserted", "point :: struct { x int, y int }\n\nspots :: struct { at [string: point] }\n\nspots.move :: mutable function(name string) {\n    if &mutable spot := this.at[name] {\n        spot.x += 1\n    } else {\n        this.at[name] = point { .y = 7 }\n    }\n}\n\nmain :: function() spots {\n    s := spots {}\n    s.move(\"a\")\n    s.move(\"a\")\n    s.move(\"b\")\n    return s\n}\n"},
+    };
+#undef PYCO_SCRIPT_WORDS
+#undef PYCO_SCRIPT_TALLY
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
+    }
+}
+
+void map_reference_loops_run_alike(test::context_t *context)
+{
+    // 005/07 R7: a reference loop over a map, its values where they are, alike on the interpreter, the evaluator and
+    // the VM at O0 and optimized: a `&` loop reads them; a `&mutable` one writes a scalar back (`map_value_store`) and
+    // a record in place (`map_value_element_mutable`), its key by value, through `continue`, `break` and `return`;
+    // and, the auditor's condition, a shared map with removed entries before its live ones, made its own before the
+    // loop's first position (`map_own`), so each step writes the entry it names and the other holder keeps its own;
+    // and loops nested inside a map's arrays and maps, each inner reference pinning the outer map by its chain.
+    struct program_row_t
+    {
+        const char *name;
+        const char *text;
+    };
+#define PYCO_SCRIPT_POINT "point :: struct { x int, y int }\n\n"
+    static const program_row_t PROGRAMS[] = {
+        {"a `&` loop reads values", "main :: function() int {\n    scores := [\"a\": 1, \"b\": 2]\n    total := 0\n    for &value in scores {\n        total += value\n    }\n    return total\n}\n"},
+        {"a `&mutable` loop writes scalars", "main :: function() [string: int] {\n    scores := [\"a\": 1, \"b\": 2, \"c\": 3]\n    for key, &mutable value in scores {\n        if key == \"b\" {\n            continue\n        }\n        value *= 10\n    }\n    return scores\n}\n"},
+        {"a `&mutable` loop writes records", PYCO_SCRIPT_POINT "main :: function() [string: point] {\n    spots := [\"a\": point { .x = 1, .y = 2 }, \"b\": point { .x = 3, .y = 4 }]\n    for &mutable spot in spots {\n        spot.x += 100\n    }\n    return spots\n}\n"},
+        {"a write kept through `break`", "main :: function() [int: int] {\n    counts := [1: 10, 2: 20, 3: 30]\n    for key, &mutable count in counts {\n        count += 1\n        if key == 2 {\n            break\n        }\n    }\n    return counts\n}\n"},
+        {"a write kept through `return`", PYCO_SCRIPT_POINT "bump :: function(&mutable spots [string: point]) int {\n    for key, &mutable spot in spots {\n        spot.y = 7\n        if key == \"a\" {\n            return 1\n        }\n    }\n    return 0\n}\n\nmain :: function() ([string: point], int) {\n    spots := [\"a\": point { .x = 1, .y = 2 }, \"b\": point { .x = 3, .y = 4 }]\n    done := bump(&mutable spots)\n    return spots, done\n}\n"},
+        {"a shared map with removed entries, scalars", "main :: function() ([string: int], [string: int]) {\n    scores := [\"a\": 1, \"b\": 2, \"c\": 3, \"d\": 4]\n    _ = scores.remove(\"a\")\n    _ = scores.remove(\"b\")\n    kept := scores\n    for &mutable value in scores {\n        value += 100\n    }\n    return scores, kept\n}\n"},
+        {"a shared map with removed entries, records", PYCO_SCRIPT_POINT "main :: function() ([string: point], [string: point]) {\n    spots := [\"a\": point { .x = 1, .y = 2 }, \"b\": point { .x = 3, .y = 4 }, \"c\": point { .x = 5, .y = 6 }]\n    _ = spots.remove(\"a\")\n    kept := spots\n    for &mutable spot in spots {\n        spot.y = 0\n    }\n    return spots, kept\n}\n"},
+        {"nested loops into a map's arrays", PYCO_SCRIPT_POINT "main :: function() ([string: []point], [string: []point]) {\n    lists := [\"a\": [point { .x = 1 }, point { .x = 2 }], \"b\": [point { .x = 3 }]]\n    _ = lists.remove(\"a\")\n    lists[\"c\"] = [point { .y = 4 }]\n    kept := lists\n    for &mutable row in lists {\n        for &mutable spot in row {\n            spot.y += spot.x\n        }\n        row.push(point { .x = 9 })\n    }\n    return lists, kept\n}\n"},
+        {"nested loops into a map's maps", "main :: function() [int: [string: int]] {\n    grid := [1: [\"a\": 1, \"b\": 2], 2: [\"c\": 3]]\n    total := 0\n    for key, &mutable row in grid {\n        for &mutable cell in row {\n            cell += key\n            total += cell\n        }\n        row[\"t\"] = total\n    }\n    return grid\n}\n"},
+    };
+#undef PYCO_SCRIPT_POINT
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
+    }
+}

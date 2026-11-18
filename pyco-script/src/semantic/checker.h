@@ -156,6 +156,7 @@ namespace pyco_script
             uint32_t step_count;
             uint32_t subject; // the loop's subject, where E1101 labels it
             symbol_t element; // its variable, the element itself: a write of it is read by the array (no W0202)
+            bool binding;     // an `if`'s reference binding's (07 R20), which E1101's label names
         };
 
         // A function body's scope (05 R1): one map from name to symbol, since the shadowing ban lets at most one

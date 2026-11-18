@@ -127,6 +127,7 @@ void map_literals_take_their_types(pyco_script::test::context_t *context);
 void map_keys_are_hashable_and_written_once(pyco_script::test::context_t *context);
 void map_values_are_read_and_written(pyco_script::test::context_t *context);
 void map_methods_loops_and_equality_are_checked(pyco_script::test::context_t *context);
+void map_reference_bindings_are_checked(pyco_script::test::context_t *context);
 void map_constants_fold(pyco_script::test::context_t *context);
 // conversion_tests.cpp: every conversion by its target's kind and its operand's (AQ176).
 void conversions_cover_every_pair(pyco_script::test::context_t *context);

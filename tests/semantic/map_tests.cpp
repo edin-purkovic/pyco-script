@@ -84,13 +84,21 @@ void map_values_are_read_and_written(test::context_t *context)
         _one("a compound assignment", "main :: function() [string: int] {\n    counts := [\"a\": 1]\n    counts[\"a\"] += 1\n    return counts\n}\n", "E0905 main.pyco:3 `counts[\"a\"] += 1`\n"),
         _one("an increment", "main :: function() [string: int] {\n    counts := [\"a\": 1]\n    counts[\"a\"]++\n    return counts\n}\n", "E0905 main.pyco:3 `counts[\"a\"]++`\n"),
         _one("a field written through", "point :: struct { x int }\n\nmain :: function() [string: point] {\n    spots := [\"a\": point{}]\n    spots[\"a\"].x = 1\n    return spots\n}\n",
-             "E0905 main.pyco:5 `spots[\"a\"].x`\n  note a map's index reads a copy of its value as an optional: read the value out with `if value := scores[key]`, change it, and assign it back with `scores[key] = value`\n"),
+             "E0905 main.pyco:5 `spots[\"a\"].x`\n  note a map's index reads a copy of its value as an optional: change the value where the map holds it with `if &mutable value := scores[key] { ... }`\n"),
         _one("an element written through", "main :: function() [string: []int] {\n    lists := [\"a\": [1]]\n    lists[\"a\"][0] = 2\n    return lists\n}\n",
-             "E0905 main.pyco:3 `lists[\"a\"][0]`\n  note a map's index reads a copy of its value as an optional: read the value out with `if value := scores[key]`, change it, and assign it back with `scores[key] = value`\n"),
+             "E0905 main.pyco:3 `lists[\"a\"][0]`\n  note a map's index reads a copy of its value as an optional: change the value where the map holds it with `if &mutable value := scores[key] { ... }`\n"),
         _one("a writing method through", "main :: function() [string: []int] {\n    lists := [\"a\": [1]]\n    lists[\"a\"].push(2)\n    return lists\n}\n",
-             "E0905 main.pyco:3 `lists[\"a\"].push(2)`\n  note a map's index reads a copy of its value as an optional: read the value out with `if value := scores[key]`, change it, and assign it back with `scores[key] = value`\n"),
+             "E0905 main.pyco:3 `lists[\"a\"].push(2)`\n  note a map's index reads a copy of its value as an optional: change the value where the map holds it with `if &mutable value := scores[key] { ... }`\n"),
         _one("a `&mutable` argument through", "grow :: function(&mutable items []int) {\n    items.push(1)\n}\n\nmain :: function() [string: []int] {\n    lists := [\"a\": [1]]\n    grow(&mutable lists[\"a\"])\n    return lists\n}\n",
-             "E0905 main.pyco:7 `lists[\"a\"]`\n  note a map's index reads a copy of its value as an optional: read the value out with `if value := scores[key]`, change it, and assign it back with `scores[key] = value`\n"),
+             "E0905 main.pyco:7 `lists[\"a\"]`\n  note a map's index reads a copy of its value as an optional: change the value where the map holds it with `if &mutable value := scores[key] { ... }`\n"),
+        // AQ260: through `this` in a mutable method, as through a variable: an insert of the map's value type, and
+        // E0905 for a compound assignment and a write through the map's element, a field or an element (on 29cc9ee
+        // E0802 and E0914).
+        _one("an insert through `this`", "point :: struct { x int }\n\ntally :: struct { counts [string: int], spots [string: point] }\n\ntally.add :: mutable function(word string) {\n    this.counts[word] = 1\n}\n\nmain :: function() int {\n    t := tally {}\n    t.add(\"a\")\n    return t.counts.length()\n}\n", ""),
+        _one("an insert of the wrong type through `this`", "point :: struct { x int }\n\ntally :: struct { counts [string: int], spots [string: point] }\n\ntally.add :: mutable function(word string) {\n    this.counts[word] = \"one\"\n}\n\nmain :: function() int {\n    t := tally {}\n    t.add(\"a\")\n    return t.counts.length()\n}\n", "E0316 main.pyco:6 `\"one\"`\n"),
+        _one("a compound assignment through `this`", "point :: struct { x int }\n\ntally :: struct { counts [string: int], spots [string: point] }\n\ntally.add :: mutable function(word string) {\n    this.counts[word] += 1\n}\n\nmain :: function() int {\n    t := tally {}\n    t.add(\"a\")\n    return t.counts.length()\n}\n", "E0905 main.pyco:6 `this.counts[word] += 1`\n"),
+        _one("a field written through `this`'s map", "point :: struct { x int }\n\ntally :: struct { counts [string: int], spots [string: point] }\n\ntally.add :: mutable function(word string) {\n    this.spots[word].x = 1\n}\n\nmain :: function() int {\n    t := tally {}\n    t.add(\"a\")\n    return t.counts.length()\n}\n", "E0905 main.pyco:6 `this.spots[word].x`\n  note a map's index reads a copy of its value as an optional: change the value where the map holds it with `if &mutable value := scores[key] { ... }`\n"),
+        _one("an element written through `this`'s map", "holder :: struct { lists [string: []int] }\n\nholder.set :: mutable function(w string) {\n    this.lists[w][0] = 2\n}\n\nmain :: function() int {\n    h := holder { .lists = [\"a\": [5]] }\n    h.set(\"a\")\n    return h.lists.length()\n}\n", "E0905 main.pyco:4 `this.lists[w][0]`\n  note a map's index reads a copy of its value as an optional: change the value where the map holds it with `if &mutable value := scores[key] { ... }`\n"),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }
@@ -119,6 +127,37 @@ void map_methods_loops_and_equality_are_checked(test::context_t *context)
         _one("equality", "main :: function() (bool, bool) {\n    a := [\"x\": 1]\n    b := [\"x\": 1]\n    return a == b, a != b\n}\n", ""),
         _one("a length() in a body is no constant (18, AQ244)", "main :: function() int {\n    return 7 / ([\"a\": 1].length() - 1)\n}\n", ""),
         _one("an order", "main :: function() bool {\n    a := [\"x\": 1]\n    return a < a\n}\n", "E0302 main.pyco:3 `a < a`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void map_reference_bindings_are_checked(test::context_t *context)
+{
+    // R20: `if &value := scores[key]` and `if &mutable value := scores[key]`, `else if` and an `else` that inserts;
+    // E0916 for a value that is no map's index, an optional or an array's element; E0909 for a temporary map; E0915
+    // for a `&mutable` binding into a map that can't be assigned, each at the map (AQ259); E1101 for the map used in
+    // the block, labelled as the binding's; and E0408 for a `&` binding written.
+    const program_case_t PROGRAMS[] = {
+        _one("the forms, the `else` inserting", "main :: function() (int, [string: []int]) {\n    scores := [\"ana\": 3]\n    groups := [string: []int]{}\n    total := 0\n    if &score := scores[\"ana\"] {\n        total += score\n    }\n    if &mutable score := scores[\"bo\"] {\n        score += 1\n    } else if &mutable other := scores[\"ana\"] {\n        other *= 2\n    } else {\n        scores[\"bo\"] = 1\n    }\n    if &mutable group := groups[\"a\"] {\n        group.push(1)\n    } else {\n        groups[\"a\"] = [1]\n    }\n    return total, groups\n}\n",
+             ""),
+        _one("a binding of an optional", "find :: function() ?int {\n    return 3\n}\n\nmain :: function() int {\n    maybe := find()\n    if &value := maybe {\n        return value\n    }\n    return 0\n}\n",
+             "E0916 main.pyco:7 `maybe`\n"),
+        _one("a binding of an array's element", "main :: function() int {\n    values := [1, 2]\n    if &value := values[0] {\n        return value\n    }\n    return 0\n}\n",
+             "E0916 main.pyco:3 `values[0]`\n"),
+        _one("a binding into a temporary map", "main :: function() int {\n    if &value := [\"a\": 1][\"a\"] {\n        return value\n    }\n    return 0\n}\n",
+             "E0909 main.pyco:2 `[\"a\": 1]`\n"),
+        _one("a binding into a call's map", "make :: function() [string: int] {\n    return [\"a\": 1]\n}\n\nmain :: function() int {\n    if &value := make()[\"a\"] {\n        return value\n    }\n    return 0\n}\n",
+             "E0909 main.pyco:6 `make()`\n"),
+        _one("a `&mutable` binding into a by-value parameter", "f :: function(scores [string: int]) int {\n    if &mutable value := scores[\"a\"] {\n        value = 0\n    }\n    return scores.length()\n}\n\nmain :: function() int {\n    return f([\"a\": 1])\n}\n",
+             "E0915 main.pyco:2 `scores`\n"),
+        _one("a `&mutable` binding into a constant", "BASE :: [\"a\": 1]\n\nmain :: function() int {\n    if &mutable value := BASE[\"a\"] {\n        value = 0\n    }\n    return 0\n}\n",
+             "E0915 main.pyco:4 `BASE`\n"),
+        _one("a `&mutable` binding into `this` in a plain method", "tally :: struct { counts [string: int] }\n\ntally.bump :: function() int {\n    if &mutable count := this.counts[\"a\"] {\n        count += 1\n    }\n    return this.counts.length()\n}\n\nmain :: function() int {\n    t := tally{ .counts = [\"a\": 1] }\n    return t.bump()\n}\n",
+             "E0915 main.pyco:4 `this.counts`\n"),
+        _one("the map used inside the block", "main :: function() int {\n    scores := [\"a\": 1]\n    if &value := scores[\"a\"] {\n        return value + scores.length()\n    }\n    return 0\n}\n",
+             "E1101 main.pyco:4 `scores`\n  label main.pyco:3 `scores[\"a\"]` the reference binding holds it here\n"),
+        _one("a `&` binding written", "main :: function() int {\n    scores := [\"a\": 1]\n    if &value := scores[\"a\"] {\n        value = 2\n    }\n    return scores.length()\n}\n",
+             "E0408 main.pyco:4 `value`\n"),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }

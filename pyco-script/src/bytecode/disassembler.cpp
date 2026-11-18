@@ -668,7 +668,7 @@ namespace pyco_script
                 registers_of(instruction, &used);
                 _text(disassembly, core::text(" "));
                 _register(disassembly, instruction.a);
-                if (instruction.opcode != opcode_t::map_clear)
+                if (instruction.opcode != opcode_t::map_clear && instruction.opcode != opcode_t::map_own)
                 {
                     _text(disassembly, core::text(", "));
                     _register(disassembly, instruction.b);

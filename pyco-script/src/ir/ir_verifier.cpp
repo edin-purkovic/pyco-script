@@ -565,9 +565,9 @@ namespace pyco_script
         }
 
         // An element by reference (plans/005-data 06 R4, R43): its first access a whole element slot, its second a
-        // dynamic or a fixed array whose element is a record of the slot's type, its index of any integer type, and its
-        // immediate 0 or 1; bound for writing, the array it makes its own is no place inside an optional or an enum,
-        // which only their whole writes write.
+        // dynamic or a fixed array whose element is a record of the slot's type, or a map whose value is (07 R7), its
+        // index, or the map's position, of any integer type, and its immediate 0 or 1; bound for writing, the array or
+        // the map it makes its own is no place inside an optional or an enum, which only their whole writes write.
         static bool _check_element_reference(_verifier_t *verifier, uint32_t instruction)
         {
             const function_t *function = verifier->function;
@@ -576,7 +576,8 @@ namespace pyco_script
             const access_t &bound = function->accesses.data[row.first_access];
             type_t array = _access_type(verifier, row, 1);
             bool dynamic = is_array(program, array);
-            type_t element = dynamic ? array_element(program, array) : is_fixed(program, array) ? fixed_element(program, array) : TYPE_NONE;
+            // A map's value at a live entry's position (005/07 R7), as an array's element at an index.
+            type_t element = dynamic ? array_element(program, array) : is_fixed(program, array) ? fixed_element(program, array) : is_map(program, array) ? map_value(program, array) : TYPE_NONE;
             bool held = bound.slot < function->slots.count && function->slots.data[bound.slot].kind == slot_kind_t::element && bound.index_count == 0 && is_structure(element) &&
                         same(function->slots.data[bound.slot].type, element) && is_integer(_type(function, function->operands.data[row.first_operand])) && row.immediate <= 1;
             if (!held)
@@ -591,7 +592,7 @@ namespace pyco_script
             return true;
         }
 
-        static const char _SOURCE_MEETS_ARRAY[] = "a record stored, pushed or inserted into an array from a place that holds the array's word, or a word of a storage the array lies in, so the array's storage would hold itself (06 R25)";
+        static const char _SOURCE_MEETS_ARRAY[] = "a record stored, pushed or inserted into an array or a map from a place that holds its word, or a word of a storage it lies in, so its storage would hold itself (06 R25, 07 R12)";
 
         // Whether a writing row's record source meets its array's chain of places (06 R25, AQ227): ir::meets_chain, the
         // test the builder copies such a source by (AQ232), each access held within the function's path first.
@@ -892,7 +893,7 @@ namespace pyco_script
         // Whether a map's operation changes its map.
         static bool _changes_its_map(opcode_t opcode)
         {
-            return opcode == opcode_t::map_insert || opcode == opcode_t::map_remove || opcode == opcode_t::map_clear;
+            return opcode == opcode_t::map_insert || opcode == opcode_t::map_remove || opcode == opcode_t::map_clear || opcode == opcode_t::map_own || opcode == opcode_t::map_value_store;
         }
 
         // A key's or a value's place in a map's operation: a slot of its type, the next access, when it is a record,
@@ -946,11 +947,27 @@ namespace pyco_script
             case opcode_t::map_insert:
                 held = _map_part_held(verifier, row, key, &access, &operand);
                 held = _map_part_held(verifier, row, value, &access, &operand) && held;
+                // A record value from a place that meets the map's chain would leave the map's storage holding itself
+                // (07 R12, 06 R47): the builder copies such a value first by the same test.
+                if (held && is_structure(value) && _source_meets_array(verifier, row, map_access, access - 1))
+                {
+                    return _fail(verifier, row.block, instruction, _SOURCE_MEETS_ARRAY);
+                }
                 break;
             case opcode_t::map_contains:
+            case opcode_t::map_find:
                 held = _map_part_held(verifier, row, key, &access, &operand);
                 results = 1;
-                result = TYPE_BOOL;
+                result = opcode == opcode_t::map_find ? TYPE_INT32 : TYPE_BOOL;
+                break;
+            case opcode_t::map_own:
+                break; // the map alone (R7)
+            case opcode_t::map_value_store:
+                // A live position, an int32, and a scalar value of the map's value type (R7): a record value is bound
+                // by `element_reference` instead.
+                operand = 2;
+                held = !is_structure(value) && row.operand_count == 2 && same(function->values.data[function->operands.data[row.first_operand]._value].type, TYPE_INT32) &&
+                       same(function->values.data[function->operands.data[row.first_operand + 1]._value].type, value);
                 break;
             case opcode_t::map_keys:
             case opcode_t::map_values:

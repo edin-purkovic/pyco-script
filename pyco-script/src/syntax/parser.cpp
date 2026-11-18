@@ -3930,9 +3930,16 @@ namespace pyco_script
             diagnostics::edit(parser->diagnostics, _gap(parser, written - 1, written), core::text(" "));
         }
 
-        // Whether names and blanks joined by commas, then `:=`, begin the condition at the current token.
+        // Whether names and blanks joined by commas, then `:=`, begin the condition at the current token, or `&` or
+        // `&mutable` and one name or blank, then `:=` (07 R20).
         static bool _binds(const _parser_t *parser)
         {
+            if (_kind(parser) == token_kind_t::ampersand)
+            {
+                uint32_t named = _kind_ahead(parser, 1) == token_kind_t::keyword_mutable ? 2 : 1;
+                token_kind_t bound = _kind_ahead(parser, named);
+                return (bound == token_kind_t::identifier || bound == token_kind_t::blank) && _kind_ahead(parser, named + 1) == token_kind_t::colon_equal;
+            }
             for (uint32_t at = parser->at; at < parser->last; at += 2)
             {
                 token_kind_t bound = kind(parser->tokens[at]);
@@ -3950,7 +3957,9 @@ namespace pyco_script
         }
 
         // An `if`'s or `else if`'s condition: an expression, or `names := value`, which binds the value of an optional
-        // or each value of a result's success (08), a name for each, which the checker counts.
+        // or each value of a result's success (08), a name for each, which the checker counts; or `&name := value` or
+        // `&mutable name := value`, which binds one key's value in a map's storage (09, 07 R20), the node's flags
+        // NODE_REFERENCE and NODE_MUTABLE as a reference loop's.
         static uint32_t _condition(_parser_t *parser)
         {
             if (!_binds(parser))
@@ -3959,6 +3968,18 @@ namespace pyco_script
             }
             uint32_t first_token = parser->at;
             uint32_t mark = _mark(parser);
+            uint8_t flags = 0;
+            if (_kind(parser) == token_kind_t::ampersand)
+            {
+                _advance(parser);
+                flags = NODE_REFERENCE;
+                if (_kind(parser) == token_kind_t::keyword_mutable)
+                {
+                    _advance(parser);
+                    flags |= NODE_MUTABLE;
+                }
+            }
+            uint32_t names_token = parser->at;
             while (!parser->skipping && _kind(parser) != token_kind_t::colon_equal)
             {
                 _pend(parser, _leaf(parser, _kind(parser) == token_kind_t::blank ? node_kind_t::blank : node_kind_t::name));
@@ -3971,10 +3992,10 @@ namespace pyco_script
             {
                 return _drop(parser, mark);
             }
-            uint32_t bindings = _list(parser, node_kind_t::bindings, mark, first_token, _previous(parser));
+            uint32_t bindings = _list(parser, node_kind_t::bindings, mark, names_token, _previous(parser));
             _advance(parser); // `:=`
             uint32_t value = _header_expression(parser, 0);
-            return parser->skipping ? 0 : _node(parser, node_kind_t::binding_condition, first_token, _previous(parser), bindings, value);
+            return parser->skipping ? 0 : _node(parser, node_kind_t::binding_condition, first_token, _previous(parser), bindings, value, flags);
         }
 
         // `if c { } else if d { } else { }`, one node however many `else if`s it has (R2), its conditions and blocks

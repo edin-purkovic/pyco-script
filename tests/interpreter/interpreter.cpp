@@ -262,11 +262,22 @@ namespace pyco_script
             }
         }
 
+        struct _map_t;
+
+        // What a release has let go of and not yet walked (06 R25, 07 R12): storages queued through their `owner` word,
+        // maps through their `next`, each walked by `_drain_released`, so a tree of any depth through arrays and maps
+        // is released in no native recursion.
+        struct _released_t
+        {
+            _array_t *arrays;
+            _map_t *maps;
+        };
+
         // An array's count down; at 0 a slice frees its header and lets go of its owner (owners never chain), a storage
         // whose elements hold nothing counted is freed, and one whose elements do is queued through its `owner` word,
         // free at count 0, for `_drain_released` to walk and free once the leaves in hand are done (06 R25): so the
         // oracle too releases a tree of any depth in no native recursion, as the VM does.
-        static void _release_word(const _machine_t *machine, uint64_t leaf, _array_t **queue)
+        static void _release_word(const _machine_t *machine, uint64_t leaf, _released_t *queue)
         {
             if (leaf == 0 || _array(leaf)->count == _PROGRAMS || --_array(leaf)->count != 0)
             {
@@ -285,23 +296,31 @@ namespace pyco_script
             }
             if (ir::is_structure(array->element) && ir::holds_strings(machine->program, array->element) && array->length > 0)
             {
-                array->owner = *queue;
-                *queue = array;
+                array->owner = queue->arrays;
+                queue->arrays = array;
                 return;
             }
             core::free(machine->allocator, array, static_cast<size_t>(_array_bytes(array)), alignof(_array_t));
         }
 
-        static void _release_all_into(const _machine_t *machine, ir::type_t type, const uint64_t *leaves, _array_t **queue);
+        static void _release_all_into(const _machine_t *machine, ir::type_t type, const uint64_t *leaves, _released_t *queue);
+
+        static void _drain_maps(const _machine_t *machine, _released_t *queue);
 
         // The queued storages, each one's elements released as records, which may queue more, then freed, its `owner`
-        // null again as a storage's is before its bytes are read or freed.
-        static void _drain_released(const _machine_t *machine, _array_t **queue)
+        // null again as a storage's is before its bytes are read or freed; and the queued maps likewise
+        // (`_drain_maps`), until neither list holds anything.
+        static void _drain_released(const _machine_t *machine, _released_t *queue)
         {
-            while (*queue != nullptr)
+            while (queue->arrays != nullptr || queue->maps != nullptr)
             {
-                _array_t *storage = *queue;
-                *queue = storage->owner;
+                if (queue->arrays == nullptr)
+                {
+                    _drain_maps(machine, queue);
+                    continue;
+                }
+                _array_t *storage = queue->arrays;
+                queue->arrays = storage->owner;
                 storage->owner = nullptr;
                 for (uint32_t index = 0; index < storage->length; index++)
                 {
@@ -313,7 +332,7 @@ namespace pyco_script
 
         static void _release_array(const _machine_t *machine, uint64_t leaf)
         {
-            _array_t *queue = nullptr;
+            _released_t queue = {};
             _release_word(machine, leaf, &queue);
             _drain_released(machine, &queue);
         }
@@ -337,6 +356,7 @@ namespace pyco_script
             ir::type_t value;
             uint32_t key_stride;   // its key's leaves
             uint32_t value_stride; // its value's leaves
+            _map_t *next;          // the next map a release has queued, while this one is queued (07 R12)
         };
 
         static _map_t *_map(uint64_t leaf)
@@ -388,7 +408,7 @@ namespace pyco_script
             {
                 slots *= 2;
             }
-            _map_t shape = {.count = 1, .length = 0, .capacity = capacity, .slots = slots, .key = key, .value = value, .key_stride = _stride_of(machine, key), .value_stride = _stride_of(machine, value)};
+            _map_t shape = {.count = 1, .length = 0, .capacity = capacity, .slots = slots, .key = key, .value = value, .key_stride = _stride_of(machine, key), .value_stride = _stride_of(machine, value), .next = nullptr};
             uint64_t bytes = _map_bytes(&shape);
             _map_t *made = static_cast<_map_t *>(core::allocate(machine->allocator, static_cast<size_t>(bytes), alignof(_map_t)));
             if (made == nullptr)
@@ -493,18 +513,44 @@ namespace pyco_script
             }
         }
 
-        static void _release_all_into(const _machine_t *machine, ir::type_t type, const uint64_t *leaves, _array_t **queue);
+        static void _release_all_into(const _machine_t *machine, ir::type_t type, const uint64_t *leaves, _released_t *queue);
 
-        // A map's count down; at 0 its keys and values released, its arrays queued as `_release_word` queues them, and
-        // it freed. A map's keys hold strings alone and its values nest no deeper than its type (07-1: a type holding a
-        // map of itself is 07-2's), so the walk here is bounded by the type's nesting.
-        static void _release_map_word(const _machine_t *machine, uint64_t leaf, _array_t **queue)
+        static void _release_entries(const _machine_t *machine, _map_t *map, _released_t *queue);
+
+        // A map's count down; at 0 it is queued, as a storage whose elements hold counted leaves is (07 R12), when
+        // its keys or its values are records, else freed: `_drain_maps` releases its entries and frees it, so a type
+        // holding a map of itself, a chain of any depth, is released in no native recursion.
+        static void _release_map_word(const _machine_t *machine, uint64_t leaf, _released_t *queue)
         {
             if (leaf == 0 || _map(leaf)->count == _PROGRAMS || --_map(leaf)->count != 0)
             {
                 return;
             }
             _map_t *map = _map(leaf);
+            if ((ir::is_structure(map->key) || ir::is_structure(map->value)) && map->length > 0)
+            {
+                map->next = queue->maps;
+                queue->maps = map;
+                return;
+            }
+            core::free(machine->allocator, map, static_cast<size_t>(_map_bytes(map)), alignof(_map_t));
+        }
+
+        // The queued maps, each one's keys and values released as records, which may queue more, then freed.
+        static void _drain_maps(const _machine_t *machine, _released_t *queue)
+        {
+            while (queue->maps != nullptr)
+            {
+                _map_t *map = queue->maps;
+                queue->maps = map->next;
+                map->next = nullptr;
+                _release_entries(machine, map, queue);
+            }
+        }
+
+        // A queued map's keys and values released, then the map freed.
+        static void _release_entries(const _machine_t *machine, _map_t *map, _released_t *queue)
+        {
             for (uint32_t at = 0; at < map->length; at++)
             {
                 uint64_t *entry = _map_entry(map, at);
@@ -520,11 +566,11 @@ namespace pyco_script
             core::free(machine->allocator, map, static_cast<size_t>(_map_bytes(map)), alignof(_map_t));
         }
 
-        static void _drain_released(const _machine_t *machine, _array_t **queue);
+        static void _drain_released(const _machine_t *machine, _released_t *queue);
 
         static void _release_map(const _machine_t *machine, uint64_t leaf)
         {
-            _array_t *queue = nullptr;
+            _released_t queue = {};
             _release_map_word(machine, leaf, &queue);
             _drain_released(machine, &queue);
         }
@@ -610,7 +656,7 @@ namespace pyco_script
             }
         }
 
-        static void _release_all_into(const _machine_t *machine, ir::type_t type, const uint64_t *leaves, _array_t **queue)
+        static void _release_all_into(const _machine_t *machine, ir::type_t type, const uint64_t *leaves, _released_t *queue)
         {
             core::view_t<const uint32_t> counted = _strings_of(machine, type);
             for (uint32_t index = 0; index < counted.count; index++)
@@ -633,7 +679,7 @@ namespace pyco_script
 
         static void _release_all(const _machine_t *machine, ir::type_t type, const uint64_t *leaves)
         {
-            _array_t *queue = nullptr;
+            _released_t queue = {};
             _release_all_into(machine, type, leaves, &queue);
             _drain_released(machine, &queue);
         }
@@ -1678,7 +1724,7 @@ namespace pyco_script
             uint64_t word = *_leaf(const_cast<_machine_t *>(machine), frame, row, map_access);
             uint64_t length = _map_length(word);
             bool shared = word != 0 && _map(word)->count != 1;
-            bool search = opcode == ir::opcode_t::map_lookup || opcode == ir::opcode_t::map_remove || opcode == ir::opcode_t::map_contains || opcode == ir::opcode_t::map_insert;
+            bool search = opcode == ir::opcode_t::map_lookup || opcode == ir::opcode_t::map_remove || opcode == ir::opcode_t::map_contains || opcode == ir::opcode_t::map_insert || opcode == ir::opcode_t::map_find;
             if (search && ir::is_structure(key))
             {
                 // Its strings' bytes, each a counted leaf of the key's slot that is a string.
@@ -1696,7 +1742,8 @@ namespace pyco_script
             uint64_t &copied = bytes[static_cast<uint32_t>(unpaid_class_t::copied)];
             uint64_t &rebuilt = bytes[static_cast<uint32_t>(unpaid_class_t::rebuilt)];
             uint64_t &counted = bytes[static_cast<uint32_t>(unpaid_class_t::counted)];
-            if ((opcode == ir::opcode_t::map_insert || opcode == ir::opcode_t::map_remove) && shared)
+            bool owning = opcode == ir::opcode_t::map_insert || opcode == ir::opcode_t::map_remove || opcode == ir::opcode_t::map_own || opcode == ir::opcode_t::map_value_store;
+            if (owning && shared)
             {
                 copied += length * (key_leaves + value_leaves);
                 counted += length * (key_counted + value_counted);
@@ -1733,6 +1780,9 @@ namespace pyco_script
                 break;
             case ir::opcode_t::map_clear:
                 counted += word != 0 && !shared ? length * (key_counted + value_counted) : 0;
+                break;
+            case ir::opcode_t::map_value_store:
+                copied += value_leaves; // a scalar value (R7)
                 break;
             case ir::opcode_t::map_keys:
             case ir::opcode_t::map_values:
@@ -1776,7 +1826,7 @@ namespace pyco_script
             // The key, for the operations that take one: a record's slot, or a scalar's value read into `key_bits`.
             uint64_t key_bits = 0;
             const uint64_t *key = nullptr;
-            if (opcode == ir::opcode_t::map_lookup || opcode == ir::opcode_t::map_remove || opcode == ir::opcode_t::map_contains || opcode == ir::opcode_t::map_insert)
+            if (opcode == ir::opcode_t::map_lookup || opcode == ir::opcode_t::map_remove || opcode == ir::opcode_t::map_contains || opcode == ir::opcode_t::map_insert || opcode == ir::opcode_t::map_find)
             {
                 if (key_record)
                 {
@@ -1793,6 +1843,10 @@ namespace pyco_script
             {
             case ir::opcode_t::map_contains:
                 machine->values.data[frame->base + row.first_result] = found != UINT32_MAX ? 1 : 0;
+                return true;
+            case ir::opcode_t::map_find:
+                // The key's live position, or -1 (R20): the oracle's entries are all live, a position each.
+                machine->values.data[frame->base + row.first_result] = found != UINT32_MAX ? found : static_cast<uint64_t>(int64_t{-1});
                 return true;
             case ir::opcode_t::map_lookup:
             {
@@ -1902,6 +1956,37 @@ namespace pyco_script
                     _map_reindex(machine, map);
                 }
                 return true;
+            case ir::opcode_t::map_own:
+            case ir::opcode_t::map_value_store:
+            {
+                // A reference loop's (R7): the map made its own, a shared one copied, an empty one left so; then a
+                // store's live position checked, outside the entries `index_out_of_bounds`, and its value replaced.
+                if (*at != 0 && _map(*at)->count != 1)
+                {
+                    bool limited = false;
+                    if (_own_map(machine, at, key_type, value_type, length, &limited) == nullptr)
+                    {
+                        if (limited)
+                        {
+                            _trapped(outcome, ir::trap_t::out_of_memory, row.range, frame->function);
+                            return true;
+                        }
+                        return false;
+                    }
+                }
+                if (opcode == ir::opcode_t::map_own)
+                {
+                    return true;
+                }
+                uint64_t position = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(_read(machine, *frame, operands[0]))));
+                if (position >= _map_length(*at))
+                {
+                    _trapped(outcome, ir::trap_t::index_out_of_bounds, row.range, frame->function);
+                    return true;
+                }
+                _map_entry(_map(*at), static_cast<uint32_t>(position))[key_stride] = _read(machine, *frame, operands[1]);
+                return true;
+            }
             default:
                 break;
             }
@@ -2303,6 +2388,37 @@ namespace pyco_script
             const ir::program_t *program = machine->program;
             const ir::function_t &function = program->functions.data[frame->function];
             ir::type_t type = _access_type(machine, *frame, row, 1);
+            if (ir::is_map(program, type))
+            {
+                // A map's value at a live entry's position (005/07 R7): bound for writing, the map made its own first,
+                // which a `&mutable` loop's `map_own` already did; outside the entries `index_out_of_bounds`.
+                uint64_t *at = _leaf(machine, *frame, row, 1);
+                ir::type_t key = ir::map_key(program, type);
+                ir::type_t value = ir::map_value(program, type);
+                if (row.immediate != 0 && *at != 0 && _map(*at)->count != 1)
+                {
+                    bool limited = false;
+                    if (_own_map(machine, at, key, value, _map_length(*at), &limited) == nullptr)
+                    {
+                        if (limited)
+                        {
+                            _trapped(outcome, ir::trap_t::out_of_memory, row.range, frame->function);
+                            return true;
+                        }
+                        return false;
+                    }
+                }
+                uint64_t position = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(_read(machine, *frame, function.operands.data[row.first_operand]))));
+                if (position >= _map_length(*at))
+                {
+                    _trapped(outcome, ir::trap_t::index_out_of_bounds, row.range, frame->function);
+                    return true;
+                }
+                _map_t *map = _map(*at);
+                const ir::access_t &bound = function.accesses.data[row.first_access];
+                machine->bindings.data[frame->bindings + bound.slot] = reinterpret_cast<uintptr_t>(_map_entry(map, static_cast<uint32_t>(position)) + map->key_stride) | 1;
+                return true;
+            }
             bool fixed = ir::is_fixed(program, type);
             ir::type_t element = fixed ? ir::fixed_element(program, type) : ir::array_element(program, type);
             uint64_t *at = _leaf(machine, *frame, row, 1);

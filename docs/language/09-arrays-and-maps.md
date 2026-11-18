@@ -106,7 +106,24 @@ main :: function() int {
   element (`scores["ana"] += 1`) is an error (E0905) whose fix writes `scores["ana"] = (scores["ana"] ?? 0) + 1`.
   So is a write through a map's element, which would change a copy: a field (`spots["a"].x = 1`), an element
   (`lists["a"][0] = 2`), a writing method (`lists["a"].push(2)`) or a `&mutable` argument (`grow(&mutable
-  lists["a"])`). The error's note writes the value read out, changed, and assigned back with `scores[key] = value`.
+  lists["a"])`). The error's note writes the change in place, with the binding below.
+- **`if &value := scores[key] { ... } else { ... }`** and **`if &mutable value := scores[key] { ... } else
+  { ... }`** bind one key's value where the map holds it: one lookup, and no copy. The first block runs when the key
+  is present, and `value` is the value itself: read-only after `&` (assigning it is an error, E0408), and written
+  through after `&mutable`, which changes the map at once. The `else` block runs when the key is absent. The form is
+  an `if`'s header's, `else if`'s included, and binds one name; the expression after it must be a map's index, and
+  anything else is an error (E0916). The map is a place as a reference loop's collection is
+  ([Iteration](#iteration)): a temporary is an error (E0909), and for `&mutable` the map must be assignable (E0915),
+  which then makes its storage its own first. Each error points at the map, the index less its last key (`scores`,
+  `make()`, `this.counts`). Inside the first block the map is held as a reference loop holds its
+  collection: any use of it is an error (E1101), reads included. The `else` block holds nothing, so it may insert
+  the key.
+- **A value that is itself a container** is changed in place by the binding: `if &mutable list := groups[key] {
+  list.push(item) }`. Read out, changed and assigned back (`list := groups[key] ?? []int{}`, then `list.push(item)`
+  and `groups[key] = list`), it is a copy that shares the map's storage, so the push copies the whole list first
+  ([11](11-values-and-references.md)): grouping n items under one key that way costs O(n²), and through the binding
+  O(n). A compound assignment (`scores["ana"] = (scores["ana"] ?? 0) + 1`) stays the form that inserts an absent
+  key, which the binding does not.
 
 ```pyco
 main :: function() ([4]int, int, []int) {
@@ -181,6 +198,82 @@ main :: function() int {
     counts := [string: int]{}
     counts["a"] += 1   # expect error E0905 at 'counts["a"] += 1'
     return counts.length()
+}
+```
+
+```pyco
+main :: function() ([string: []int], int) {
+    groups := [string: []int]{}
+    for item in [1, 2, 3, 4, 5] {
+        key := if item % 2 == 0 then "even" else "odd"
+        if &mutable group := groups[key] {
+            group.push(item)
+        } else {
+            groups[key] = [item]
+        }
+    }
+    total := 0
+    if &odd := groups["odd"] {
+        total = odd.length()
+    }
+    return groups, total
+}
+# expect: ["odd": [1, 3, 5], "even": [2, 4]], 3
+```
+
+A map in a field is written so too, `this`'s in a mutable method included:
+
+```pyco
+tally :: struct { counts [string: int] }
+
+tally.add :: mutable function(word string) {
+    if &mutable count := this.counts[word] {
+        count += 1
+    } else {
+        this.counts[word] = 1
+    }
+}
+
+main :: function() [string: int] {
+    words := tally {}
+    for word in ["a", "b", "a"] {
+        words.add(word)
+    }
+    return words.counts
+}
+# expect: ["a": 2, "b": 1]
+```
+
+```pyco
+main :: function() int {
+    scores := ["ana": 3]
+    if &score := scores["ana"] {
+        return score + scores.length()   # expect error E1101 at "scores"
+    }
+    return 0
+}
+```
+
+```pyco
+f :: function(scores [string: int]) int {
+    if &mutable score := scores["ana"] {   # expect error E0915 at "scores"
+        score += 1
+    }
+    return scores.length()
+}
+
+main :: function() int {
+    return f(["ana": 3])
+}
+```
+
+```pyco
+main :: function() int {
+    values := [1, 2]
+    if &value := values[0] {   # expect error E0916 at "values[0]"
+        return value
+    }
+    return 0
 }
 ```
 
@@ -351,12 +444,12 @@ map, or for each value of a range ([04](04-statements.md#for)). Iterating anythi
   the snapshot, and the change costs one copy of the storage, only if it happens.
 - **A reference loop (`&item`, `&mutable item`) holds the collection exclusively** while it runs: anything else in the
   body that uses the collection is an error ([11](11-values-and-references.md#exclusivity)). That is what lets `item`
-  be the element itself. Its subject must be a variable, or a field or element of one; a reference loop over a
-  temporary is an error (E0909). A `&mutable` loop writes its collection, so the collection must also be assignable,
-  as a mutable method's receiver must be ([06](06-structs-and-methods.md#methods)): a local, a `&mutable` parameter, or
-  a field or element of one. Over a `&` or by-value parameter, a by-value or `&` loop's variable, a constant (a
-  module's constant included: it names a place, so E0909 does not apply, but one that can't be assigned), or `this` in
-  a plain method, it is an error (E0915).
+  be the element itself. Its subject must be a variable or a module's constant, or a field or element of one; a `&`
+  loop over a constant reads it where it is. A reference loop over a temporary is an error (E0909). A `&mutable` loop
+  writes its collection, so the collection must also be assignable, as a mutable method's receiver must be
+  ([06](06-structs-and-methods.md#methods)): a local, a `&mutable` parameter, or a field or element of one. Over a `&`
+  or by-value parameter, a by-value or `&` loop's variable, a constant (a module's constant included: it names a place,
+  so E0909 does not apply, but one that can't be assigned), or `this` in a plain method, it is an error (E0915).
 - **No write is ever lost.** Before a `&mutable` loop starts, the array is given storage of its own if it shares any,
   and each `item` is then the element in that storage. A write through `item` changes the array at once, so it stays
   however the loop ends: at its end, by `break`, by `continue` or by `return`. (The old engine's scripting language lost
@@ -479,5 +572,39 @@ bump :: function(scores []int) int {
 
 main :: function() int {
     return bump([1, 2])
+}
+```
+
+```pyco
+shelf :: struct { sizes []int }
+
+SIZES :: [3, 4]
+SHELF :: shelf{ .sizes = [5] }
+GRID :: [[1], [2, 6]]
+
+main :: function() int {
+    total := 0
+    for &size in SIZES {
+        total += size
+    }
+    for &size in SHELF.sizes {
+        total += size
+    }
+    for &cell in GRID[1] {
+        total += cell
+    }
+    return total
+}
+# expect: 20
+```
+
+```pyco
+LIMITS :: [3, 4]
+
+main :: function() int {
+    for &mutable limit in LIMITS {   # expect error E0915 at "LIMITS"
+        limit += 1
+    }
+    return 0
 }
 ```

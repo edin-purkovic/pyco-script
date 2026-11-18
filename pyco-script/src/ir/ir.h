@@ -629,6 +629,7 @@ namespace pyco_script
             core::hash_map_t<uint32_t, uint32_t> _by_constant;  // a checker's struct value to its constant here
             core::hash_map_t<uint32_t, uint32_t> _by_array;     // a checker's array value to its array here (005/06)
             core::hash_map_t<uint32_t, uint32_t> _by_map;       // a checker's map value to its map here (005/07)
+            core::hash_map_t<uint32_t, uint32_t> _by_string;    // a checker's string value to its leaf here (AQ252)
             core::hash_map_t<uint32_t, uint32_t> _by_optional;  // a checker's type to the IR's type of its optional
             core::array_t<type_t> types;                        // the signatures'
             core::array_t<semantic::parameter_mode_t> modes;    // the signatures' parameters', one each

@@ -467,12 +467,12 @@ namespace pyco_script
         }
 
         // A map row's registers (005/07, opcodes.inc): `a` written for a row giving a scalar (`map_next`, `map_length`,
-        // `map_contains`, `map_key_at` and `map_value_at`), else read, a reference written through or not; then b and c
-        // as the row reads them.
+        // `map_contains`, `map_find`, `map_key_at` and `map_value_at`), else read, a reference written through or not;
+        // then b and c as the row reads them.
         static void _map_registers(const instruction_t &instruction, registers_t *registers)
         {
             opcode_t opcode = instruction.opcode;
-            bool scalar = opcode == opcode_t::map_next || opcode == opcode_t::map_length || opcode == opcode_t::map_contains || opcode == opcode_t::map_key_at || opcode == opcode_t::map_value_at;
+            bool scalar = opcode == opcode_t::map_next || opcode == opcode_t::map_length || opcode == opcode_t::map_contains || opcode == opcode_t::map_find || opcode == opcode_t::map_key_at || opcode == opcode_t::map_value_at;
             if (scalar)
             {
                 registers->writes[registers->write_count++] = instruction.a;
@@ -481,11 +481,13 @@ namespace pyco_script
             {
                 registers->reads[registers->read_count++] = instruction.a;
             }
-            if (opcode != opcode_t::map_clear)
+            // `map_clear` and `map_own` (R7) read their map alone; `map_value_store` its map, a position and a value.
+            bool alone = opcode == opcode_t::map_clear || opcode == opcode_t::map_own;
+            if (!alone)
             {
                 registers->reads[registers->read_count++] = instruction.b;
             }
-            if (opcode != opcode_t::map_clear && opcode != opcode_t::map_length && opcode != opcode_t::map_keys && opcode != opcode_t::map_values)
+            if (!alone && opcode != opcode_t::map_length && opcode != opcode_t::map_keys && opcode != opcode_t::map_values)
             {
                 registers->reads[registers->read_count++] = instruction.c;
             }

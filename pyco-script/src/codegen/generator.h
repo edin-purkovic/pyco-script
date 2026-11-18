@@ -327,9 +327,10 @@ namespace pyco_script
             core::array_t<uint32_t> constant_indices;  // an IR struct constant's index among the program's, or _NONE
             core::array_t<uint32_t> array_indices;     // an IR array's index among the program's arrays, or _NONE (005/06)
             core::array_t<uint32_t> map_indices;       // an IR map's index among the program's maps, or _NONE (005/07)
+            core::array_t<uint32_t> string_indices;    // an IR string's index among the block's, or _NONE (AQ252)
             bool records_past;                         // more records than the encoding names (RECORDS_MAXIMUM)
             core::array_t<uint32_t> record_stack;      // the records' and a constant's walks
-            core::array_t<uint64_t> record_fills;      // an array record (high) whose element's record (low, an IR struct) comes later (06 R25)
+            core::array_t<uint64_t> record_fills;      // an array or map record (high, a map's with the top bit) whose element's or value's record (low, an IR struct) comes later (06 R25, 07 R12)
             core::array_t<uint32_t> record_words;
             core::array_t<bytecode::layout_t> record_layouts;
             core::array_t<uint8_t> constant_bytes;

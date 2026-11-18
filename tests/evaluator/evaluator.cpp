@@ -71,6 +71,7 @@ namespace pyco_script
             uint64_t word;    // a dynamic array's word at the binding
             const uint8_t *storage; // and its elements' first byte then
             bool writable;    // bound for writing: its storage has one count, its own, at every use (AQ209)
+            bool map;         // a map's record value at a live position, `index` (005/07 R7); `word` its map's word
         };
 
         struct _area_t
@@ -118,8 +119,16 @@ namespace pyco_script
             uint32_t key;
             uint32_t value;
             uint32_t length;
-            core::array_t<uint8_t> bytes;
+            core::array_t<uint8_t> bytes; // `used` entries in block order, each its key then its value; a dead one's zero
+            uint64_t next; // the next map word a release has queued, while this one is queued (07 R12)
+            // The VM's block, modelled (AQ255): its entries numbered as the block numbers them, dead ones counted, so a
+            // position names the entry the VM's does; `used` of them, `capacity` its room, `dead` each one's mark.
+            uint32_t used;
+            uint32_t capacity;
+            core::array_t<uint8_t> dead;
         };
+
+        static bool _live_at(const _map_t *map, uint64_t position);
 
         struct _machine_t
         {
@@ -168,6 +177,7 @@ namespace pyco_script
             // The storages released to 0 whose elements are still to release (06 R25), a word, each linked through its
             // entry's `owner` to the next; and whether the outermost release is draining it.
             uint64_t release_queue;
+            uint64_t map_release_queue; // the maps released to 0 whose entries are still to release (07 R12), likewise
             bool releasing;
             // The run's steps and budget, which `==`'s walk spends at each pair of a dynamic array's elements, and
             // whether a walk spent past it (R33).
@@ -638,9 +648,10 @@ namespace pyco_script
                     uint32_t type = types.data[field];
                     bool earlier = type >= bytecode::RECORD_BASE && type - bytecode::RECORD_BASE < index;
                     // An array's element names any record, a later one included (06 R25: a type that holds an array of
-                    // itself); every other field an earlier one.
+                    // itself), and so does a map's value (07 R12), its key an earlier one; every other field an earlier
+                    // one.
                     bool any = type >= bytecode::RECORD_BASE && type - bytecode::RECORD_BASE < count;
-                    if (!_assumed(machine, assumption_t::memory, earlier || (array && any) || (!enumeration && !optional && type < bytecode::TYPE_COUNT)))
+                    if (!_assumed(machine, assumption_t::memory, earlier || ((array || (map && field == 1)) && any) || (!enumeration && !optional && type < bytecode::TYPE_COUNT)))
                     {
                         return true;
                     }
@@ -901,6 +912,9 @@ namespace pyco_script
             return true;
         }
 
+        static bool _map_of(_machine_t *machine, uint64_t word, _map_t **map);
+        static uint8_t *_entry_of(_machine_t *machine, _map_t *map, uint32_t position);
+
         static bool _resolve(_machine_t *machine, uint64_t bits, _referred_t *referred)
         {
             uint32_t serial = static_cast<uint32_t>(bits >> 32);
@@ -934,6 +948,20 @@ namespace pyco_script
                     return false;
                 }
                 uint64_t stride = _stride_of(machine, bytecode::RECORD_BASE + element.record);
+                if (element.map)
+                {
+                    // A map's value (R7), its pin held as an array's: the map's word and its bytes as the binding saw
+                    // them, the position inside its entries, and a writable binding's map with one count.
+                    uint64_t word = 0;
+                    memcpy(&word, base.bytes, sizeof(word));
+                    _map_t *map = nullptr;
+                    if (word != element.word || !_map_of(machine, word, &map) || !_live_at(map, element.index) || map->bytes.data != element.storage || (element.writable && map->count != 1))
+                    {
+                        return false;
+                    }
+                    *referred = {.bytes = _entry_of(machine, map, static_cast<uint32_t>(element.index)) + _stride_of(machine, map->key), .record = element.record, .written = &machine->cell_written, .field = false};
+                    return true;
+                }
                 if (element.fixed)
                 {
                     *referred = {.bytes = base.bytes + element.index * stride, .record = element.record, .written = &machine->cell_written, .field = false};
@@ -1229,6 +1257,10 @@ namespace pyco_script
         static bool _count(_machine_t *machine, uint32_t record, uint8_t *bytes, _counting_t counting);
         static bool _map_of(_machine_t *machine, uint64_t word, _map_t **map);
         static bool _release_map(_machine_t *machine, uint64_t word);
+        static bool _drain_releases(_machine_t *machine);
+        static uint8_t *_entry_of(_machine_t *machine, _map_t *map, uint32_t position);
+        static bool _count_part(_machine_t *machine, uint32_t type, uint8_t *at, _counting_t counting);
+        static void _free_map(_machine_t *machine, uint64_t word);
         static bool _equal(_machine_t *machine, uint32_t record, const uint8_t *left, const uint8_t *right, bool *equal);
         static uint64_t _key_text(_machine_t *machine, uint32_t type, const uint8_t *at);
 
@@ -1270,24 +1302,48 @@ namespace pyco_script
             }
             array->owner = machine->release_queue;
             machine->release_queue = word;
-            if (machine->releasing)
-            {
-                return true; // the outermost release's drain takes it
-            }
+            // The outermost release's drain takes it.
+            return machine->releasing || _drain_releases(machine);
+        }
+
+        // The queued storages and maps, each one's elements, or keys and values, released as records, which may queue
+        // more, then freed, until neither queue holds one (06 R25, 07 R12): so a tree of any depth through arrays and
+        // maps is released flat. A release frees entries but never grows a table, so an entry read here stands.
+        static bool _drain_releases(_machine_t *machine)
+        {
             machine->releasing = true;
             bool held = true;
-            while (held && machine->release_queue != 0)
+            while (held && (machine->release_queue != 0 || machine->map_release_queue != 0))
             {
-                uint64_t storage = machine->release_queue;
-                machine->release_queue = machine->arrays.data[storage - 1].owner;
-                machine->arrays.data[storage - 1].owner = 0;
-                uint32_t held_element = machine->arrays.data[storage - 1].element;
-                uint64_t stride = _stride_of(machine, held_element);
-                for (uint32_t which = 0; which < machine->arrays.data[storage - 1].length && held; which++)
+                if (machine->release_queue != 0)
                 {
-                    held = _count(machine, held_element - bytecode::RECORD_BASE, machine->arrays.data[storage - 1].bytes.data + which * stride, _counting_t::release);
+                    uint64_t storage = machine->release_queue;
+                    machine->release_queue = machine->arrays.data[storage - 1].owner;
+                    machine->arrays.data[storage - 1].owner = 0;
+                    uint32_t held_element = machine->arrays.data[storage - 1].element;
+                    uint64_t stride = _stride_of(machine, held_element);
+                    for (uint32_t which = 0; which < machine->arrays.data[storage - 1].length && held; which++)
+                    {
+                        held = _count(machine, held_element - bytecode::RECORD_BASE, machine->arrays.data[storage - 1].bytes.data + which * stride, _counting_t::release);
+                    }
+                    _free_array(machine, storage);
+                    continue;
                 }
-                _free_array(machine, storage);
+                uint64_t queued = machine->map_release_queue;
+                _map_t *map = &machine->maps.data[queued - 1];
+                machine->map_release_queue = map->next;
+                map->next = 0;
+                uint64_t key_size = _stride_of(machine, map->key);
+                for (uint32_t position = 0; position < map->used && held; position++)
+                {
+                    if (map->dead.data[position] != 0)
+                    {
+                        continue;
+                    }
+                    uint8_t *entry = _entry_of(machine, map, position);
+                    held = _count_part(machine, map->key, entry, _counting_t::release) && _count_part(machine, map->value, entry + key_size, _counting_t::release);
+                }
+                _free_map(machine, queued);
             }
             machine->releasing = false;
             return held;
@@ -1554,6 +1610,58 @@ namespace pyco_script
             return map->bytes.data + uint64_t{position} * _entry_size(machine, map);
         }
 
+        // Whether `position`, an int32's bits, names a live entry of the map's block (AQ255, R22): below its used
+        // entries and not dead, as the VM's `_live_entry` decides.
+        static bool _live_at(const _map_t *map, uint64_t position)
+        {
+            return map != nullptr && position < map->used && map->dead.data[position] == 0;
+        }
+
+        // The position of the block's first live entry, or its used count when none is.
+        static uint32_t _first_live(const _map_t *map)
+        {
+            uint32_t at = 0;
+            while (at < map->used && map->dead.data[at] != 0)
+            {
+                at++;
+            }
+            return at;
+        }
+
+        // R2's compaction bound on counts alone, the VM's (`_map_compacts`): past it a block of `used` entries,
+        // `length` of them live, is compacted.
+        static bool _map_compacts(uint32_t used, uint32_t length)
+        {
+            return used - length > length && used >= 8;
+        }
+
+        // A block compacted in place, as the VM's `_compact_map`: its live entries moved down in order, renumbered,
+        // its room kept.
+        static void _compact_map(_machine_t *machine, _map_t *map)
+        {
+            uint64_t size = _entry_size(machine, map);
+            uint32_t kept = 0;
+            for (uint32_t at = 0; at < map->used; at++)
+            {
+                if (map->dead.data[at] != 0)
+                {
+                    continue;
+                }
+                if (kept != at)
+                {
+                    memmove(_entry_of(machine, map, kept), _entry_of(machine, map, at), static_cast<size_t>(size));
+                }
+                kept++;
+            }
+            map->used = kept;
+            map->bytes.count = static_cast<uint32_t>(uint64_t{kept} * size);
+            map->dead.count = kept;
+            if (kept > 0)
+            {
+                memset(map->dead.data, 0, kept);
+            }
+        }
+
         // A key's or a value's counts, a record's alone.
         static bool _count_part(_machine_t *machine, uint32_t type, uint8_t *at, _counting_t counting)
         {
@@ -1571,7 +1679,7 @@ namespace pyco_script
             else
             {
                 index = machine->maps.count;
-                if (!core::push(&machine->maps, _map_t{.count = 0, .key = 0, .value = 0, .length = 0, .bytes = {.allocator = machine->maps.allocator}}))
+                if (!core::push(&machine->maps, _map_t{.count = 0, .key = 0, .value = 0, .length = 0, .bytes = {.allocator = machine->maps.allocator}, .next = 0, .used = 0, .capacity = 0, .dead = {.allocator = machine->maps.allocator}}))
                 {
                     return 0;
                 }
@@ -1582,7 +1690,7 @@ namespace pyco_script
                 }
             }
             _map_t &made = machine->maps.data[index];
-            made = {.count = 1, .key = key, .value = value, .length = 0, .bytes = {.allocator = machine->maps.allocator}};
+            made = {.count = 1, .key = key, .value = value, .length = 0, .bytes = {.allocator = machine->maps.allocator}, .next = 0, .used = 0, .capacity = 0, .dead = {.allocator = machine->maps.allocator}};
             return uint64_t{index} + 1;
         }
 
@@ -1590,12 +1698,15 @@ namespace pyco_script
         {
             _map_t &held = machine->maps.data[word - 1];
             core::destroy(&held.bytes);
-            held = {.count = 0, .key = 0, .value = 0, .length = 0, .bytes = {.allocator = machine->maps.allocator}};
+            core::destroy(&held.dead);
+            held = {.count = 0, .key = 0, .value = 0, .length = 0, .bytes = {.allocator = machine->maps.allocator}, .next = 0, .used = 0, .capacity = 0, .dead = {.allocator = machine->maps.allocator}};
             machine->free_maps.data[machine->free_maps.count++] = static_cast<uint32_t>(word - 1);
         }
 
-        // A map's word released (R8): its count down, and at 0 each entry's counted key and value released, then it
-        // freed. A map's types are smaller than it (a map of itself is 07-2's), so the nesting bounds the recursion.
+        // A map's word released (R8): its count down, and at 0 freed when its entries hold nothing counted, else
+        // queued through its `next`, as a storage is (07 R12): the outermost release drains the queues
+        // (`_drain_releases`), so a type holding a map of itself, a chain of any depth, is released in no native
+        // recursion.
         static bool _release_map(_machine_t *machine, uint64_t word)
         {
             _map_t *map = nullptr;
@@ -1607,20 +1718,23 @@ namespace pyco_script
             {
                 return true;
             }
-            // A release frees entries but never grows the table, so `map` and its bytes stand through the walk.
-            bool held = true;
-            uint64_t key_size = _stride_of(machine, map->key);
-            for (uint32_t position = 0; position < map->length && held; position++)
+            bool counted = (map->key >= bytecode::RECORD_BASE && machine->counted.data[map->key - bytecode::RECORD_BASE] != 0) ||
+                           (map->value >= bytecode::RECORD_BASE && machine->counted.data[map->value - bytecode::RECORD_BASE] != 0);
+            if (!counted || map->length == 0)
             {
-                uint8_t *entry = _entry_of(machine, map, position);
-                held = _count_part(machine, map->key, entry, _counting_t::release) && _count_part(machine, map->value, entry + key_size, _counting_t::release);
+                _free_map(machine, word);
+                return true;
             }
-            _free_map(machine, word);
-            return held;
+            map->next = machine->map_release_queue;
+            machine->map_release_queue = word;
+            return machine->releasing || _drain_releases(machine);
         }
 
-        // The map at `slot` made its own (R8): itself when its count is 1; else a new map of its entries, each counted
-        // key and value retained, the old released. Null past R1's length when `growing` (`*limited`), or when refused.
+        // The map at `slot` made its own (R8), as the VM's `_own_map` (AQ255): itself when its count is 1, an insert's
+        // (`growing`) into a full block first compacted in place past R2's bound and then, still full, its room doubled
+        // with its entries and their numbers kept; else a copy of its live entries in order, compacted, its room 4
+        // doubled until it holds them and, growing, one more, each counted key and value retained, the old released.
+        // Null past R1's length when `growing` (`*limited`), or when refused.
         static _map_t *_own_map(_machine_t *machine, uint8_t *slot, uint32_t key, uint32_t value, bool growing, bool *limited)
         {
             uint64_t word = 0;
@@ -1637,6 +1751,14 @@ namespace pyco_script
             }
             if (map != nullptr && map->count == 1)
             {
+                if (growing && map->used == map->capacity && _map_compacts(map->used, map->length))
+                {
+                    _compact_map(machine, map);
+                }
+                if (growing && map->used == map->capacity)
+                {
+                    map->capacity = map->capacity == 0 ? 4 : 2 * map->capacity;
+                }
                 return map;
             }
             uint64_t made = _new_map(machine, key, value);
@@ -1648,17 +1770,33 @@ namespace pyco_script
             _map_t *old = word == 0 ? nullptr : &machine->maps.data[word - 1];
             _map_t *own = &machine->maps.data[made - 1];
             uint32_t length = _length_of(old);
-            uint64_t bytes = uint64_t{length} * _entry_size(machine, own);
-            if (bytes > UINT32_MAX || !core::resize(&own->bytes, static_cast<uint32_t>(bytes)))
+            uint64_t size = _entry_size(machine, own);
+            uint64_t bytes = uint64_t{length} * size;
+            if (bytes > UINT32_MAX || !core::resize(&own->bytes, static_cast<uint32_t>(bytes)) || !core::resize(&own->dead, length))
             {
                 _free_map(machine, made);
                 return nullptr;
             }
-            if (bytes > 0)
+            uint32_t kept = 0;
+            for (uint32_t at = 0; old != nullptr && at < old->used; at++)
             {
-                memcpy(own->bytes.data, old->bytes.data, static_cast<size_t>(bytes));
+                if (old->dead.data[at] == 0)
+                {
+                    memcpy(own->bytes.data + uint64_t{kept++} * size, old->bytes.data + uint64_t{at} * size, static_cast<size_t>(size));
+                }
+            }
+            if (length > 0)
+            {
+                memset(own->dead.data, 0, length);
+            }
+            uint64_t capacity = 4;
+            while (capacity < uint64_t{length} + (growing ? 1 : 0))
+            {
+                capacity *= 2;
             }
             own->length = length;
+            own->used = length;
+            own->capacity = static_cast<uint32_t>(capacity);
             uint64_t key_size = _stride_of(machine, key);
             for (uint32_t position = 0; position < length; position++)
             {
@@ -1676,18 +1814,23 @@ namespace pyco_script
             return &machine->maps.data[made - 1];
         }
 
-        // The position of the entry whose key equals `key` in `map`, or its length when none does: a scalar's by its
-        // bytes, which hold no float (07 R3), a record's by the oracle's `==`. False when refused.
+        // The position of the live entry whose key equals `key` in `map`, by a scan of its block, or UINT32_MAX when
+        // none does (AQ255): a scalar's by its bytes, which hold no float (07 R3), a record's by the oracle's `==`.
+        // False when refused.
         static bool _map_find(_machine_t *machine, _map_t *map, const uint8_t *key, uint32_t *position)
         {
-            *position = _length_of(map);
+            *position = UINT32_MAX;
             if (map == nullptr)
             {
                 return true;
             }
             uint64_t key_size = _stride_of(machine, map->key);
-            for (uint32_t at = 0; at < map->length; at++)
+            for (uint32_t at = 0; at < map->used; at++)
             {
+                if (map->dead.data[at] != 0)
+                {
+                    continue;
+                }
                 const uint8_t *held = _entry_of(machine, map, at);
                 bool equal = false;
                 if (map->key < bytecode::TYPE_COUNT)
@@ -1735,12 +1878,19 @@ namespace pyco_script
                 {
                     return true;
                 }
-                _map_t made = {.count = _PROGRAMS, .key = key, .value = value, .length = held.length, .bytes = {.allocator = machine->maps.allocator}};
+                // A program's map with room for its length, none dead (AQ255, the loader's block).
+                _map_t made = {.count = _PROGRAMS, .key = key, .value = value, .length = held.length, .bytes = {.allocator = machine->maps.allocator}, .next = 0, .used = held.length, .capacity = held.length,
+                               .dead = {.allocator = machine->maps.allocator}};
                 uint64_t bytes = uint64_t{held.length} * (key_size + value_size);
-                if (bytes > UINT32_MAX || !core::resize(&made.bytes, static_cast<uint32_t>(bytes)) || !core::push(&machine->maps, made))
+                if (bytes > UINT32_MAX || !core::resize(&made.bytes, static_cast<uint32_t>(bytes)) || !core::resize(&made.dead, held.length) || !core::push(&machine->maps, made))
                 {
                     core::destroy(&made.bytes);
+                    core::destroy(&made.dead);
                     return false;
+                }
+                if (held.length > 0)
+                {
+                    memset(machine->maps.data[index].dead.data, 0, held.length);
                 }
                 for (uint32_t position = 0; position < held.length; position++)
                 {
@@ -1948,7 +2098,12 @@ namespace pyco_script
                 if (top.record == _MAP_ENTRY)
                 {
                     _map_t *map = &machine->maps.data[top.map - 1];
-                    if (top.field == 2 * map->length)
+                    if (top.field % 2 == 0 && top.field < 2 * map->used && map->dead.data[top.field / 2] != 0)
+                    {
+                        walk.data[walk.count - 1].field += 2; // a dead entry passed over (AQ255)
+                        continue;
+                    }
+                    if (top.field == 2 * map->used)
                     {
                         // Closed as an array is: its gathered leaves to `elements`, its own leaf at its place.
                         uint32_t first = elements->count;
@@ -2350,15 +2505,19 @@ namespace pyco_script
                         walk.count--;
                         continue;
                     }
+                    _map_t *maps[2] = {};
+                    PYCO_SCRIPT_UNUSED(_map_of(machine, reinterpret_cast<uintptr_t>(top.left), &maps[0]) && _map_of(machine, reinterpret_cast<uintptr_t>(top.right), &maps[1]));
+                    uint32_t position = top.next++;
+                    if (maps[0]->dead.data[position] != 0)
+                    {
+                        continue; // a dead entry of the left's block, no key, no step (AQ255)
+                    }
                     if (++*machine->steps > machine->step_budget)
                     {
                         machine->exhausted = true;
                         *equal = false;
                         break;
                     }
-                    _map_t *maps[2] = {};
-                    PYCO_SCRIPT_UNUSED(_map_of(machine, reinterpret_cast<uintptr_t>(top.left), &maps[0]) && _map_of(machine, reinterpret_cast<uintptr_t>(top.right), &maps[1]));
-                    uint32_t position = top.next++;
                     uint32_t found = 0;
                     const uint8_t *key = _entry_of(machine, maps[0], position);
                     if (!_pay(machine, unpaid_class_t::probed, uint64_t{maps[1]->length} * _stride_of(machine, maps[1]->key)) || !_pay(machine, unpaid_class_t::hashed, _key_text(machine, maps[1]->key, key)) ||
@@ -2367,7 +2526,7 @@ namespace pyco_script
                         kept = false;
                         break;
                     }
-                    if (found == maps[1]->length)
+                    if (found == UINT32_MAX)
                     {
                         *equal = false;
                         continue;
@@ -2434,7 +2593,7 @@ namespace pyco_script
                     *equal = _length_of(maps[0]) == _length_of(maps[1]);
                     if (*equal && _length_of(maps[0]) > 0)
                     {
-                        kept = core::push(&walk, {.left = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(words[0])), .right = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(words[1])), .type = held, .next = 0, .count = _length_of(maps[0]), .elements = false, .map = true});
+                        kept = core::push(&walk, {.left = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(words[0])), .right = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(words[1])), .type = held, .next = 0, .count = maps[0]->used, .elements = false, .map = true});
                     }
                     continue;
                 }
@@ -3339,16 +3498,22 @@ namespace pyco_script
             {
                 fits = part >= bytecode::RECORD_BASE;
             }
-            else if (fits && (opcode == opcode_t::map_length || opcode == opcode_t::map_clear || opcode == opcode_t::map_keys || opcode == opcode_t::map_values))
+            else if (fits && (opcode == opcode_t::map_length || opcode == opcode_t::map_clear || opcode == opcode_t::map_keys || opcode == opcode_t::map_values || opcode == opcode_t::map_own))
             {
                 fits = instruction.c == 0;
+            }
+            else if (fits && opcode == opcode_t::map_value_store)
+            {
+                fits = value < bytecode::TYPE_COUNT; // a scalar value written back (R7); a record's is bound
             }
             if (!_assumed(machine, assumption_t::operands, fits))
             {
                 return true;
             }
-            // The map: `a`'s for an insert and `clear`, `b`'s for the rest; mutable where it is changed.
-            bool map_in_a = opcode == opcode_t::map_insert || opcode == opcode_t::map_clear;
+            // The map: `a`'s for an insert, `clear`, `map_own` and `map_value_store` (R7), `b`'s for the rest; mutable
+            // where it is changed.
+            bool storing = opcode == opcode_t::map_value_store;
+            bool map_in_a = opcode == opcode_t::map_insert || opcode == opcode_t::map_clear || opcode == opcode_t::map_own || storing;
             bool changes = map_in_a || opcode == opcode_t::map_remove;
             uint8_t map_register = map_in_a ? instruction.a : instruction.b;
             _referred_t map_place = {};
@@ -3384,8 +3549,8 @@ namespace pyco_script
             }
             // The key's and the value's places: a record's slot, or a scalar's register.
             uint8_t key_register = opcode == opcode_t::map_insert ? instruction.b : instruction.c;
-            bool takes_key = opcode == opcode_t::map_lookup || opcode == opcode_t::map_remove || opcode == opcode_t::map_contains || opcode == opcode_t::map_insert;
-            bool takes_value = opcode == opcode_t::map_insert;
+            bool takes_key = opcode == opcode_t::map_lookup || opcode == opcode_t::map_remove || opcode == opcode_t::map_contains || opcode == opcode_t::map_insert || opcode == opcode_t::map_find;
+            bool takes_value = opcode == opcode_t::map_insert || storing;
             uint8_t operands[2] = {key_register, instruction.c};
             uint32_t operand_types[2] = {key, value};
             bool taken[2] = {takes_key, takes_value};
@@ -3416,9 +3581,10 @@ namespace pyco_script
                 memcpy(&scalars[which], &registers[operands[which]], sizeof(uint64_t)); // little-endian: its low bytes its value
                 places[which] = reinterpret_cast<const uint8_t *>(&scalars[which]);
             }
-            // A position: an int32.
-            bool positioned = opcode == opcode_t::map_next || scalar_part || record_part;
-            if (positioned && !_assumed(machine, assumption_t::types, _is_set(shadows[instruction.c]) && bytecode::set_within(_set_of(shadows[instruction.c]), bytecode::type_t::int32)))
+            // A position: an int32, `c`'s, or a store's `b` (R7).
+            bool positioned = opcode == opcode_t::map_next || scalar_part || record_part || storing;
+            uint8_t position_register = storing ? instruction.b : instruction.c;
+            if (positioned && !_assumed(machine, assumption_t::types, _is_set(shadows[position_register]) && bytecode::set_within(_set_of(shadows[position_register]), bytecode::type_t::int32)))
             {
                 return true;
             }
@@ -3439,7 +3605,7 @@ namespace pyco_script
             {
                 return false;
             }
-            uint32_t found = length;
+            uint32_t found = UINT32_MAX; // a live entry's block position, or none (AQ255)
             if (takes_key && !_map_find(machine, map, places[0], &found))
             {
                 return false;
@@ -3454,15 +3620,16 @@ namespace pyco_script
             uint64_t rebuilt = 0;
             uint64_t walks = 0;
             uint64_t rehashed = 0;
-            if ((opcode == opcode_t::map_insert || (opcode == opcode_t::map_remove && found < length)) && map != nullptr && map->count != 1)
+            bool present = found != UINT32_MAX;
+            if ((opcode == opcode_t::map_insert || (opcode == opcode_t::map_remove && present) || opcode == opcode_t::map_own || storing) && map != nullptr && map->count != 1)
             {
                 copied += uint64_t{length} * entry_size;
                 walks += uint64_t{length} * (key_walk + value_walk);
                 // A program's map is seeded 0 and its copy the run's seed, so the VM hashes each key again (AQ248):
                 // their strings paid, whatever the run's seed, which the oracle does not hold.
-                for (uint32_t entry = 0; entry < length && map->count == _PROGRAMS; entry++)
+                for (uint32_t entry = 0; entry < map->used && map->count == _PROGRAMS; entry++)
                 {
-                    rehashed += _key_text(machine, key, _entry_of(machine, map, entry));
+                    rehashed += map->dead.data[entry] == 0 ? _key_text(machine, key, _entry_of(machine, map, entry)) : 0;
                 }
             }
             switch (opcode)
@@ -3472,14 +3639,14 @@ namespace pyco_script
                 walks += value_walk + destination_walk;
                 break;
             case opcode_t::map_insert:
-                copied += found < length ? value_size : 0;
-                rebuilt += found < length ? 0 : entry_size + 2 * sizeof(uint64_t);
-                walks += found < length ? 2 * value_walk : key_walk + value_walk;
+                copied += present ? value_size : 0;
+                rebuilt += present ? 0 : entry_size + 2 * sizeof(uint64_t);
+                walks += present ? 2 * value_walk : key_walk + value_walk;
                 break;
             case opcode_t::map_remove:
-                copied += found < length ? value_size : 0;
-                rebuilt += found < length ? uint64_t{length - found - 1} * entry_size : 0;
-                walks += destination_walk + (found < length ? key_walk : 0);
+                copied += present ? value_size : 0;
+                rebuilt += present ? uint64_t{map->used - found - 1} * entry_size : 0; // the later block entries
+                walks += destination_walk + (present ? key_walk : 0);
                 break;
             case opcode_t::map_clear:
                 walks += map != nullptr && map->count == 1 ? uint64_t{length} * (key_walk + value_walk) : 0;
@@ -3494,6 +3661,9 @@ namespace pyco_script
                 copied += _stride_of(machine, part);
                 walks += 2 * (opcode == opcode_t::map_key_at_record ? key_walk : value_walk);
                 break;
+            case opcode_t::map_value_store:
+                copied += value_size; // a scalar value (R7)
+                break;
             default:
                 break;
             }
@@ -3504,17 +3674,60 @@ namespace pyco_script
             }
             switch (opcode)
             {
+            case opcode_t::map_own:
+            case opcode_t::map_value_store:
+            {
+                // A reference loop's (R7): the map made its own, a shared one copied, an empty one left so; then a
+                // store's live position checked in the map it owns, outside its entries `index_out_of_bounds`, and the
+                // scalar value written there.
+                _map_t *own = map;
+                if (map != nullptr && map->count != 1)
+                {
+                    bool limited = false;
+                    own = _own_map(machine, map_place.bytes, key, value, false, &limited);
+                    if (own == nullptr)
+                    {
+                        if (limited)
+                        {
+                            _trapped(machine, outcome, bytecode::trap_t::out_of_memory, frame->function, at, false);
+                            return true;
+                        }
+                        return false;
+                    }
+                }
+                if (!storing)
+                {
+                    return true;
+                }
+                uint64_t position = registers[instruction.b];
+                if (!_live_at(own, position))
+                {
+                    _trapped(machine, outcome, bytecode::trap_t::index_out_of_bounds, frame->function, at, false);
+                    return true;
+                }
+                memmove(_entry_of(machine, own, static_cast<uint32_t>(position)) + key_size, places[1], static_cast<size_t>(value_size));
+                return true;
+            }
             case opcode_t::map_length:
                 PYCO_SCRIPT_UNUSED(_write(machine, registers, shadows, instruction, length));
                 return true;
             case opcode_t::map_contains:
-                PYCO_SCRIPT_UNUSED(_write(machine, registers, shadows, instruction, found < length ? 1 : 0));
+                PYCO_SCRIPT_UNUSED(_write(machine, registers, shadows, instruction, present ? 1 : 0));
+                return true;
+            case opcode_t::map_find:
+                // The key's live entry's position in the block, or -1 as an int32's canonical bits (R20, AQ255).
+                PYCO_SCRIPT_UNUSED(_write(machine, registers, shadows, instruction, present ? found : UINT64_MAX));
                 return true;
             case opcode_t::map_next:
             {
-                int64_t position = static_cast<int32_t>(registers[instruction.c]);
-                int64_t next = position >= 0 && position < length ? position : -1;
-                PYCO_SCRIPT_UNUSED(_write(machine, registers, shadows, instruction, static_cast<uint64_t>(next)));
+                // The first live entry at or after the position in the block, as the VM's `_map_next` (AQ255): its
+                // int32's low bits as a uint32, so a negative one is past every block.
+                uint64_t next = UINT64_MAX;
+                for (uint64_t position = static_cast<uint32_t>(registers[instruction.c]); map != nullptr && position < map->used && next == UINT64_MAX; position++)
+                {
+                    next = map->dead.data[position] == 0 ? position : UINT64_MAX;
+                }
+                PYCO_SCRIPT_UNUSED(_write(machine, registers, shadows, instruction, next));
                 return true;
             }
             case opcode_t::map_key_at:
@@ -3522,8 +3735,8 @@ namespace pyco_script
             case opcode_t::map_key_at_record:
             case opcode_t::map_value_at_record:
             {
-                int64_t position = static_cast<int32_t>(registers[instruction.c]);
-                if (position < 0 || position >= length)
+                uint64_t position = registers[instruction.c];
+                if (!_live_at(map, position))
                 {
                     _trapped(machine, outcome, bytecode::trap_t::index_out_of_bounds, frame->function, at, false);
                     return true;
@@ -3549,7 +3762,7 @@ namespace pyco_script
             {
                 // The `?V` written whole: the value's copy retained, what it held released, then its bytes and
                 // presence.
-                uint8_t *from = found < length ? _entry_of(machine, map, found) + key_size : nullptr;
+                uint8_t *from = present ? _entry_of(machine, map, found) + key_size : nullptr;
                 if ((from != nullptr && !_count_part(machine, value, from, _counting_t::retain)) || !_count(machine, other.record, other.bytes, _counting_t::release))
                 {
                     return false;
@@ -3566,7 +3779,7 @@ namespace pyco_script
             case opcode_t::map_insert:
             {
                 bool limited = false;
-                _map_t *own = _own_map(machine, map_place.bytes, key, value, found == length, &limited);
+                _map_t *own = _own_map(machine, map_place.bytes, key, value, !present, &limited);
                 if (own == nullptr)
                 {
                     if (limited)
@@ -3580,7 +3793,7 @@ namespace pyco_script
                 {
                     return false;
                 }
-                if (found < length)
+                if (present)
                 {
                     // Replaced in its place: the new value retained, the old released, then the bytes.
                     uint8_t *entry = _entry_of(machine, own, found);
@@ -3591,20 +3804,22 @@ namespace pyco_script
                     memmove(entry + key_size, places[1], static_cast<size_t>(value_size));
                     return true;
                 }
-                // Appended: its key retained too.
-                if (!_count_part(machine, key, const_cast<uint8_t *>(places[0]), _counting_t::retain) || own->bytes.count + entry_size > UINT32_MAX || !core::resize(&own->bytes, static_cast<uint32_t>(own->bytes.count + entry_size)))
+                // Appended at the block's end, its key retained too (AQ255: after its dead entries, as the VM's).
+                if (!_count_part(machine, key, const_cast<uint8_t *>(places[0]), _counting_t::retain) || own->bytes.count + entry_size > UINT32_MAX || !core::resize(&own->bytes, static_cast<uint32_t>(own->bytes.count + entry_size)) ||
+                    !core::push(&own->dead, uint8_t{0}))
                 {
                     return false;
                 }
-                uint8_t *entry = _entry_of(machine, own, own->length);
+                uint8_t *entry = _entry_of(machine, own, own->used);
                 memcpy(entry, places[0], static_cast<size_t>(key_size));
                 memcpy(entry + key_size, places[1], static_cast<size_t>(value_size));
+                own->used++;
                 own->length++;
                 return true;
             }
             case opcode_t::map_remove:
             {
-                if (found == length)
+                if (!present)
                 {
                     // None: the map unchanged, made its own by nothing (R8).
                     if (!_count(machine, other.record, other.bytes, _counting_t::release))
@@ -3621,7 +3836,13 @@ namespace pyco_script
                 {
                     return false;
                 }
-                // The value moved out, its counts with it; the key released; the later entries shifted down.
+                // The value moved out, its counts with it; the key released; the entry dead, its bytes zero, and the
+                // block compacted past R2's bound (AQ255, the VM's removal). A copy compacted, so its position is
+                // found again in the block it owns.
+                if (own != map && !_map_find(machine, own, places[0], &found))
+                {
+                    return false;
+                }
                 uint8_t *entry = _entry_of(machine, own, found);
                 if (!_count(machine, other.record, other.bytes, _counting_t::release) || !_count_part(machine, key, entry, _counting_t::release))
                 {
@@ -3631,9 +3852,13 @@ namespace pyco_script
                 memcpy(other.bytes, entry + key_size, static_cast<size_t>(value_size));
                 other.bytes[_presence_of(machine, other.record)] = 1;
                 *other.written = 1;
-                memmove(entry, entry + entry_size, static_cast<size_t>(uint64_t{own->length - found - 1} * entry_size));
+                memset(entry, 0, static_cast<size_t>(entry_size));
+                own->dead.data[found] = 1;
                 own->length--;
-                own->bytes.count = static_cast<uint32_t>(uint64_t{own->length} * entry_size);
+                if (_map_compacts(own->used, own->length))
+                {
+                    _compact_map(machine, own);
+                }
                 return true;
             }
             case opcode_t::map_clear:
@@ -3648,17 +3873,20 @@ namespace pyco_script
                     memcpy(map_place.bytes, &zero, sizeof(zero));
                     return _release_map(machine, word);
                 }
-                for (uint32_t position = 0; position < length; position++)
+                for (uint32_t position = 0; position < map->used; position++)
                 {
                     uint8_t *entry = _entry_of(machine, map, position);
-                    if (!_count_part(machine, key, entry, _counting_t::release) || !_count_part(machine, value, entry + key_size, _counting_t::release))
+                    if (map->dead.data[position] == 0 && (!_count_part(machine, key, entry, _counting_t::release) || !_count_part(machine, value, entry + key_size, _counting_t::release)))
                     {
                         return false;
                     }
+                    map = &machine->maps.data[word - 1];
                 }
                 map = &machine->maps.data[word - 1];
                 map->length = 0;
+                map->used = 0; // its room kept (the VM's `_map_clear`)
                 map->bytes.count = 0;
+                map->dead.count = 0;
                 return true;
             }
             default: // map_keys, map_values
@@ -3675,9 +3903,14 @@ namespace pyco_script
                         return false;
                     }
                     map = &machine->maps.data[word - 1]; // the tables apart: an array's push moves no map
-                    for (uint32_t position = 0; position < length; position++)
+                    uint32_t gathered = 0;
+                    for (uint32_t position = 0; position < map->used; position++)
                     {
-                        uint8_t *into = machine->arrays.data[made - 1].bytes.data + position * stride;
+                        if (map->dead.data[position] != 0)
+                        {
+                            continue;
+                        }
+                        uint8_t *into = machine->arrays.data[made - 1].bytes.data + uint64_t{gathered++} * stride;
                         memcpy(into, _entry_of(machine, map, position) + (keys ? 0 : key_size), static_cast<size_t>(stride));
                         if (!_count_part(machine, element, into, _counting_t::retain))
                         {
@@ -4601,7 +4834,7 @@ namespace pyco_script
             uint32_t value;             // a map's value's form
             const uint8_t *at;          // a fixed array's or a record's bytes
             uint64_t word;              // an array's
-            uint64_t stride;            // an array's or a fixed array's
+            uint64_t stride;            // an array's or a fixed array's; a map's entries' first live position (AQ255)
             uint32_t next;              // the next child
             uint32_t count;             // its children
             uint32_t closings;          // the `)`s after its closer
@@ -4739,13 +4972,14 @@ namespace pyco_script
                 if (form.kind == bytecode::text_kind_t::map)
                 {
                     // `[k: v, k2: v2]` in insertion order, each key and value by its form; the empty map with its type,
-                    // `[string: int]{}` (005/07). Its key's and value's forms are earlier ones.
+                    // `[string: int]{}` (005/07). Its key's form is an earlier one; its value's may be a later one (07
+                    // R12: a type that holds a map of itself), as an array's element's may.
                     bytecode::text_child_t key = {};
                     bytecode::text_child_t value = {};
                     uint32_t key_type = 0;
                     uint32_t value_type = 0;
                     if (!_text_child_at(writer, form, 0, &key) || !_text_child_at(writer, form, 1, &value) || !_text_type(writer, key.form, &key_type) || !_text_type(writer, value.form, &value_type) ||
-                        !_assumed(machine, assumption_t::memory, key.form < index && value.form < index && key_type == record.fields.data[0] && value_type == record.fields.data[1]))
+                        !_assumed(machine, assumption_t::memory, key.form < index && key_type == record.fields.data[0] && value_type == record.fields.data[1]))
                     {
                         writer->broken = true;
                         return false;
@@ -4772,9 +5006,9 @@ namespace pyco_script
                                                                                                .value = value.form,
                                                                                                .at = nullptr,
                                                                                                .word = word,
-                                                                                               .stride = 0,
+                                                                                               .stride = _first_live(map),
                                                                                                .next = 0,
-                                                                                               .count = 2 * map->length,
+                                                                                               .count = 2 * map->used,
                                                                                                .closings = closings});
                 }
                 if (form.kind == bytecode::text_kind_t::array)
@@ -4924,8 +5158,14 @@ namespace pyco_script
                     // The table may not move while a text is written: nothing here makes a map.
                     _map_t *map = &machine->maps.data[container.word - 1];
                     bool key = which % 2 == 0;
+                    if (key && map->dead.data[which / 2] != 0)
+                    {
+                        open.data[open.count - 1].next++; // a dead entry passed over, its value with it (AQ255)
+                        continue;
+                    }
                     const uint8_t *entry = _entry_of(machine, map, which / 2);
-                    written = key ? (which == 0 || _text_write(writer, core::text(", "))) && _text_begin(writer, &open, container.element, entry, 0, false, false, nullptr, 0)
+                    // A comma before every entry after the first live one, whose position `stride` holds.
+                    written = key ? (which / 2 == container.stride || _text_write(writer, core::text(", "))) && _text_begin(writer, &open, container.element, entry, 0, false, false, nullptr, 0)
                                   : _text_write(writer, core::text(": ")) && _text_begin(writer, &open, container.value, entry + _stride_of(machine, map->key), 0, false, false, nullptr, 0);
                     continue;
                 }
@@ -5211,6 +5451,7 @@ namespace pyco_script
                                   .maps = {.allocator = allocator},
                                   .free_maps = {.allocator = allocator},
                                   .release_queue = 0,
+                                  .map_release_queue = 0,
                                   .releasing = false,
                                   .steps = &outcome->steps,
                                   .step_budget = limits.step_budget,
@@ -5731,7 +5972,8 @@ namespace pyco_script
                     // index's bounds first, then a mutable row's dynamic array made its own; a register of an entry the
                     // element is found again through at each use.
                     bool fixed = instruction.opcode == opcode_t::fixed_element || instruction.opcode == opcode_t::fixed_element_mutable;
-                    bool writable = instruction.opcode == opcode_t::array_element_mutable || instruction.opcode == opcode_t::fixed_element_mutable;
+                    bool map_row = instruction.opcode == opcode_t::map_value_element || instruction.opcode == opcode_t::map_value_element_mutable;
+                    bool writable = instruction.opcode == opcode_t::array_element_mutable || instruction.opcode == opcode_t::fixed_element_mutable || instruction.opcode == opcode_t::map_value_element_mutable;
                     uint32_t named = bytecode::record_of(instruction);
                     _referred_t base = {};
                     if (!_assumed(&machine, assumption_t::operands, named < machine.layouts.count) ||
@@ -5741,11 +5983,71 @@ namespace pyco_script
                         break;
                     }
                     bytecode::record_t container = bytecode::record(program, base.record);
-                    uint32_t element_record = fixed ? container.fields.data[0] - bytecode::RECORD_BASE : named;
-                    bool fits = fixed ? base.record == named && container.kind == bytecode::record_kind_t::fixed && container.fields.data[0] >= bytecode::RECORD_BASE
-                                      : container.kind == bytecode::record_kind_t::array && container.fields.data[0] == bytecode::RECORD_BASE + named;
+                    uint32_t element_record = fixed ? container.fields.data[0] - bytecode::RECORD_BASE : map_row ? container.fields.data[1] - bytecode::RECORD_BASE : named;
+                    bool fits = fixed     ? base.record == named && container.kind == bytecode::record_kind_t::fixed && container.fields.data[0] >= bytecode::RECORD_BASE
+                                : map_row ? base.record == named && container.kind == bytecode::record_kind_t::map && container.fields.data[1] >= bytecode::RECORD_BASE
+                                          : container.kind == bytecode::record_kind_t::array && container.fields.data[0] == bytecode::RECORD_BASE + named;
                     if (!_assumed(&machine, assumption_t::memory, fits))
                     {
+                        break;
+                    }
+                    if (map_row)
+                    {
+                        // A map's record value (07 R7): a mutable row's map made its own first, then the position
+                        // checked in the map it owns, naming no live entry `index_out_of_bounds`.
+                        uint64_t map_word = 0;
+                        memcpy(&map_word, base.bytes, sizeof(map_word));
+                        _map_t *map = nullptr;
+                        if (!_assumed(&machine, assumption_t::memory, _map_of(&machine, map_word, &map)))
+                        {
+                            break;
+                        }
+                        if (writable && map != nullptr && map->count != 1)
+                        {
+                            bool limited = false;
+                            map = _own_map(&machine, base.bytes, container.fields.data[0], container.fields.data[1], false, &limited);
+                            if (map == nullptr)
+                            {
+                                if (limited)
+                                {
+                                    _trapped(&machine, outcome, bytecode::trap_t::out_of_memory, frame->function, at, false);
+                                }
+                                else if (machine.broken == assumption_t::none)
+                                {
+                                    ran = ran_t::refused;
+                                }
+                                break;
+                            }
+                            memcpy(&map_word, base.bytes, sizeof(map_word));
+                        }
+                        uint64_t position = registers[instruction.c];
+                        if (!_live_at(map, position))
+                        {
+                            _trapped(&machine, outcome, bytecode::trap_t::index_out_of_bounds, frame->function, at, false);
+                            break;
+                        }
+                        _element_t made_map = {.base = registers[instruction.b], .index = position, .record = element_record, .fixed = false, .word = map_word, .storage = map->bytes.data, .writable = writable, .map = true};
+                        uint64_t map_key = made_map.base * 0x9E3779B97F4A7C15ull ^ position;
+                        const uint32_t *found = core::find(&machine.element_index, map_key);
+                        uint32_t found_at = UINT32_MAX;
+                        if (found != nullptr)
+                        {
+                            const _element_t &earlier = machine.elements.data[*found];
+                            bool alike = earlier.base == made_map.base && earlier.index == made_map.index && earlier.record == made_map.record && earlier.map && earlier.word == made_map.word && earlier.storage == made_map.storage &&
+                                         earlier.writable == made_map.writable;
+                            found_at = alike ? *found : UINT32_MAX;
+                        }
+                        if (found_at == UINT32_MAX)
+                        {
+                            found_at = machine.elements.count;
+                            if (!core::push(&machine.elements, made_map) || !core::insert(&machine.element_index, map_key, found_at))
+                            {
+                                ran = ran_t::refused;
+                                break;
+                            }
+                        }
+                        registers[instruction.a] = uint64_t(_ELEMENT_SERIAL) << 32 | found_at;
+                        shadows[instruction.a] = writable ? _MUTABLE : _READ_ONLY;
                         break;
                     }
                     uint64_t index = registers[instruction.c];
@@ -5794,14 +6096,14 @@ namespace pyco_script
                         }
                         storage = _elements_of(&machine, array);
                     }
-                    _element_t made = {.base = registers[instruction.b], .index = index, .record = element_record, .fixed = fixed, .word = word, .storage = storage, .writable = writable};
+                    _element_t made = {.base = registers[instruction.b], .index = index, .record = element_record, .fixed = fixed, .word = word, .storage = storage, .writable = writable, .map = false};
                     uint64_t key = made.base * 0x9E3779B97F4A7C15ull ^ index;
                     const uint32_t *existing = core::find(&machine.element_index, key);
                     uint32_t made_at = UINT32_MAX;
                     if (existing != nullptr)
                     {
                         const _element_t &earlier = machine.elements.data[*existing];
-                        bool alike = earlier.base == made.base && earlier.index == made.index && earlier.record == made.record && earlier.fixed == made.fixed && earlier.word == made.word && earlier.storage == made.storage &&
+                        bool alike = earlier.base == made.base && earlier.index == made.index && earlier.record == made.record && earlier.fixed == made.fixed && !earlier.map && earlier.word == made.word && earlier.storage == made.storage &&
                                      earlier.writable == made.writable;
                         made_at = alike ? *existing : UINT32_MAX;
                     }
@@ -6222,6 +6524,7 @@ namespace pyco_script
                 if (held.count == _PROGRAMS || !clean)
                 {
                     core::destroy(&held.bytes);
+                    core::destroy(&held.dead);
                 }
             }
             // A row's unpaid work past the input's limit ended the run before it (AQ201): every payment, a walk's by

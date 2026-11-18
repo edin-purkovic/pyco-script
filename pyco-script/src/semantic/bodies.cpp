@@ -595,9 +595,29 @@ namespace pyco_script
             }
         }
 
-        // A write through `this`, of `this` itself or of a field path from it (06 "Methods"): its type, when the method
-        // is `mutable`; else E0608 at the target, whose machine fix makes the method `mutable function`. E0613 outside
-        // a method, as a read of it is. The receiver is written, never used (05 R5).
+        // A written path's type (`operand`, its read as an expression): a map's index as its last suffix inserts or
+        // replaces its key (005/07 R4), a value of the map's value type; one before it was E0905 where it was met, in
+        // the suffixes' walk. Shared by a variable's path and `this`'s (AQ260).
+        static type_t _written_type(_checker_t *checker, const _context_t &context, uint32_t target, type_t operand)
+        {
+            if (_kind(context, target) != syntax::node_kind_t::postfix || same(operand, TYPE_ERROR))
+            {
+                return operand;
+            }
+            uint32_t count = syntax::child_count(context.tree, target);
+            uint32_t indexed = _map_index_suffix(checker, context, target, count);
+            if (indexed != 0 && indexed == count - 1)
+            {
+                checker->body.map_insert = true;
+                return map_value(&checker->model->types, core::at(&context.side->types, syntax::child(context.tree, target, indexed)));
+            }
+            return operand;
+        }
+
+        // A write through `this`, of `this` itself or of a path from it (06 "Methods"): its type, when the method is
+        // `mutable`; else E0608 at the target, whose machine fix makes the method `mutable function`. E0613 outside a
+        // method, as a read of it is. The receiver is written, never used (05 R5). The path is checked as a variable's
+        // is, as a target (E0905 through a map's element), and a map's index as its last suffix inserts (AQ260).
         PYCO_SCRIPT_NOINLINE static type_t _this_target(_checker_t *checker, const _context_t &context, uint32_t target, uint32_t written)
         {
             symbol_t receiver = _receiver(checker, context);
@@ -622,12 +642,15 @@ namespace pyco_script
                 return TYPE_ERROR;
             }
             uint32_t uses = _row(checker, receiver).uses;
+            bool writing = checker->body.writing_target;
+            checker->body.writing_target = true;
             _operand_t operand = _results_or_value(checker, context, written, TYPE_NONE);
+            checker->body.writing_target = writing;
             symbol_row_t &row = _row(checker, receiver);
             row.uses = uses;
             row.writes++;
             _wrote_in_place(checker, receiver);
-            return operand.type;
+            return _written_type(checker, context, written, operand.type);
         }
 
         // Whether a postfix is a name and the plain field selectors after it, `player.position.x`, which 06 lets an
@@ -718,28 +741,25 @@ namespace pyco_script
             row.uses = uses;
             row.writes++;
             _wrote_in_place(checker, symbol);
-            // A map's index as the target's last suffix inserts or replaces its key (005/07 R4), a value of the map's
-            // value type; one before it was E0905 where it was met, in the suffixes' walk.
-            uint32_t count = syntax::child_count(context.tree, target);
-            uint32_t indexed = _map_index_suffix(checker, context, target, count);
-            if (indexed != 0 && indexed == count - 1 && !same(operand.type, TYPE_ERROR))
-            {
-                checker->body.map_insert = true;
-                return map_value(&checker->model->types, core::at(&context.side->types, syntax::child(context.tree, target, indexed)));
-            }
-            return operand.type;
+            return _written_type(checker, context, target, operand.type);
         }
 
         static type_t _target_checked(_checker_t *checker, const _context_t &context, uint32_t target, uint32_t assignment);
 
-        // An assignment's target, then its path's use, a write, which a reference loop over it refuses (E1101).
+        // An assignment's target, then its path's use, a write, which a reference loop over it refuses (E1101). A
+        // postfix target is checked as an expression, whose own end checks its path (`_postfix`), so only another
+        // target's is checked here: once, where checking it here as well reported E1101 twice (AQ256).
         PYCO_SCRIPT_NOINLINE static type_t _target(_checker_t *checker, const _context_t &context, uint32_t target, uint32_t assignment)
         {
             uint32_t saved = checker->body.path_checked;
-            checker->body.path_checked = _kind(context, target) == syntax::node_kind_t::postfix ? syntax::child(context.tree, target, 0) : target;
+            bool postfix = _kind(context, target) == syntax::node_kind_t::postfix;
+            checker->body.path_checked = postfix ? syntax::child(context.tree, target, 0) : target;
             type_t type = _target_checked(checker, context, target, assignment);
             checker->body.path_checked = saved;
-            _loop_use(checker, context, target);
+            if (!postfix)
+            {
+                _loop_use(checker, context, target);
+            }
             return type;
         }
 
@@ -1168,8 +1188,15 @@ namespace pyco_script
 
         // `if names := value { }` (08), its `else if` too: the value of an optional bound in the block alone, a copy
         // taken as the block begins (11).
+        static bool _reference_binding_block(_checker_t *checker, const _context_t &context, uint32_t condition, uint32_t block);
+        static void _held_place(_checker_t *checker, const _context_t &context, uint32_t subject, source::range_t at, bool writable);
+
         PYCO_SCRIPT_NOINLINE static bool _binding_block(_checker_t *checker, const _context_t &context, uint32_t condition, uint32_t block)
         {
+            if ((_node(context, condition).flags & syntax::NODE_REFERENCE) != 0)
+            {
+                return _reference_binding_block(checker, context, condition, block);
+            }
             uint32_t bindings = syntax::child(context.tree, condition, 0);
             type_t type = _taken_value(checker, context, bindings, syntax::child(context.tree, condition, 1));
             _open_block(checker, context, block);
@@ -1561,8 +1588,31 @@ namespace pyco_script
             return kind == symbol_kind_t::local || kind == symbol_kind_t::parameter || kind == symbol_kind_t::loop_variable || kind == symbol_kind_t::binding ? root : symbol_t{0};
         }
 
-        // Whether a reference loop's subject is a place (09, E0909): a variable, or a field or an element of one, each
-        // suffix a field's plain selector or an index.
+        // The module's constant a reference loop's subject starts at (09, AQ253): a constant's own name, or a module's
+        // exported one (`shapes.ORIGIN`), before any field or element of it; 0 for anything else. A constant names a
+        // place, read in place, which can't be assigned.
+        static symbol_t _constant_root(_checker_t *checker, const _context_t &context, uint32_t subject)
+        {
+            symbol_t module = {0};
+            symbol_t root = {0};
+            if (_kind(context, subject) == syntax::node_kind_t::postfix && _is_qualified(checker, context, subject, &module))
+            {
+                root = _meaning(checker, _export(checker, context, subject, module, false));
+            }
+            else
+            {
+                uint32_t base = subject;
+                while (_kind(context, base) == syntax::node_kind_t::postfix)
+                {
+                    base = syntax::child(context.tree, base, 0);
+                }
+                root = _base_variable(checker, context, base);
+            }
+            return root._value != 0 && _row(checker, root).kind == symbol_kind_t::constant ? root : symbol_t{0};
+        }
+
+        // Whether a reference loop's subject is a place (09, E0909): a variable or a module's constant, or a field or
+        // an element of one, each suffix a field's plain selector or an index.
         static bool _reference_subject(_checker_t *checker, const _context_t &context, uint32_t subject)
         {
             uint32_t base = subject;
@@ -1583,7 +1633,7 @@ namespace pyco_script
             {
                 return false;
             }
-            return _walk_root(checker, context, subject)._value != 0;
+            return _walk_root(checker, context, subject)._value != 0 || _constant_root(checker, context, subject)._value != 0;
         }
 
         void _wrote_in_place(_checker_t *checker, symbol_t variable)
@@ -1593,6 +1643,124 @@ namespace pyco_script
                 _fixed_walk_t &walk = checker->body.fixed_walks.data[index];
                 walk.written = walk.written || walk.root._value == variable._value;
             }
+        }
+
+        // What a reference loop's collection or a reference binding's map (`subject`, the binding's whole index) must
+        // be (09, R20): a place, since a temporary has none to hold (E0909); and for `&mutable`, which writes it,
+        // assignable as a mutable method's receiver is (E0915), its variable then written in place for any by-value
+        // walk of it around the loop (AQ188, AQ211). Both are reported `at` the collection or the map, never at the
+        // binding's index (AQ259).
+        static void _held_place(_checker_t *checker, const _context_t &context, uint32_t subject, source::range_t at, bool writable)
+        {
+            if (!_reference_subject(checker, context, subject))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0909, at);
+            }
+            if (!writable)
+            {
+                return;
+            }
+            symbol_t written = _walk_root(checker, context, subject);
+            uint32_t base = subject;
+            while (_kind(context, base) == syntax::node_kind_t::postfix)
+            {
+                base = syntax::child(context.tree, base, 0);
+            }
+            bool assignable = false;
+            if (written._value != 0 && _kind(context, base) == syntax::node_kind_t::receiver)
+            {
+                assignable = (_row(checker, {written._value - 1}).flags & SYMBOL_MUTABLE) != 0; // `this` in a mutable method
+            }
+            else if (written._value != 0)
+            {
+                const symbol_row_t &written_row = _row(checker, written);
+                assignable = written_row.kind == symbol_kind_t::local || (written_row.kind == symbol_kind_t::parameter && written_row.mode == parameter_mode_t::mutable_reference);
+            }
+            if ((written._value != 0 && !assignable) || (written._value == 0 && _constant_root(checker, context, subject)._value != 0))
+            {
+                // A constant names a place that can't be assigned (09, AQ253): E0915 at it, as at a `&` parameter.
+                diagnostics::report(checker->diagnostics, code_t::e0915, at);
+            }
+            else if (written._value != 0)
+            {
+                _wrote_in_place(checker, written);
+            }
+        }
+
+        // `if &name := map[key] { }` and `if &mutable name := map[key] { }` (09, 07 R20), its `else if` too: the
+        // present key's value bound where the map holds it, one lookup and no copy, in the block alone; the `else` runs
+        // when the key is absent. The value must be a map's index (E0916 otherwise), its map a place (E0909) and, for
+        // `&mutable`, assignable (E0915), as a reference loop's collection; the block holds the map as such a loop
+        // holds it (E1101). A `&` binding is read-only as a `&` loop's variable is (E0408), and a `&mutable` one the
+        // value itself, written through.
+        PYCO_SCRIPT_NOINLINE static bool _reference_binding_block(_checker_t *checker, const _context_t &context, uint32_t condition, uint32_t block)
+        {
+            const type_table_t *types = &checker->model->types;
+            uint32_t bindings = syntax::child(context.tree, condition, 0);
+            uint32_t value = syntax::child(context.tree, condition, 1);
+            bool writable = (_node(context, condition).flags & syntax::NODE_MUTABLE) != 0;
+            _operand_t operand = _expression(checker, context, value, TYPE_NONE);
+            uint32_t count = _kind(context, value) == syntax::node_kind_t::postfix ? syntax::child_count(context.tree, value) : 0;
+            uint32_t last = count > 1 ? syntax::child(context.tree, value, count - 1) : 0;
+            bool indexed = last != 0 && _kind(context, last) == syntax::node_kind_t::bracket && is_map(types, core::at(&context.side->types, last));
+            type_t type = TYPE_ERROR;
+            if (!same(operand.type, TYPE_ERROR) && !indexed)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0916, _range(context, value));
+            }
+            else if (indexed)
+            {
+                type = map_value(types, core::at(&context.side->types, last));
+                // The map is the value less its last index: `scores`, `make()` or `this.counts` (AQ259).
+                source::range_t map = _span(_range(context, syntax::child(context.tree, value, 0)), _range(context, syntax::child(context.tree, value, count - 2)));
+                _held_place(checker, context, value, map, writable);
+            }
+            // The block holds the map's path, the index's own step taken off, pushed after the value's own use.
+            uint32_t holds = checker->body.loop_holds.count;
+            uint32_t hold_steps = checker->body.loop_steps.count;
+            if (indexed)
+            {
+                uint32_t spanned = 0;
+                symbol_t held = _use_path(checker, context, value, &checker->body.loop_steps, &spanned);
+                if (held._value != 0 && spanned == count - 1)
+                {
+                    checker->body.loop_steps.count--;
+                    if (!core::push(&checker->body.loop_holds, _loop_hold_t{.variable = held, .first_step = hold_steps, .step_count = checker->body.loop_steps.count - hold_steps, .subject = value, .element = {0}, .binding = true}))
+                    {
+                        _refused(checker);
+                    }
+                }
+                else
+                {
+                    checker->body.loop_steps.count = hold_steps;
+                }
+            }
+            _open_block(checker, context, block);
+            bool runs = true;
+            if (!checker->refused)
+            {
+                uint32_t name_node = syntax::child(context.tree, bindings, 0);
+                if (_kind(context, name_node) == syntax::node_kind_t::name)
+                {
+                    uint32_t define = _node(context, bindings).last_token + 1;
+                    _declare(checker, context, name_node, _local_row(context, writable ? symbol_kind_t::local : symbol_kind_t::loop_variable, condition, name_node, {.type = type, .value = {0}}), define);
+                    symbol_t declared = _lookup(checker, context, _name(context, name_node));
+                    if (writable && declared._value != 0 && !checker->refused)
+                    {
+                        // Its writes change the map (09), so they are uses of it (02's W0202), as a loop's element's.
+                        _row(checker, declared).flags |= SYMBOL_ELEMENT;
+                    }
+                    if (checker->body.loop_holds.count > holds)
+                    {
+                        checker->body.loop_holds.data[checker->body.loop_holds.count - 1].element = declared;
+                    }
+                }
+                runs = _statements(checker, context, block);
+            }
+            _close_block(checker, context);
+            checker->body.loop_holds.count = holds;
+            checker->body.loop_steps.count = hold_steps;
+            return runs;
         }
 
         // What a `for` walks: a range, a string's characters (10, 005/05), or a collection, 09's.
@@ -1671,20 +1839,13 @@ namespace pyco_script
             {
                 _unsupported(checker, feature_t::arrays, context.file, _range(context, bindings));
             }
-            else if (map && reference)
+            uint32_t subject = syntax::child(context.tree, node, index + 1);
+            if (collection && reference)
             {
-                // A reference loop over a map is built below the checker at 07-2 (R7): until then it is unsupported,
-                // its errors reported (R5).
-                _unsupported(checker, feature_t::maps, context.file, _range(context, bindings));
-            }
-            if (collection && reference && !_reference_subject(checker, context, syntax::child(context.tree, node, index + 1)))
-            {
-                // A reference loop's elements are a place's (09): a temporary has none to hold, E0909 at it.
-                diagnostics::report(checker->diagnostics, code_t::e0909, _range(context, syntax::child(context.tree, node, index + 1)));
+                _held_place(checker, context, subject, _range(context, subject), (_node(context, node).flags & syntax::NODE_MUTABLE) != 0);
             }
             // A by-value walk of a fixed array from a variable is watched for writes of that variable in place: with
             // none, the loop walks the array where it is (005/06 R6, AQ188).
-            uint32_t subject = syntax::child(context.tree, node, index + 1);
             symbol_t root = fixed && !reference ? _walk_root(checker, context, subject) : symbol_t{0};
             uint32_t walk = checker->body.fixed_walks.count;
             if (root._value != 0 && !core::push(&checker->body.fixed_walks, _fixed_walk_t{.root = root, .written = false}))
@@ -1695,40 +1856,11 @@ namespace pyco_script
             // use.
             uint32_t holds = checker->body.loop_holds.count;
             uint32_t hold_steps = checker->body.loop_steps.count;
-            if (collection && reference && (_node(context, node).flags & syntax::NODE_MUTABLE) != 0)
-            {
-                // A `&mutable` loop writes its collection: assignable, as a mutable method's receiver is (E0915, 09),
-                // and a write of its variable in place for any by-value walk of it around the loop (AQ188, AQ211).
-                symbol_t written = _walk_root(checker, context, subject);
-                uint32_t base = subject;
-                while (_kind(context, base) == syntax::node_kind_t::postfix)
-                {
-                    base = syntax::child(context.tree, base, 0);
-                }
-                bool assignable = false;
-                if (written._value != 0 && _kind(context, base) == syntax::node_kind_t::receiver)
-                {
-                    assignable = (_row(checker, {written._value - 1}).flags & SYMBOL_MUTABLE) != 0; // `this` in a mutable method
-                }
-                else if (written._value != 0)
-                {
-                    const symbol_row_t &written_row = _row(checker, written);
-                    assignable = written_row.kind == symbol_kind_t::local || (written_row.kind == symbol_kind_t::parameter && written_row.mode == parameter_mode_t::mutable_reference);
-                }
-                if (written._value != 0 && !assignable)
-                {
-                    diagnostics::report(checker->diagnostics, code_t::e0915, _range(context, subject));
-                }
-                else if (written._value != 0)
-                {
-                    _wrote_in_place(checker, written);
-                }
-            }
             if (collection && reference)
             {
                 uint32_t spanned = 0;
                 symbol_t held = _use_path(checker, context, subject, &checker->body.loop_steps, &spanned);
-                if (held._value != 0 && !core::push(&checker->body.loop_holds, _loop_hold_t{.variable = held, .first_step = hold_steps, .step_count = checker->body.loop_steps.count - hold_steps, .subject = subject, .element = {0}}))
+                if (held._value != 0 && !core::push(&checker->body.loop_holds, _loop_hold_t{.variable = held, .first_step = hold_steps, .step_count = checker->body.loop_steps.count - hold_steps, .subject = subject, .element = {0}, .binding = false}))
                 {
                     _refused(checker);
                 }

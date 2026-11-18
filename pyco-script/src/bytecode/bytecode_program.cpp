@@ -565,6 +565,14 @@ namespace pyco_script
             builder->record_fields.data[builder->records.data[_RECORD_WORDS * record]] = element;
         }
 
+        void set_map_value(builder_t *builder, uint32_t record, uint32_t value)
+        {
+            uint32_t count = builder->records.count / _RECORD_WORDS;
+            PYCO_SCRIPT_ASSERT(record < count && static_cast<record_kind_t>(builder->records.data[_RECORD_WORDS * record + 2]) == record_kind_t::map, "a map record of the program");
+            PYCO_SCRIPT_ASSERT(value < TYPE_COUNT || (value >= RECORD_BASE && value - RECORD_BASE < count), "a map's value a scalar type or a record of the program");
+            builder->record_fields.data[builder->records.data[_RECORD_WORDS * record] + 1] = value;
+        }
+
         bool add_slot(builder_t *builder, const slot_t &slot)
         {
             _function_record_t *record = _open(builder);

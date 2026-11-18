@@ -32,6 +32,10 @@ pyco_script::program_t *compile_printed(pyco_script::compiler_t *compiler, const
 // compile_tests.cpp: compiling through the API, its diagnostics, an unsupported construct, and the float environment
 // at compile (plans/003 09 R13).
 void a_host_compiles_a_program_of_its_files(pyco_script::test::context_t *context);
+// AQ252: one long string constant named n times compiles in time linear in the text.
+void one_long_string_named_n_times_compiles_linearly(pyco_script::test::context_t *context);
+// AQ254: a compile ends `refused` only when its allocator refused; types holding a map of themselves compile.
+void a_compile_ends_refused_only_when_its_allocator_refuses(pyco_script::test::context_t *context);
 void one_text_compiles_as_its_files_do(pyco_script::test::context_t *context);
 void diagnostics_read_back_as_structs_text_and_json(pyco_script::test::context_t *context);
 void an_unsupported_construct_is_named(pyco_script::test::context_t *context);

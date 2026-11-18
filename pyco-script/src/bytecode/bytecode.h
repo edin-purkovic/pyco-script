@@ -903,6 +903,16 @@ namespace pyco_script
         // own, count 1. Its length is at most MAP_LENGTH_MAXIMUM and its bytes (`map_block_bytes`) fit 32 bits, both
         // computed in 64 before any growth; past either is `out_of_memory`, and a program's map past either is refused
         // by the verifier.
+        //
+        // **A position is an entry's number in its block** (AQ255, the rows' meaning, which every engine and oracle
+        // holds): dead entries counted, renumbered only by a compaction, on counts alone, the same under every seed
+        // (R2). A removal compacts when `used - length > length` and `used >= 8` after it; an insert of a new key into
+        // a full block (`used == capacity`) compacts first when the same bound holds, and, still full, doubles the
+        // room with every entry and its number kept. A first block's room is 4; a copy made by R8 holds the live
+        // entries alone, in order, numbered from 0, its room 4 doubled until it holds them (and the new key, for an
+        // insert); a program's map has room for its length. `clear` on a map of its own empties it and keeps its
+        // room. `map_next` gives the first live entry's number at or after a position, as a uint32; a row's position
+        // that names no live entry traps `index_out_of_bounds` (R22).
         struct map_header_t
         {
             uint32_t count;
@@ -1361,6 +1371,9 @@ namespace pyco_script
         // Sets an array record's element (06 R25): a scalar type or RECORD_BASE plus any record's index, a later one
         // included, so a type that holds an array of itself names its record through an array record made before it.
         void set_array_element(builder_t *builder, uint32_t record, uint32_t element);
+        // Sets a map record's value (005/07 R12), as set_array_element sets an array's element: a type that holds a map
+        // of itself names its record through a map record made before it. Its key stays an earlier record (R3).
+        void set_map_value(builder_t *builder, uint32_t record, uint32_t value);
         // Declares a slot of the open function, in the order the function's slots are numbered.
         [[nodiscard]] bool add_slot(builder_t *builder, const slot_t &slot);
         // A struct constant of `record`, a node (06 R36): its own bytes and its references, three words each, as

@@ -698,8 +698,9 @@ namespace pyco_script
         }
 
         // An element by reference (plans/005-data 06 R4, R43): its row writes the element slot's address, from the
-        // array's or the fixed array's reference and the index; an array row names its element's record, a fixed one
-        // the fixed array's, as their record rows do; bound for writing, a `_mutable` row.
+        // array's, the fixed array's or the map's reference and the index or position; an array row names its
+        // element's record, a fixed one the fixed array's, a map one the map's (07 R7), as their record rows do; bound
+        // for writing, a `_mutable` row.
         static bool _element_reference(_function_state_t *state, const ir::instruction_t &row)
         {
             const ir::function_t *function = state->function;
@@ -709,15 +710,18 @@ namespace pyco_script
             uint32_t leaf = 0;
             ir::type_t type = ir::access_type(state->ir, function, function->accesses.data[row.first_access + 1], &leaf);
             bool fixed = ir::is_fixed(state->ir, type);
+            // A map's record value at a live position (005/07 R7): its row names the map's record, as every map row's.
+            bool map = ir::is_map(state->ir, type);
             uint32_t record = 0;
-            if (!_record_of(state, fixed ? type : ir::array_element(state->ir, type), &record))
+            if (!_record_of(state, fixed || map ? type : ir::array_element(state->ir, type), &record))
             {
                 state->refused = true;
                 return false;
             }
             bool writable = row.immediate != 0;
-            bytecode::opcode_t opcode = fixed ? (writable ? bytecode::opcode_t::fixed_element_mutable : bytecode::opcode_t::fixed_element)
-                                              : (writable ? bytecode::opcode_t::array_element_mutable : bytecode::opcode_t::array_element);
+            bytecode::opcode_t opcode = map     ? (writable ? bytecode::opcode_t::map_value_element_mutable : bytecode::opcode_t::map_value_element)
+                                        : fixed ? (writable ? bytecode::opcode_t::fixed_element_mutable : bytecode::opcode_t::fixed_element)
+                                                : (writable ? bytecode::opcode_t::array_element_mutable : bytecode::opcode_t::array_element);
             bytecode::instruction_t emitted = {.opcode = opcode, .a = _register(state, place), .b = _register(state, container), .c = _register(state, index), .d = 0, .word = record << 8};
             if (!_put(state, emitted, row.range))
             {
@@ -1024,7 +1028,7 @@ namespace pyco_script
             uint32_t operand = 0;
             uint32_t key_value = _NONE;
             uint32_t value_value = _NONE;
-            if (opcode == ir::opcode_t::map_lookup || opcode == ir::opcode_t::map_remove || opcode == ir::opcode_t::map_contains || opcode == ir::opcode_t::map_insert)
+            if (opcode == ir::opcode_t::map_lookup || opcode == ir::opcode_t::map_remove || opcode == ir::opcode_t::map_contains || opcode == ir::opcode_t::map_insert || opcode == ir::opcode_t::map_find)
             {
                 key_value = ir::is_structure(key) ? feeds[access++] : operands[operand++];
             }
@@ -1057,7 +1061,9 @@ namespace pyco_script
                 values[2] = value_value;
                 break;
             case ir::opcode_t::map_contains:
-                emitted.opcode = bytecode::opcode_t::map_contains;
+            case ir::opcode_t::map_find:
+                // `map_find` the key's live position or -1 (R20), as `map_contains` its presence.
+                emitted.opcode = opcode == ir::opcode_t::map_find ? bytecode::opcode_t::map_find : bytecode::opcode_t::map_contains;
                 values[0] = row.first_result;
                 values[1] = feeds[0];
                 values[2] = key_value;
@@ -1066,6 +1072,18 @@ namespace pyco_script
             case ir::opcode_t::map_clear:
                 emitted.opcode = bytecode::opcode_t::map_clear;
                 values[0] = feeds[0];
+                break;
+            case ir::opcode_t::map_own:
+                // A reference loop's map made its own before its first position (005/07 R7).
+                emitted.opcode = bytecode::opcode_t::map_own;
+                values[0] = feeds[0];
+                break;
+            case ir::opcode_t::map_value_store:
+                // Its scalar value written back at a live position (R7): the map, the position, the value.
+                emitted.opcode = bytecode::opcode_t::map_value_store;
+                values[0] = feeds[0];
+                values[1] = operands[0];
+                values[2] = operands[1];
                 break;
             case ir::opcode_t::map_keys:
             case ir::opcode_t::map_values:

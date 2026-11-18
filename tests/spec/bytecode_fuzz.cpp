@@ -144,7 +144,7 @@ struct _change_t
     uint32_t text_kind;     // a text form's mutation's: which of the nine, from 1 (005/05 R27)
     uint32_t array_kind;    // an array's mutation's: which of the seven, from 1 (005/06 R15, R41, R25)
     uint32_t element_kind;  // an element reference's mutation's: which of the seventeen, from 1 (005/06 R43)
-    uint32_t map_kind;      // a map's mutation's: which of the six, from 1 (005/07 Q18)
+    uint32_t map_kind;      // a map's mutation's: which of the seven, from 1 (005/07 Q18, AQ255)
 };
 
 constexpr uint32_t _ENUM_KINDS = 5;
@@ -152,8 +152,8 @@ constexpr uint32_t _OPTIONAL_KINDS = 5;
 constexpr uint32_t _STRING_KINDS = 6;
 constexpr uint32_t _TEXT_KINDS = 9;
 constexpr uint32_t _ARRAY_KINDS = 7;
-constexpr uint32_t _ELEMENT_KINDS = 17;
-constexpr uint32_t _MAP_KINDS = 6;
+constexpr uint32_t _ELEMENT_KINDS = 19;
+constexpr uint32_t _MAP_KINDS = 7;
 
 // The block's 32-bit word at byte `offset`, read and written through memcpy, as the block's alignment may not hold.
 static uint32_t _word_at(const uint8_t *block, uint32_t offset)
@@ -1087,8 +1087,10 @@ static bool _has_map(const bytecode::program_t *program)
 // program map's key made the one before it, two equal keys (map_pool, the check-only verifier's and the loader's one
 // verdict, R22); a map row's record, above its second word's low byte, one past it (refused by the first rule it
 // reaches); a map slot's `address_of` made a frame load of its word as a uint64 (memory_access); a map slot's
-// `address_of` made a program constant's cell (`_address_made_a_cell`); and an insert's value made the map's own
-// reference (refused). False when the block has nothing of the kind drawn.
+// `address_of` made a program constant's cell (`_address_made_a_cell`); an insert's value made the map's own
+// reference (refused); and a `map_next`, or a binding's `map_find` (R20), made a `load_immediate` of a crafted
+// position, 0 to 7, into its register (AQ255): the verifier can't hold a position, so the mutant runs, and the
+// evaluator and the VM name the same entry at it, or both trap. False when the block has nothing of the kind drawn.
 static bool _mutate_map(const bytecode::verified_program_t *verified, uint8_t *block, test::random_t *random, _change_t *change)
 {
     const bytecode::program_t *program = bytecode::program(verified);
@@ -1167,6 +1169,10 @@ static bool _mutate_map(const bytecode::verified_program_t *verified, uint8_t *b
             {
                 matches = at_hand.opcode == bytecode::opcode_t::map_insert;
             }
+            else if (kind == 6)
+            {
+                matches = at_hand.opcode == bytecode::opcode_t::map_next || at_hand.opcode == bytecode::opcode_t::map_find;
+            }
             if (matches && test::below(random, ++found) == 0)
             {
                 offset = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(shown.code.data + at) - program->block);
@@ -1189,6 +1195,11 @@ static bool _mutate_map(const bytecode::verified_program_t *verified, uint8_t *b
         _set_word(block, offset, bytecode::code_of(bytecode::opcode_t::load_frame) | static_cast<uint32_t>(instruction.a) << 8 | static_cast<uint32_t>(bytecode::type_t::uint64) << 16, change);
         change->expects = true;
         change->expected = bytecode::rule_t::memory_access;
+        return true;
+    case 6:
+        // Both words: the position its second, then the row its first (shown), an int32 into the same register.
+        _set_word(block, offset + 4, test::below(random, 8), change);
+        _set_word(block, offset, bytecode::code_of(bytecode::opcode_t::load_immediate) | static_cast<uint32_t>(instruction.a) << 8 | static_cast<uint32_t>(bytecode::type_t::int32) << 16, change);
         return true;
     default:
         // The inserted value's register `c` made the map's reference, `a`.
@@ -1237,7 +1248,13 @@ static bool _has_element(const bytecode::program_t *program)
 //   element's array pushed to), `element_pinned`, since a fixed array's elements are one place and its place is
 //   pinned whole (the counts' own-count answer);
 // - 15 a case made of the payload whose field the base is, under a writable reference: a `make_case` whose source is
-//   another slot of the payload's record, `element_pinned`, since the case copies the payload (AQ214).
+//   another slot of the payload's record, `element_pinned`, since the case copies the payload (AQ214);
+// - 17 (07 R7) a map row writing through another map of the base's record (an insert, a removal, a clear, an owning, a
+//   value's store) under a reference to a map's value or to an element inside one, `element_pinned`;
+// - 18 (07 R7) a writable reference to a value of another map of the base's record under a read one into the base,
+//   `element_writable`.
+// Kinds 17 and 18 take only a map value's reference and its map's `address_of` read by no row before the one aimed at,
+// since a `&mutable` loop's `map_own` may share it, and would then be refused first by `element_pinned`.
 // False when the block has no candidate.
 constexpr uint32_t _AIMED_ROWS = 4096; // a function longer than this is passed over
 constexpr uint32_t _NONE = UINT32_MAX;
@@ -1293,6 +1310,34 @@ static bool _call_arguments(const instruction_t *rows, const uint32_t *offsets, 
         any_element = any_element || arguments[argument].element != _NONE;
     }
     return any_element;
+}
+
+// Whether the register the `address_of` at block offset `made` wrote is read by no row from it to `row`, `row` itself
+// apart: the row aimed at is the first to use it.
+static bool _read_only_at(const instruction_t *rows, const uint32_t *offsets, uint32_t row, uint32_t made)
+{
+    uint32_t from = row;
+    while (from > 0 && offsets[from] != made)
+    {
+        from--;
+    }
+    if (offsets[from] != made)
+    {
+        return false;
+    }
+    for (uint32_t between = from + 1; between < row; between++)
+    {
+        bytecode::registers_t touched = {};
+        bytecode::registers_of(rows[between], &touched);
+        for (uint32_t read = 0; read < touched.read_count; read++)
+        {
+            if (touched.reads[read] == rows[from].a)
+            {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 static bool _aim_element(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change, uint32_t kind)
@@ -1410,15 +1455,19 @@ static bool _aim_element(const bytecode::program_t *program, uint8_t *block, tes
             {
                 continue;
             }
-            bool writable = bound.opcode == bytecode::opcode_t::array_element_mutable || bound.opcode == bytecode::opcode_t::fixed_element_mutable;
+            bool writable = bound.opcode == bytecode::opcode_t::array_element_mutable || bound.opcode == bytecode::opcode_t::fixed_element_mutable ||
+                            bound.opcode == bytecode::opcode_t::map_value_element_mutable;
             _traced_t base = traced_at[element][1];
             bool nested = base.element != _NONE;
+            // Kinds 17 and 18 take a map value's reference, or for 17 an element's reference inside a map's value.
+            const instruction_t &outermost = nested ? rows[base.element] : bound;
+            bool map = outermost.opcode == bytecode::opcode_t::map_value_element || outermost.opcode == bytecode::opcode_t::map_value_element_mutable;
             // Kind 14's reference is a fixed array's element's, or an element's of an array inside it, whose chain
             // pins the fixed array's place too.
             bool fixed = bound.opcode == bytecode::opcode_t::fixed_element || bound.opcode == bytecode::opcode_t::fixed_element_mutable ||
                          (nested && (rows[base.element].opcode == bytecode::opcode_t::fixed_element || rows[base.element].opcode == bytecode::opcode_t::fixed_element_mutable));
             _traced_t outer = nested ? traced_at[base.element][1] : base;
-            if (outer.place == _NONE || (kind == 14 ? !fixed : (kind == 9) != nested))
+            if (outer.place == _NONE || (kind == 14 ? !fixed : kind == 17 ? !map : kind == 18 ? !map || nested : (kind == 9) != nested))
             {
                 continue;
             }
@@ -1480,6 +1529,21 @@ static bool _aim_element(const bytecode::program_t *program, uint8_t *block, tes
                 case 15:
                     operand = writable && target.opcode == bytecode::opcode_t::make_case ? 1 : _NONE;
                     break;
+                case 17:
+                    // A map row writing through a or b: its slot's record is held to the base's below.
+                    if (format == bytecode::format_t::map_at || format == bytecode::format_t::map_method)
+                    {
+                        uint8_t written_through[2] = {};
+                        uint32_t written_count = bytecode::written_references(target, written_through);
+                        for (uint32_t at = 0; at < written_count && operand == _NONE; at++)
+                        {
+                            operand = written_through[at] == target.a ? 0 : written_through[at] == target.b ? 1 : _NONE;
+                        }
+                    }
+                    break;
+                case 18:
+                    operand = !writable && target.opcode == bytecode::opcode_t::map_value_element_mutable ? 1 : _NONE;
+                    break;
                 case 14:
                     // A row writing through a or b, but an element row or a call, whose rules are their own.
                     if (format != bytecode::format_t::element_at && target.opcode != bytecode::opcode_t::call)
@@ -1499,7 +1563,7 @@ static bool _aim_element(const bytecode::program_t *program, uint8_t *block, tes
                 {
                     _traced_t named = traced_at[row][operand];
                     if (named.place != _NONE && (!named.field || kind == 14) && named.element == _NONE && named.place != outer.place && _slot_record_at(shown, named.place) == base_record &&
-                        test::below(random, ++found) == 0)
+                        (kind < 17 || _read_only_at(rows, offsets, row, named.address_of)) && test::below(random, ++found) == 0)
                     {
                         chosen_offset = named.address_of;
                         chosen_place = outer.place;
@@ -1564,16 +1628,17 @@ static bool _aim_element(const bytecode::program_t *program, uint8_t *block, tes
     }
     _set_word(block, chosen_offset + 4, chosen_place, change);
     change->expects = true;
-    change->expected = kind == 10 ? bytecode::rule_t::element_writable : kind == 11 || kind == 13 ? bytecode::rule_t::argument_overlap : bytecode::rule_t::element_pinned;
+    change->expected = kind == 10 || kind == 18 ? bytecode::rule_t::element_writable : kind == 11 || kind == 13 ? bytecode::rule_t::argument_overlap : bytecode::rule_t::element_pinned;
     return true;
 }
 
-// An element reference's mutation (plans/005-data 06 R43), one of seventeen, in a function with an element row; the
-// first four here, the twelve aimed ones (4 to 15) by `_aim_element`, and 16 by `_element_of_a_cell`:
+// An element reference's mutation (plans/005-data 06 R43), one of nineteen, in a function with an element row; the
+// first four here, the fourteen aimed ones (4 to 15, 17, 18) by `_aim_element`, and 16 by `_element_of_a_cell`:
 // - a memory slot's `address_of` made another slot's of the same record: what the row then writes, copies or passes
 //   may be a place a live element reference pins, or a call's reference argument, or its result's area, may overlap
 //   another (`element_pinned`, `argument_overlap`), or nothing does; accepted, the evaluator's own pin holds it;
-// - an element row's mode flipped, read to writable or back: refused, or accepted and held by the evaluator;
+// - an element row's mode flipped, read to writable or back, a map value's among them: refused, or accepted and held
+//   by the evaluator;
 // - an element row's record one past (refused, by the first rule it reaches);
 // - an element row's index register made its array's reference (`reference_read`).
 // False when the block has nothing of the kind drawn.
@@ -1713,10 +1778,12 @@ static bool _mutate_element(const bytecode::program_t *program, uint8_t *block, 
         return true;
     case 1:
     {
-        bytecode::opcode_t flipped = instruction.opcode == bytecode::opcode_t::array_element           ? bytecode::opcode_t::array_element_mutable
-                                     : instruction.opcode == bytecode::opcode_t::array_element_mutable ? bytecode::opcode_t::array_element
-                                     : instruction.opcode == bytecode::opcode_t::fixed_element         ? bytecode::opcode_t::fixed_element_mutable
-                                                                                                       : bytecode::opcode_t::fixed_element;
+        bytecode::opcode_t flipped = instruction.opcode == bytecode::opcode_t::array_element               ? bytecode::opcode_t::array_element_mutable
+                                     : instruction.opcode == bytecode::opcode_t::array_element_mutable     ? bytecode::opcode_t::array_element
+                                     : instruction.opcode == bytecode::opcode_t::fixed_element             ? bytecode::opcode_t::fixed_element_mutable
+                                     : instruction.opcode == bytecode::opcode_t::fixed_element_mutable     ? bytecode::opcode_t::fixed_element
+                                     : instruction.opcode == bytecode::opcode_t::map_value_element         ? bytecode::opcode_t::map_value_element_mutable
+                                                                                                           : bytecode::opcode_t::map_value_element;
         _set_byte(block, offset, 3, bytecode::code_of(flipped), change);
         return true;
     }
@@ -3192,6 +3259,47 @@ static const char *const _OWN_PROGRAMS[] = {
     "    }\n"
     "    return total + spare.length() + kept.length() + rows.length() + h2.n + cells[0].x + gs[1].n + gs[0].items.length()\n"
     "}\n",
+    // A map value's references (07 R7), a shape for each of its aimed mutations: a read loop over a map of records that
+    // inserts into and removes from another map of its record (17) and binds that map's values for writing (18), a
+    // writable loop that inserts into and clears it (17), and a loop over the array in a map's value that inserts into
+    // another map of the outer's record (17, through the chain); and a binding (R20), whose `map_find` the map
+    // mutations' crafted position takes too.
+    "cell :: struct { x int, y int }\n"
+    "\n"
+    "main :: function() int {\n"
+    "    scores := [\"a\": cell{ .x = 1 }, \"b\": cell{ .x = 2 }]\n"
+    "    others := [\"c\": cell{ .x = 3 }]\n"
+    "    total := 0\n"
+    "    for &v in scores {\n"
+    "        others[\"d\"] = cell{ .x = v.x }\n"
+    "        _ = others.remove(\"c\")\n"
+    "        for &mutable w in others {\n"
+    "            w.y += v.x\n"
+    "        }\n"
+    "        total += v.x\n"
+    "    }\n"
+    "    for &mutable u in scores {\n"
+    "        u.x += 1\n"
+    "        others[\"e\"] = cell{ .y = u.x }\n"
+    "        others.clear()\n"
+    "        total += u.x\n"
+    "    }\n"
+    "    lists := [\"a\": [cell{ .x = 1 }]]\n"
+    "    spare := [\"b\": [cell{ .x = 2 }]]\n"
+    "    for &mutable row in lists {\n"
+    "        for &mutable c in row {\n"
+    "            c.x += 1\n"
+    "            spare[\"c\"] = [cell{ .y = c.x }]\n"
+    "            total += c.x\n"
+    "        }\n"
+    "    }\n"
+    "    if &mutable got := others[\"e\"] {\n"
+    "        got.x += 1\n"
+    "    } else {\n"
+    "        others[\"e\"] = cell{ .y = total }\n"
+    "    }\n"
+    "    return total + others.length() + spare.length()\n"
+    "}\n",
 };
 
 // `spread(seed, n)`: 70 int64 values made first and summed last, live through a loop of `n` trips and then two calls,
@@ -4145,9 +4253,9 @@ void bytecode_survives_mutated_programs(test::context_t *context)
            array_kinds[0], array_kinds[1], array_kinds[2], array_kinds[3], array_kinds[4], array_kinds[5], array_kinds[6]);
     printf("pyco-script-spec-tests: the bytecode fuzz's element mutations (005/06 R43): a place retargeted %u, a mode flipped %u, a record one past %u, an index made its array's %u; aimed: a push on the base %u, a store "
            "of its word %u, a copy of it under a writable reference %u, a call passing it `&mutable` %u, a pop %u, a push on the outer array %u, a writable reference under a read one %u, the base `&mutable` beside its "
-           "element %u, a store of the struct holding it %u, a result's address on an argument's %u, a write inside a fixed array under its element's reference %u, a case of the payload holding it %u, an element of a constant's cell %u\n",
+           "element %u, a store of the struct holding it %u, a result's address on an argument's %u, a write inside a fixed array under its element's reference %u, a case of the payload holding it %u, an element of a constant's cell %u, a map write under a map value's reference %u, a writable map value reference under a read one %u\n",
            element_kinds[0], element_kinds[1], element_kinds[2], element_kinds[3], element_kinds[4], element_kinds[5], element_kinds[6], element_kinds[7], element_kinds[8], element_kinds[9], element_kinds[10],
-           element_kinds[11], element_kinds[12], element_kinds[13], element_kinds[14], element_kinds[15], element_kinds[16]);
+           element_kinds[11], element_kinds[12], element_kinds[13], element_kinds[14], element_kinds[15], element_kinds[16], element_kinds[17], element_kinds[18]);
     for (uint32_t kind = 0; kind < _ELEMENT_KINDS && count >= 2000; kind++)
     {
         PYCO_SCRIPT_CHECK(context, element_kinds[kind] > 0);
@@ -4157,8 +4265,8 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, array_kinds[kind] > 0);
     }
     printf("pyco-script-spec-tests: the bytecode fuzz's map mutations (005/07 Q18): a map's length %u, two keys made equal %u, a row's record %u, a word loaded as a scalar %u, an address made a constant's cell %u, an "
-           "inserted value its map's reference %u\n",
-           map_kinds[0], map_kinds[1], map_kinds[2], map_kinds[3], map_kinds[4], map_kinds[5]);
+           "inserted value its map's reference %u, a position crafted %u\n",
+           map_kinds[0], map_kinds[1], map_kinds[2], map_kinds[3], map_kinds[4], map_kinds[5], map_kinds[6]);
     for (uint32_t kind = 0; kind < _MAP_KINDS && count >= 2000; kind++)
     {
         PYCO_SCRIPT_CHECK(context, map_kinds[kind] > 0);

@@ -4451,11 +4451,13 @@ void counted_slots_are_written_at_the_entry(test::context_t *context)
     }
 }
 
-// The cost case's shapes (below): a depth, 0 the wide shape, and whether the pins' audit is on.
+// The cost case's shapes (below): a depth, 0 the wide shape, whether the pins' audit is on, and whether the
+// references are into maps' values rather than arrays' elements (07 R7).
 struct _pins_shape_t
 {
     uint32_t depth;
     bool audited;
+    bool map;
 };
 
 static bool _measure_pins(test::context_t *context, void *user_data, uint32_t count, double *seconds);
@@ -4867,13 +4869,75 @@ void an_elements_pins_hold(test::context_t *context)
             bytecode::destroy(&program);
         }
     }
-    // The cost case's three shapes, small, under the audit: each row's counts held to the walk, flat, nested and wide.
-    _pins_shape_t shapes[3] = {{1, true}, {bytecode::RECORD_DEPTH_MAXIMUM - 1, true}, {0, true}};
+    // The cost case's shapes, small, under the audit: each row's counts held to the walk, flat, nested and wide, and
+    // the map shapes flat and nested (07 R7).
+    _pins_shape_t shapes[5] = {{1, true, false}, {bytecode::RECORD_DEPTH_MAXIMUM - 1, true, false}, {0, true, false}, {1, true, true}, {bytecode::RECORD_DEPTH_MAXIMUM - 1, true, true}};
     for (_pins_shape_t &shape : shapes)
     {
         double seconds = 0;
         PYCO_SCRIPT_CHECK(context, _measure_pins(context, &shape, 64, &seconds));
-        PYCO_SCRIPT_CHECK(context, shape.depth == 0 || _measure_calls(context, &shape, 300, &seconds)); // its calls, audited
+        PYCO_SCRIPT_CHECK(context, shape.depth == 0 || shape.map || _measure_calls(context, &shape, 300, &seconds)); // its calls, audited
+    }
+}
+
+void a_reference_inside_a_maps_value_pins_its_map(test::context_t *context)
+{
+    // 07 R7: a reference into storage held in a map's value, an array's element there or a value of a map there, pins
+    // the map's place by its chain, whose place in the map's value is laid out from the map record's value (its second
+    // field, where an array's element is its first). The records: 0 a point, 1 a []point, 2 [int32: []point], 3
+    // [int32: point], 4 [int32: [int32: point]]; slots 0 and 1 of the outer map's record. The outer map's value is
+    // bound writably at position 0, then the inner element or value; the outer map is then cleared (`element_pinned`)
+    // or slot 1 is (accepted), and the inner reference is read last, so it is live at the clear.
+    using bytecode::instruction_t;
+    const uint32_t int32 = static_cast<uint32_t>(bytecode::type_t::int32);
+    const uint32_t POINT_FIELDS[] = {int32, int32};
+    const uint32_t ARRAY_FIELDS[] = {bytecode::RECORD_BASE + 0};
+    const uint32_t ARRAYS_MAP[] = {int32, bytecode::RECORD_BASE + 1};
+    const uint32_t POINTS_MAP[] = {int32, bytecode::RECORD_BASE + 0};
+    const uint32_t MAPS_MAP[] = {int32, bytecode::RECORD_BASE + 3};
+    const hand_record_t RECORDS[] = {{{POINT_FIELDS, 2}},
+                                     {{ARRAY_FIELDS, 1}, bytecode::record_kind_t::array},
+                                     {{ARRAYS_MAP, 2}, bytecode::record_kind_t::map},
+                                     {{POINTS_MAP, 2}, bytecode::record_kind_t::map},
+                                     {{MAPS_MAP, 2}, bytecode::record_kind_t::map}};
+    const hand_memory_t memory = {.records = {RECORDS, 5}};
+    const bytecode::verify_options_t AUDITED = {.audit_pins = true};
+    for (uint32_t inner_map = 0; inner_map < 2; inner_map++)
+    {
+        uint32_t outer = inner_map == 1 ? 4u : 2u;
+        for (uint32_t cleared = 0; cleared < 2; cleared++)
+        {
+            const bytecode::slot_t slots[] = {{bytecode::slot_kind_t::memory, outer, 0}, {bytecode::slot_kind_t::memory, outer, 8}};
+            instruction_t code[16] = {};
+            uint32_t count = 0;
+            for (uint32_t slot = 0; slot < 2; slot++)
+            {
+                code[count++] = {.opcode = opcode_t::address_of, .a = static_cast<uint8_t>(slot), .b = 0, .c = 0, .d = 0, .word = 8 * slot};
+                code[count++] = {.opcode = opcode_t::zero, .a = static_cast<uint8_t>(slot), .b = 0, .c = 0, .d = 0, .word = outer << 8};
+            }
+            code[count++] = {.opcode = opcode_t::load_immediate, .a = 2, .b = static_cast<uint8_t>(int32), .c = 0, .d = 0, .word = 0};
+            code[count++] = {.opcode = opcode_t::map_value_element_mutable, .a = 3, .b = 0, .c = 2, .d = 0, .word = 2u | outer << 8};
+            code[count++] = inner_map == 1 ? instruction_t{.opcode = opcode_t::map_value_element_mutable, .a = 4, .b = 3, .c = 2, .d = 0, .word = 2u | 3u << 8}
+                                           : instruction_t{.opcode = opcode_t::array_element_mutable, .a = 4, .b = 3, .c = 2, .d = 0, .word = 2u | 0u << 8};
+            code[count++] = {.opcode = opcode_t::address_of, .a = 5, .b = 0, .c = 0, .d = 0, .word = 8 * cleared};
+            code[count++] = {.opcode = opcode_t::map_clear, .a = 5, .b = 0, .c = 0, .d = 0, .word = outer << 8};
+            code[count++] = {.opcode = opcode_t::load_through, .a = 6, .b = 4, .c = static_cast<uint8_t>(int32), .d = 0, .word = 0};
+            code[count++] = {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0};
+            const hand_function_t pinned = {.name = "pinned", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 7, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {code, count}, .name_range = {},
+                                            .modes = {}, .slots = {slots, 2}, .memory_size = 16, .counted_first = 0, .counted_count = 2};
+            bytecode::program_t program = {};
+            PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &pinned, 1, false, &program, &memory));
+            bytecode::rejection_t rejection = {};
+            bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection, AUDITED);
+            bool held = cleared == 1 ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::element_pinned;
+            if (!held)
+            {
+                core::string_view_t name = bytecode::rule_name(rejection.rule);
+                printf("a reference inside a map's %s, slot %u cleared: verified %u, %.*s at offset %u\n", inner_map == 1 ? "map" : "array", cleared, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.offset);
+            }
+            PYCO_SCRIPT_CHECK(context, held);
+            bytecode::destroy(&program);
+        }
     }
 }
 
@@ -4883,8 +4947,11 @@ void an_elements_pins_hold(test::context_t *context)
 // eight rows so the liveness runs over as many blocks. The records: 0 a point, k an array of k - 1, to
 // RECORD_DEPTH_MAXIMUM. Depth 0 is the wide shape: one slot, a struct of 240 arrays of points and an int32 last, each
 // array pinned by an element reference into it, and every other row a store into the struct's int32 through the
-// slot's reference, its pins' check down a path through the struct's 241 fields.
+// slot's reference, its pins' check down a path through the struct's 241 fields. A map shape (07 R7) has maps where the
+// nested shape has arrays: record k a map of int32 keys to k - 1, each level bound by `map_value_element_mutable` at
+// position 0, which no run reaches but verification takes as any position.
 static uint32_t _NESTED_FIELDS[bytecode::RECORD_DEPTH_MAXIMUM];
+static uint32_t _MAP_FIELDS[bytecode::RECORD_DEPTH_MAXIMUM][2];
 static hand_record_t _NESTED_RECORDS[bytecode::RECORD_DEPTH_MAXIMUM];
 static uint32_t _WIDE_FIELDS[241];
 
@@ -4899,7 +4966,9 @@ static bool _measure_pins(test::context_t *context, void *user_data, uint32_t co
     for (uint32_t level = 1; level <= (wide ? 1 : depth); level++)
     {
         _NESTED_FIELDS[level] = bytecode::RECORD_BASE + level - 1;
-        _NESTED_RECORDS[level] = {{&_NESTED_FIELDS[level], 1}, bytecode::record_kind_t::array};
+        _MAP_FIELDS[level][0] = static_cast<uint32_t>(bytecode::type_t::int32);
+        _MAP_FIELDS[level][1] = bytecode::RECORD_BASE + level - 1;
+        _NESTED_RECORDS[level] = shape.map ? hand_record_t{{_MAP_FIELDS[level], 2}, bytecode::record_kind_t::map} : hand_record_t{{&_NESTED_FIELDS[level], 1}, bytecode::record_kind_t::array};
     }
     for (uint32_t field = 0; field < REFERENCES; field++)
     {
@@ -4937,7 +5006,8 @@ static bool _measure_pins(test::context_t *context, void *user_data, uint32_t co
         {
             uint8_t from = static_cast<uint8_t>((depth - level) % 2);
             uint8_t to = level == 1 ? static_cast<uint8_t>(3 + slot) : static_cast<uint8_t>(1 - from);
-            kept = core::push(&code, instruction_t{.opcode = opcode_t::array_element_mutable, .a = to, .b = from, .c = 2, .d = 0, .word = 2u | (level - 1) << 8});
+            kept = shape.map ? core::push(&code, instruction_t{.opcode = opcode_t::map_value_element_mutable, .a = to, .b = from, .c = 2, .d = 0, .word = 2u | level << 8})
+                             : core::push(&code, instruction_t{.opcode = opcode_t::array_element_mutable, .a = to, .b = from, .c = 2, .d = 0, .word = 2u | (level - 1) << 8});
         }
     }
     for (uint32_t row = 0; row < count && kept; row++)
@@ -5071,8 +5141,11 @@ void verifying_pins_is_linear(test::context_t *context)
     // register's state, so its work is the rows times the frame's registers, linear in the code; the liveness's fixed
     // point is over the blocks a jump every eight rows makes. `verify` alone, timed up the ladder.
     const char *const names[1] = {"verifying 240 live element references' pins over a growing function"};
-    _pins_shape_t flat = {1, false};
+    _pins_shape_t flat = {1, false, false};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure_pins, &flat, 32000));
+    const char *const map_names[1] = {"verifying 240 live references into maps' values over a growing function"};
+    _pins_shape_t map = {1, false, true};
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, map_names, 1, _measure_pins, &map, 32000));
 }
 
 void the_pins_cost_at_the_top(test::context_t *context)
@@ -5081,7 +5154,8 @@ void the_pins_cost_at_the_top(test::context_t *context)
     // and 240 live references, flat, nested to the record depth's most (63 levels of element rows), and wide (one
     // struct root, its 240 arrays each pinned), the least of three, printed beside each other; the same block with
     // the pass taken out is a build of RX56's edit (06-3's notes, the pins by counts).
-    _pins_shape_t shapes[3] = {{1, false}, {bytecode::RECORD_DEPTH_MAXIMUM - 1, false}, {0, false}};
+    // 07 R7 adds the map shapes, flat and nested to the most, beside them.
+    _pins_shape_t shapes[5] = {{1, false, false}, {bytecode::RECORD_DEPTH_MAXIMUM - 1, false, false}, {0, false, false}, {1, false, true}, {bytecode::RECORD_DEPTH_MAXIMUM - 1, false, true}};
     for (_pins_shape_t &shape : shapes)
     {
         double least = 0;
@@ -5097,12 +5171,12 @@ void the_pins_cost_at_the_top(test::context_t *context)
         }
         else
         {
-            printf("pyco-script-bytecode-tests: the pins at the top, 240 live references %u deep over 32000 rows: %.3f s\n", shape.depth, least);
+            printf("pyco-script-bytecode-tests: the pins at the top, 240 live references %u deep%s over 32000 rows: %.3f s\n", shape.depth, shape.map ? " into maps' values" : "", least);
         }
     }
     // The fourth shape: calls of 120 `&mutable` reference arguments, flat and 63 deep; the same block with the overlap
     // rule taken out is a build of RX59's edit.
-    _pins_shape_t calls[2] = {{1, false}, {bytecode::RECORD_DEPTH_MAXIMUM - 1, false}};
+    _pins_shape_t calls[2] = {{1, false, false}, {bytecode::RECORD_DEPTH_MAXIMUM - 1, false, false}};
     for (_pins_shape_t &shape : calls)
     {
         double least = 0;
@@ -5118,10 +5192,11 @@ void the_pins_cost_at_the_top(test::context_t *context)
 
 void array_records_name_any_record_but_a_cycle_of_arrays_alone(test::context_t *context)
 {
-    // 06 R25: an array record's element names any record, a later one included, since a type that holds an array of
-    // itself puts the array's record before its element's, while a struct's field still names an earlier record; and
-    // a cycle of array records alone, an array of itself or two arrays of each other, is refused (record_field), since
-    // no source type makes one and such a record would have no value to lay out. The hand builder names earlier
+    // 06 R25 and 07 R12: an array record's element and a map record's value name any record, a later one included,
+    // since a type that holds an array or a map of itself puts that record before its element's or value's, while a
+    // struct's field and a map's key still name an earlier record; and a cycle of array or map records alone, an array
+    // of itself or two arrays of each other, is refused (record_field), since no source type makes one and such a
+    // record would have no value to lay out. The hand builder names earlier
     // records alone, so a later element is written into the block's words after it is built.
     const uint32_t int32 = static_cast<uint32_t>(bytecode::type_t::int32);
     const uint32_t INT_FIELD[] = {int32};
@@ -5144,11 +5219,23 @@ void array_records_name_any_record_but_a_cycle_of_arrays_alone(test::context_t *
     const hand_record_t PAIR[] = {{{INT_FIELD, 1}, bytecode::record_kind_t::array}, {{NODE + 1, 1}, bytecode::record_kind_t::array}};
     // A struct naming a later record: record 0 {int32} patched to name record 1.
     const hand_record_t STRUCT_LATER[] = {{{LATER, 1}}, {{INT_FIELD, 1}}};
+    // 07 R12, a map's value as an array's element: [int32: node] before node, record 0 the map, its value patched to
+    // record 1; a map of itself, its value patched to record 0; a map whose key is a later record, its key patched to
+    // record 1, which R3 refuses (a key is earlier); and an array and a map of each other, record 0 the array patched
+    // to name record 1, the map [int32: record 0].
+    const uint32_t KEY_VALUE[] = {int32, int32};
+    const hand_record_t MAP_TREE[] = {{{KEY_VALUE, 2}, bytecode::record_kind_t::map}, {{NODE, 2}}};
+    const hand_record_t MAP_SELF[] = {{{KEY_VALUE, 2}, bytecode::record_kind_t::map}};
+    const hand_record_t ARRAY_MAP[] = {{{INT_FIELD, 1}, bytecode::record_kind_t::array}, {{NODE, 2}, bytecode::record_kind_t::map}};
     const trial_t TRIALS[] = {
         {"an array before the struct that holds it", TREE, 2, 0, bytecode::RECORD_BASE + 1, true},
         {"an array of itself", SELF, 1, 0, bytecode::RECORD_BASE + 0, false},
         {"two arrays of each other", PAIR, 2, 0, bytecode::RECORD_BASE + 1, false},
         {"a struct naming a later record", STRUCT_LATER, 2, 0, bytecode::RECORD_BASE + 1, false},
+        {"a map before the struct that holds it", MAP_TREE, 2, 1, bytecode::RECORD_BASE + 1, true},
+        {"a map of itself", MAP_SELF, 1, 1, bytecode::RECORD_BASE + 0, false},
+        {"a map whose key is a later record", MAP_TREE, 2, 0, bytecode::RECORD_BASE + 1, false},
+        {"an array and a map of each other", ARRAY_MAP, 2, 0, bytecode::RECORD_BASE + 1, false},
     };
     const instruction_t code[] = {{.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}};
     for (const trial_t &trial : TRIALS)
@@ -5216,6 +5303,59 @@ void a_record_pushed_from_its_arrays_holder_is_refused(test::context_t *context)
         bytecode::program_t program = {};
         PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &main_function, 1, false, &program, &MEMORY));
         _section<uint32_t>(&program, bytecode::_section_t::record_fields)[0] = bytecode::RECORD_BASE + 1; // the array's element, record 1, after the builder's check of earlier records
+        bytecode::rejection_t rejection = {};
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
+        bool held = trial.accepted ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::record_source_meets_destination;
+        if (!held)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: verified %u, %.*s at function %u, offset %u\n", trial.name, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        bytecode::destroy(&program);
+    }
+}
+
+void a_record_inserted_from_its_maps_holder_is_refused(test::context_t *context)
+{
+    // 07 R12, as AQ227's case for an array: with `node { value int32, children [int32: node] }` as records 0 (the
+    // map, its value patched to record 1, a later record, which R12 allows a map's value) and 1, an insert into a
+    // node's `children` of that node itself, the map's word inside the source's bytes, is refused
+    // (record_source_meets_destination); an insert of another node's slot, a place apart from the map's, is accepted.
+    const uint32_t int32 = static_cast<uint32_t>(bytecode::type_t::int32);
+    const uint32_t KEY_VALUE[] = {int32, int32};
+    const uint32_t NODE[] = {int32, bytecode::RECORD_BASE + 0};
+    const hand_record_t RECORDS[] = {{{KEY_VALUE, 2}, bytecode::record_kind_t::map}, {{NODE, 2}}};
+    const hand_memory_t MEMORY = {{RECORDS, 2}, {}, {}, {}, {}, {}};
+    const bytecode::slot_t SLOTS[] = {{bytecode::slot_kind_t::memory, 1, 0}, {bytecode::slot_kind_t::memory, 1, 16}};
+    struct trial_t
+    {
+        const char *name;
+        instruction_t writing;
+        bool accepted;
+    };
+    // r0 the node in slot 0, r1 its children's map word, r2 the node in slot 1, r3 the key 0.
+    const trial_t TRIALS[] = {
+        {"the node inserted into its own children", {.opcode = opcode_t::map_insert, .a = 1, .b = 3, .c = 0, .d = 0, .word = 0u << 8}, false},
+        {"another node inserted into them", {.opcode = opcode_t::map_insert, .a = 1, .b = 3, .c = 2, .d = 0, .word = 0u << 8}, true},
+    };
+    for (const trial_t &trial : TRIALS)
+    {
+        const instruction_t code[] = {
+            {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+            {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+            {.opcode = opcode_t::address_of, .a = 2, .b = 0, .c = 0, .d = 0, .word = 16},
+            {.opcode = opcode_t::zero, .a = 2, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+            {.opcode = opcode_t::address_field, .a = 1, .b = 0, .c = 0, .d = 0, .word = 8},
+            {.opcode = opcode_t::load_immediate, .a = 3, .b = static_cast<uint8_t>(bytecode::type_t::int32), .c = 0, .d = 0, .word = 0},
+            trial.writing,
+            {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        };
+        const hand_function_t main_function = {.name = "main", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 4, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {code, 8},
+                                                .name_range = {}, .modes = {}, .slots = {SLOTS, 2}, .memory_size = 32, .counted_first = 0, .counted_count = 2};
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &main_function, 1, false, &program, &MEMORY));
+        _section<uint32_t>(&program, bytecode::_section_t::record_fields)[1] = bytecode::RECORD_BASE + 1; // the map's value, record 1, after the builder's check of earlier records
         bytecode::rejection_t rejection = {};
         bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
         bool held = trial.accepted ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::record_source_meets_destination;

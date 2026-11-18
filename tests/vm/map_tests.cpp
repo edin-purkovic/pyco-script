@@ -67,6 +67,33 @@ void inserts_grow_a_maps_block_by_doubling(test::context_t *context)
     destroy(&built);
 }
 
+void items_grouped_through_a_binding_grow_their_list_by_doubling(test::context_t *context)
+{
+    // R20's growth case: n items pushed onto the list one key holds, through `if &mutable group := groups[key]`, make
+    // at most ceil(log2 n) + 3 of the run allocator's calls: the map's block once, and the list where the map holds
+    // it, grown by doubling. Counted, not timed (AQ135). A copy put back, the list read out, pushed to and assigned
+    // back, copies it at every push while the map still shares it: n calls.
+    const char *const TEXT = "grouped :: function(count int) int {\n    groups := [int: []int]{}\n    groups[0] = []int{}\n    for item in 0 ..< count {\n        if &mutable group := groups[0] {\n            group.push(item)\n        }\n    }\n"
+                             "    return (groups[0] ?? []int{}).length()\n}\n\nmain :: function() int {\n    return grouped(3)\n}\n";
+    built_program_t built = {};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, generate_text(context, TEXT, true, false, &built, &program));
+    uint32_t function = function_named(&program, "grouped");
+    PYCO_SCRIPT_REQUIRE(context, function != UINT32_MAX);
+    const uint64_t counts[3] = {1000, 4096, 100000};
+    const uint64_t bounds[3] = {13, 15, 20}; // ceil(log2 n) + 3
+    for (uint32_t run = 0; run < 3; run++)
+    {
+        _counted_run_t counted = _counted(context, &program, function, counts[run], counts[run]);
+        bool within = counted.held && counted.calls <= bounds[run];
+        printf("pyco-script-vm-tests: %llu items grouped through a binding: the run allocator's calls %llu, its bound %llu\n", static_cast<unsigned long long>(counts[run]), static_cast<unsigned long long>(counted.calls),
+               static_cast<unsigned long long>(bounds[run]));
+        PYCO_SCRIPT_CHECK(context, within);
+    }
+    bytecode::destroy(&program);
+    destroy(&built);
+}
+
 void a_queue_holds_its_level_and_allocates_nothing_more(test::context_t *context)
 {
     // R2's queue, both forms: a map of ten keys, one inserted and the oldest removed each turn, makes the same run
@@ -97,8 +124,12 @@ void each_map_allocation_refused_ends_out_of_memory(test::context_t *context)
     // The refusal sweep (the auditor's item 3): each run allocation a map makes refused in turn, its block made, grown
     // and copied on write and its keys' and values' arrays among them, ends `out_of_memory` with nothing left live, the
     // trap decided before anything changed; past the last, the run returns. A compaction makes none (the queue's case).
+    // R20: a `&mutable` binding on a shared map with removed entries owns it first, an absent key's and a present
+    // one's, so the copy's allocation is swept too.
     const char *const TEXT = "built :: function(count int) int {\n    numbers := [int: int]{}\n    for index in 0 ..< count {\n        numbers[index] = index * 2\n    }\n    copied := numbers\n    copied[100] = 1\n"
-                             "    keys := copied.keys()\n    values := numbers.values()\n    _ = copied.remove(3)\n    return numbers.length() + copied.length() + keys.length() + values.length()\n}\n\n"
+                             "    keys := copied.keys()\n    values := numbers.values()\n    _ = copied.remove(3)\n    _ = numbers.remove(0)\n    _ = numbers.remove(1)\n    shared := numbers\n"
+                             "    if &mutable absent := numbers[1] {\n        absent = 5\n    } else {\n        numbers[1] = 7\n    }\n    if &mutable present := numbers[4] {\n        present += 1\n    }\n"
+                             "    return numbers.length() + copied.length() + keys.length() + values.length() + shared.length()\n}\n\n"
                              "main :: function() int {\n    return built(3)\n}\n";
     built_program_t built = {};
     bytecode::verified_program_t program = {};
@@ -116,7 +147,7 @@ void each_map_allocation_refused_ends_out_of_memory(test::context_t *context)
         uint64_t result = 0;
         vm::ran_t ran = vm::run(&machine, &program, function, {argument, 1}, &result, core::allocator_of(&tracking));
         bool reached = refused <= core::allocation_count(&tracking);
-        swept = reached ? ran == vm::ran_t::trapped && machine.trap == bytecode::trap_t::out_of_memory && core::live_count(&tracking) == 0 : ran == vm::ran_t::returned && result == 81;
+        swept = reached ? ran == vm::ran_t::trapped && machine.trap == bytecode::trap_t::out_of_memory && core::live_count(&tracking) == 0 : ran == vm::ran_t::returned && result == 98;
         if (!swept)
         {
             printf("refusing run allocation %llu of %llu: ran %u, trap %u, %u live, result %llu\n", static_cast<unsigned long long>(refused), static_cast<unsigned long long>(core::allocation_count(&tracking)), static_cast<uint32_t>(ran),
@@ -224,6 +255,381 @@ void a_position_naming_no_entry_traps_alike(test::context_t *context)
             bytecode::destroy(&program);
         }
     }
+}
+
+namespace
+{
+    // AQ255: records 0 the payload {int32}, 1 its optional, 2 the map [int32: int32]; slots the map at 0 and a `?int32`
+    // at 8. `_keyed_block` writes the rows that make the map: keys 0 to 6 inserted, each its value ten times it, then
+    // keys 0 to 4 removed, so the block holds 7 entries, 2 live (keys 5 and 6 at positions 5 and 6), its room 8.
+    const uint32_t KEYED_PAYLOAD[] = {static_cast<uint32_t>(bytecode::type_t::int32)};
+    const uint32_t KEYED_OPTIONAL[] = {bytecode::RECORD_BASE + 0};
+    const uint32_t KEYED_MAP[] = {static_cast<uint32_t>(bytecode::type_t::int32), static_cast<uint32_t>(bytecode::type_t::int32)};
+    const hand_record_t KEYED_RECORDS[] = {{{KEYED_PAYLOAD, 1}}, {{KEYED_OPTIONAL, 1}, bytecode::record_kind_t::optional}, {{KEYED_MAP, 2}, bytecode::record_kind_t::map}};
+    const hand_memory_t KEYED_MEMORY = {.records = {KEYED_RECORDS, 3}};
+    const bytecode::slot_t KEYED_SLOTS[] = {{bytecode::slot_kind_t::memory, 2, 0}, {bytecode::slot_kind_t::memory, 1, 8}};
+    constexpr uint32_t KEYED_MAP_WORD = 2u << 8;
+    constexpr uint8_t INT32 = static_cast<uint8_t>(bytecode::type_t::int32);
+
+    void _put(bytecode::instruction_t *code, uint32_t *count, bytecode::instruction_t row)
+    {
+        code[(*count)++] = row;
+    }
+
+    void _insert(bytecode::instruction_t *code, uint32_t *count, uint32_t key)
+    {
+        _put(code, count, {.opcode = bytecode::opcode_t::load_immediate, .a = 2, .b = INT32, .c = 0, .d = 0, .word = key});
+        _put(code, count, {.opcode = bytecode::opcode_t::load_immediate, .a = 3, .b = INT32, .c = 0, .d = 0, .word = 10 * key});
+        _put(code, count, {.opcode = bytecode::opcode_t::map_insert, .a = 0, .b = 2, .c = 3, .d = 0, .word = KEYED_MAP_WORD});
+    }
+
+    void _keyed_block(bytecode::instruction_t *code, uint32_t *count, uint32_t optional_at)
+    {
+        _put(code, count, {.opcode = bytecode::opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0});
+        _put(code, count, {.opcode = bytecode::opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 2u << 8});
+        _put(code, count, {.opcode = bytecode::opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = optional_at});
+        _put(code, count, {.opcode = bytecode::opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = 1u << 8});
+        for (uint32_t key = 0; key < 7; key++)
+        {
+            _insert(code, count, key);
+        }
+        for (uint32_t key = 0; key < 5; key++)
+        {
+            _put(code, count, {.opcode = bytecode::opcode_t::load_immediate, .a = 2, .b = INT32, .c = 0, .d = 0, .word = key});
+            _put(code, count, {.opcode = bytecode::opcode_t::map_remove, .a = 1, .b = 0, .c = 2, .d = 0, .word = KEYED_MAP_WORD});
+        }
+    }
+
+    // `into` = map_next from `from`, or the key (`key`) or value at position `from`, a crafted position.
+    void _at(bytecode::instruction_t *code, uint32_t *count, bytecode::opcode_t opcode, uint8_t into, uint32_t from)
+    {
+        _put(code, count, {.opcode = bytecode::opcode_t::load_immediate, .a = 4, .b = INT32, .c = 0, .d = 0, .word = from});
+        uint32_t word = opcode == bytecode::opcode_t::map_next ? KEYED_MAP_WORD : KEYED_MAP_WORD | INT32;
+        _put(code, count, {.opcode = opcode, .a = into, .b = 0, .c = 4, .d = 0, .word = word});
+    }
+} // namespace
+
+void positions_name_the_vms_entries_alike(test::context_t *context)
+{
+    // AQ255: a position is the VM's, an entry's number in its block, dead ones counted, renumbered by a compaction;
+    // the evaluator models the block, so a crafted position names one entry on both. After the removals (no
+    // compaction: 7 entries used, under R2's 8), `map_next` from 0, 3, 5, 6 and 7 gives 5, 5, 5, 6 and -1, and the key
+    // at 5 is 5 and the value at 6 is 60. Keys 7 and 8 inserted: the block full at 8 with 3 live is past R2's bound,
+    // so the insert compacts it first, keys 5 to 8 at 0 to 3: `map_next` from 0, 1 and 3 gives 0, 1 and 3, and the key
+    // at 1 is 6. Keys 9 to 13 inserted: at 13 the block is full and not past the bound, so its room doubles, 13 at
+    // position 8. A dead entry's position traps `index_out_of_bounds` on both. A removal compacts too: key 7 inserted
+    // into the block as made (8 used, 3 live), then key 5 removed, 2 live of 8 past R2's bound, so keys 6 and 7 move
+    // to 0 and 1: `map_next` from 0 gives 0, the keys at 0 and 1 are 6 and 7, the value at 1 is 70.
+    bytecode::instruction_t code[96] = {};
+    uint32_t count = 0;
+    _keyed_block(code, &count, 8);
+    const uint32_t FIRST_FROM[] = {0, 3, 5, 6, 7};
+    for (uint32_t index = 0; index < 5; index++)
+    {
+        _at(code, &count, bytecode::opcode_t::map_next, static_cast<uint8_t>(10 + index), FIRST_FROM[index]);
+    }
+    _at(code, &count, bytecode::opcode_t::map_key_at, 15, 5);
+    _at(code, &count, bytecode::opcode_t::map_value_at, 16, 6);
+    _insert(code, &count, 7);
+    _insert(code, &count, 8);
+    const uint32_t SECOND_FROM[] = {0, 1, 3};
+    for (uint32_t index = 0; index < 3; index++)
+    {
+        _at(code, &count, bytecode::opcode_t::map_next, static_cast<uint8_t>(17 + index), SECOND_FROM[index]);
+    }
+    _at(code, &count, bytecode::opcode_t::map_key_at, 20, 1);
+    for (uint32_t key = 9; key < 14; key++)
+    {
+        _insert(code, &count, key);
+    }
+    _at(code, &count, bytecode::opcode_t::map_next, 21, 8);
+    _at(code, &count, bytecode::opcode_t::map_key_at, 22, 8);
+    _put(code, &count, {.opcode = bytecode::opcode_t::return_values, .a = 10, .b = 13, .c = 0, .d = 0, .word = 0});
+    PYCO_SCRIPT_REQUIRE(context, count <= 96);
+    static const bytecode::type_t RESULTS[13] = {bytecode::type_t::int32, bytecode::type_t::int32, bytecode::type_t::int32, bytecode::type_t::int32, bytecode::type_t::int32, bytecode::type_t::int32, bytecode::type_t::int32,
+                                                 bytecode::type_t::int32, bytecode::type_t::int32, bytecode::type_t::int32, bytecode::type_t::int32, bytecode::type_t::int32, bytecode::type_t::int32};
+    const int32_t EXPECTED[13] = {5, 5, 5, 6, -1, 5, 60, 0, 1, 3, 6, 8, 13};
+    // The trap: the block as made, then the key at position 0, a dead entry's.
+    bytecode::instruction_t dead[64] = {};
+    uint32_t dead_count = 0;
+    _keyed_block(dead, &dead_count, 8);
+    _at(dead, &dead_count, bytecode::opcode_t::map_key_at, 10, 0);
+    _put(dead, &dead_count, {.opcode = bytecode::opcode_t::return_values, .a = 10, .b = 1, .c = 0, .d = 0, .word = 0});
+    bytecode::instruction_t compacted[64] = {};
+    uint32_t compacted_count = 0;
+    _keyed_block(compacted, &compacted_count, 8);
+    _insert(compacted, &compacted_count, 7);
+    _put(compacted, &compacted_count, {.opcode = bytecode::opcode_t::load_immediate, .a = 2, .b = INT32, .c = 0, .d = 0, .word = 5});
+    _put(compacted, &compacted_count, {.opcode = bytecode::opcode_t::map_remove, .a = 1, .b = 0, .c = 2, .d = 0, .word = KEYED_MAP_WORD});
+    _at(compacted, &compacted_count, bytecode::opcode_t::map_next, 10, 0);
+    _at(compacted, &compacted_count, bytecode::opcode_t::map_key_at, 11, 0);
+    _at(compacted, &compacted_count, bytecode::opcode_t::map_key_at, 12, 1);
+    _at(compacted, &compacted_count, bytecode::opcode_t::map_value_at, 13, 1);
+    _put(compacted, &compacted_count, {.opcode = bytecode::opcode_t::return_values, .a = 10, .b = 4, .c = 0, .d = 0, .word = 0});
+    PYCO_SCRIPT_REQUIRE(context, compacted_count <= 64);
+    const int32_t COMPACTED[4] = {0, 6, 7, 70};
+    const hand_function_t FUNCTIONS[3] = {
+        {.name = "main", .parameters = {}, .results = {RESULTS, 13}, .write_back_count = 0, .frame_size = 23, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {code, count}, .name_range = {}, .modes = {},
+         .slots = {KEYED_SLOTS, 2}, .memory_size = 16, .counted_first = 0, .counted_count = 1},
+        {.name = "dead", .parameters = {}, .results = {RESULTS, 1}, .write_back_count = 0, .frame_size = 11, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {dead, dead_count}, .name_range = {}, .modes = {},
+         .slots = {KEYED_SLOTS, 2}, .memory_size = 16, .counted_first = 0, .counted_count = 1},
+        {.name = "compacted", .parameters = {}, .results = {RESULTS, 4}, .write_back_count = 0, .frame_size = 14, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {compacted, compacted_count}, .name_range = {},
+         .modes = {}, .slots = {KEYED_SLOTS, 2}, .memory_size = 16, .counted_first = 0, .counted_count = 1},
+    };
+    const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 10000};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, FUNCTIONS, 3, false, &program, &KEYED_MEMORY));
+    const char *const NAMES[3] = {"the positions", "a dead entry's position", "a removal compacting"};
+    for (uint32_t function = 0; function < 3; function++)
+    {
+        PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, function, {}, limits, NAMES[function]));
+        evaluator::outcome_t outcome = {.allocator = context->allocator};
+        evaluator::ran_t ran = evaluator::run(bytecode::program(&program), function, {}, limits, &outcome, evaluator::mode_t::checking);
+        bool held = ran == evaluator::ran_t::ran;
+        if (held && function == 0)
+        {
+            held = outcome.trap == bytecode::trap_t::none && outcome.results.count == 13;
+            for (uint32_t index = 0; index < 13 && held; index++)
+            {
+                held = static_cast<int32_t>(outcome.results.data[index]) == EXPECTED[index];
+                if (!held)
+                {
+                    printf("the positions: result %u is %d, the VM's model %d\n", index, static_cast<int32_t>(outcome.results.data[index]), EXPECTED[index]);
+                }
+            }
+        }
+        else if (held && function == 2)
+        {
+            held = outcome.trap == bytecode::trap_t::none && outcome.results.count == 4;
+            for (uint32_t index = 0; index < 4 && held; index++)
+            {
+                held = static_cast<int32_t>(outcome.results.data[index]) == COMPACTED[index];
+                if (!held)
+                {
+                    printf("a removal compacting: result %u is %d, the VM's model %d\n", index, static_cast<int32_t>(outcome.results.data[index]), COMPACTED[index]);
+                }
+            }
+        }
+        else if (held)
+        {
+            held = outcome.trap == bytecode::trap_t::index_out_of_bounds;
+        }
+        if (!held)
+        {
+            printf("function %u: ran %u, trap %u, %u results\n", function, static_cast<uint32_t>(ran), static_cast<uint32_t>(outcome.trap), outcome.results.count);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        evaluator::destroy(&outcome);
+    }
+    bytecode::destroy(&program);
+}
+
+namespace
+{
+    // R7 on a shared block with dead entries: `_keyed_block`'s map (keys 5 and 6 live at block positions 5 and 6), then
+    // copied to a second slot at 8, so the block is shared; the counted slots the two maps, the `?int32` at 16 after.
+    const bytecode::slot_t SHARED_SLOTS[] = {{bytecode::slot_kind_t::memory, 2, 0}, {bytecode::slot_kind_t::memory, 2, 8}, {bytecode::slot_kind_t::memory, 1, 16}};
+
+    void _shared_block(bytecode::instruction_t *code, uint32_t *count)
+    {
+        _keyed_block(code, count, 16);
+        _put(code, count, {.opcode = bytecode::opcode_t::address_of, .a = 5, .b = 0, .c = 0, .d = 0, .word = 8});
+        _put(code, count, {.opcode = bytecode::opcode_t::zero, .a = 5, .b = 0, .c = 0, .d = 0, .word = 2u << 8});
+        _put(code, count, {.opcode = bytecode::opcode_t::copy, .a = 5, .b = 0, .c = 0, .d = 0, .word = 2u << 8});
+    }
+} // namespace
+
+void a_shared_blocks_position_is_its_own_after_a_copy(test::context_t *context)
+{
+    // R7, the auditor's condition: a position is taken only from a block the map already owns. `map_own` copies the
+    // shared block, compacting it, so `map_next` from 0 then gives 0, key 5's, and `map_value_store` writes 99 there:
+    // the map reads 99 at 0 and the copy still 50 at its own position 5. A store at the stale position 5 on the shared
+    // block owns first, in which 5 names no live entry: `index_out_of_bounds`. Alike on the evaluator and the VM.
+    bytecode::instruction_t owned[96] = {};
+    uint32_t owned_count = 0;
+    _shared_block(owned, &owned_count);
+    _put(owned, &owned_count, {.opcode = bytecode::opcode_t::map_own, .a = 0, .b = 0, .c = 0, .d = 0, .word = KEYED_MAP_WORD});
+    _at(owned, &owned_count, bytecode::opcode_t::map_next, 6, 0);
+    _put(owned, &owned_count, {.opcode = bytecode::opcode_t::load_immediate, .a = 7, .b = INT32, .c = 0, .d = 0, .word = 99});
+    _put(owned, &owned_count, {.opcode = bytecode::opcode_t::map_value_store, .a = 0, .b = 6, .c = 7, .d = 0, .word = KEYED_MAP_WORD});
+    _put(owned, &owned_count, {.opcode = bytecode::opcode_t::map_value_at, .a = 10, .b = 0, .c = 6, .d = 0, .word = KEYED_MAP_WORD | INT32});
+    _put(owned, &owned_count, {.opcode = bytecode::opcode_t::load_immediate, .a = 4, .b = INT32, .c = 0, .d = 0, .word = 5});
+    _put(owned, &owned_count, {.opcode = bytecode::opcode_t::map_value_at, .a = 11, .b = 5, .c = 4, .d = 0, .word = KEYED_MAP_WORD | INT32});
+    _put(owned, &owned_count, {.opcode = bytecode::opcode_t::return_values, .a = 10, .b = 2, .c = 0, .d = 0, .word = 0});
+    bytecode::instruction_t stale[96] = {};
+    uint32_t stale_count = 0;
+    _shared_block(stale, &stale_count);
+    _put(stale, &stale_count, {.opcode = bytecode::opcode_t::load_immediate, .a = 4, .b = INT32, .c = 0, .d = 0, .word = 5});
+    _put(stale, &stale_count, {.opcode = bytecode::opcode_t::load_immediate, .a = 7, .b = INT32, .c = 0, .d = 0, .word = 99});
+    _put(stale, &stale_count, {.opcode = bytecode::opcode_t::map_value_store, .a = 0, .b = 4, .c = 7, .d = 0, .word = KEYED_MAP_WORD});
+    _put(stale, &stale_count, {.opcode = bytecode::opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0});
+    static const bytecode::type_t RESULTS[2] = {bytecode::type_t::int32, bytecode::type_t::int32};
+    const hand_function_t FUNCTIONS[2] = {
+        {.name = "owned", .parameters = {}, .results = {RESULTS, 2}, .write_back_count = 0, .frame_size = 12, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {owned, owned_count}, .name_range = {},
+         .modes = {}, .slots = {SHARED_SLOTS, 3}, .memory_size = 24, .counted_first = 0, .counted_count = 2},
+        {.name = "stale", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 8, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {stale, stale_count}, .name_range = {},
+         .modes = {}, .slots = {SHARED_SLOTS, 3}, .memory_size = 24, .counted_first = 0, .counted_count = 2},
+    };
+    const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 10000};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, FUNCTIONS, 2, false, &program, &KEYED_MEMORY));
+    for (uint32_t function = 0; function < 2; function++)
+    {
+        PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, function, {}, limits, function == 0 ? "a store at an owned position" : "a store at a stale position"));
+        evaluator::outcome_t outcome = {.allocator = context->allocator};
+        evaluator::ran_t ran = evaluator::run(bytecode::program(&program), function, {}, limits, &outcome, evaluator::mode_t::checking);
+        bool held = ran == evaluator::ran_t::ran &&
+                    (function == 0 ? outcome.trap == bytecode::trap_t::none && outcome.results.count == 2 && static_cast<int32_t>(outcome.results.data[0]) == 99 && static_cast<int32_t>(outcome.results.data[1]) == 50
+                                   : outcome.trap == bytecode::trap_t::index_out_of_bounds);
+        if (!held)
+        {
+            printf("function %u: ran %u, trap %u, %u results\n", function, static_cast<uint32_t>(ran), static_cast<uint32_t>(outcome.trap), outcome.results.count);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        evaluator::destroy(&outcome);
+    }
+    bytecode::destroy(&program);
+}
+
+void a_found_position_is_its_own_after_a_copy(test::context_t *context)
+{
+    // R20, under the auditor's condition: a `&mutable` binding's map is made its own (`map_own`) before `map_find`
+    // takes the key's position, so on the shared block with dead entries key 6 is found at 1 in the compacted copy and
+    // the store there writes 99; the other holder keeps the old block, where key 6 is still at 6 with 60; a removed
+    // key is absent, -1. Alike on the evaluator and the VM.
+    bytecode::instruction_t code[96] = {};
+    uint32_t count = 0;
+    _shared_block(code, &count);
+    _put(code, &count, {.opcode = bytecode::opcode_t::map_own, .a = 0, .b = 0, .c = 0, .d = 0, .word = KEYED_MAP_WORD});
+    _put(code, &count, {.opcode = bytecode::opcode_t::load_immediate, .a = 4, .b = INT32, .c = 0, .d = 0, .word = 6});
+    _put(code, &count, {.opcode = bytecode::opcode_t::map_find, .a = 10, .b = 0, .c = 4, .d = 0, .word = KEYED_MAP_WORD});
+    _put(code, &count, {.opcode = bytecode::opcode_t::load_immediate, .a = 7, .b = INT32, .c = 0, .d = 0, .word = 99});
+    _put(code, &count, {.opcode = bytecode::opcode_t::map_value_store, .a = 0, .b = 10, .c = 7, .d = 0, .word = KEYED_MAP_WORD});
+    _put(code, &count, {.opcode = bytecode::opcode_t::map_value_at, .a = 11, .b = 0, .c = 10, .d = 0, .word = KEYED_MAP_WORD | INT32});
+    _put(code, &count, {.opcode = bytecode::opcode_t::map_find, .a = 12, .b = 5, .c = 4, .d = 0, .word = KEYED_MAP_WORD});
+    _put(code, &count, {.opcode = bytecode::opcode_t::map_value_at, .a = 13, .b = 5, .c = 12, .d = 0, .word = KEYED_MAP_WORD | INT32});
+    _put(code, &count, {.opcode = bytecode::opcode_t::load_immediate, .a = 4, .b = INT32, .c = 0, .d = 0, .word = 3});
+    _put(code, &count, {.opcode = bytecode::opcode_t::map_find, .a = 14, .b = 0, .c = 4, .d = 0, .word = KEYED_MAP_WORD});
+    _put(code, &count, {.opcode = bytecode::opcode_t::return_values, .a = 10, .b = 5, .c = 0, .d = 0, .word = 0});
+    static const bytecode::type_t RESULTS[5] = {bytecode::type_t::int32, bytecode::type_t::int32, bytecode::type_t::int32, bytecode::type_t::int32, bytecode::type_t::int32};
+    const hand_function_t FUNCTIONS[1] = {
+        {.name = "found", .parameters = {}, .results = {RESULTS, 5}, .write_back_count = 0, .frame_size = 15, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {code, count}, .name_range = {},
+         .modes = {}, .slots = {SHARED_SLOTS, 3}, .memory_size = 24, .counted_first = 0, .counted_count = 2},
+    };
+    const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 10000};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, FUNCTIONS, 1, false, &program, &KEYED_MEMORY));
+    PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {}, limits, "a found position after a copy"));
+    evaluator::outcome_t outcome = {.allocator = context->allocator};
+    evaluator::ran_t ran = evaluator::run(bytecode::program(&program), 0, {}, limits, &outcome, evaluator::mode_t::checking);
+    const int32_t EXPECTED[5] = {1, 99, 6, 60, -1};
+    bool held = ran == evaluator::ran_t::ran && outcome.trap == bytecode::trap_t::none && outcome.results.count == 5;
+    for (uint32_t index = 0; index < 5 && held; index++)
+    {
+        held = static_cast<int32_t>(outcome.results.data[index]) == EXPECTED[index];
+        if (!held)
+        {
+            printf("a found position: result %u is %d, expected %d\n", index, static_cast<int32_t>(outcome.results.data[index]), EXPECTED[index]);
+        }
+    }
+    PYCO_SCRIPT_CHECK(context, held);
+    evaluator::destroy(&outcome);
+    bytecode::destroy(&program);
+}
+
+namespace
+{
+    // R7's record value: records 0 the value {int32}, 1 its payload {record 0}, 2 its optional, 3 the map
+    // [int32: record 0]; slots the map at 0 and its copy at 8 (the counted run), the value's slot at 16 and the `?V` at
+    // 24. The map as `_keyed_block`'s: keys 0 to 6 inserted, each its value ten times it, keys 0 to 4 removed, then
+    // copied to 8, so the block is shared, keys 5 and 6 live at block positions 5 and 6.
+    const uint32_t VALUE_FIELDS[] = {static_cast<uint32_t>(bytecode::type_t::int32)};
+    const uint32_t VALUE_PAYLOAD[] = {bytecode::RECORD_BASE + 0};
+    const uint32_t VALUE_OPTIONAL[] = {bytecode::RECORD_BASE + 1};
+    const uint32_t VALUE_MAP[] = {static_cast<uint32_t>(bytecode::type_t::int32), bytecode::RECORD_BASE + 0};
+    const hand_record_t VALUE_RECORDS[] = {{{VALUE_FIELDS, 1}}, {{VALUE_PAYLOAD, 1}}, {{VALUE_OPTIONAL, 1}, bytecode::record_kind_t::optional}, {{VALUE_MAP, 2}, bytecode::record_kind_t::map}};
+    const hand_memory_t VALUE_MEMORY = {.records = {VALUE_RECORDS, 4}};
+    const bytecode::slot_t VALUE_SLOTS[] = {{bytecode::slot_kind_t::memory, 3, 0}, {bytecode::slot_kind_t::memory, 3, 8}, {bytecode::slot_kind_t::memory, 0, 16}, {bytecode::slot_kind_t::memory, 2, 24}};
+    constexpr uint32_t VALUE_MAP_WORD = 3u << 8;
+
+    void _shared_record_block(bytecode::instruction_t *code, uint32_t *count)
+    {
+        _put(code, count, {.opcode = bytecode::opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0});
+        _put(code, count, {.opcode = bytecode::opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = VALUE_MAP_WORD});
+        _put(code, count, {.opcode = bytecode::opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 24});
+        _put(code, count, {.opcode = bytecode::opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = 2u << 8});
+        _put(code, count, {.opcode = bytecode::opcode_t::address_of, .a = 3, .b = 0, .c = 0, .d = 0, .word = 16});
+        _put(code, count, {.opcode = bytecode::opcode_t::zero, .a = 3, .b = 0, .c = 0, .d = 0, .word = 0u << 8});
+        for (uint32_t key = 0; key < 7; key++)
+        {
+            _put(code, count, {.opcode = bytecode::opcode_t::load_immediate, .a = 2, .b = INT32, .c = 0, .d = 0, .word = key});
+            _put(code, count, {.opcode = bytecode::opcode_t::load_immediate, .a = 6, .b = INT32, .c = 0, .d = 0, .word = 10 * key});
+            _put(code, count, {.opcode = bytecode::opcode_t::store_through, .a = 6, .b = 3, .c = INT32, .d = 0, .word = 0});
+            _put(code, count, {.opcode = bytecode::opcode_t::map_insert, .a = 0, .b = 2, .c = 3, .d = 0, .word = VALUE_MAP_WORD});
+        }
+        for (uint32_t key = 0; key < 5; key++)
+        {
+            _put(code, count, {.opcode = bytecode::opcode_t::load_immediate, .a = 2, .b = INT32, .c = 0, .d = 0, .word = key});
+            _put(code, count, {.opcode = bytecode::opcode_t::map_remove, .a = 1, .b = 0, .c = 2, .d = 0, .word = VALUE_MAP_WORD});
+        }
+        _put(code, count, {.opcode = bytecode::opcode_t::address_of, .a = 5, .b = 0, .c = 0, .d = 0, .word = 8});
+        _put(code, count, {.opcode = bytecode::opcode_t::zero, .a = 5, .b = 0, .c = 0, .d = 0, .word = VALUE_MAP_WORD});
+        _put(code, count, {.opcode = bytecode::opcode_t::copy, .a = 5, .b = 0, .c = 0, .d = 0, .word = VALUE_MAP_WORD});
+    }
+} // namespace
+
+void a_shared_blocks_value_is_bound_after_a_copy(test::context_t *context)
+{
+    // R7 with a record value, as the store's case: `map_own` copies the shared block, compacting it, so `map_next` from
+    // 0 gives 0 and `map_value_element_mutable` binds key 5's value there, written 99 through it; the copy still reads
+    // 50 at its own position 5 through `map_value_element`. The mutable row at the stale position 5 on the shared block
+    // owns first, in which 5 names no live entry: `index_out_of_bounds`. Alike on the evaluator and the VM.
+    bytecode::instruction_t owned[128] = {};
+    uint32_t owned_count = 0;
+    _shared_record_block(owned, &owned_count);
+    _put(owned, &owned_count, {.opcode = bytecode::opcode_t::map_own, .a = 0, .b = 0, .c = 0, .d = 0, .word = VALUE_MAP_WORD});
+    _put(owned, &owned_count, {.opcode = bytecode::opcode_t::load_immediate, .a = 4, .b = INT32, .c = 0, .d = 0, .word = 0});
+    _put(owned, &owned_count, {.opcode = bytecode::opcode_t::map_next, .a = 6, .b = 0, .c = 4, .d = 0, .word = VALUE_MAP_WORD});
+    _put(owned, &owned_count, {.opcode = bytecode::opcode_t::map_value_element_mutable, .a = 7, .b = 0, .c = 6, .d = 0, .word = VALUE_MAP_WORD});
+    _put(owned, &owned_count, {.opcode = bytecode::opcode_t::load_immediate, .a = 8, .b = INT32, .c = 0, .d = 0, .word = 99});
+    _put(owned, &owned_count, {.opcode = bytecode::opcode_t::store_through, .a = 8, .b = 7, .c = INT32, .d = 0, .word = 0});
+    _put(owned, &owned_count, {.opcode = bytecode::opcode_t::load_through, .a = 10, .b = 7, .c = INT32, .d = 0, .word = 0});
+    _put(owned, &owned_count, {.opcode = bytecode::opcode_t::load_immediate, .a = 4, .b = INT32, .c = 0, .d = 0, .word = 5});
+    _put(owned, &owned_count, {.opcode = bytecode::opcode_t::map_value_element, .a = 9, .b = 5, .c = 4, .d = 0, .word = VALUE_MAP_WORD});
+    _put(owned, &owned_count, {.opcode = bytecode::opcode_t::load_through, .a = 11, .b = 9, .c = INT32, .d = 0, .word = 0});
+    _put(owned, &owned_count, {.opcode = bytecode::opcode_t::return_values, .a = 10, .b = 2, .c = 0, .d = 0, .word = 0});
+    bytecode::instruction_t stale[128] = {};
+    uint32_t stale_count = 0;
+    _shared_record_block(stale, &stale_count);
+    _put(stale, &stale_count, {.opcode = bytecode::opcode_t::load_immediate, .a = 4, .b = INT32, .c = 0, .d = 0, .word = 5});
+    _put(stale, &stale_count, {.opcode = bytecode::opcode_t::map_value_element_mutable, .a = 7, .b = 0, .c = 4, .d = 0, .word = VALUE_MAP_WORD});
+    _put(stale, &stale_count, {.opcode = bytecode::opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0});
+    static const bytecode::type_t RESULTS[2] = {bytecode::type_t::int32, bytecode::type_t::int32};
+    const hand_function_t FUNCTIONS[2] = {
+        {.name = "owned", .parameters = {}, .results = {RESULTS, 2}, .write_back_count = 0, .frame_size = 12, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {owned, owned_count}, .name_range = {},
+         .modes = {}, .slots = {VALUE_SLOTS, 4}, .memory_size = 32, .counted_first = 0, .counted_count = 2},
+        {.name = "stale", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 8, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {stale, stale_count}, .name_range = {},
+         .modes = {}, .slots = {VALUE_SLOTS, 4}, .memory_size = 32, .counted_first = 0, .counted_count = 2},
+    };
+    const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 10000};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, FUNCTIONS, 2, false, &program, &VALUE_MEMORY));
+    for (uint32_t function = 0; function < 2; function++)
+    {
+        PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, function, {}, limits, function == 0 ? "a value bound at an owned position" : "a value bound at a stale position"));
+        evaluator::outcome_t outcome = {.allocator = context->allocator};
+        evaluator::ran_t ran = evaluator::run(bytecode::program(&program), function, {}, limits, &outcome, evaluator::mode_t::checking);
+        bool held = ran == evaluator::ran_t::ran &&
+                    (function == 0 ? outcome.trap == bytecode::trap_t::none && outcome.results.count == 2 && static_cast<int32_t>(outcome.results.data[0]) == 99 && static_cast<int32_t>(outcome.results.data[1]) == 50
+                                   : outcome.trap == bytecode::trap_t::index_out_of_bounds);
+        if (!held)
+        {
+            printf("function %u: ran %u, trap %u, %u results\n", function, static_cast<uint32_t>(ran), static_cast<uint32_t>(outcome.trap), outcome.results.count);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        evaluator::destroy(&outcome);
+    }
+    bytecode::destroy(&program);
 }
 
 namespace

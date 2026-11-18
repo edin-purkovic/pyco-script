@@ -682,8 +682,6 @@ static const _unsupported_t UNSUPPORTED[] = {
     {"point :: struct { x int }\n\npoint.wait :: async function() {\n}", "coroutines", "point.wait :: async function() {\n}"},
     {"pair :: struct { x int }\n\npair[T].swap :: function() {\n}", "generics", "[T]"},
     {"shape :: interface { area :: function() int }\n\nshape.name :: function() int {\n    return 1\n}", "interfaces", "shape :: interface { area :: function() int }"},
-    // A map by value is 07-1's; a reference loop over one is 07-2's (R19).
-    {"f :: function() {\n    scores := [\"a\": 1]\n    for &value in scores {\n    }\n}", "maps", "&value"},
     {"area :: function(side vec3) {\n}", "vectors", "vec3"},
     {"area :: function(side span[int]) {\n}", "spans", "span[int]"},
     {"area :: function(each function(int) int) {\n}", "function_values", "function(int) int"},

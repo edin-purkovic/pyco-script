@@ -496,6 +496,15 @@ PYCO_SCRIPT_OPCODE(map_keys, map_method, extended, none, address, TRAP_OUT_OF_ME
 PYCO_SCRIPT_OPCODE(map_values, map_method, extended, none, address, TRAP_OUT_OF_MEMORY, none, none, none, a, "a's []V = b's map's values in order")
 PYCO_SCRIPT_OPCODE(map_key_at_record, map_method, extended, none, address, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, a, "a's slot = a copy of the key of b's map's live entry at position c")
 PYCO_SCRIPT_OPCODE(map_value_at_record, map_method, extended, none, address, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, a, "a's slot = a copy of the value of b's map's live entry at position c")
+// A reference loop over a map (005/07 R7): its map made its own before its first position (a copy compacts, so a
+// position taken on a shared block would name another entry), and a scalar value written back at a live position,
+// the map made its own first, a position that names no live entry `index_out_of_bounds`. Extended, as 06's element
+// rows are (the auditor's ruling of 2026-11-18).
+PYCO_SCRIPT_OPCODE(map_own, map_method, extended, none, address, TRAP_OUT_OF_MEMORY, none, none, none, a, "a's map made its own: a shared one copied, its live entries compacted")
+PYCO_SCRIPT_OPCODE(map_value_store, map_method, extended, none, address, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none, none, none, a, "a's map made its own, then the value of its live entry at position b = c, a scalar of the map record's value type")
+// One key's value bound in place (005/07 R20): the key's live entry's position, or -1 when it is absent, which the
+// binding's branch tests before it binds the value there; a `&mutable` binding's map is made its own first.
+PYCO_SCRIPT_OPCODE(map_find, map_method, extended, int32, address, 0, none, none, none, none, "a = the position of b's map's live entry for key c, or -1")
 // A trap carrying a message (R28): `assert`'s and `must`'s, `a` the trap and `b` the string its failing path made.
 PYCO_SCRIPT_OPCODE(trap_message, trap_message, extended, none, address, TRAP_ASSERTION_FAILED | TRAP_NONE_UNWRAPPED | TRAP_FAILURE_UNWRAPPED, none, none, none, none, "raise the trap in a, b's string its message")
 // An element by reference (plans/005-data 06 R4, R43), a record element's: its index compared in full against the
@@ -505,6 +514,11 @@ PYCO_SCRIPT_OPCODE(array_element, element_at, extended, address, none, TRAP_INDE
 PYCO_SCRIPT_OPCODE(array_element_mutable, element_at, extended, address, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none, none, none, b, "a = a mutable reference to the element at index c of b's array, made its own, trapping outside it")
 PYCO_SCRIPT_OPCODE(fixed_element, element_at, extended, address, none, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, none, "a = a reference to the element at index c of b's fixed array, trapping outside it")
 PYCO_SCRIPT_OPCODE(fixed_element_mutable, element_at, extended, address, none, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, b, "a = a mutable reference to the element at index c of b's fixed array, trapping outside it")
+// A map's record value by reference (005/07 R7): the value of the live entry at a position, a position that names no
+// live entry `index_out_of_bounds`; the `_mutable` row's map made its own first (R8), which may run out of memory, and
+// the position checked after, in the block it owns.
+PYCO_SCRIPT_OPCODE(map_value_element, element_at, extended, address, none, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, none, "a = a reference to the value of b's map's live entry at position c, trapping when none")
+PYCO_SCRIPT_OPCODE(map_value_element_mutable, element_at, extended, address, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none, none, none, b, "a = a mutable reference to the value of b's map's live entry at position c, the map made its own first, trapping when none")
 // A program constant read where the program holds it (005/06 R41): a's register the address of the verified program's
 // cell for the constant the second word names, which holds its word as a slot of its record would. A read-only
 // reference: every row reads it as it reads a slot, and none writes, moves or passes it (the verifier).

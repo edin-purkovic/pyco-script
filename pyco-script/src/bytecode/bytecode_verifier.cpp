@@ -1163,8 +1163,22 @@ namespace pyco_script
             return true;
         }
 
+        // The record an array's element or a map's value names, the next on a chain of records held by a word (06
+        // R25, 07 R12), or NO_RECORD for any other record or a scalar.
+        static uint32_t _record_chain_next(const _verifier_t *verifier, uint32_t record)
+        {
+            bool array = _is_array(verifier, record);
+            if (!array && !_is_map(verifier, record))
+            {
+                return NO_RECORD;
+            }
+            uint32_t held = _fields_of(verifier, record).data[array ? 0 : 1];
+            return held >= RECORD_BASE ? held - RECORD_BASE : NO_RECORD;
+        }
+
         // The records, each where the previous ended, of a kind, each field a scalar or an earlier record, but an
-        // array's element any record, a later one included, with no cycle of array records alone (06 R25), an enum's
+        // array's element and a map's value any record, a later one included, with no cycle of array and map records
+        // alone (06 R25, 07 R12), an enum's
         // each an earlier struct's, its cases' payloads, from 1 to CASES_MAXIMUM, none listed by another case or enum
         // (plans/005-data 03 C6), an optional's one such payload, its value, listed by no other (plans/005-data 04 R5);
         // laid out below 2^31 bytes and nested at most RECORD_DEPTH_MAXIMUM deep (R21), each record's depth its
@@ -1215,15 +1229,16 @@ namespace pyco_script
                 {
                     uint32_t type = fields.data[field];
                     // A struct's, an enum's and an optional's field names a scalar or an earlier record; an array's
-                    // element names any record, a later one included (06 R25): the array's layout is its word whatever
-                    // its element, so the layouts stay one pass in record order, and a type that holds an array of
-                    // itself is a cycle of records through the array. An array is counted whatever its element.
-                    uint32_t limit = array ? verifier->record_count : record;
+                    // element names any record, a later one included (06 R25), and so does a map's value (07 R12), its
+                    // key earlier as above: each one's layout is its word whatever it holds, so the layouts stay one
+                    // pass in record order, and a type that holds an array or a map of itself is a cycle of records
+                    // through it. An array and a map are counted whatever they hold.
+                    uint32_t limit = array || (map && field == 1) ? verifier->record_count : record;
                     if ((type >= TYPE_COUNT || enumeration || optional) && (type < RECORD_BASE || type - RECORD_BASE >= limit))
                     {
                         return _rejected(verifier, rule_t::record_field, NO_FUNCTION, NO_OFFSET);
                     }
-                    verifier->counted.data[record] = verifier->counted.data[record] || (type >= RECORD_BASE && !array && verifier->counted.data[type - RECORD_BASE]);
+                    verifier->counted.data[record] = verifier->counted.data[record] || (type >= RECORD_BASE && !array && !map && verifier->counted.data[type - RECORD_BASE]);
                     verifier->hashable.data[record] = verifier->hashable.data[record] && (type < TYPE_COUNT ? !is_float(static_cast<type_t>(type)) : verifier->hashable.data[type - RECORD_BASE]);
                 }
                 if (!enumeration && !optional)
@@ -1249,26 +1264,27 @@ namespace pyco_script
             {
                 return _rejected(verifier, rule_t::record_extent, NO_FUNCTION, NO_OFFSET);
             }
-            // Every cycle of records passes a struct's, an enum's or an optional's record (06 R25): no source type
-            // makes an array of itself with no record between, and such a record would have no value to lay out. From
-            // each array record the chain of array records through their elements is followed once, a mark a record
-            // (on the chain being followed, or followed before), so the check is linear in the records: a chain that
-            // meets its own mark is a cycle of arrays alone.
+            // Every cycle of records passes a struct's, an enum's or an optional's record (06 R25, 07 R12): no source
+            // type makes an array or a map of itself with no record between, and such a record would have no value to
+            // lay out. From each array or map record the chain of array and map records through their elements and
+            // values (a map's key is earlier, so no chain runs through it) is followed once, a mark a record (on the
+            // chain being followed, or followed before), so the check is linear in the records: a chain that meets its
+            // own mark is a cycle of arrays and maps alone.
             for (uint32_t record = 0; record < verifier->record_count; record++)
             {
                 uint32_t at = record;
-                while (verifier->chain_marks.data[at] == 0 && _is_array(verifier, at) && _fields_of(verifier, at).data[0] >= RECORD_BASE)
+                while (verifier->chain_marks.data[at] == 0 && _record_chain_next(verifier, at) != NO_RECORD)
                 {
                     verifier->chain_marks.data[at] = 1;
-                    at = _fields_of(verifier, at).data[0] - RECORD_BASE;
+                    at = _record_chain_next(verifier, at);
                 }
                 if (verifier->chain_marks.data[at] == 1)
                 {
                     return _rejected(verifier, rule_t::record_field, NO_FUNCTION, NO_OFFSET);
                 }
-                for (at = record; verifier->chain_marks.data[at] == 1; at = _fields_of(verifier, at).data[0] - RECORD_BASE)
+                for (at = record; verifier->chain_marks.data[at] == 1; at = _record_chain_next(verifier, at))
                 {
-                    verifier->chain_marks.data[at] = 2; // an array record with a record element, by the mark's rule
+                    verifier->chain_marks.data[at] = 2; // an array or a map record holding a record, by the mark's rule
                 }
             }
             // Scratch sized exactly (R19): a layout a record, an offset a field, and two words a nesting level, which
@@ -1458,8 +1474,8 @@ namespace pyco_script
         }
 
         // A child of a checked form, its `field`th: of its field's type, its case's payload, or its optional's value.
-        // An array form's element may be any form, a later one included (06 R25); its type is held to its record's
-        // element once every form's type is known (`_check_text_forms`).
+        // An array form's element and a map form's value may be any form, a later one included (06 R25, 07 R12); its
+        // type is held to its record's element or value once every form's type is known (`_check_text_forms`).
         static bool _check_text_child(const _verifier_t *verifier, uint32_t index, const text_form_t &form, const text_child_t &child, uint32_t field)
         {
             if (form.kind == text_kind_t::enumeration)
@@ -1471,7 +1487,7 @@ namespace pyco_script
             {
                 return false;
             }
-            if (form.kind == text_kind_t::array)
+            if (form.kind == text_kind_t::array || (form.kind == text_kind_t::map && field == 1))
             {
                 return child.form < verifier->text_form_count && verifier->text_forms[child.form].kind != text_kind_t::payload;
             }
@@ -1597,12 +1613,14 @@ namespace pyco_script
             {
                 return _rejected(verifier, rule_t::text_form_name, NO_FUNCTION, NO_OFFSET);
             }
-            // An array form's element's type, held to its record's element now that every form's type is known, since
-            // the child may be a later form (06 R25).
+            // An array form's element's type and a map form's value's, held to its record's element or value now that
+            // every form's type is known, since the child may be a later form (06 R25, 07 R12).
             for (uint32_t index = 0; index < verifier->text_form_count; index++)
             {
                 const text_form_t &form = verifier->text_forms[index];
-                if (form.kind == text_kind_t::array && verifier->text_types.data[verifier->text_children[form.first_child].form] != verifier->record_fields[verifier->record_words[_RECORD_WORDS * form.operand]])
+                uint32_t held = form.kind == text_kind_t::map ? 1 : 0;
+                if ((form.kind == text_kind_t::array || form.kind == text_kind_t::map) &&
+                    verifier->text_types.data[verifier->text_children[form.first_child + held].form] != verifier->record_fields[verifier->record_words[_RECORD_WORDS * form.operand] + held])
                 {
                     return _rejected(verifier, rule_t::text_form_child, NO_FUNCTION, NO_OFFSET);
                 }
@@ -2252,7 +2270,11 @@ namespace pyco_script
                 case opcode_t::map_clear:
                 case opcode_t::map_keys:
                 case opcode_t::map_values:
+                case opcode_t::map_own:
                     held = instruction.c == 0;
+                    break;
+                case opcode_t::map_value_store:
+                    held = parts.data[1] < TYPE_COUNT; // a scalar value, written back (R7); a record's is bound
                     break;
                 default:
                     break;
@@ -2709,9 +2731,10 @@ namespace pyco_script
             }
             if (format == format_t::map_at || format == format_t::map_method)
             {
-                // A position, a length, `contains`' bool, and a scalar key or value (005/07).
+                // A position, a length, `contains`' bool, `map_find`'s position (R20), a scalar key or value (005/07).
                 opcode_t opcode = instruction.opcode;
-                return opcode == opcode_t::map_next || opcode == opcode_t::map_length || opcode == opcode_t::map_contains || opcode == opcode_t::map_key_at || opcode == opcode_t::map_value_at;
+                return opcode == opcode_t::map_next || opcode == opcode_t::map_length || opcode == opcode_t::map_contains || opcode == opcode_t::map_find || opcode == opcode_t::map_key_at ||
+                       opcode == opcode_t::map_value_at;
             }
             return format == format_t::string_call ? built_in_writes(built_in_of(instruction)) : _writes_value(format);
         }
@@ -3124,10 +3147,15 @@ namespace pyco_script
             if (opcode_info(instruction.opcode).format == format_t::element_at)
             {
                 bool full = false;
-                bool mutable_row = instruction.opcode == opcode_t::array_element_mutable || instruction.opcode == opcode_t::fixed_element_mutable;
+                bool mutable_row = instruction.opcode == opcode_t::array_element_mutable || instruction.opcode == opcode_t::fixed_element_mutable || instruction.opcode == opcode_t::map_value_element_mutable;
                 bool fixed = instruction.opcode == opcode_t::fixed_element || instruction.opcode == opcode_t::fixed_element_mutable;
+                // A map's row names its map's record (07 R7), its element the map's record value.
+                bool map = instruction.opcode == opcode_t::map_value_element || instruction.opcode == opcode_t::map_value_element_mutable;
                 uint32_t named = record_of(instruction);
-                uint32_t element = named >= verifier->record_count ? UINT32_MAX : fixed ? (_is_fixed(verifier, named) && _fields_of(verifier, named).data[0] >= RECORD_BASE ? _fields_of(verifier, named).data[0] - RECORD_BASE : UINT32_MAX) : named;
+                uint32_t element = named >= verifier->record_count ? UINT32_MAX
+                                   : fixed ? (_is_fixed(verifier, named) && _fields_of(verifier, named).data[0] >= RECORD_BASE ? _fields_of(verifier, named).data[0] - RECORD_BASE : UINT32_MAX)
+                                   : map   ? (_is_map(verifier, named) && _fields_of(verifier, named).data[1] >= RECORD_BASE ? _fields_of(verifier, named).data[1] - RECORD_BASE : UINT32_MAX)
+                                           : named;
                 uint32_t target = count == 1 && _is_reference(states[0]) && element != UINT32_MAX ? _element_target(verifier, index, states[0], element, &full) : UINT32_MAX;
                 return target == UINT32_MAX ? _UNSET : _reference(target, mutable_row && _is_mutable(states[0]));
             }
@@ -3757,13 +3785,23 @@ namespace pyco_script
                 _map_part_read(value, instruction.c, references, expected, reference_count, values, value_types, value_count);
                 return;
             case opcode_t::map_contains:
+            case opcode_t::map_find:
                 expected[*reference_count] = map;
                 references[(*reference_count)++] = instruction.b;
                 _map_part_read(key, instruction.c, references, expected, reference_count, values, value_types, value_count);
                 return;
             case opcode_t::map_clear:
+            case opcode_t::map_own:
                 expected[*reference_count] = map;
                 references[(*reference_count)++] = instruction.a;
+                return;
+            case opcode_t::map_value_store:
+                // Its map, a live position, an int32, and a scalar value of its value's type (R7).
+                expected[*reference_count] = map;
+                references[(*reference_count)++] = instruction.a;
+                values[*value_count] = instruction.b;
+                value_types[(*value_count)++] = static_cast<uint8_t>(type_t::int32);
+                _map_part_read(value, instruction.c, references, expected, reference_count, values, value_types, value_count);
                 return;
             case opcode_t::map_length:
                 expected[*reference_count] = map;
@@ -3961,7 +3999,8 @@ namespace pyco_script
                 index_register = instruction.c;
                 break;
             case format_t::element_at:
-                // Its array's or its fixed array's reference, and an index (06 R4); `a` is written, a reference.
+                // Its array's, fixed array's or map's reference, and an index or a position (06 R4, 07 R7); `a` is
+                // written, a reference.
                 references[reference_count++] = instruction.b;
                 index_register = instruction.c;
                 break;
@@ -4186,7 +4225,10 @@ namespace pyco_script
                     // element is a record (06 R4).
                     uint32_t named = record_of(instruction);
                     bool fixed = instruction.opcode == opcode_t::fixed_element || instruction.opcode == opcode_t::fixed_element_mutable;
+                    // A map row's map of the record it names, whose value is a record (07 R7).
+                    bool map = instruction.opcode == opcode_t::map_value_element || instruction.opcode == opcode_t::map_value_element_mutable;
                     fits = fixed ? named < verifier->record_count && held == named && _is_fixed(verifier, named) && _fields_of(verifier, named).data[0] >= RECORD_BASE
+                           : map ? named < verifier->record_count && held == named && _is_map(verifier, named) && _fields_of(verifier, named).data[1] >= RECORD_BASE
                                  : _is_array_of(verifier, held, RECORD_BASE + named);
                     break;
                 }
@@ -4855,13 +4897,19 @@ namespace pyco_script
                             opcode_t opcode = instruction.opcode;
                             bool whole = opcode == opcode_t::map_lookup || opcode == opcode_t::map_remove || opcode == opcode_t::map_keys || opcode == opcode_t::map_values || opcode == opcode_t::map_key_at_record ||
                                          opcode == opcode_t::map_value_at_record;
-                            bool map_in_a = opcode == opcode_t::map_insert || opcode == opcode_t::map_clear;
+                            bool map_in_a = opcode == opcode_t::map_insert || opcode == opcode_t::map_clear || opcode == opcode_t::map_own || opcode == opcode_t::map_value_store;
+                            // A record value inserted from a place that meets the map's chain (07 R12, 06 R47): the
+                            // map's storage would hold itself, as an array's would.
+                            if (opcode == opcode_t::map_insert && _source_meets_destination(verifier, record, frame[instruction.a], frame[instruction.c]))
+                            {
+                                return _rejected(verifier, rule_t::record_source_meets_destination, index, at);
+                            }
                             reads[read_count++] = _state_slot(verifier, record, frame[map_in_a ? instruction.a : instruction.b]);
                             if (opcode == opcode_t::map_insert && _is_reference(frame[instruction.b]))
                             {
                                 reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
                             }
-                            bool slot_in_c = opcode == opcode_t::map_insert || opcode == opcode_t::map_lookup || opcode == opcode_t::map_remove || opcode == opcode_t::map_contains;
+                            bool slot_in_c = opcode == opcode_t::map_insert || opcode == opcode_t::map_lookup || opcode == opcode_t::map_remove || opcode == opcode_t::map_contains || opcode == opcode_t::map_find;
                             if (slot_in_c && _is_reference(frame[instruction.c]))
                             {
                                 reads[read_count++] = _state_slot(verifier, record, frame[instruction.c]);
@@ -5134,7 +5182,7 @@ namespace pyco_script
             }
             uint8_t written[2] = {};
             uint32_t written_count = written_references(instruction, written);
-            bool binding = instruction.opcode == opcode_t::array_element_mutable || instruction.opcode == opcode_t::fixed_element_mutable;
+            bool binding = instruction.opcode == opcode_t::array_element_mutable || instruction.opcode == opcode_t::fixed_element_mutable || instruction.opcode == opcode_t::map_value_element_mutable;
             bool scalar_store = instruction.opcode == opcode_t::store_through;
             for (uint32_t which = 0; which < written_count; which++)
             {
@@ -5201,8 +5249,8 @@ namespace pyco_script
             return verifier->pin_starts.count;
         }
 
-        // The record a root holds: a frame slot's, or an element's storage's, its array's or fixed array's element; a
-        // constant's cell is never pinned, UINT32_MAX.
+        // The record a root holds: a frame slot's, or an element's storage's, its array's or fixed array's element or
+        // its map's value (07 R7); a constant's cell is never pinned, UINT32_MAX.
         static uint32_t _root_record(const _verifier_t *verifier, const _function_record_t &record, uint32_t root)
         {
             if (root == _CONSTANT_SLOT)
@@ -5213,7 +5261,7 @@ namespace pyco_script
             {
                 uint32_t base = root & ~_ELEMENT_TARGET;
                 uint32_t holder = base < record.slots_count ? verifier->slots[record.slots_first + base].record : verifier->field_targets.data[_FIELD_WORDS * (base - record.slots_count) + 1];
-                uint32_t element = _fields_of(verifier, holder).data[0];
+                uint32_t element = _fields_of(verifier, holder).data[_is_map(verifier, holder) ? 1 : 0];
                 return element >= RECORD_BASE ? element - RECORD_BASE : UINT32_MAX;
             }
             return verifier->slots[record.slots_first + root].record;

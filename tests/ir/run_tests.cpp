@@ -32,6 +32,7 @@ static const test::case_t CASES[] = {
     {"a_map_grows_and_shrinks_through_many_keys", a_map_grows_and_shrinks_through_many_keys},
     {"a_position_naming_no_entry_traps", a_position_naming_no_entry_traps},
     {"a_maps_text_is_dumped_by_its_kind", a_maps_text_is_dumped_by_its_kind},
+    {"a_map_written_through_this_builds", a_map_written_through_this_builds},
     {"fixed_arrays_run_to_their_values", fixed_arrays_run_to_their_values},
     {"comparisons_spend_steps_at_every_level", comparisons_spend_steps_at_every_level},
     {"array_methods_run_to_their_values", array_methods_run_to_their_values},

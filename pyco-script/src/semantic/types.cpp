@@ -195,6 +195,12 @@ namespace pyco_script
             return _intern(table, type_kind_t::array, {.data = operands, .count = 1}, array);
         }
 
+        bool intern_span(type_table_t *table, type_t element, type_t *span)
+        {
+            const uint32_t operands[] = {element._value};
+            return _intern(table, type_kind_t::span, {.data = operands, .count = 1}, span);
+        }
+
         bool find_optional(const type_table_t *table, type_t value, type_t *optional)
         {
             const uint32_t operands[] = {value._value};
@@ -314,6 +320,17 @@ namespace pyco_script
         bool is_array(const type_table_t *table, type_t type)
         {
             return type._value >= BUILT_IN_TYPE_COUNT && kind_of(table, type) == type_kind_t::array;
+        }
+
+        bool is_span(const type_table_t *table, type_t type)
+        {
+            return type._value >= BUILT_IN_TYPE_COUNT && kind_of(table, type) == type_kind_t::span;
+        }
+
+        type_t span_element(const type_table_t *table, type_t span)
+        {
+            PYCO_SCRIPT_ASSERT(is_span(table, span), "a span");
+            return {_operand(table, span, 0)};
         }
 
         type_t array_element(const type_table_t *table, type_t array)
@@ -502,6 +519,7 @@ namespace pyco_script
             case type_kind_t::array:
             case type_kind_t::fixed:
             case type_kind_t::map:
+            case type_kind_t::span:
                 return 0;
             }
             return 0;
@@ -554,6 +572,7 @@ namespace pyco_script
             case type_kind_t::array:
             case type_kind_t::fixed:
             case type_kind_t::map:
+            case type_kind_t::span:
                 return {};
             }
             return {};
@@ -604,6 +623,10 @@ namespace pyco_script
             if (kind == type_kind_t::array)
             {
                 return core::append(out, core::text("[]")) && append_type_name(out, table, array_element(table, type));
+            }
+            if (kind == type_kind_t::span)
+            {
+                return core::append(out, core::text("span[")) && append_type_name(out, table, span_element(table, type)) && core::append(out, core::text("]"));
             }
             if (kind == type_kind_t::fixed)
             {

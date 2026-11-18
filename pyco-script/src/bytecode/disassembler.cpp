@@ -928,6 +928,11 @@ namespace pyco_script
                     // `record 6: map of string, int32` (005/07): its key, then its value.
                     _text(disassembly, core::text(" map of"));
                 }
+                else if (row.kind == record_kind_t::span)
+                {
+                    // `record 7: span of int32` (005/07 R23).
+                    _text(disassembly, core::text(" span of"));
+                }
                 else if (row.kind == record_kind_t::fixed)
                 {
                     // `record 4: fixed 16 of int32` (005/06 R2).

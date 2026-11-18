@@ -227,7 +227,7 @@ traps and tools show values.
 | An enum | `shape.circle(2.0)`, `priority.high`; a generic one with its arguments, `outcome[int].done(3)` |
 | An optional | `none`, or its value's text form; when the value is itself an optional, `some(...)` around it |
 | A result | `ok(42)`, `ok(1, 2)` for a success of several values, `failed(parse_error.bad_digit(3))` |
-| An array, a span | `[1, 2, 3]`; an empty dynamic array `[]int{}`, an empty fixed array `[0]int{}` |
+| An array, a span | `[1, 2, 3]`; an empty dynamic array or span `[]int{}`, an empty fixed array `[0]int{}` |
 | A map | `["ana": 4, "cy": 1]`, in iteration order; an empty one `[string: int]{}` |
 | A vector, a quaternion, a matrix | `vec3(1.0, 2.0, 3.0)`, `quat(0.0, 0.0, 0.0, 1.0)`, `mat3(vec3(...), vec3(...), vec3(...))` by columns |
 | A distinct type | Its conversion from the base value: `meters(2.5)` |

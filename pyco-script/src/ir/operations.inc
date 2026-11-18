@@ -224,6 +224,19 @@ PYCO_SCRIPT_OPERATION(map_value_store, "map_value_store", map_call, none, TRAP_I
 // position, or -1 when it is absent; `if &value := scores[key]` binds the value there as a reference loop does, a
 // `&mutable` binding's map made its own (`map_own`) before it, so the position names the entry it will.
 PYCO_SCRIPT_OPERATION(map_find, "map_find", map_call, none, 0, none)
+// A span (005/07 R11, R23): a view of contiguous elements another owns, its address and its length, in a call's
+// temporary or a parameter's slot alone, never stored. `span_make` the span written whole from an array's, a fixed
+// array's or a span's place, its immediate 1 for a writable one, whose dynamic array is made its own first (which may
+// run out of memory); `span_slice` likewise from a span alone, the part from its first bound to its end, two 64-bit
+// bounds of one type (the builder widens them and makes `..=`'s end), a part outside `index_out_of_bounds`;
+// `span_length` the span, an int32; `span_load` the span and an index, a scalar element; `span_store` the span, an
+// index and a scalar element, each index compared in full, outside the span `index_out_of_bounds`. A record element is
+// bound by `element_reference` over the span.
+PYCO_SCRIPT_OPERATION(span_make, "span_make", span_call, none, TRAP_OUT_OF_MEMORY, none)
+PYCO_SCRIPT_OPERATION(span_slice, "span_slice", span_call, none, TRAP_INDEX_OUT_OF_BOUNDS, none)
+PYCO_SCRIPT_OPERATION(span_length, "span_length", span_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(span_load, "span_load", span_call, none, TRAP_INDEX_OUT_OF_BOUNDS, none)
+PYCO_SCRIPT_OPERATION(span_store, "span_store", span_call, none, TRAP_INDEX_OUT_OF_BOUNDS, none)
 // A struct moved whole (R3): the destination gets the source's leaves, and the source is left zero, a string in it
 // "", so its counts move with it and none changes.
 PYCO_SCRIPT_OPERATION(move, "move", move, none, 0, none)

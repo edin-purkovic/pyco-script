@@ -192,7 +192,7 @@ PYCO_SCRIPT_CODE(e1005, "`split` with an empty separator")
 PYCO_SCRIPT_CODE(e1006, "a string's characters can't be iterated by reference")
 
 // 11 Values and references
-PYCO_SCRIPT_CODE(e1101, "a reference loop or binding holds the collection this uses")
+PYCO_SCRIPT_CODE(e1101, "a reference loop or binding, or a loop over a span, holds the collection this uses")
 PYCO_SCRIPT_CODE(e1102, "a span parameter is passed by reference")
 PYCO_SCRIPT_CODE(e1103, "a span, function value or reference can't escape")
 

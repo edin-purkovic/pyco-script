@@ -157,6 +157,7 @@ namespace pyco_script
             uint32_t subject; // the loop's subject, where E1101 labels it
             symbol_t element; // its variable, the element itself: a write of it is read by the array (no W0202)
             bool binding;     // an `if`'s reference binding's (07 R20), which E1101's label names
+            bool writes_only; // a by-value loop over a span's (07 R24): its reads are allowed, its writes E1101
         };
 
         // A function body's scope (05 R1): one map from name to symbol, since the shadowing ban lets at most one
@@ -177,7 +178,9 @@ namespace pyco_script
             core::hash_map_t<core::name_t, bool> undefined; // E0202 and E0203, once per name of a body (V3)
             bool dead;                                      // the statement being checked can never run, which a block's W0401 has said already
             bool writing_target;                            // an assignment's target is being checked: a write through a map's element is E0905 (005/07 R4)
+            bool writing_use;                               // a `&mutable` argument or a reference loop's subject is being checked, a write (07 R24)
             bool map_insert;                                // the target just checked is a map's index, `scores[key]`, an insert (R4)
+            uint32_t span_argument;                         // the argument bound to a span parameter being checked, or 0 (AQ266)
             // E0203's search (05 R1) by lookup: each block's declarations, read at its first failed lookup, by the
             // block's node and a name, to the first statement declaring the name there (003-05-2's AL2 sweep).
             core::hash_map_t<uint32_t, bool> indexed;
@@ -262,6 +265,9 @@ namespace pyco_script
             // safe, not right: check() stops at the next phase and returns false, and the compile discards the model.
             // Within a phase, a result a refused call left unmade is never read as made (plans/003 10, AQ32).
             bool refused;
+            // A parameter's own type is being resolved, so `span[T]` may be it (005/07 R11); `_resolve_type` takes and
+            // clears it, so any type inside another is not one, and a span there escapes (E1103).
+            bool span_parameter;
             core::hash_map_t<core::name_t, symbol_t> universe;
             core::array_t<_module_scope_t> scopes;    // per module
             core::array_t<_file_scope_t> file_scopes; // per file
@@ -443,6 +449,9 @@ namespace pyco_script
         // `?T` of `value`, interned (005/04 R1); the error type for an error's optional.
         type_t _optional_type(_checker_t *checker, type_t value);
         type_t _array_type(_checker_t *checker, type_t element); // `[]element` interned, or TYPE_ERROR (refused, or an error element)
+        // A span's value where it would be kept, a local's, a container's element or a whole assignment's (11, 005/07
+        // R11): E1103 at `node` and the operand made the error's, true; false for any other value.
+        bool _escapes(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t *operand);
         // `[N]T` written at `node` (09, 005/06 R2, R34): its element's type, then its length checked as a constant, of
         // any integer type and 0 or more (E0913), interned; TYPE_ERROR when either is in error or refused.
         type_t _fixed_type(_checker_t *checker, const _context_t &context, uint32_t node);

@@ -348,6 +348,7 @@ namespace pyco_script
                     uint32_t value = syntax::child(context.tree, values, index);
                     _operand_t operand = _expression(checker, context, value, TYPE_NONE);
                     operand = _defaulted(checker, context, value, operand);
+                    PYCO_SCRIPT_UNUSED(_escapes(checker, context, value, &operand)); // `view := values` (11)
                     if (index < names && count == names)
                     {
                         core::at(&types, index) = operand.type;
@@ -887,6 +888,11 @@ namespace pyco_script
                     uint32_t value = syntax::child(context.tree, values, index);
                     type_t wanted = index < target_count && count == target_count ? core::at(&types, index) : TYPE_NONE;
                     _operand_t operand = _expression(checker, context, value, same(wanted, TYPE_ERROR) ? TYPE_NONE : wanted);
+                    // A span assigned whole, `values = other`, would keep it (11): E1103 at the value.
+                    if (_escapes(checker, context, value, &operand))
+                    {
+                        continue;
+                    }
                     _given(checker, context, value, operand, wanted);
                 }
                 if (count != target_count)
@@ -1725,7 +1731,7 @@ namespace pyco_script
                 if (held._value != 0 && spanned == count - 1)
                 {
                     checker->body.loop_steps.count--;
-                    if (!core::push(&checker->body.loop_holds, _loop_hold_t{.variable = held, .first_step = hold_steps, .step_count = checker->body.loop_steps.count - hold_steps, .subject = value, .element = {0}, .binding = true}))
+                    if (!core::push(&checker->body.loop_holds, _loop_hold_t{.variable = held, .first_step = hold_steps, .step_count = checker->body.loop_steps.count - hold_steps, .subject = value, .element = {0}, .binding = true, .writes_only = false}))
                     {
                         _refused(checker);
                     }
@@ -1776,11 +1782,11 @@ namespace pyco_script
             {
                 _operand_t operand = _results_or_value(checker, context, iterable, TYPE_NONE);
                 if (is_string(&checker->model->types, operand.type) || is_array(&checker->model->types, operand.type) || is_fixed(&checker->model->types, operand.type) ||
-                    is_map(&checker->model->types, operand.type))
+                    is_map(&checker->model->types, operand.type) || is_span(&checker->model->types, operand.type))
                 {
                     return operand.type;
                 }
-                // Nothing else is iterable (09: a span's type is its feature's, unsupported before here): E0907.
+                // Nothing else is iterable (09): E0907.
                 if (!same(operand.type, TYPE_ERROR))
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0907, _range(context, iterable));
@@ -1808,11 +1814,16 @@ namespace pyco_script
             uint32_t bindings = syntax::child(context.tree, node, index);
             uint32_t block = syntax::child(context.tree, node, count - 1);
             uint32_t names = syntax::child_count(context.tree, bindings);
+            // A reference loop's subject is a write of it, which a loop over a span holds (07 R24).
+            bool writing = checker->body.writing_use;
+            checker->body.writing_use = (_node(context, node).flags & syntax::NODE_REFERENCE) != 0;
             type_t type = _iterable(checker, context, syntax::child(context.tree, node, index + 1));
+            checker->body.writing_use = writing;
             bool text = is_string(&checker->model->types, type);
-            // A fixed array iterates as an array does (09, 005/06 R6).
+            // A fixed array iterates as an array does (09, 005/06 R6), and so does a span (11, 005/07 R11).
             bool fixed = is_fixed(&checker->model->types, type);
-            bool array = is_array(&checker->model->types, type) || fixed;
+            bool span = is_span(&checker->model->types, type);
+            bool array = is_array(&checker->model->types, type) || fixed || span;
             // A map iterates as a collection (09, 005/07): its values, or with two names its keys and its values, in
             // insertion order, and with `&` or `&mutable` before the value by reference, as an array's elements.
             bool map = is_map(&checker->model->types, type);
@@ -1853,14 +1864,15 @@ namespace pyco_script
                 _refused(checker);
             }
             // A reference loop holds its subject's path while its body runs (E1101), pushed after the subject's own
-            // use.
+            // use; a by-value loop over a span holds it against writes alone, since a span has no storage to share and
+            // the walk is in place (07 R24).
             uint32_t holds = checker->body.loop_holds.count;
             uint32_t hold_steps = checker->body.loop_steps.count;
-            if (collection && reference)
+            if (collection && (reference || span))
             {
                 uint32_t spanned = 0;
                 symbol_t held = _use_path(checker, context, subject, &checker->body.loop_steps, &spanned);
-                if (held._value != 0 && !core::push(&checker->body.loop_holds, _loop_hold_t{.variable = held, .first_step = hold_steps, .step_count = checker->body.loop_steps.count - hold_steps, .subject = subject, .element = {0}, .binding = false}))
+                if (held._value != 0 && !core::push(&checker->body.loop_holds, _loop_hold_t{.variable = held, .first_step = hold_steps, .step_count = checker->body.loop_steps.count - hold_steps, .subject = subject, .element = {0}, .binding = false, .writes_only = !reference}))
                 {
                     _refused(checker);
                 }
@@ -1880,7 +1892,7 @@ namespace pyco_script
                     {
                         // Over an array (09, 005/06 R6): each element a copy of its type, and with two names its
                         // position first, an `int`; both read-only.
-                        type_t element = fixed ? fixed_element(&checker->model->types, type) : array ? array_element(&checker->model->types, type) : map ? map_value(&checker->model->types, type) : TYPE_NONE;
+                        type_t element = fixed ? fixed_element(&checker->model->types, type) : span ? span_element(&checker->model->types, type) : array ? array_element(&checker->model->types, type) : map ? map_value(&checker->model->types, type) : TYPE_NONE;
                         type_t position = map ? map_key(&checker->model->types, type) : TYPE_INT32;
                         type_t own = text ? TYPE_INT32 : collection ? (names == 2 && binding == 0 ? position : element) : (names == 1 ? type : TYPE_ERROR);
                         // A `&mutable` loop's element is the element itself, written through (09); its loop is 06-3's,

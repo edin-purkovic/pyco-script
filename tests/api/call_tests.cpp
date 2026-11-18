@@ -61,7 +61,11 @@ static const char CALLS[] = "add :: function(a int, b int) int {\n"    // 1
                             "\n"                                       // 47
                             "main :: function() int {\n"               // 48
                             "    return 0\n"                           // 49
-                            "}\n";                                     // 50
+                            "}\n"                                      // 50
+                            "\n"                                       // 51
+                            "viewed :: function(&values span[int]) int {\n" // 52: no host's to call until M5 (005/07 R28)
+                            "    return values.length()\n"             // 53
+                            "}\n";                                     // 54
 
 static const value_type_t INT32[] = {value_type_t::int32};
 static const value_type_t INT64[] = {value_type_t::int64};
@@ -129,7 +133,7 @@ void a_program_of_no_function_is_made(test::context_t *context)
 void a_lookup_checks_the_signature(test::context_t *context)
 {
     // Found only by its name and its exact signature, each parameter's mode included (R14), and none for a name no
-    // function has: a call is never made with the wrong types (20).
+    // function has, nor for a function taking a span: a call is never made with the wrong types (20).
     _calls_t calls = {};
     PYCO_SCRIPT_REQUIRE(context, _open(context, true, &calls));
     const program_t *program = calls.program;
@@ -144,6 +148,11 @@ void a_lookup_checks_the_signature(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, find(program, text_of("peek"), _signature(REFERENCE_INT32, 1, INT32))._program == program);
     PYCO_SCRIPT_CHECK(context, find(program, text_of("peek"), _signature(ONE_INT32, 1, INT32))._program == nullptr);
     PYCO_SCRIPT_CHECK(context, find(program, text_of("absent"), _signature(nullptr, 0, INT32))._program == nullptr);
+    // A function taking a span is no host's until M5 (005/07 R28): its parameter an address, which no signature
+    // names, so no lookup finds it, and no call reaches it.
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("viewed"), _signature(REFERENCE_INT32, 1, INT32))._program == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("viewed"), _signature(ONE_INT32, 1, INT32))._program == nullptr);
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("viewed"), _signature(nullptr, 0, INT32))._program == nullptr);
     _close(&calls);
 }
 

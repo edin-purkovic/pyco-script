@@ -217,6 +217,8 @@ namespace pyco_script
                 return core::text("built_in_function");
             case symbol_kind_t::unsupported_built_in:
                 return core::text("unsupported_built_in");
+            case symbol_kind_t::span_type:
+                return core::text("span_type");
             case symbol_kind_t::module_name:
                 return core::text("module_name");
             case symbol_kind_t::imported_name:

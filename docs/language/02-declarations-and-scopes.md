@@ -387,8 +387,10 @@ and a module that has any error reports no warnings.
   are locals here.
 - **W0202** a local that is assigned after its declaration but never read. The warning is at the declaration. `=`,
   `op=`, `++` and `--` write a local and never read it, so a counter that is only ever incremented is W0202. A
-  `&mutable` loop's variable written, whole or through a path, changes its collection
-  ([09](09-arrays-and-maps.md#iteration)), so the write is a use: no W0202.
+  call of a declared method uses its receiver, mutable or not, as passing it `&mutable` does
+  ([11](11-values-and-references.md)): no W0202. A container's own writer whose result is dropped (`push`, `clear`)
+  only writes it. A `&mutable` loop's variable or a `&mutable` binding's, written whole or through a path, changes
+  its collection ([09](09-arrays-and-maps.md#iteration)), so the write is a use: no W0202.
 - **W0203** a module-level definition, not exported ([17](17-modules.md#export)), that nothing in the module uses. An
   entry point the host registers counts as used ([20](20-the-host.md#entry-points)); the example runner registers
   `main`. Uses from definitions that are unused themselves don't count, so a function that only calls itself is
@@ -414,6 +416,22 @@ main :: function() int {
     return 1
 }
 # expect: 1
+```
+
+```pyco
+counter :: struct { at int }
+
+counter.next :: mutable function() int {
+    this.at += 1
+    return this.at
+}
+
+main :: function() int {
+    ids := counter {}
+    first := ids.next()
+    return first + ids.next()
+}
+# expect: 3
 ```
 
 ```pyco

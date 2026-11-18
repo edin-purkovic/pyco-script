@@ -171,6 +171,14 @@ namespace pyco_script
                     offsets[at++] = 0;
                     continue;
                 }
+                if (row.kind == record_kind_t::span)
+                {
+                    // Two words, its first element's address, then its length and its element's size (07 R23, R28);
+                    // its element's field at 0, which no access reaches.
+                    layouts[index] = {.size = 16, .alignment = 8, .depth = 1};
+                    offsets[at++] = 0;
+                    continue;
+                }
                 if (row.kind == record_kind_t::fixed)
                 {
                     // Its elements in place from 0, by the element's layout alone (005/06 R2).

@@ -49,3 +49,9 @@ spec suite) runs every `.block` file here through `fuzz_block` each time, listin
   step and then that whole string into an emptied one, which made 17.2 and 17.3 GB under the budget and the live cap
   and passed the hang bound; each now passes, a run past the input's work (differential's WORK_BYTES_MOST). At version
   11 eb50f05's verifier rejected blocks_3's by `slot_unwritten`: 2f's counted run written at the entry made it runnable.
+- **`element_holder_unwritten.block`** (AQ265): the coverage long run's input on dd85112, blocks_1's, as its log
+  printed it, unreduced (no reduction ran; its three siblings, blocks_2 to blocks_4, are the same program with the
+  same defect at one of the same two rows). Its `main` takes the map it groups an array's values into by its result's
+  address, and the mutant reads `map_value_element_mutable r6, r0[r6]`, the result's map before the result is
+  written, where the original read the local map. dd85112's verifier accepted it, since an element row's holder was
+  never checked as written; it is now `slot_unwritten` at that row, offset 67.

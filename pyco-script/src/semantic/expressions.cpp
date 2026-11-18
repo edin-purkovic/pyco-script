@@ -396,6 +396,9 @@ namespace pyco_script
             case symbol_kind_t::unsupported_built_in:
                 _unsupported(checker, row.feature, context.file, range);
                 return ERROR_OPERAND;
+            case symbol_kind_t::span_type:
+                diagnostics::report(checker->diagnostics, code_t::e0607, range); // no default value to write: a span is a view
+                return ERROR_OPERAND;
             case symbol_kind_t::module_name:
                 if (!(row.flags & SYMBOL_ERRONEOUS))
                 {
@@ -1285,8 +1288,9 @@ namespace pyco_script
             // having `==` so far; two constants folded so. A fixed array likewise, its length its type's (06-2). A
             // distinct one's are its base's (16, R39: E0302 there was the checker's).
             type_t compared_base = representation(&checker->model->types, left.operand.type);
-            // A map likewise, by its keys and their values in any order (11, 005/07 R9).
-            if (is_array(&checker->model->types, compared_base) || is_fixed(&checker->model->types, compared_base) || is_map(&checker->model->types, compared_base))
+            // A map likewise, by its keys and their values in any order (11, 005/07 R9), and a span as an array (R11).
+            if (is_array(&checker->model->types, compared_base) || is_fixed(&checker->model->types, compared_base) || is_map(&checker->model->types, compared_base) ||
+                is_span(&checker->model->types, compared_base))
             {
                 if (!equality)
                 {
@@ -1658,10 +1662,37 @@ namespace pyco_script
             return _held_optional(checker, result, _range(context, node)); // E9918 and E9915 at it (R17)
         }
 
+        // `span[T]` (11, 005/07 R11): one type argument (E1405 otherwise), a `&` or `&mutable` parameter's own type
+        // alone. Anywhere else, inside another type included, it escapes (E1103 at it); its element is still resolved.
+        static type_t _span_type(_checker_t *checker, const _context_t &context, uint32_t node, bool parameter)
+        {
+            uint32_t bracket = syntax::child_count(context.tree, node) == 2 ? syntax::child(context.tree, node, 1) : 0;
+            if (bracket == 0 || _kind(context, bracket) != syntax::node_kind_t::bracket || syntax::child_count(context.tree, bracket) != 1)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e1405, _range(context, node));
+                return TYPE_ERROR;
+            }
+            type_t element = _resolve_type(checker, context, syntax::child(context.tree, bracket, 0));
+            if (!parameter)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e1103, _range(context, node));
+                return TYPE_ERROR;
+            }
+            type_t span = TYPE_ERROR;
+            if (!same(element, TYPE_ERROR) && !intern_span(&checker->model->types, element, &span))
+            {
+                _refused(checker);
+                return TYPE_ERROR;
+            }
+            return span;
+        }
+
         type_t _resolve_type(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             type_t type = TYPE_ERROR;
             source::range_t range = _range(context, node);
+            bool span_parameter = checker->span_parameter;
+            checker->span_parameter = false;
             switch (_kind(context, node))
             {
             case syntax::node_kind_t::name:
@@ -1699,6 +1730,10 @@ namespace pyco_script
                 else if (row.kind == symbol_kind_t::enumeration)
                 {
                     type = _enumeration_type(checker, symbol);
+                }
+                else if (row.kind == symbol_kind_t::span_type)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e1406, range); // `span` alone, its element unsaid
                 }
                 else if (row.kind == symbol_kind_t::unsupported_built_in && (row.flags & SYMBOL_TYPE))
                 {
@@ -1788,6 +1823,10 @@ namespace pyco_script
                 if (row.kind == symbol_kind_t::module_name)
                 {
                     _module_used(checker, context, operand); // `shapes[int]`, or `shapes?.circle`
+                }
+                else if (row.kind == symbol_kind_t::span_type)
+                {
+                    type = _span_type(checker, context, node, span_parameter);
                 }
                 else if (row.kind == symbol_kind_t::unsupported_built_in)
                 {
@@ -2156,6 +2195,17 @@ namespace pyco_script
         // take one, `float` beside a float constant and `int` otherwise (R23); each element takes it, one that can't is
         // E0903 at it. `[]` is E0912, its fix `[]T{}` where the context gives `T`.
         // A literal of constants is a constant, the program's (18, W5).
+        bool _escapes(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t *operand)
+        {
+            if (!is_span(&checker->model->types, operand->type))
+            {
+                return false;
+            }
+            diagnostics::report(checker->diagnostics, code_t::e1103, _range(context, node));
+            *operand = ERROR_OPERAND;
+            return true;
+        }
+
         PYCO_SCRIPT_NOINLINE static _operand_t _array_literal(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
         {
             const type_table_t *types = &checker->model->types;
@@ -2186,6 +2236,7 @@ namespace pyco_script
             for (uint32_t index = 0; index < count; index++)
             {
                 _operand_t operand = _expression(checker, context, syntax::child(context.tree, node, index), element);
+                PYCO_SCRIPT_UNUSED(_escapes(checker, context, syntax::child(context.tree, node, index), &operand));
                 failed = failed || same(operand.type, TYPE_ERROR);
                 if (!core::push(&operands, operand))
                 {
@@ -2451,6 +2502,8 @@ namespace pyco_script
                 uint32_t entry = syntax::child(context.tree, node, index);
                 _operand_t written_key = _expression(checker, context, syntax::child(context.tree, entry, 0), key);
                 _operand_t written_value = _expression(checker, context, syntax::child(context.tree, entry, 1), value);
+                PYCO_SCRIPT_UNUSED(_escapes(checker, context, syntax::child(context.tree, entry, 0), &written_key));
+                PYCO_SCRIPT_UNUSED(_escapes(checker, context, syntax::child(context.tree, entry, 1), &written_value));
                 failed = failed || same(written_key.type, TYPE_ERROR) || same(written_value.type, TYPE_ERROR);
                 kept = core::push(&keys, written_key) && core::push(&values, written_value);
             }

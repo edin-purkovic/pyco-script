@@ -178,12 +178,37 @@ void receivers_are_exclusive(test::context_t *context)
 void method_warnings_follow_r8(test::context_t *context)
 {
     // R8: W0203 for a private method nothing calls, never for an exported one; W0501 for a method's unused parameter,
-    // never for `this`; W0202 for a local only changed through mutable methods, a plain method's call a read.
+    // never for `this`. A declared method's call uses its receiver, mutable or not, as a `&mutable` argument does
+    // (AQ261, which replaced R8's W0202 for a local only changed through mutable methods).
     const program_case_t PROGRAMS[] = {
         _one("an unused method", "point :: struct { x int }\n\npoint.get :: function() int {\n    return this.x\n}\n\nmain :: function() int {\n    return point{}.x\n}\n", "W0203 main.pyco:3 `get`\n"),
         _one("an unused parameter", "point :: struct { x int }\n\npoint.get :: function(scale int) int {\n    return 1\n}\n\nmain :: function() int {\n    return point{}.get(2)\n}\n", "W0501 main.pyco:3 `scale`\n"),
-        _one("a local only advanced", "point :: struct { x int }\n\npoint.grow :: mutable function() {\n    this.x += 1\n}\n\nmain :: function() int {\n    spot := point{}\n    spot.grow()\n    return 0\n}\n", "W0202 main.pyco:8 `spot`\n"),
+        _one("a local only advanced", "point :: struct { x int }\n\npoint.grow :: mutable function() {\n    this.x += 1\n}\n\nmain :: function() int {\n    spot := point{}\n    spot.grow()\n    return 0\n}\n", ""),
+        _one("a local used only as a mutable method's receiver, its results read (AQ261)", "counter :: struct { at int }\n\ncounter.next :: mutable function() int {\n    this.at += 1\n    return this.at\n}\n\nmain :: function() int {\n    ids := counter {}\n    first := ids.next()\n    return first + ids.next()\n}\n", ""),
         _one("a local read through a plain method", "point :: struct { x int }\n\npoint.get :: function() int {\n    return this.x\n}\n\nmain :: function() int {\n    spot := point{}\n    return spot.get()\n}\n", ""),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void a_mutable_receiver_is_written(test::context_t *context)
+{
+    // AQ261: a mutable method's call reads its receiver and writes it, as a `&mutable` argument is read and written. No
+    // warning tells the write apart now (the read stays, so W0201 and W0202 never meet a receiver), so the model's
+    // count is held where it shows, the dump's row: `ids`, the receiver of two calls, used 2 and written 2.
+    const program_file_t files[] = {{"main.pyco", "counter :: struct { at int }\n\ncounter.next :: mutable function() int {\n    this.at += 1\n    return this.at\n}\n\n"
+                                                  "main :: function() int {\n    ids := counter {}\n    first := ids.next()\n    return first + ids.next()\n}\n"}};
+    compiled_program_t compiled = {};
+    compile_program(context->allocator, context->allocator, files, PYCO_SCRIPT_COUNT_OF(files), "main", &compiled);
+    PYCO_SCRIPT_REQUIRE(context, compiled.checked);
+    core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+    PYCO_SCRIPT_REQUIRE(context, semantic::dump(&compiled.model, &compiled.program, &compiled.registry, &compiled.interner, &out));
+    uint32_t at = 0;
+    bool found = core::find(core::view(&out), core::text(" local ids main.pyco 9:5-9:8 : counter used 2 written 2\n"), &at);
+    if (!found)
+    {
+        printf("the dump is:\n%.*s", static_cast<int>(out.bytes.count), out.bytes.data);
+    }
+    PYCO_SCRIPT_CHECK(context, found);
+    core::destroy(&out);
+    destroy_program(&compiled);
 }

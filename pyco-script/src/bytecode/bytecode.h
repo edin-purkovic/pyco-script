@@ -847,9 +847,28 @@ namespace pyco_script
             array,
             fixed,
             map, // a map (plans/005-data 07 R1): its fields its key's and its value's types, its slot one word
+            // A span (plans/005-data 07 R11, R23, R28): its field its element's type; its slot 16 bytes, the address
+            // of its first element (8), its length (a uint32, at most 2^31 - 1) and its element's size (a uint32), a
+            // view of contiguous elements another owns. Made only by `span_make` and `span_slice` into a frame's slot
+            // of its own, read by the span rows and passed by its address; never copied, stored, held in a field or a
+            // constant, or a result. The length and the size are the VM's own, written by its span rows alone (and by
+            // M5's entry from the parameter's record: a host gives an address and a length, never a size); the
+            // verifier holds every element row to the record's element, and the oracle takes the size from the
+            // record, never from the span's bytes. An index into it is compared in full, 64 bits; a span of length 0
+            // may have any address, and no element of it is ever read.
+            span,
         };
 
-        constexpr uint32_t RECORD_KIND_COUNT = 7;
+        constexpr uint32_t RECORD_KIND_COUNT = 8;
+
+        // A span's slot (R28), as the VM's rows write it and read it.
+        struct span_slot_t
+        {
+            uint8_t *address;
+            uint32_t length;
+            uint32_t size;
+        };
+        static_assert(sizeof(span_slot_t) == 16 && alignof(span_slot_t) == 8, "a span's slot is the 16 bytes its record lays out");
 
         // A string's header (plans/005-data 05 R1), where its word points: then its bytes, valid UTF-8. A count of
         // STRING_PROGRAMS is the program's, in its block, which no copy changes; any other is the run's, from the

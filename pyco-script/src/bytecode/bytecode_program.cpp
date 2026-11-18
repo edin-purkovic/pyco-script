@@ -522,7 +522,8 @@ namespace pyco_script
             uint32_t count = builder->records.count / _RECORD_WORDS;
             for (uint32_t field = 0; field < fields.count; field++)
             {
-                PYCO_SCRIPT_ASSERT((fields.data[field] < TYPE_COUNT && (kind == record_kind_t::structure || kind == record_kind_t::array || kind == record_kind_t::fixed || kind == record_kind_t::map)) ||
+                PYCO_SCRIPT_ASSERT((fields.data[field] < TYPE_COUNT && (kind == record_kind_t::structure || kind == record_kind_t::array || kind == record_kind_t::fixed || kind == record_kind_t::map ||
+                                                                       kind == record_kind_t::span)) ||
                                        (fields.data[field] >= RECORD_BASE && fields.data[field] - RECORD_BASE < count),
                                    "a field's type a scalar, a struct's, an array's element or a map's key or value, or an earlier record's");
             }

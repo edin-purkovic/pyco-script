@@ -328,6 +328,8 @@ namespace pyco_script
                                   // `contains` read back, a reference walk, a removal, a `&` binding's read (AQ260)
             bound_index,          // an index written through, a store's or a `&mutable` argument's, a `match` binding
                                   // payloads (AQ245)
+            span_call,            // an array, a fixed array or a part of either passed to a `&` span (005/07 R23)
+            span_write,           // a `&mutable` span written, whole or a part, a part of a span passed on (R23, R27)
             count,
         };
 

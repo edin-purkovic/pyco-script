@@ -334,6 +334,26 @@ namespace pyco_script
                                                                             .count = row.length,
                                                                             .closings = closings});
                 }
+                case text_kind_t::span:
+                {
+                    // As an array's, its elements where its storage holds them, each by the size its record gives;
+                    // of length 0 an empty array's, `[]int{}` (005/07 R23, R26, R28).
+                    span_slot_t span = {};
+                    memcpy(&span, base, sizeof(span));
+                    if (span.length == 0)
+                    {
+                        return _write_name(writer, form.name_first, form.name_length) && _write(writer, core::text("{}")) && _write_closings(writer, closings);
+                    }
+                    uint32_t element = record(program, form.operand).fields.data[0];
+                    uint64_t stride = element < TYPE_COUNT ? scalar_layout(static_cast<type_t>(element)).size : record_layout(writer->verified, element - RECORD_BASE).size;
+                    return _write(writer, core::text("[")) && _push(writer, {.kind = _open_kind_t::elements,
+                                                                            .form = text_child(program, form.first_child).form,
+                                                                            .record = static_cast<uint32_t>(stride),
+                                                                            .base = span.address,
+                                                                            .next = 0,
+                                                                            .count = span.length,
+                                                                            .closings = closings});
+                }
                 case text_kind_t::optional:
                 {
                     if (base[presence_offset(writer->verified, form.operand)] == 0)

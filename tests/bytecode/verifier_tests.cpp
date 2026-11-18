@@ -1868,7 +1868,9 @@ static const _rule_case_t TEXT_CASES[] = {
 static const bytecode::rule_t MEMORY_PROGRAM_RULES[] = {bytecode::rule_t::record_size,      bytecode::rule_t::record_depth, bytecode::rule_t::argument_reference, bytecode::rule_t::slot_unwritten,
                                                         bytecode::rule_t::result_unwritten, bytecode::rule_t::field_offset, bytecode::rule_t::reference_targets,  bytecode::rule_t::field_result,
                                                         bytecode::rule_t::element_pinned, bytecode::rule_t::element_writable, bytecode::rule_t::argument_overlap, // the three by an_elements_pins_hold
-                                                        bytecode::rule_t::record_source_meets_destination}; // a_record_pushed_from_its_arrays_holder_is_refused (06 R25, AQ227)
+                                                        bytecode::rule_t::record_source_meets_destination, // a_record_pushed_from_its_arrays_holder_is_refused (06 R25, AQ227)
+                                                        bytecode::rule_t::span_unmade, bytecode::rule_t::span_unconsumed, bytecode::rule_t::span_remade, bytecode::rule_t::span_touched,
+                                                        bytecode::rule_t::span_writable}; // spans_live_from_their_make_to_their_call (005/07 R27)
 
 static const _rule_case_t STRUCT_CASES[] = {
     {"a record's fields not where the previous ended", bytecode::rule_t::record_extent, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _record_fields_shifted},
@@ -5709,5 +5711,88 @@ void a_maps_word_is_no_field_of_its_slot(test::context_t *context)
         }
         PYCO_SCRIPT_CHECK(context, held);
         bytecode::destroy(&program);
+    }
+}
+
+void an_elements_holder_is_written(test::context_t *context)
+{
+    // AQ265: an element row reads its holder's slot, so the holder is written before it (`slot_unwritten` at the row).
+    // dd85112's block target found a map's value taken through a function's result slot before the result was
+    // written; the walk had no case for an element row, and the element target it made was taken as written. Each row
+    // of the three families over its holder in an unwritten result slot, and a fixed array's over an unwritten local
+    // (a plain one, outside the counted run, so its bytes are the frame's): refused at the row; each again with its
+    // holder zeroed first, accepted. A span's row reads a span parameter, written at the entry, or a made span (R27).
+    const uint8_t int32 = static_cast<uint8_t>(type_t::int32);
+    const uint32_t POINT = 0;
+    const uint32_t POINTS = 1;
+    const uint32_t FIXED = 2;
+    const uint32_t MAP = 3;
+    const uint32_t POINT_FIELDS[] = {static_cast<uint32_t>(type_t::int32), static_cast<uint32_t>(type_t::int32)};
+    const uint32_t OF_POINTS[] = {bytecode::RECORD_BASE + POINT};
+    const uint32_t MAP_FIELDS[] = {static_cast<uint32_t>(type_t::int32), bytecode::RECORD_BASE + POINT};
+    const hand_record_t RECORDS[] = {{{POINT_FIELDS, 2}}, {{OF_POINTS, 1}, bytecode::record_kind_t::array}, {{OF_POINTS, 1}, bytecode::record_kind_t::fixed, 2}, {{MAP_FIELDS, 2}, bytecode::record_kind_t::map}};
+    const hand_memory_t MEMORY = {{RECORDS, 4}, {}, {}, {}, {}, {}};
+    const type_t RESULT_ADDRESS[] = {type_t::address};
+    const bytecode::parameter_mode_t RESULT_MODE[] = {bytecode::parameter_mode_t::value};
+    struct row_t
+    {
+        opcode_t opcode;
+        uint32_t holder;
+        bool local; // the holder a local memory slot, else the function's result
+    };
+    const row_t ROWS[] = {
+        {opcode_t::array_element, POINTS, false},
+        {opcode_t::array_element_mutable, POINTS, false},
+        {opcode_t::fixed_element, FIXED, false},
+        {opcode_t::fixed_element_mutable, FIXED, false},
+        {opcode_t::map_value_element, MAP, false},
+        {opcode_t::map_value_element_mutable, MAP, false},
+        {opcode_t::fixed_element, FIXED, true},
+        {opcode_t::fixed_element_mutable, FIXED, true},
+    };
+    for (const row_t &row : ROWS)
+    {
+        for (uint32_t zeroed = 0; zeroed < 2; zeroed++)
+        {
+            instruction_t code[8] = {};
+            uint32_t count = 0;
+            uint32_t at = 0; // the element row's offset in words
+            if (row.local)
+            {
+                code[count++] = {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0};
+                at += 2;
+            }
+            if (zeroed == 1)
+            {
+                code[count++] = {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = row.holder << 8};
+                at += 2;
+            }
+            code[count++] = {.opcode = opcode_t::load_immediate, .a = 1, .b = int32, .c = 0, .d = 0, .word = 0};
+            at += 2;
+            code[count++] = {.opcode = row.opcode, .a = 2, .b = 0, .c = 1, .d = 0, .word = 1u | (row.holder == POINTS ? POINT : row.holder) << 8};
+            code[count++] = {.opcode = opcode_t::load_through, .a = 3, .b = 2, .c = int32, .d = 0, .word = 0};
+            code[count++] = {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0};
+            const bytecode::slot_t LOCAL_SLOT[] = {{bytecode::slot_kind_t::memory, row.holder, 0}};
+            const bytecode::slot_t HOLDER_RESULT[] = {{bytecode::slot_kind_t::result, row.holder, 0}};
+            const hand_function_t function = row.local ? hand_function_t{.name = "local", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 4, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+                                                                         .code = {code, count}, .name_range = {}, .modes = {}, .slots = {LOCAL_SLOT, 1}, .memory_size = 16, .counted_first = 0, .counted_count = 0}
+                                                       : hand_function_t{.name = "result", .parameters = {RESULT_ADDRESS, 1}, .results = {}, .write_back_count = 0, .frame_size = 4, .constants = {}, .table = {}, .table_low = 0,
+                                                                         .table_default = 0, .code = {code, count}, .name_range = {}, .modes = {RESULT_MODE, 1}, .slots = {HOLDER_RESULT, 1}, .memory_size = 0, .counted_first = 0, .counted_count = 0};
+            bytecode::program_t program = {};
+            PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &function, 1, false, &program, &MEMORY));
+            bytecode::rejection_t rejection = {};
+            bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
+            bool held = zeroed == 1 ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::slot_unwritten && rejection.offset == at;
+            if (!held)
+            {
+                core::string_view_t opcode = bytecode::opcode_info(row.opcode).name;
+                core::string_view_t name = bytecode::rule_name(rejection.rule);
+                printf("%.*s over %s %s: verified %u, %.*s at offset %u, not %s at %u\n", static_cast<int>(opcode.length), opcode.data, row.local ? "a local" : "the result", zeroed == 1 ? "zeroed first" : "unwritten",
+                       static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.offset, zeroed == 1 ? "accepted" : "slot_unwritten", at);
+                PYCO_SCRIPT_UNUSED(disassembles_as(context, &program, "", "the holder's program"));
+            }
+            PYCO_SCRIPT_CHECK(context, held);
+            bytecode::destroy(&program);
+        }
     }
 }

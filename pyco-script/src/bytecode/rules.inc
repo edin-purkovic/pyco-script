@@ -22,7 +22,7 @@ PYCO_SCRIPT_RULE(padding, "a byte between the sections, or after the last, is no
 // ---- the records, in containment order, and the struct constants (plans/005-data 01 R6, R12, R17; 03 R9, C6) -------
 PYCO_SCRIPT_RULE(record_extent, "a record's fields are not where the previous record's ended, or the fields hold more than the records'")
 PYCO_SCRIPT_RULE(record_kind, "a record is of no kind")
-PYCO_SCRIPT_RULE(record_field, "a record's field is of no scalar type and no earlier record, an array's element of no scalar type and no record or on a cycle of array records alone, an enum's case is of a scalar type, a string's record has a field, or an array's record has not one")
+PYCO_SCRIPT_RULE(record_field, "a record's field is of no scalar type and no earlier record, an array's element of no scalar type and no record or on a cycle of array records alone, an enum's case is of a scalar type, a string's record has a field, an array's or a span's record has not one, or a record's field, element, key, value or payload is a span's")
 PYCO_SCRIPT_RULE(record_case, "an enum's record has no case or more than 65,535, a case's payload is an enum's, an optional's, a string's or an array's record, or a payload is listed by another case or another enum too")
 PYCO_SCRIPT_RULE(record_size, "a record's size reaches 2^31 bytes")
 PYCO_SCRIPT_RULE(record_depth, "a record nests more than 64 deep")
@@ -32,7 +32,7 @@ PYCO_SCRIPT_RULE(string_pool, "a string is not at the next multiple of 8 after t
 // that name them.
 PYCO_SCRIPT_RULE(array_pool, "an array's element is of no scalar type and no record, its length passes 2^31 - 1, its size is not its length times its element's size, it is not at the next multiple of 8 after the previous with zeros between, its bytes pass the section, an element is not canonical for its type or names a string the program does not have, an array not before it of its field's element type or a map not made before it (005/07 R22), or the section does not end at the last array's end rounded up to 8 with zeros between")
 PYCO_SCRIPT_RULE(map_pool, "a map's record is no map's, its length passes 2^31 - 1, its size is not its keys' size rounded up to 8 and its values', it is not at the next multiple of 8 after the previous with zeros between and after its keys, its bytes pass the section, the arrays made before it fall from the previous map's or pass the arrays, a key or a value is not canonical for its type or names a string the program does not have, an array or a map not made before it, two of its keys are equal, or the section does not end at the last map's end rounded up to 8 with zeros between")
-PYCO_SCRIPT_RULE(memory_constant, "a struct constant names no record, is not its record's size, is not at the next multiple of 8 after the previous with zeros between, holds a field not canonical for its type, a string's word that names no string of the program's, an array's word that names no array of the program's of its element type, an enum's tag of no case or a byte no field of its case's payload covers that is not zero, or a byte no field covers that is not zero, or the bytes hold more than the constants'")
+PYCO_SCRIPT_RULE(memory_constant, "a struct constant names no record or a span's, is not its record's size, is not at the next multiple of 8 after the previous with zeros between, holds a field not canonical for its type, a string's word that names no string of the program's, an array's word that names no array of the program's of its element type, an enum's tag of no case or a byte no field of its case's payload covers that is not zero, or a byte no field covers that is not zero, or the bytes hold more than the constants'")
 
 // ---- the text forms, in containment order, and the formats (plans/005-data 05 R25, R27) ----------------------------
 PYCO_SCRIPT_RULE(text_form_kind, "a text form is of no kind")
@@ -56,7 +56,7 @@ PYCO_SCRIPT_RULE(record_constants, "a function's constants are not where the pre
 PYCO_SCRIPT_RULE(record_tables, "a function's jump tables are not where the previous function's ended in the directory, or the directory holds more than the functions'")
 PYCO_SCRIPT_RULE(record_debug, "a function's debug entries are not where the previous function's ended, or the entries hold more than the functions', or its name's range starts past its end, or it has debug info the block does not")
 PYCO_SCRIPT_RULE(record_slots, "a function's slots are not where the previous function's ended, or the slots hold more than the functions'")
-PYCO_SCRIPT_RULE(record_slot, "a slot has no kind or names no record, a memory slot follows another kind, is not aligned to its record, or starts before the previous one's end, or the struct parameters' slots, numbered from 0 in order, and then the results', so numbered, are not one for each address parameter")
+PYCO_SCRIPT_RULE(record_slot, "a slot has no kind or names no record, a result's slot is a span's, a memory slot follows another kind, is not aligned to its record, or starts before the previous one's end, or the struct parameters' slots, numbered from 0 in order, and then the results', so numbered, are not one for each address parameter")
 PYCO_SCRIPT_RULE(record_memory, "a function's memory reaches 2^31 bytes, or is not where its last memory slot ends")
 PYCO_SCRIPT_RULE(record_counted, "a function's counted slots are not a run of its memory slots each of a record that holds a string or an array, or a memory slot outside the run holds one, or an empty run is not at 0")
 
@@ -85,7 +85,7 @@ PYCO_SCRIPT_RULE(return_count, "a return gives another number of values than its
 PYCO_SCRIPT_RULE(trap_code, "a trap instruction raises a trap its row does not hold")
 PYCO_SCRIPT_RULE(memory_access, "a load or a store of the frame's memory is not at a field of its type in a memory slot, or a load reads into an enum other than its tag as a uint32, or a store writes into one")
 PYCO_SCRIPT_RULE(address_slot, "an address_of is not at a memory slot's first byte")
-PYCO_SCRIPT_RULE(record_index, "a copy, a zeroing or a comparison names no record, a struct constant's copy no constant, or a case's make or unpack no payload record an enum lists")
+PYCO_SCRIPT_RULE(record_index, "a copy, a zeroing or a comparison names no record, a copy or a zeroing a span's, a span's make no array's, fixed array's or span's, a struct constant's copy no constant, or a case's make or unpack no payload record an enum lists")
 PYCO_SCRIPT_RULE(constant_cell, "a program constant read in place names a struct constant that is no string's or array's one word, nor takes an element of it (005/06 R41, R43)")
 PYCO_SCRIPT_RULE(string_condition, "a string comparison names no condition")
 PYCO_SCRIPT_RULE(built_in, "a string_call names no built-in, a text write names no format, or a bit its built-in does not read is not zero")
@@ -100,7 +100,7 @@ PYCO_SCRIPT_RULE(argument_type, "a call passes a register whose values are not a
 PYCO_SCRIPT_RULE(return_type, "a return gives a register whose values are not all canonical for its function's result's type")
 // The references and the slots' written bits (plans/005-data 01 R7, R17), each at its instruction in code order.
 PYCO_SCRIPT_RULE(reference_read, "an instruction reads as a reference a register that holds no one reference on every path to it, or as a value a register that holds one")
-PYCO_SCRIPT_RULE(reference_record, "a reference's slot is not of the record its instruction names, its payload's or that payload's enum's as its row reads it, a string row's not a string's, or has no field of its type at its offset, a load's into an enum only its tag, a store's none, and none a string's word")
+PYCO_SCRIPT_RULE(reference_record, "a reference's slot is not of the record its instruction names, its payload's or that payload's enum's as its row reads it, a string row's not a string's, or has no field of its type at its offset, a load's into an enum only its tag, a store's none, and none a string's word; a span's make or slice writes no span's memory slot whole of its source's element, a span row reads no span of its record, or a span's scalar element is read by another row than a load or a store at 0 of its type")
 PYCO_SCRIPT_RULE(reference_mutable, "an instruction writes through a reference that is read-only, a move's source among them")
 PYCO_SCRIPT_RULE(slot_unwritten, "an instruction reads, compares, copies from or stores a field of a slot that some path to it does not write whole")
 PYCO_SCRIPT_RULE(argument_reference, "a call passes as an address an argument that refers to a slot of another record than its parameter's, a read-only one for a `&mutable` parameter or a result, or an unwritten one but for a result")
@@ -116,6 +116,13 @@ PYCO_SCRIPT_RULE(element_pinned, "an instruction writes, moves or passes by `&mu
 PYCO_SCRIPT_RULE(element_writable, "a writable element reference is made into a place a live element reference pins")
 PYCO_SCRIPT_RULE(argument_overlap, "a call passes a writable reference argument that overlaps another of its reference arguments, as one place, one inside the other, or two elements of one array")
 PYCO_SCRIPT_RULE(record_source_meets_destination, "a record is pushed, stored or inserted into an array or a map from a place that holds its word, or a word of a storage it lies in, so its storage would hold itself (06 R25, 07 R12)")
+// A caller's span slot (plans/005-data 07 R27, R28): made by a span's make or slice, consumed by the first call passing
+// it or the first slice made from it, in one block, its source pinned between.
+PYCO_SCRIPT_RULE(span_unmade, "a call or a slice reads a span's memory slot that no make or slice of its block has made since a call or a slice consumed it")
+PYCO_SCRIPT_RULE(span_unconsumed, "a block ends with a span's memory slot made and not consumed, or holds more made spans than a call takes")
+PYCO_SCRIPT_RULE(span_remade, "a make or a slice writes a span's memory slot that is made and not consumed")
+PYCO_SCRIPT_RULE(span_touched, "a row other than a slice, a call and a move reads a span's memory slot, a make among them")
+PYCO_SCRIPT_RULE(span_writable, "a call passes a span made read-only to a `&mutable` parameter, or a writable slice is made from one")
 
 // ---- each function's debug entries, with the block's flag (R12) -----------------------------------------------------
 PYCO_SCRIPT_RULE(debug_order, "a function's debug entries are not in strictly increasing order of their offsets")

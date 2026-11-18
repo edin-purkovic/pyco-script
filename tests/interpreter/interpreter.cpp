@@ -230,6 +230,20 @@ namespace pyco_script
             return array->owner != nullptr ? reinterpret_cast<uint64_t *>(array->owner + 1) + uint64_t{array->first} * array->stride : reinterpret_cast<uint64_t *>(array + 1);
         }
 
+        // A span's elements (005/07 R23): its slot's two leaves, the binding of its first element's leaves and its
+        // length. A binding, not an address: a fixed array's leaves are a frame's, which move when a call grows the
+        // leaves, so they are named by their index as `_place_of` reads it, and storage's by its address.
+        static uint64_t *_span_elements(const _machine_t *machine, const uint64_t *span)
+        {
+            return _place_of(machine, span[0]);
+        }
+
+        // The binding `leaves` leaves past `binding`'s.
+        static uint64_t _advanced(uint64_t binding, uint64_t leaves)
+        {
+            return (binding & 1) != 0 ? binding + sizeof(uint64_t) * leaves : binding + (leaves << 1);
+        }
+
         static uint64_t _array_bytes(const _array_t *array)
         {
             return sizeof(_array_t) + (array->owner != nullptr ? 0 : sizeof(uint64_t) * uint64_t{array->capacity} * array->stride);
@@ -1094,6 +1108,18 @@ namespace pyco_script
                     if (*equal && _array_length(first) > 0)
                     {
                         kept = core::push(&open, {.type = element, .next = 0, .count = _array_length(first), .elements = true, .left = _elements(_array(first)), .right = _elements(_array(second))});
+                    }
+                    continue;
+                }
+                if (row.kind == ir::structure_kind_t::span)
+                {
+                    // As an array: by their lengths, then element by element where their storage holds them (R23).
+                    open.count--;
+                    ir::type_t element = program->fields.data[row.first_field];
+                    *equal = base_left[1] == base_right[1];
+                    if (*equal && base_left[1] > 0)
+                    {
+                        kept = core::push(&open, {.type = element, .next = 0, .count = static_cast<uint32_t>(base_left[1]), .elements = true, .left = _span_elements(machine, base_left), .right = _span_elements(machine, base_right)});
                     }
                     continue;
                 }
@@ -2388,6 +2414,20 @@ namespace pyco_script
             const ir::program_t *program = machine->program;
             const ir::function_t &function = program->functions.data[frame->function];
             ir::type_t type = _access_type(machine, *frame, row, 1);
+            if (ir::is_span(program, type))
+            {
+                // A span's element at an index (R23), where the span's storage holds it; outside `index_out_of_bounds`.
+                const uint64_t *span = _leaf(machine, *frame, row, 1);
+                uint64_t index = _read(machine, *frame, function.operands.data[row.first_operand]);
+                if (index >= span[1])
+                {
+                    _trapped(outcome, ir::trap_t::index_out_of_bounds, row.range, frame->function);
+                    return true;
+                }
+                const ir::access_t &bound = function.accesses.data[row.first_access];
+                machine->bindings.data[frame->bindings + bound.slot] = _advanced(span[0], index * ir::leaf_count(program, ir::span_element(program, type)));
+                return true;
+            }
             if (ir::is_map(program, type))
             {
                 // A map's value at a live entry's position (005/07 R7): bound for writing, the map made its own first,
@@ -2452,6 +2492,84 @@ namespace pyco_script
             }
             const ir::access_t &bound = function.accesses.data[row.first_access];
             machine->bindings.data[frame->bindings + bound.slot] = reinterpret_cast<uintptr_t>(elements + index * stride) | 1;
+            return true;
+        }
+
+        // A span's operation (005/07 R23, R28). Made: its source an array (made its own first when writable), a
+        // fixed array in place, or a span. Sliced: its source a span alone, its two 64-bit bounds compared in full,
+        // the part outside the source `index_out_of_bounds`. Its length; a scalar element loaded or stored at an index
+        // compared in full.
+        static bool _span_operation(_machine_t *machine, _frame_t *frame, const ir::instruction_t &row, outcome_t *outcome)
+        {
+            const ir::program_t *program = machine->program;
+            const ir::function_t &function = program->functions.data[frame->function];
+            const ir::value_t *operands = function.operands.data + row.first_operand;
+            ir::type_t element = ir::span_element(program, _access_type(machine, *frame, row, 0));
+            uint32_t stride = ir::is_structure(element) ? ir::leaf_count(program, element) : 1;
+            uint64_t *span = _leaf(machine, *frame, row, 0);
+            if (row.opcode == ir::opcode_t::span_make || row.opcode == ir::opcode_t::span_slice)
+            {
+                ir::type_t source = _access_type(machine, *frame, row, 1);
+                uint64_t *from = _leaf(machine, *frame, row, 1);
+                bool dynamic = ir::is_array(program, source);
+                uint64_t length = ir::is_span(program, source) ? from[1] : dynamic ? _array_length(*from) : ir::structure(program, source).length;
+                uint64_t first = 0;
+                uint64_t end = length;
+                if (row.opcode == ir::opcode_t::span_slice)
+                {
+                    first = _read(machine, *frame, operands[0]);
+                    end = _read(machine, *frame, operands[1]);
+                    bool signed_bounds = ir::is_signed(function.values.data[operands[0]._value].type);
+                    bool negative = signed_bounds && (static_cast<int64_t>(first) < 0 || static_cast<int64_t>(end) < 0);
+                    if (negative || first > end || end > length)
+                    {
+                        _trapped(outcome, ir::trap_t::index_out_of_bounds, row.range, frame->function);
+                        return true;
+                    }
+                }
+                // The first element's binding: a span's own, a fixed array's leaves where its frame holds them, or a
+                // dynamic array's storage by its address (`_span_elements`).
+                uint64_t elements = ir::is_span(program, source) ? from[0] : dynamic ? 1 : _binding_at(machine, *frame, row, 1);
+                if (dynamic && length > 0 && row.immediate != 0)
+                {
+                    bool limited = false;
+                    _array_t *own = _own_array(machine, from, element, static_cast<uint32_t>(length), &limited);
+                    if (own == nullptr)
+                    {
+                        if (limited)
+                        {
+                            _trapped(outcome, ir::trap_t::out_of_memory, row.range, frame->function);
+                            return true;
+                        }
+                        return false;
+                    }
+                    elements = reinterpret_cast<uintptr_t>(_elements(own)) | 1;
+                }
+                else if (dynamic && length > 0)
+                {
+                    elements = reinterpret_cast<uintptr_t>(_elements(_array(*from))) | 1;
+                }
+                span[0] = _advanced(elements, first * stride);
+                span[1] = end - first;
+                return true;
+            }
+            if (row.opcode == ir::opcode_t::span_length)
+            {
+                machine->values.data[frame->base + row.first_result] = span[1];
+                return true;
+            }
+            uint64_t index = _read(machine, *frame, operands[0]);
+            if (index >= span[1])
+            {
+                _trapped(outcome, ir::trap_t::index_out_of_bounds, row.range, frame->function);
+                return true;
+            }
+            if (row.opcode == ir::opcode_t::span_load)
+            {
+                machine->values.data[frame->base + row.first_result] = _span_elements(machine, span)[index];
+                return true;
+            }
+            _span_elements(machine, span)[index] = _read(machine, *frame, operands[1]);
             return true;
         }
 
@@ -2659,6 +2777,7 @@ namespace pyco_script
 
         struct _text_writer_t
         {
+            const _machine_t *machine; // a span's elements' binding read by it (005/07 R23)
             const ir::program_t *program;
             const uint64_t *leaves;
             core::string_builder_t *out;
@@ -2881,6 +3000,21 @@ namespace pyco_script
                     return _text_write(writer, core::text("[")) &&
                            core::push(open, _text_open_t{.kind = _text_open_kind_t::elements, .type = type, .leaves = leaves, .at = at, .element = ir::text_child(program, *type, 0).text_type, .stride = stride, .next = 0, .count = length, .closings = closings});
                 }
+                case ir::text_kind_t::span:
+                {
+                    // As an array's, its elements where its storage holds them; the empty one an empty dynamic
+                    // array's, `[]int{}` (005/07 R26).
+                    uint64_t length = leaves[at + 1];
+                    if (length == 0)
+                    {
+                        return _text_name(writer, type->name_first, type->name_length) && _text_write(writer, core::text("{}")) && _text_close(writer, closings);
+                    }
+                    ir::type_t element = ir::span_element(program, type->type);
+                    uint32_t stride = ir::is_structure(element) ? ir::leaf_count(program, element) : 1;
+                    return _text_write(writer, core::text("[")) && core::push(open, _text_open_t{.kind = _text_open_kind_t::elements, .type = type, .leaves = _span_elements(writer->machine, leaves + at), .at = 0,
+                                                                                               .element = ir::text_child(program, *type, 0).text_type, .stride = stride, .next = 0,
+                                                                                               .count = static_cast<uint32_t>(length), .closings = closings});
+                }
                 case ir::text_kind_t::map:
                 {
                     // `["ana": 4, "cy": 1]` in insertion order, each key then `: ` then its value read from the map's
@@ -2958,7 +3092,7 @@ namespace pyco_script
             core::format_specifier_t specifier = ir::unpack_specifier(row.specifier);
             core::string_builder_t written = {.bytes = {.allocator = machine->allocator}};
             bool record = row.access_count == 2;
-            _text_writer_t writer = {.program = machine->program, .leaves = record ? _leaf(machine, *frame, row, 1) : nullptr, .out = &written, .limit = _STRING_LIMIT - 1 - _length(*destination), .too_long = false};
+            _text_writer_t writer = {.machine = machine, .program = machine->program, .leaves = record ? _leaf(machine, *frame, row, 1) : nullptr, .out = &written, .limit = _STRING_LIMIT - 1 - _length(*destination), .too_long = false};
             uint32_t at = 0;
             uint64_t bits = record ? 0 : _read(machine, *frame, function.operands.data[row.first_operand]);
             bool made = _text_value(&writer, row.immediate, at, bits, !record, true, &specifier);
@@ -3177,6 +3311,7 @@ namespace pyco_script
             case ir::form_t::fixed_store:
             case ir::form_t::element_reference: // the bounds, then the array made its own, an allocation (06-3)
             case ir::form_t::map_measure:
+            case ir::form_t::span_call: // a span made (its array made its own, an allocation), read or written (R23)
                 return unpaid_t::constant;
             case ir::form_t::map_call:
                 return unpaid_t::map; // R13's classes, `_map_unpaid`'s
@@ -3655,6 +3790,9 @@ namespace pyco_script
                     break;
                 case ir::form_t::map_call:
                     ran = _map_call(&machine, frame, row, outcome) ? ran : ran_t::refused;
+                    break;
+                case ir::form_t::span_call:
+                    ran = _span_operation(&machine, frame, row, outcome) ? ran : ran_t::refused;
                     break;
                 case ir::form_t::map_measure:
                     machine.values.data[frame->base + row.first_result] = _map_length(*_leaf(&machine, *frame, row, 0));

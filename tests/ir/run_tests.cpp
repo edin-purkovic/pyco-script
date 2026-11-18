@@ -54,6 +54,7 @@ static const test::case_t CASES[] = {
     {"the_verifier_judges_dominance_on_random_graphs", the_verifier_judges_dominance_on_random_graphs},
     {"the_verifier_holds_an_elements_pin", the_verifier_holds_an_elements_pin},
     {"the_verifier_refuses_a_record_from_its_arrays_holder", the_verifier_refuses_a_record_from_its_arrays_holder},
+    {"the_verifier_holds_a_span_to_its_rows", the_verifier_holds_a_span_to_its_rows},
     {"constant_propagation_folds_through_the_evaluator", constant_propagation_folds_through_the_evaluator},
     {"constant_propagation_reads_a_shift_count_as_its_own_type", constant_propagation_reads_a_shift_count_as_its_own_type},
     {"control_flow_simplification_keeps_the_regions", control_flow_simplification_keeps_the_regions},

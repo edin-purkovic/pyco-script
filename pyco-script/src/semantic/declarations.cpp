@@ -2070,6 +2070,7 @@ namespace pyco_script
             case type_kind_t::array:
             case type_kind_t::fixed:
             case type_kind_t::map:
+            case type_kind_t::span:
                 return "a container is not hashable: its hash and its comparison would cost its whole length at every lookup";
             case type_kind_t::none:
             case type_kind_t::error:
@@ -3304,10 +3305,18 @@ namespace pyco_script
                 uint32_t name_index = _past_annotations(checker, context, parameter);
                 uint32_t name_node = syntax::child(context.tree, parameter, name_index);
                 uint32_t parts = syntax::child_count(context.tree, parameter);
-                // A parameter without a type is E0513, the parser's: its type is unknown, so nothing depends on it.
+                // A parameter without a type is E0513, the parser's: its type is unknown, so nothing depends on it. Its
+                // own type may be a span (11), passed by reference alone (E1102 at the type for a by-value one).
+                checker->span_parameter = true;
                 type_t type = name_index + 1 < parts ? _resolve_type(checker, context, syntax::child(context.tree, parameter, name_index + 1)) : TYPE_ERROR;
+                checker->span_parameter = false;
                 uint8_t flags = _node(context, parameter).flags;
                 parameter_mode_t mode = (flags & syntax::NODE_MUTABLE) ? parameter_mode_t::mutable_reference : ((flags & syntax::NODE_REFERENCE) ? parameter_mode_t::reference : parameter_mode_t::value);
+                if (is_span(&checker->model->types, type) && mode == parameter_mode_t::value)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e1102, _range(context, syntax::child(context.tree, parameter, name_index + 1)));
+                    type = TYPE_ERROR;
+                }
                 _check_parameter_name(checker, context, function, name_node);
                 symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::parameter, .name = _name(context, name_node), .module = context.module, .file = context.file, .node = parameter, .name_node = name_node, .type = type, .mode = mode});
                 if (symbol._value == 0 || !core::push(parameters, symbol) || !core::push(types, type) || !core::push(modes, mode))

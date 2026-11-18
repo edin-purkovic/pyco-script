@@ -168,7 +168,8 @@ namespace pyco_script
                    info.form == form_t::array_store || info.form == form_t::array_push || info.form == form_t::array_pop || info.form == form_t::array_slice || info.form == form_t::array_record_load ||
                    info.form == form_t::array_record_store || info.form == form_t::array_record_push || info.form == form_t::array_record_pop || info.form == form_t::array_split || info.form == form_t::fixed_store ||
                    info.form == form_t::fixed_record_load || info.form == form_t::fixed_record_store || info.form == form_t::fixed_fill || info.form == form_t::fixed_record_fill ||
-                   info.form == form_t::fixed_slice || info.form == form_t::array_call || info.form == form_t::element_reference || info.form == form_t::map_call;
+                   info.form == form_t::fixed_slice || info.form == form_t::array_call || info.form == form_t::element_reference || info.form == form_t::map_call ||
+                   info.form == form_t::span_call;
         }
 
         // A specifier's fields, each at a place of its own: its width's 16 bits, its precision's 16 above them, then
@@ -407,6 +408,17 @@ namespace pyco_script
         {
             PYCO_SCRIPT_ASSERT(is_map(program, type), "a map's structure");
             return field_type(program, type, 1);
+        }
+
+        bool is_span(const program_t *program, type_t type)
+        {
+            return is_structure(type) && type._value - TYPE_COUNT < program->structures.count && structure(program, type).kind == structure_kind_t::span;
+        }
+
+        type_t span_element(const program_t *program, type_t type)
+        {
+            PYCO_SCRIPT_ASSERT(is_span(program, type), "a span's structure");
+            return field_type(program, type, 0);
         }
 
         bool is_fixed(const program_t *program, type_t type)

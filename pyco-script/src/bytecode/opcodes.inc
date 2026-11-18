@@ -519,6 +519,22 @@ PYCO_SCRIPT_OPCODE(fixed_element_mutable, element_at, extended, address, none, T
 // the position checked after, in the block it owns.
 PYCO_SCRIPT_OPCODE(map_value_element, element_at, extended, address, none, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, none, "a = a reference to the value of b's map's live entry at position c, trapping when none")
 PYCO_SCRIPT_OPCODE(map_value_element_mutable, element_at, extended, address, none, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_OUT_OF_MEMORY, none, none, none, b, "a = a mutable reference to the value of b's map's live entry at position c, the map made its own first, trapping when none")
+// A span (plans/005-data 07 R11, R23, R28): a view of contiguous elements another owns, a slot of a span record, its
+// first element's address, its length and its element's size. Made only by these rows into a frame's slot of its own
+// (`a`, written whole): `span_make` from an array's, a fixed array's or a span's slot (`b`), the source's record above
+// the low byte, which gives its kind, a fixed array's length and the element's size; `span_slice` from a span alone,
+// its bounds the second word's registers as `string_slice`'s, of one 64-bit integer type, `..=`'s end given by
+// codegen, compared in full, a part outside the span `index_out_of_bounds`. A `_mutable` row makes a writable span, a
+// dynamic array made its own first (which may run out of memory), from a writable span or any array or fixed array.
+// Its elements by reference (`element_at`, the span's record above the low byte), the `_mutable` row through a
+// writable span alone, each index compared in full against the length; its length an int32.
+PYCO_SCRIPT_OPCODE(span_make, memory_copy, extended, none, address, 0, none, none, none, a, "a's span = a view of b's array, fixed array or span")
+PYCO_SCRIPT_OPCODE(span_make_mutable, memory_copy, extended, none, address, TRAP_OUT_OF_MEMORY, none, none, none, a_and_b, "a's span = a writable view of b's array, made its own, fixed array or writable span")
+PYCO_SCRIPT_OPCODE(span_slice, string_slice, extended, none, address, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, a, "a's span = a view of b's span's elements from the first index to the end, trapping outside them")
+PYCO_SCRIPT_OPCODE(span_slice_mutable, string_slice, extended, none, address, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, a_and_b, "a's span = a writable view of b's writable span's elements from the first index to the end, trapping outside them")
+PYCO_SCRIPT_OPCODE(span_element, element_at, extended, address, none, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, none, "a = a reference to the element at index c of b's span, trapping outside it")
+PYCO_SCRIPT_OPCODE(span_element_mutable, element_at, extended, address, none, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, b, "a = a mutable reference to the element at index c of b's writable span, trapping outside it")
+PYCO_SCRIPT_OPCODE(span_length, string_measure, extended, int32, address, 0, none, none, none, none, "a = b's span's length")
 // A program constant read where the program holds it (005/06 R41): a's register the address of the verified program's
 // cell for the constant the second word names, which holds its word as a slot of its record would. A read-only
 // reference: every row reads it as it reads a slot, and none writes, moves or passes it (the verifier).

@@ -28,9 +28,6 @@
 09-arrays-and-maps.md#operations cf3da605a06d45b3 function_values
 10-strings.md#the-text-form-of-a-value 30e07474594ebf15 vectors
 10-strings.md#the-text-form-of-a-value 157c40e10ada0a19 function_values
-11-values-and-references.md#spans a3d61a31e54d3665 spans
-11-values-and-references.md#spans 25a177aec3b4405b spans
-11-values-and-references.md#spans d4a4eff11dadbce7 spans
 12-functions-as-parameters.md#non-escaping 48bfc66c316e3c49 function_values
 12-functions-as-parameters.md#non-escaping 4903f97494bc3ce8 function_values
 12-functions-as-parameters.md#non-escaping dc34742d8bafcc52 function_values

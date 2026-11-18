@@ -205,6 +205,7 @@ namespace pyco_script
             // slot of its type when it is a record (as an array's element is in `array_call`).
             map_measure, // one access to a map; its length, an int32
             map_call,    // a map's operation, its accesses, operands and results by its opcode: see operations.inc
+            span_call,   // a span's operation (005/07 R23), its accesses, operands and results by its opcode, likewise
         };
 
         // What an operation's value operands may be.
@@ -469,6 +470,8 @@ namespace pyco_script
             array,  // a dynamic array (005/06 R1): one field, its element's type, and one leaf, its word, counted below
             fixed,  // a fixed array (005/06 R2): one field, its element's type, `length` of them inline, its leaves theirs
             map,    // a map (005/07 R1): two fields, its key's type and its value's, and one leaf, its word, counted below
+            span,   // a span (005/07 R11, R23): one field, its element's type, and two leaves, the elements' address and
+                    // the length, neither counted: a view of storage another owns, a parameter's or a call's temporary
         };
 
         // A program's struct (005/01 R3): its definition's symbol, for its name and its module's (a payload's: its
@@ -709,6 +712,9 @@ namespace pyco_script
         bool is_map(const program_t *program, type_t type);
         type_t map_key(const program_t *program, type_t type);
         type_t map_value(const program_t *program, type_t type);
+        // A span's (005/07 R11, R23): its structure's kind, and its one field's type, its element's.
+        bool is_span(const program_t *program, type_t type);
+        type_t span_element(const program_t *program, type_t type);
         // A fixed array's (005/06 R2): its structure's kind, and its one field's type; its length is the structure's.
         bool is_fixed(const program_t *program, type_t type);
         type_t fixed_element(const program_t *program, type_t type);

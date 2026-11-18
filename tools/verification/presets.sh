@@ -31,6 +31,12 @@ stamp() { while IFS= read -r line; do echo "$(date '+%Y-%m-%d %H:%M:%S') $line";
 # CLAUDE.md, "Nothing waits on stuck work": each run in a process group of its own, and any process of its binary left
 # behind, which debugserver starts in another group, killed by path and counted: its full path in this tree, anchored,
 # so no other project's process of the same name is ever matched (CLAUDE.md, pyco-62's rule at 10-3-2).
+# The ctest entries left out (AQ258's line, worded by entries at AQ261's cut): those `whole` names, within `regex`
+# when one is given, counted from ctest's own list, since a suite run above need not be a ctest entry (benchmark).
+left_out() {
+    ctest --preset "$1" -N -R "$2" 2>/dev/null | sed -n 's/^ *Test *#[0-9]*: //p' | { if [ -n "$3" ]; then grep -E "$3"; else cat; fi; } | grep -c .
+}
+
 reap() {
     path="$PWD/$1"
     left=$(pgrep -f "^$path" | wc -l | tr -d ' ')
@@ -96,7 +102,7 @@ for preset in debug dev release sanitize debug-switch fuzz; do
     if [ -n "${SUITES:-}" ] || [ "$preset" = "debug-switch" ]; then
         for binary in build/$preset/bin/pyco-script-*-tests; do reap "$binary"; done
         echo "  ctest: $(ctest --preset "$preset" -R "$regex" -E "$whole" 2>&1 | grep -E 'tests passed|tests failed|\*\*\*|Failed' | tr '\n' ' ')"
-        echo "  ctest left out $(echo $suites | wc -w | tr -d ' ') suites' whole runs, run above"
+        echo "  ctest left out $(left_out "$preset" "$whole" "$regex") entries, the whole runs of suites run above"
         continue
     fi
     grep -E "the generator.s census|slowest|hang bound" "$LOGS/$preset-generator.log" | head -4 | cut -c1-400 | sed "s/^/  generator: /"
@@ -111,7 +117,7 @@ for preset in debug dev release sanitize debug-switch fuzz; do
     echo "  codegen stack: $stack"
     for binary in build/$preset/bin/pyco-script-*-tests; do reap "$binary"; done
     echo "  ctest: $(ctest --preset "$preset" -E "$whole" 2>&1 | grep -E 'tests passed|tests failed|\*\*\*|Failed' | tr '\n' ' ')"
-    echo "  ctest left out $(echo $suites | wc -w | tr -d ' ') suites' whole runs, run above"
+    echo "  ctest left out $(left_out "$preset" "$whole" "") entries, the whole runs of suites run above"
 done
 give
 # The coverage preset's one entry (plans/003 10 R5), from an empty build directory too.

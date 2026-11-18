@@ -38,6 +38,9 @@ namespace pyco_script
             uint32_t result_first;
             uint32_t result_count;
             uint32_t field_first; // its field references' first (R22a), given back at its return
+            // The span slots its call consumed in its caller's frame (005/07 R27), from this first in the machine's
+            // `span_consumed`: each unmade at its return, its first word zero.
+            uint32_t consumed_first;
         };
 
         // A struct the entry's caller holds (an address parameter's), the evaluator's own: its record, its first byte
@@ -72,6 +75,30 @@ namespace pyco_script
             const uint8_t *storage; // and its elements' first byte then
             bool writable;    // bound for writing: its storage has one count, its own, at every use (AQ209)
             bool map;         // a map's record value at a live position, `index` (005/07 R7); `word` its map's word
+            // A span's scalar element (005/07 R23, R28): `record` then the span's record, and `scalar` the element's
+            // type, which only a load or a store through it at 0 reads.
+            bool scalar_element;
+            uint32_t scalar;
+        };
+
+        // A span (005/07 R23, R27, R28), the oracle's own: a view of its source's elements, kept by its source's
+        // reference, an array's or a fixed array's (a span made from a span copies its view), its first element there
+        // and its length, its element's type word, whether the source is a fixed array, what its make saw of a
+        // dynamic array (its word and its elements' first byte), and whether it is writable. A span's slot holds its
+        // entry's index plus 1 in its first word, 0 when no span is made there, then the length and the element's size
+        // as the VM's; the oracle reads its entry alone, the size from its record (R28's 2). Interned by its fields,
+        // so a loop making one span again makes no new entry. An element through it is an element of its source,
+        // found and pinned as a binding's.
+        struct _span_t
+        {
+            uint64_t base;
+            uint64_t first;
+            uint32_t length;
+            uint32_t element;
+            bool fixed;
+            uint64_t word;
+            const uint8_t *storage;
+            bool writable;
         };
 
         struct _area_t
@@ -155,6 +182,9 @@ namespace pyco_script
             core::array_t<uint64_t> cells;   // each struct constant's cell, once a `constant_address` names it (R41)
             core::array_t<_element_t> elements;            // each element reference a binding made (06 R4)
             core::hash_map_t<uint64_t, uint32_t> element_index; // a base and an index's latest entry, reused when alike
+            core::array_t<_span_t> spans;                   // each span a make or a slice made (005/07 R23)
+            core::hash_map_t<uint64_t, uint32_t> span_index; // a span's fields' hash's latest entry, reused when alike
+            core::array_t<uint64_t> span_consumed;          // the span slots the running calls consumed (R27)
             uint8_t cell_written;            // 1: a cell is the program's, written from the start
             core::array_t<uint8_t> areas;
             core::array_t<_area_t> area_list;
@@ -627,6 +657,7 @@ namespace pyco_script
                 bool string = row.kind == bytecode::record_kind_t::string;
                 bool array = row.kind == bytecode::record_kind_t::array;
                 bool map = row.kind == bytecode::record_kind_t::map;
+                bool span = row.kind == bytecode::record_kind_t::span;
                 // A map's key no float (07 R3): a scalar but a float, or a record.
                 if (!_assumed(machine, assumption_t::memory, !map || (types.count == 2 && (types.data[0] >= bytecode::RECORD_BASE || !bytecode::is_float(static_cast<bytecode::type_t>(types.data[0]))))))
                 {
@@ -634,7 +665,8 @@ namespace pyco_script
                 }
                 if (!_assumed(machine, assumption_t::memory, !enumeration || (types.count > 0 && types.count <= bytecode::CASES_MAXIMUM)) || !_assumed(machine, assumption_t::memory, !optional || types.count == 1) ||
                     !_assumed(machine, assumption_t::memory, !string || types.count == 0) || !_assumed(machine, assumption_t::memory, !array || types.count == 1) ||
-                    !_assumed(machine, assumption_t::memory, row.kind != bytecode::record_kind_t::fixed || types.count == 1) || !_assumed(machine, assumption_t::memory, row.kind == bytecode::record_kind_t::fixed || row.length == 0))
+                    !_assumed(machine, assumption_t::memory, row.kind != bytecode::record_kind_t::fixed || types.count == 1) || !_assumed(machine, assumption_t::memory, row.kind == bytecode::record_kind_t::fixed || row.length == 0) ||
+                    !_assumed(machine, assumption_t::memory, !span || types.count == 1))
                 {
                     return true;
                 }
@@ -654,6 +686,15 @@ namespace pyco_script
                     if (!_assumed(machine, assumption_t::memory, earlier || ((array || (map && field == 1)) && any) || (!enumeration && !optional && type < bytecode::TYPE_COUNT)))
                     {
                         return true;
+                    }
+                    // No record holds a span, nor a span another (005/07 R23).
+                    if (!_assumed(machine, assumption_t::memory, type < bytecode::RECORD_BASE || bytecode::record(program, type - bytecode::RECORD_BASE).kind != bytecode::record_kind_t::span))
+                    {
+                        return true;
+                    }
+                    if (span)
+                    {
+                        continue; // its element's counting is its source's, never its own: a span is counted nowhere
                     }
                     machine->counted.data[index] = machine->counted.data[index] != 0 || (earlier && machine->counted.data[type - bytecode::RECORD_BASE] != 0) ? 1 : 0;
                     // An array's bound is its word alone: `_count` never enters its storage, whose elements the release
@@ -747,8 +788,10 @@ namespace pyco_script
         {
             for (;;)
             {
-                // A string's word is no scalar's, read or written (005/05 R2).
-                if (bytecode::record(machine->program, record).kind == bytecode::record_kind_t::string)
+                // A string's word is no scalar's, read or written (005/05 R2); nor an array's, a map's or a span's,
+                // whose fields are types, no place in the slot (06 R1, 07 R1, R23; AQ262).
+                bytecode::record_kind_t held_kind = bytecode::record(machine->program, record).kind;
+                if (held_kind == bytecode::record_kind_t::string || held_kind == bytecode::record_kind_t::array || held_kind == bytecode::record_kind_t::map || held_kind == bytecode::record_kind_t::span)
                 {
                     return false;
                 }
@@ -895,6 +938,9 @@ namespace pyco_script
             uint32_t record;
             uint8_t *written;
             bool field; // a field's, whose slot's written flag it never sets (R22a)
+            // A span's scalar element (005/07 R28): `record` the span's, `scalar` the element's type.
+            bool scalar_element;
+            uint32_t scalar;
         };
 
         // The machine's cells, one for each struct constant, zero until a `constant_address` writes its own (R41).
@@ -933,6 +979,7 @@ namespace pyco_script
                 referred->bytes += field.offset;
                 referred->record = field.record;
                 referred->field = true;
+                referred->scalar_element = false;
                 return true;
             }
             if (serial == _ELEMENT_SERIAL)
@@ -947,7 +994,7 @@ namespace pyco_script
                 {
                     return false;
                 }
-                uint64_t stride = _stride_of(machine, bytecode::RECORD_BASE + element.record);
+                uint64_t stride = _stride_of(machine, element.scalar_element ? element.scalar : bytecode::RECORD_BASE + element.record);
                 if (element.map)
                 {
                     // A map's value (R7), its pin held as an array's: the map's word and its bytes as the binding saw
@@ -964,7 +1011,7 @@ namespace pyco_script
                 }
                 if (element.fixed)
                 {
-                    *referred = {.bytes = base.bytes + element.index * stride, .record = element.record, .written = &machine->cell_written, .field = false};
+                    *referred = {.bytes = base.bytes + element.index * stride, .record = element.record, .written = &machine->cell_written, .field = false, .scalar_element = element.scalar_element, .scalar = element.scalar};
                     return true;
                 }
                 // The pin, held here: the array's word and its storage as the binding saw them, the element inside.
@@ -981,7 +1028,7 @@ namespace pyco_script
                 {
                     return false;
                 }
-                *referred = {.bytes = _elements_of(machine, array) + element.index * stride, .record = element.record, .written = &machine->cell_written, .field = false};
+                *referred = {.bytes = _elements_of(machine, array) + element.index * stride, .record = element.record, .written = &machine->cell_written, .field = false, .scalar_element = element.scalar_element, .scalar = element.scalar};
                 return true;
             }
             if (serial == _CONSTANT_SERIAL)
@@ -2453,6 +2500,97 @@ namespace pyco_script
         // Two enums equal by their tags, then their case's payloads (005/03 R9), and two optionals by their presence,
         // then their values where both have one (005/04 R6). Below, after the scalars'.
 
+        // ---- spans (plans/005-data 07 R23, R27, R28) ---------------------------------------------------------------
+
+        static bool _is_span_row(opcode_t opcode)
+        {
+            return opcode == opcode_t::span_make || opcode == opcode_t::span_make_mutable || opcode == opcode_t::span_slice || opcode == opcode_t::span_slice_mutable || opcode == opcode_t::span_element ||
+                   opcode == opcode_t::span_element_mutable || opcode == opcode_t::span_length;
+        }
+
+        // The entry a span's slot holds at `bytes`: its first word an entry's index plus 1, 0 for no span made there.
+        static bool _span_entry_at(const _machine_t *machine, const uint8_t *bytes, uint32_t *entry)
+        {
+            uint64_t word = 0;
+            memcpy(&word, bytes, sizeof(word));
+            *entry = static_cast<uint32_t>(word - 1);
+            return word != 0 && word - 1 < machine->spans.count;
+        }
+
+        // The entry of a span's slot a reference resolved to: written, and a span made there.
+        static bool _span_entry(const _machine_t *machine, const _referred_t &referred, uint32_t *entry)
+        {
+            return *referred.written != 0 && !referred.scalar_element && _span_entry_at(machine, referred.bytes, entry);
+        }
+
+        // Whether `bits` refers to one of `frame`'s memory slots of a span's record, whole: a caller's span slot (R27).
+        static bool _frame_span_slot(const _machine_t *machine, const _frame_t &frame, uint64_t bits)
+        {
+            if (static_cast<uint32_t>(bits >> 32) != frame.serial)
+            {
+                return false;
+            }
+            bytecode::function_t function = bytecode::function(machine->program, frame.function);
+            uint32_t index = static_cast<uint32_t>(bits);
+            return index < function.slots.count && function.slots.data[index].kind == bytecode::slot_kind_t::memory &&
+                   bytecode::record(machine->program, function.slots.data[index].record).kind == bytecode::record_kind_t::span;
+        }
+
+        // A span's entry, interned by its fields (`*index`); false when the tables could not grow.
+        static bool _intern_span(_machine_t *machine, const _span_t &span, uint32_t *index)
+        {
+            uint64_t key = ((span.base * 0x9E3779B97F4A7C15ull ^ span.first) * 0x9E3779B97F4A7C15ull ^ span.length) * 0x9E3779B97F4A7C15ull ^ span.word;
+            const uint32_t *found = core::find(&machine->span_index, key);
+            if (found != nullptr)
+            {
+                const _span_t &earlier = machine->spans.data[*found];
+                if (earlier.base == span.base && earlier.first == span.first && earlier.length == span.length && earlier.element == span.element && earlier.fixed == span.fixed && earlier.word == span.word && earlier.storage == span.storage &&
+                    earlier.writable == span.writable)
+                {
+                    *index = *found;
+                    return true;
+                }
+            }
+            *index = machine->spans.count;
+            return core::push(&machine->spans, span) && core::insert(&machine->span_index, key, *index);
+        }
+
+        // A span's first element's bytes where its source holds them, its pin held as a binding's: a dynamic array's
+        // word and its elements' first byte as its make saw them, the view inside its length. False when the source no
+        // longer holds the view.
+        static bool _span_bytes(_machine_t *machine, const _span_t &span, const uint8_t **bytes)
+        {
+            _referred_t base = {};
+            if (!_resolve(machine, span.base, &base))
+            {
+                return false;
+            }
+            uint64_t stride = _stride_of(machine, span.element);
+            if (span.fixed)
+            {
+                *bytes = base.bytes + span.first * stride;
+                return true;
+            }
+            uint64_t word = 0;
+            memcpy(&word, base.bytes, sizeof(word));
+            _array_t *array = nullptr;
+            if (word != span.word || !_array_of(machine, word, &array))
+            {
+                return false;
+            }
+            if (span.length == 0)
+            {
+                *bytes = nullptr;
+                return true;
+            }
+            if (array == nullptr || _elements_of(machine, array) != span.storage || span.first + span.length > array->length)
+            {
+                return false;
+            }
+            *bytes = _elements_of(machine, array) + span.first * stride;
+            return true;
+        }
+
         // Two scalars of `type` by core's `==`: a float's by IEEE, so a NaN equals nothing (11 "Equality").
         static bool _scalars_equal(const uint8_t *left, const uint8_t *right, uint32_t type)
         {
@@ -2594,6 +2732,30 @@ namespace pyco_script
                     if (*equal && _length_of(maps[0]) > 0)
                     {
                         kept = core::push(&walk, {.left = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(words[0])), .right = reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(words[1])), .type = held, .next = 0, .count = maps[0]->used, .elements = false, .map = true});
+                    }
+                    continue;
+                }
+                if (kind == bytecode::record_kind_t::span)
+                {
+                    // Two spans as two arrays (005/07 R23): their lengths, then element by element where their
+                    // sources hold them, a step a pair as an array's.
+                    walk.count--;
+                    uint32_t entries[2] = {};
+                    const uint8_t *firsts[2] = {};
+                    if (!_assumed(machine, assumption_t::memory, _span_entry_at(machine, base_left, &entries[0]) && _span_entry_at(machine, base_right, &entries[1])))
+                    {
+                        break;
+                    }
+                    const _span_t one = machine->spans.data[entries[0]];
+                    const _span_t other = machine->spans.data[entries[1]];
+                    if (!_assumed(machine, assumption_t::memory, _span_bytes(machine, one, &firsts[0]) && _span_bytes(machine, other, &firsts[1])))
+                    {
+                        break;
+                    }
+                    *equal = one.length == other.length;
+                    if (*equal && one.length > 0)
+                    {
+                        kept = core::push(&walk, {.left = firsts[0], .right = firsts[1], .type = types.data[0], .next = 0, .count = one.length, .elements = true, .map = false});
                     }
                     continue;
                 }
@@ -4463,6 +4625,169 @@ namespace pyco_script
             }
         }
 
+        // A span's row (R23, R27, R28): a make or a slice into one of the frame's span slots, whole, through a mutable
+        // reference, its entry interned and its slot's first word that entry's; a slice reading this frame's span
+        // consumes it; a length; an element by reference, an element of its source as a binding's. Each reads a span
+        // made, never this frame's own span slot but a slice's source (R27), and a writable span for a writable row.
+        static bool _span_row(_machine_t *machine, outcome_t *outcome, const _frame_t *frame, uint64_t *registers, uint8_t *shadows, const instruction_t &instruction, uint32_t at)
+        {
+            const bytecode::program_t *program = machine->program;
+            opcode_t opcode = instruction.opcode;
+            bool make = opcode == opcode_t::span_make || opcode == opcode_t::span_make_mutable;
+            bool slice = opcode == opcode_t::span_slice || opcode == opcode_t::span_slice_mutable;
+            bool writable = opcode == opcode_t::span_make_mutable || opcode == opcode_t::span_slice_mutable || opcode == opcode_t::span_element_mutable;
+            _referred_t source = {};
+            bool own_slot = _frame_span_slot(machine, *frame, registers[instruction.b]);
+            if (!_assumed(machine, assumption_t::memory, (writable ? shadows[instruction.b] == _MUTABLE : _is_reference(shadows[instruction.b])) && _resolve(machine, registers[instruction.b], &source) && *source.written != 0 &&
+                                                            !source.scalar_element && (!own_slot || slice)))
+            {
+                return true;
+            }
+            bytecode::record_t from = bytecode::record(program, source.record);
+            if (make || slice)
+            {
+                _referred_t target = {};
+                if (!_assumed(machine, assumption_t::memory, shadows[instruction.a] == _MUTABLE && _frame_span_slot(machine, *frame, registers[instruction.a]) && _resolve(machine, registers[instruction.a], &target)))
+                {
+                    return true;
+                }
+                uint32_t element = bytecode::record(program, target.record).fields.data[0];
+                uint32_t named = bytecode::record_of(instruction);
+                bool fits = make ? named < machine->layouts.count && source.record == named && from.fields.count > 0 && from.fields.data[0] == element &&
+                                       (from.kind == bytecode::record_kind_t::array || from.kind == bytecode::record_kind_t::fixed || from.kind == bytecode::record_kind_t::span)
+                                 : source.record == target.record && _slice_bound_held(shadows[bytecode::slice_first(instruction)]) && _slice_bound_held(shadows[bytecode::slice_last(instruction)]);
+                if (!_assumed(machine, assumption_t::memory, fits))
+                {
+                    return true;
+                }
+                _span_t made = {.base = registers[instruction.b], .first = 0, .length = 0, .element = element, .fixed = false, .word = 0, .storage = nullptr, .writable = writable};
+                if (from.kind == bytecode::record_kind_t::span)
+                {
+                    uint32_t entry = 0;
+                    if (!_assumed(machine, assumption_t::memory, _span_entry(machine, source, &entry) && (!writable || machine->spans.data[entry].writable)))
+                    {
+                        return true;
+                    }
+                    made = machine->spans.data[entry];
+                    made.writable = writable;
+                    if (slice)
+                    {
+                        uint32_t start = 0;
+                        uint32_t end = 0;
+                        if (!_slice_within(registers, instruction, made.length, &start, &end))
+                        {
+                            _trapped(machine, outcome, bytecode::trap_t::index_out_of_bounds, frame->function, at, false);
+                            return true;
+                        }
+                        made.first += start;
+                        made.length = end - start;
+                        if (own_slot)
+                        {
+                            memset(source.bytes, 0, sizeof(uint64_t)); // consumed by the slice (R27)
+                        }
+                    }
+                }
+                else if (from.kind == bytecode::record_kind_t::fixed)
+                {
+                    made.fixed = true;
+                    made.length = from.length;
+                }
+                else
+                {
+                    memcpy(&made.word, source.bytes, sizeof(made.word));
+                    _array_t *array = nullptr;
+                    if (!_assumed(machine, assumption_t::memory, _array_of(machine, made.word, &array)))
+                    {
+                        return true;
+                    }
+                    made.length = _length_of(array);
+                    if (writable && made.length > 0)
+                    {
+                        // Made its own first (R5), as a writable element's binding makes it.
+                        bool limited = false;
+                        array = _own_array(machine, source.bytes, element, made.length, &limited);
+                        if (array == nullptr)
+                        {
+                            if (limited)
+                            {
+                                _trapped(machine, outcome, bytecode::trap_t::out_of_memory, frame->function, at, false);
+                                return true;
+                            }
+                            return machine->broken != assumption_t::none;
+                        }
+                        memcpy(&made.word, source.bytes, sizeof(made.word));
+                    }
+                    made.storage = made.length > 0 ? _elements_of(machine, array) : nullptr;
+                }
+                uint32_t index = 0;
+                if (!_intern_span(machine, made, &index))
+                {
+                    return false;
+                }
+                uint64_t word = uint64_t{index} + 1;
+                uint32_t size = static_cast<uint32_t>(_stride_of(machine, element));
+                memcpy(target.bytes, &word, sizeof(word));
+                memcpy(target.bytes + 8, &made.length, sizeof(made.length));
+                memcpy(target.bytes + 12, &size, sizeof(size));
+                *target.written = 1;
+                return true;
+            }
+            uint32_t entry = 0;
+            if (!_assumed(machine, assumption_t::memory, from.kind == bytecode::record_kind_t::span && _span_entry(machine, source, &entry) && (!writable || machine->spans.data[entry].writable)))
+            {
+                return true;
+            }
+            const _span_t span = machine->spans.data[entry];
+            if (opcode == opcode_t::span_length)
+            {
+                registers[instruction.a] = span.length;
+                shadows[instruction.a] = _shadow_of(bytecode::type_set(bytecode::type_t::int32));
+                return true;
+            }
+            uint32_t named = bytecode::record_of(instruction);
+            if (!_assumed(machine, assumption_t::memory, named < machine->layouts.count && source.record == named) ||
+                !_assumed(machine, assumption_t::types, _is_set(shadows[instruction.c]) && bytecode::set_in_class(bytecode::type_class_t::integer, _set_of(shadows[instruction.c]))))
+            {
+                return true;
+            }
+            uint64_t position = registers[instruction.c];
+            if (position >= span.length)
+            {
+                _trapped(machine, outcome, bytecode::trap_t::index_out_of_bounds, frame->function, at, false);
+                return true;
+            }
+            bool scalar = span.element < bytecode::TYPE_COUNT;
+            _element_t made = {.base = span.base, .index = span.first + position, .record = scalar ? named : span.element - bytecode::RECORD_BASE, .fixed = span.fixed, .word = span.word, .storage = span.storage, .writable = writable, .map = false,
+                               .scalar_element = scalar, .scalar = scalar ? span.element : 0};
+            uint64_t key = made.base * 0x9E3779B97F4A7C15ull ^ made.index;
+            const uint32_t *existing = core::find(&machine->element_index, key);
+            uint32_t made_at = UINT32_MAX;
+            if (existing != nullptr)
+            {
+                const _element_t &earlier = machine->elements.data[*existing];
+                bool alike = earlier.base == made.base && earlier.index == made.index && earlier.record == made.record && earlier.fixed == made.fixed && !earlier.map && earlier.word == made.word && earlier.storage == made.storage &&
+                             earlier.writable == made.writable && earlier.scalar_element == made.scalar_element && earlier.scalar == made.scalar;
+                made_at = alike ? *existing : UINT32_MAX;
+            }
+            if (made_at == UINT32_MAX)
+            {
+                made_at = machine->elements.count;
+                if (!core::push(&machine->elements, made) || !core::insert(&machine->element_index, key, made_at))
+                {
+                    return false;
+                }
+            }
+            // Its source holds the view now, as at each use (R27: the caller's pin).
+            _referred_t held = {};
+            if (!_assumed(machine, assumption_t::memory, _resolve(machine, uint64_t(_ELEMENT_SERIAL) << 32 | made_at, &held)))
+            {
+                return true;
+            }
+            registers[instruction.a] = uint64_t(_ELEMENT_SERIAL) << 32 | made_at;
+            shadows[instruction.a] = writable ? _MUTABLE : _READ_ONLY;
+            return true;
+        }
+
         static bool _string_row(_machine_t *machine, outcome_t *outcome, const _frame_t *frame, uint64_t *registers, uint8_t *shadows, const instruction_t &instruction, uint32_t at)
         {
             format_t format = bytecode::opcode_info(instruction.opcode).format;
@@ -4942,6 +5267,9 @@ namespace pyco_script
                 case bytecode::text_kind_t::map:
                     fits = fits && record.kind == bytecode::record_kind_t::map && form.child_count == 2;
                     break;
+                case bytecode::text_kind_t::span:
+                    fits = fits && record.kind == bytecode::record_kind_t::span && form.child_count == 1;
+                    break;
                 default:
                     fits = false;
                     break;
@@ -4968,6 +5296,29 @@ namespace pyco_script
                     uint64_t stride = _stride_of(machine, record.fields.data[0]);
                     return _text_write(writer, core::text("[")) &&
                            core::push(open, _text_open_t{.kind = _text_open_kind_t::fixed, .named = false, .index = index, .form = form, .record = record, .record_index = form.operand, .element = child.form, .value = 0, .at = at, .word = 0, .stride = stride, .next = 0, .count = record.length, .closings = closings});
+                }
+                if (form.kind == bytecode::text_kind_t::span)
+                {
+                    // As an array's, its elements where its source holds them; of length 0 an empty array's, `[]int{}`
+                    // (005/07 R23, R26), by its own form's name.
+                    bytecode::text_child_t child = {};
+                    uint32_t type = 0;
+                    uint32_t entry = 0;
+                    const uint8_t *first = nullptr;
+                    if (!_text_child_at(writer, form, 0, &child) || !_text_type(writer, child.form, &type) || !_assumed(machine, assumption_t::memory, type == record.fields.data[0] && _span_entry_at(machine, at, &entry)) ||
+                        !_assumed(machine, assumption_t::memory, _span_bytes(machine, machine->spans.data[entry], &first)))
+                    {
+                        writer->broken = true;
+                        return false;
+                    }
+                    uint32_t length = machine->spans.data[entry].length;
+                    if (length == 0)
+                    {
+                        return _text_write_name(writer, form.name_first, form.name_length) && _text_write(writer, core::text("{}")) && _text_close(writer, closings);
+                    }
+                    uint64_t stride = _stride_of(machine, record.fields.data[0]);
+                    return _text_write(writer, core::text("[")) &&
+                           core::push(open, _text_open_t{.kind = _text_open_kind_t::fixed, .named = false, .index = index, .form = form, .record = record, .record_index = form.operand, .element = child.form, .value = 0, .at = first, .word = 0, .stride = stride, .next = 0, .count = length, .closings = closings});
                 }
                 if (form.kind == bytecode::text_kind_t::map)
                 {
@@ -5435,6 +5786,9 @@ namespace pyco_script
                                   .cells = {.allocator = allocator},
                                   .elements = {.allocator = allocator},
                                   .element_index = {.allocator = allocator, .seed = 0},
+                                  .spans = {.allocator = allocator},
+                                  .span_index = {.allocator = allocator, .seed = 0},
+                                  .span_consumed = {.allocator = allocator},
                                   .cell_written = 1,
                                   .areas = {.allocator = allocator},
                                   .area_list = {.allocator = allocator},
@@ -5483,7 +5837,8 @@ namespace pyco_script
                 _trapped(&machine, outcome, bytecode::trap_t::budget_exhausted, function, 0, true);
             }
             else if (!_hold(&machine, 0, entry.frame_size) || !core::resize(&machine.memory, entry.memory_size) || !core::resize(&machine.written, entry.slots.count) ||
-                     !core::push(&machine.frames, _frame_t{.function = function, .base = 0, .at = 0, .call = 0, .since = 0, .serial = machine.serials++, .memory_first = 0, .slot_first = 0, .result_first = 0, .result_count = 0, .field_first = 0}))
+                     !core::push(&machine.frames, _frame_t{.function = function, .base = 0, .at = 0, .call = 0, .since = 0, .serial = machine.serials++, .memory_first = 0, .slot_first = 0, .result_first = 0, .result_count = 0, .field_first = 0,
+                                                .consumed_first = 0}))
             {
                 ran = ran_t::refused;
             }
@@ -5576,6 +5931,11 @@ namespace pyco_script
                 if (!known || !callee_known || !returns || !_reads_hold(&machine, shadows, instruction, running))
                 {
                     break;
+                }
+                if (_is_span_row(instruction.opcode))
+                {
+                    ran = _span_row(&machine, outcome, frame, registers, shadows, instruction, at) ? ran : ran_t::refused;
+                    continue;
                 }
                 switch (info.format)
                 {
@@ -5697,6 +6057,7 @@ namespace pyco_script
                         callee_structs += callee.slots.data[index].kind == bytecode::slot_kind_t::parameter ? 1 : 0;
                     }
                     uint32_t result_first = machine.result_references.count;
+                    uint32_t consumed_first = machine.span_consumed.count;
                     uint32_t callee_addresses = 0;
                     bool held = true;
                     for (uint32_t slot = 0; slot < instruction.b && held; slot++)
@@ -5716,6 +6077,19 @@ namespace pyco_script
                         bool constant = static_cast<uint32_t>(registers[instruction.a + slot] >> 32) == _CONSTANT_SERIAL;
                         held = _assumed(&machine, assumption_t::memory, declared != UINT32_MAX && !constant && (!writes || shadow == _MUTABLE) && _resolve(&machine, registers[instruction.a + slot], &referred) &&
                                                                             referred.record == callee.slots.data[declared].record && (result || *referred.written != 0) && !(result && referred.field));
+                        // A span's argument (005/07 R27): a made span's slot, never its scalar element, writable for a
+                        // `&mutable` parameter; one of this frame's memory slots is consumed by the call, unmade at
+                        // its return.
+                        if (held && bytecode::record(program, referred.record).kind == bytecode::record_kind_t::span)
+                        {
+                            uint32_t made = 0;
+                            held = _assumed(&machine, assumption_t::memory, !referred.scalar_element && _span_entry(&machine, referred, &made) && (!writes || machine.spans.data[made].writable));
+                            if (held && _frame_span_slot(&machine, *frame, registers[instruction.a + slot]) && !core::push(&machine.span_consumed, registers[instruction.a + slot]))
+                            {
+                                ran = ran_t::refused;
+                                held = false;
+                            }
+                        }
                         if (held)
                         {
                             shadows[instruction.a + slot] = writes ? _MUTABLE : _READ_ONLY;
@@ -5746,7 +6120,8 @@ namespace pyco_script
                                                               .slot_first = slot_first,
                                                               .result_first = result_first,
                                                               .result_count = machine.result_references.count - result_first,
-                                                              .field_first = machine.fields.count}))
+                                                              .field_first = machine.fields.count,
+                                                              .consumed_first = consumed_first}))
                     {
                         ran = ran_t::refused;
                         break;
@@ -5795,6 +6170,17 @@ namespace pyco_script
                     machine.result_references.count = returning.result_first;
                     machine.fields.count = returning.field_first;
                     machine.frames.count--;
+                    // The spans its call consumed, unmade (R27): their slots' first words zero, the caller's frame
+                    // live.
+                    for (uint32_t index = returning.consumed_first; index < machine.span_consumed.count; index++)
+                    {
+                        _referred_t consumed = {};
+                        if (_resolve(&machine, machine.span_consumed.data[index], &consumed))
+                        {
+                            memset(consumed.bytes, 0, sizeof(uint64_t));
+                        }
+                    }
+                    machine.span_consumed.count = returning.consumed_first;
                     uint64_t *window = machine.registers.data + returning.base;
                     uint8_t *window_shadows = machine.shadows.data + returning.base;
                     if (machine.frames.count == 0)
@@ -5932,7 +6318,7 @@ namespace pyco_script
                     _referred_t referred = {};
                     if (!_assumed(&machine, assumption_t::operands, type < bytecode::TYPE_COUNT) ||
                         !_assumed(&machine, assumption_t::memory, (storing ? shadows[instruction.b] == _MUTABLE : _is_reference(shadows[instruction.b])) && _resolve(&machine, registers[instruction.b], &referred)) ||
-                        !_assumed(&machine, assumption_t::memory, _field_at(&machine, referred.record, instruction.word, type, storing) && *referred.written != 0))
+                        !_assumed(&machine, assumption_t::memory, (referred.scalar_element ? instruction.word == 0 && type == referred.scalar : _field_at(&machine, referred.record, instruction.word, type, storing)) && *referred.written != 0))
                     {
                         break;
                     }
@@ -6555,6 +6941,9 @@ namespace pyco_script
             core::destroy(&machine.cells);
             core::destroy(&machine.elements);
             core::destroy(&machine.element_index);
+            core::destroy(&machine.spans);
+            core::destroy(&machine.span_index);
+            core::destroy(&machine.span_consumed);
             core::destroy(&machine.areas);
             core::destroy(&machine.area_list);
             core::destroy(&machine.fields);
@@ -6571,6 +6960,12 @@ namespace pyco_script
 
         unpaid_t unpaid_of(bytecode::opcode_t opcode)
         {
+            // A span's rows are constant work (005/07 R23): a view made, cut or read, a writable make's own copy an
+            // allocation's, as a writable element's binding's is.
+            if (_is_span_row(opcode))
+            {
+                return unpaid_t::constant;
+            }
             switch (bytecode::opcode_info(opcode).format)
             {
             case format_t::abc:

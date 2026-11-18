@@ -83,6 +83,7 @@ void this_is_checked_where_it_stands(pyco_script::test::context_t *context);
 void receivers_and_members_are_checked(pyco_script::test::context_t *context);
 void receivers_are_exclusive(pyco_script::test::context_t *context);
 void method_warnings_follow_r8(pyco_script::test::context_t *context);
+void a_mutable_receiver_is_written(pyco_script::test::context_t *context);
 // type_definition_tests.cpp: aliases and distinct types (plans/005-data 02, R4, R4a, R5, R8).
 void aliases_are_their_targets(pyco_script::test::context_t *context);
 void distinct_types_are_their_own(pyco_script::test::context_t *context);
@@ -128,6 +129,11 @@ void map_keys_are_hashable_and_written_once(pyco_script::test::context_t *contex
 void map_values_are_read_and_written(pyco_script::test::context_t *context);
 void map_methods_loops_and_equality_are_checked(pyco_script::test::context_t *context);
 void map_reference_bindings_are_checked(pyco_script::test::context_t *context);
+void span_types_are_parameters_alone(pyco_script::test::context_t *context);
+void spans_bind_and_never_escape(pyco_script::test::context_t *context);
+void spans_are_read_and_written_as_arrays(pyco_script::test::context_t *context);
+void a_part_of_a_span_is_an_argument_alone(pyco_script::test::context_t *context);
+void span_loops_and_parts_hold_their_paths(pyco_script::test::context_t *context);
 void map_constants_fold(pyco_script::test::context_t *context);
 // conversion_tests.cpp: every conversion by its target's kind and its operand's (AQ176).
 void conversions_cover_every_pair(pyco_script::test::context_t *context);

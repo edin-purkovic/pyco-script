@@ -140,6 +140,13 @@ static const _in_place_t IN_PLACE[] = {
      "}\n",
      27, 0, 27}, // the hoisting key's kind bit (R41): a pool constant is keyed by its value's index and a cell by
                   // its program constant's, so 26 cells under one loop meet the pool constant's index
+    // A read span's make reads its source in place (005/07 R28): a constant's array, whole or a part, and a literal's.
+    {"a `&` span over a constant array reads its cell",
+     "PRIMES :: [2, 3, 5]\n\ntotal :: function(&values span[int]) int {\n    return values.length()\n}\n\nmain :: function() int {\n    return total(PRIMES)\n}\n", 1, 0, 1},
+    {"a part of a constant array reads its cell",
+     "PRIMES :: [2, 3, 5]\n\ntotal :: function(&values span[int]) int {\n    return values.length()\n}\n\nmain :: function() int {\n    return total(PRIMES[1 ..< 3])\n}\n", 1, 0, 1},
+    {"a span of a literal reads its cell",
+     "total :: function(&values span[int]) int {\n    return values.length()\n}\n\nmain :: function() int {\n    return total([4, 5])\n}\n", 1, 0, 1},
     {"a string stored as an element reads its cell",
      "f :: function(word string) int {\n    parts := [word, word]\n    parts[1] = \"cd\"\n    return parts[0].length() + parts[1].length()\n}\n\nmain :: function() int {\n    return f(\"b\")\n}\n", 2, 0, 2}, // main's argument a cell too
 };

@@ -160,7 +160,21 @@ provides, which is what a host's batches are built on ([20](20-the-host.md#batch
 - **An array binds to a span parameter without a copy**, as the argument of the call; for a `&mutable` span the array
   is first given storage of its own if it shares any, and the argument is marked `&mutable` as usual.
 - **What a span has:** `length()`, indexing and assigning elements (trapping with `index_out_of_bounds`), slicing to a
-  smaller span (passed on as an argument, since it is a span too), the four `for` forms, and `==`.
+  smaller span (passed on as an argument, since it is a span too), the four `for` forms, `==` and the text form, an
+  array's ([10](10-strings.md#the-text-form-of-a-value)). A part of a span stands only as the whole of an argument a
+  span parameter takes: compared, looped over, indexed, written into text or kept, it would be a span outside a
+  parameter, the escaping error (E1103) at the slice. Pass it on and read it in the callee.
+- **A part of an array is a span too:** `total(numbers[1 ..< 3])` passes those elements where they stand, and
+  `zero_first(&mutable numbers[2 ..< 4])` writes them. A part outside its array traps with `index_out_of_bounds`, as
+  a slice does ([09](09-arrays-and-maps.md#indexing-and-slicing)). A fixed array and a span bind to a span parameter
+  the same way, whole or in part.
+- **A by-value loop over a span holds it against writes.** A by-value loop over an array walks a snapshot that costs
+  O(1), since the storage is shared ([09](09-arrays-and-maps.md#iteration)); a span shares nothing, so inside
+  `for value in values` and `for index, value in values` over a span, a write of the span is an error (E1101): an
+  element assigned, a `&mutable` use of it or of a part, a reference loop over it. Reads are allowed, and the loop
+  walks the span where it is, with no copy.
+- **Two parts of one array overlap,** whatever their bounds, as two elements do: passing one by `&mutable` and another
+  to the same call is E0511 ([exclusivity](#exclusivity)).
 - **Why a separate type.** A `&mutable []T` parameter can still push to its array and replace it (the old engine's
   scripting language's `refit`), so it must be a script's array; a span can be any contiguous memory, part of an array
   included.
@@ -204,6 +218,29 @@ main :: function() int {
 ```
 
 ```pyco
+total :: function(&values span[int]) int {
+    return values.length()
+}
+
+halves_equal :: function(&values span[int]) bool {
+    middle := values.length() / 2
+    return total(values[0 ..< middle]) == total(values[middle ..< values.length()])   # fine: each part an argument
+}
+
+first_half :: function(&values span[int]) int {
+    for value in values[0 ..< 1] {   # expect error E1103 at "values[0 ..< 1]"
+        return value
+    }
+    return 0
+}
+
+main :: function() int {
+    _ = halves_equal([1, 2])
+    return first_half([1, 2])
+}
+```
+
+```pyco
 first_of :: function(&values span[int]) int {
     view := values   # expect error E1103 at "values"
     return view[0]
@@ -211,5 +248,222 @@ first_of :: function(&values span[int]) int {
 
 main :: function() int {
     return first_of([1, 2])
+}
+```
+
+```pyco
+total :: function(&values span[int]) int {
+    sum := 0
+    for value in values {
+        sum += value
+    }
+    return sum
+}
+
+tail_total :: function(&values span[int]) int {
+    if values.length() == 0 {
+        return 0
+    }
+    return total(values[1 ..< values.length()])
+}
+
+zero_first :: function(&mutable values span[int]) {
+    values[0] = 0
+}
+
+shown :: function(&values span[int]) string {
+    return "{values}"
+}
+
+main :: function() (int, int, int, []int, []int, int, string, string) {
+    numbers := [1, 2, 3, 4]
+    kept := numbers
+    grid := [4]int{}
+    grid[1] = 6
+    grid[3] = 8
+    zero_first(&mutable numbers[2 ..< 4])
+    empty := []int{}
+    return total(numbers[1 ..= 2]), tail_total(grid), tail_total(numbers[0 ..< 3]), numbers, kept, total(empty[0 ..< 0]), shown(numbers[1 ..< 3]), shown(numbers[0 ..< 0])
+}
+# expect: 2, 14, 2, [1, 2, 0, 4], [1, 2, 3, 4], 0, "[2, 0]", "[]int{}"
+```
+
+```pyco
+PRIMES :: [2, 3, 5, 7]
+
+total :: function(&values span[int]) int {
+    sum := 0
+    for value in values {
+        sum += value
+    }
+    return sum
+}
+
+both :: function(&first span[int], &second span[int]) int {
+    return total(first) + total(second)
+}
+
+main :: function() (int, int) {
+    return total(PRIMES), both(PRIMES[0 ..< 2], PRIMES[2 ..< 4])
+}
+# expect: 17, 17
+```
+
+```pyco
+point :: struct { x int, y int }
+
+shift_all :: function(&mutable points span[point], amount int) {
+    for &mutable p in points {
+        p.x += amount
+    }
+}
+
+main :: function() []point {
+    points := [point { .x = 1, .y = 2 }, point { .x = 3, .y = 4 }]
+    shift_all(&mutable points[1 ..< 2], 10)
+    return points
+}
+# expect: [point { .x = 1, .y = 2 }, point { .x = 13, .y = 4 }]
+```
+
+```pyco
+point :: struct { x int, y int }
+
+same :: function(&left span[int], &right span[int]) bool {
+    return left == right
+}
+
+differ :: function(&left span[int], &right span[int]) bool {
+    return left != right
+}
+
+same_points :: function(&left span[point], &right span[point]) bool {
+    return left == right
+}
+
+wide :: struct { a int64, b int64 }
+
+same_wide :: function(&left span[wide], &right span[wide]) bool {
+    return left == right
+}
+
+main :: function() (bool, bool, bool, bool, bool, bool, bool, bool, bool) {
+    first := [1, 2, 3]
+    second := [1, 2, 3]
+    other := [1, 2, 4]
+    empty := []int{}
+    points := [point { .x = 1, .y = 2 }, point { .x = 1, .y = 2 }]
+    wides := [wide { .a = 1, .b = 2 }]
+    copied := [wide { .a = 1, .b = 2 }]
+    return same(first, second), same(first, first[0 ..< 2]), same(first, other), same(first, first), same(empty, first[0 ..< 0]), differ(first, other), differ(first, second), same_points(points[0 ..< 1], points[1 ..< 2]), same_wide(wides, copied)
+}
+# expect: true, false, false, true, true, true, false, true, true
+```
+
+```pyco
+holder :: struct { name string, tags []string }
+
+rename :: function(&mutable names span[string], &mutable lists span[[]int]) {
+    names[0] = names[1] + "!"
+    for &mutable name in names {
+        name = name + "?"
+    }
+    lists[0] = lists[1]
+    lists[1].push(9)
+}
+
+count_tags :: function(&holders span[holder], &scores span[[string: int]]) int {
+    total := 0
+    for &held in holders {
+        total += held.tags.length()
+    }
+    for &score in scores {
+        total += score.length()
+    }
+    return total
+}
+
+main :: function() ([]string, [][]int, int) {
+    names := ["ana", "bo"]
+    lists := [[1], [2, 3]]
+    rename(&mutable names, &mutable lists)
+    holders := [holder { .name = "a", .tags = ["x", "y"] }]
+    scores := [["ana": 1], ["bo": 2, "cy": 3]]
+    return names, lists, count_tags(holders, scores)
+}
+# expect: ["bo!?", "bo?"], [[2, 3], [2, 3, 9]], 5
+```
+
+A span's element is passed on by `&` or `&mutable` as an array's is, a scalar's among them:
+
+```pyco
+point :: struct { x int, y int }
+
+bump :: function(&mutable number int) {
+    number += 10
+}
+
+twice :: function(&number int) int {
+    return number * 2
+}
+
+shift :: function(&mutable spot point) {
+    spot.x += 1
+}
+
+edit :: function(&mutable numbers span[int], &mutable words span[string], &mutable spots span[point]) int {
+    bump(&mutable numbers[1])
+    words[0] += "!"
+    words[1] += words[0]
+    shift(&mutable spots[0])
+    bump(&mutable spots[1].y)
+    return twice(numbers[1]) + twice(numbers[0])
+}
+
+main :: function() (int, []int, []string, []point) {
+    numbers := [1, 2, 3]
+    words := ["a", "b"]
+    spots := [point { .x = 1, .y = 2 }, point { .x = 3, .y = 4 }]
+    doubled := edit(&mutable numbers[1 ..< 3], &mutable words, &mutable spots)
+    return doubled, numbers, words, spots
+}
+# expect: 30, [1, 2, 13], ["a!", "ba!"], [point { .x = 2, .y = 2 }, point { .x = 3, .y = 14 }]
+```
+
+```pyco
+both :: function(&first span[int], &second span[int]) int {
+    return first.length() + second.length()
+}
+
+main :: function() int {
+    numbers := [1, 2, 3]
+    last := 1
+    return both(numbers[0 ..< 1], numbers[2 ..< last])   # expect trap index_out_of_bounds
+}
+```
+
+```pyco
+spread :: function(&mutable values span[int]) {
+    for value in values {
+        values[0] += value   # expect error E1101 at "values[0]"
+    }
+}
+
+main :: function() int {
+    numbers := [1, 2]
+    spread(&mutable numbers)
+    return numbers[0]
+}
+```
+
+```pyco
+copy_into :: function(&mutable to span[int], &from span[int]) {
+    to[0] = from[0]
+}
+
+main :: function() []int {
+    numbers := [1, 2, 3, 4]
+    copy_into(&mutable numbers[0 ..< 2], numbers[2 ..< 4])   # expect error E0511 at "numbers[2 ..< 4]"
+    return numbers
 }
 ```

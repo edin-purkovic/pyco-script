@@ -223,6 +223,11 @@ void memory_rules_hold_on_their_own_programs(pyco_script::test::context_t *conte
 void field_references_hold_their_rules(pyco_script::test::context_t *context);
 // 06 R43: the element rule's three rules, each by a hand program, and their accepted neighbours.
 void an_elements_pins_hold(pyco_script::test::context_t *context);
+void an_elements_holder_is_written(pyco_script::test::context_t *context);
+// A span below the checker (plans/005-data 07 R23, R27, R28): span_tests.cpp.
+void spans_live_from_their_make_to_their_call(pyco_script::test::context_t *context);
+void a_spans_elements_hold_inside_its_callee(pyco_script::test::context_t *context);
+void no_record_holds_a_span(pyco_script::test::context_t *context);
 // 07 R7: a reference into an array or a map in a map's value pins the map by its chain.
 void a_reference_inside_a_maps_value_pins_its_map(pyco_script::test::context_t *context);
 void array_records_name_any_record_but_a_cycle_of_arrays_alone(pyco_script::test::context_t *context);

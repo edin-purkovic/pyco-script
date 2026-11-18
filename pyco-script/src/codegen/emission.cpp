@@ -712,14 +712,17 @@ namespace pyco_script
             bool fixed = ir::is_fixed(state->ir, type);
             // A map's record value at a live position (005/07 R7): its row names the map's record, as every map row's.
             bool map = ir::is_map(state->ir, type);
+            // A span's record element (R23): its row names the span's record; for writing, through a writable span.
+            bool span = ir::is_span(state->ir, type);
             uint32_t record = 0;
-            if (!_record_of(state, fixed || map ? type : ir::array_element(state->ir, type), &record))
+            if (!_record_of(state, fixed || map || span ? type : ir::array_element(state->ir, type), &record))
             {
                 state->refused = true;
                 return false;
             }
             bool writable = row.immediate != 0;
             bytecode::opcode_t opcode = map     ? (writable ? bytecode::opcode_t::map_value_element_mutable : bytecode::opcode_t::map_value_element)
+                                        : span  ? (writable ? bytecode::opcode_t::span_element_mutable : bytecode::opcode_t::span_element)
                                         : fixed ? (writable ? bytecode::opcode_t::fixed_element_mutable : bytecode::opcode_t::fixed_element)
                                                 : (writable ? bytecode::opcode_t::array_element_mutable : bytecode::opcode_t::array_element);
             bytecode::instruction_t emitted = {.opcode = opcode, .a = _register(state, place), .b = _register(state, container), .c = _register(state, index), .d = 0, .word = record << 8};
@@ -730,6 +733,116 @@ namespace pyco_script
             _read(state, emitted.b, container);
             _read(state, emitted.c, index);
             _write(state, emitted.a, place);
+            return !state->refused;
+        }
+
+        // A span's operation (005/07 R23, R28): its rows, every access a reference in a register. Made: `span_make` or
+        // `span_slice`, a `_mutable` one for a writable span; a make's source's record in the second word above the
+        // low byte, a slice's bounds' registers in the second word as `string_slice`'s, unsigned bounds flagged; its
+        // length by `span_length`; a scalar element through `span_element` or `span_element_mutable` into the access's
+        // register of its own (the allocation's), then `load_through` or `store_through` at offset 0.
+        static bool _span_operation(_function_state_t *state, const ir::instruction_t &row)
+        {
+            const ir::function_t *function = state->function;
+            uint32_t leaf = 0;
+            ir::type_t type = ir::access_type(state->ir, function, function->accesses.data[row.first_access], &leaf);
+            uint32_t record = 0;
+            if (!_record_of(state, type, &record))
+            {
+                state->refused = true;
+                return false;
+            }
+            uint32_t span = state->access_feeds.data[row.first_access];
+            bool writable = row.immediate != 0;
+            if (row.opcode == ir::opcode_t::span_make || row.opcode == ir::opcode_t::span_slice)
+            {
+                uint32_t source = state->access_feeds.data[row.first_access + 1];
+                bytecode::instruction_t emitted = {.opcode = bytecode::opcode_t::extended, .a = _register(state, span), .b = _register(state, source), .c = 0, .d = 0, .word = 0};
+                uint32_t bounds[2] = {_NONE, _NONE};
+                if (row.opcode == ir::opcode_t::span_make)
+                {
+                    ir::type_t made_from = ir::access_type(state->ir, function, function->accesses.data[row.first_access + 1], &leaf);
+                    uint32_t source_record = 0;
+                    if (!_record_of(state, made_from, &source_record))
+                    {
+                        state->refused = true;
+                        return false;
+                    }
+                    emitted.opcode = writable ? bytecode::opcode_t::span_make_mutable : bytecode::opcode_t::span_make;
+                    emitted.word = source_record << 8;
+                }
+                else
+                {
+                    bounds[0] = _feed(state, row, 0);
+                    bounds[1] = _feed(state, row, 1);
+                    bool unsigned_bounds = !ir::is_signed(function->values.data[function->operands.data[row.first_operand]._value].type);
+                    emitted.opcode = writable ? bytecode::opcode_t::span_slice_mutable : bytecode::opcode_t::span_slice;
+                    emitted.word = uint32_t{_register(state, bounds[0])} | uint32_t{_register(state, bounds[1])} << 8 | (unsigned_bounds ? 1u : 0u) << 17;
+                }
+                if (!_put(state, emitted, row.range))
+                {
+                    return false;
+                }
+                _read(state, emitted.a, span);
+                _read(state, emitted.b, source);
+                for (uint32_t bound : bounds)
+                {
+                    if (bound != _NONE)
+                    {
+                        _read(state, _register(state, bound), bound);
+                    }
+                }
+                return !state->refused;
+            }
+            if (row.opcode == ir::opcode_t::span_length)
+            {
+                bytecode::instruction_t emitted = {.opcode = bytecode::opcode_t::span_length, .a = _register(state, row.first_result), .b = _register(state, span), .c = 0, .d = 0, .word = 0};
+                if (!_put(state, emitted, row.range))
+                {
+                    return false;
+                }
+                _read(state, emitted.b, span);
+                _write(state, emitted.a, row.first_result);
+                return !state->refused;
+            }
+            // A scalar element: its reference into the access's own register, the span read from its parameter's
+            // address, the only span an element is read through (the IR verifier's, R27: a caller's own span is made,
+            // sliced and passed alone).
+            const ir::access_t &access = function->accesses.data[row.first_access];
+            PYCO_SCRIPT_ASSERT(function->slots.data[access.slot].kind == ir::slot_kind_t::parameter, "a span's element read through its parameter (R27)");
+            uint32_t source = state->slot_address.data[access.slot];
+            uint32_t index = _feed(state, row, 0);
+            bool store = row.opcode == ir::opcode_t::span_store;
+            ir::type_t element = ir::span_element(state->ir, type);
+            bytecode::instruction_t reached = {.opcode = store ? bytecode::opcode_t::span_element_mutable : bytecode::opcode_t::span_element, .a = _register(state, span), .b = _register(state, source), .c = _register(state, index), .d = 0,
+                                               .word = record << 8};
+            if (!_put(state, reached, row.range))
+            {
+                return false;
+            }
+            _read(state, reached.b, source);
+            _read(state, reached.c, index);
+            _write(state, reached.a, span);
+            uint8_t scalar = static_cast<uint8_t>(type_of(element));
+            if (store)
+            {
+                uint32_t value = _feed(state, row, 1);
+                bytecode::instruction_t emitted = {.opcode = bytecode::opcode_t::store_through, .a = _register(state, value), .b = _register(state, span), .c = scalar, .d = 0, .word = 0};
+                if (!_put(state, emitted, row.range))
+                {
+                    return false;
+                }
+                _read(state, emitted.a, value);
+                _read(state, emitted.b, span);
+                return !state->refused;
+            }
+            bytecode::instruction_t emitted = {.opcode = bytecode::opcode_t::load_through, .a = _register(state, row.first_result), .b = _register(state, span), .c = scalar, .d = 0, .word = 0};
+            if (!_put(state, emitted, row.range))
+            {
+                return false;
+            }
+            _read(state, emitted.b, span);
+            _write(state, emitted.a, row.first_result);
             return !state->refused;
         }
 
@@ -1196,6 +1309,10 @@ namespace pyco_script
                 PYCO_SCRIPT_UNUSED(offset);
                 PYCO_SCRIPT_UNUSED(emitted);
                 return _element_reference(state, row);
+            case ir::form_t::span_call:
+                PYCO_SCRIPT_UNUSED(offset);
+                PYCO_SCRIPT_UNUSED(emitted);
+                return _span_operation(state, row);
             case ir::form_t::load:
             {
                 uint8_t type = static_cast<uint8_t>(type_of(function->values.data[row.first_result].type));

@@ -564,6 +564,15 @@ namespace pyco_script
             return false;
         }
 
+        // Whether a row's access at 1, or at 0 for a span's own row, is a span parameter's whole slot (005/07 R27): a
+        // caller's own span is made, sliced and passed, and only its callee reads its elements and its length.
+        static bool _reads_a_span_parameter(const function_t *function, const instruction_t &row)
+        {
+            bool element = operation_info(row.opcode).form == form_t::element_reference;
+            const access_t &read = function->accesses.data[row.first_access + (element ? 1 : 0)];
+            return read.slot < function->slots.count && function->slots.data[read.slot].kind == slot_kind_t::parameter && read.index_count == 0;
+        }
+
         // An element by reference (plans/005-data 06 R4, R43): its first access a whole element slot, its second a
         // dynamic or a fixed array whose element is a record of the slot's type, or a map whose value is (07 R7), its
         // index, or the map's position, of any integer type, and its immediate 0 or 1; bound for writing, the array or
@@ -577,7 +586,12 @@ namespace pyco_script
             type_t array = _access_type(verifier, row, 1);
             bool dynamic = is_array(program, array);
             // A map's value at a live entry's position (005/07 R7), as an array's element at an index.
-            type_t element = dynamic ? array_element(program, array) : is_fixed(program, array) ? fixed_element(program, array) : is_map(program, array) ? map_value(program, array) : TYPE_NONE;
+            // A span's element at an index (R23), as an array's.
+            type_t element = dynamic                     ? array_element(program, array)
+                             : is_fixed(program, array)  ? fixed_element(program, array)
+                             : is_map(program, array)    ? map_value(program, array)
+                             : is_span(program, array)   ? span_element(program, array)
+                                                         : TYPE_NONE;
             bool held = bound.slot < function->slots.count && function->slots.data[bound.slot].kind == slot_kind_t::element && bound.index_count == 0 && is_structure(element) &&
                         same(function->slots.data[bound.slot].type, element) && is_integer(_type(function, function->operands.data[row.first_operand])) && row.immediate <= 1;
             if (!held)
@@ -588,6 +602,75 @@ namespace pyco_script
             if (row.immediate != 0 && (_enters_optional(verifier, row, 1) || _enters_enumeration(verifier, row, 1, &tag)))
             {
                 return _fail(verifier, row.block, instruction, "an element's reference for writing makes its own an array inside an optional or an enum, which only their whole writes write");
+            }
+            // A span's element through a span parameter alone: a caller's own span is read by its call (005/07 R27).
+            if (is_span(program, array) && !_reads_a_span_parameter(function, row))
+            {
+                return _fail(verifier, row.block, instruction, "a span's element is read through a span that is no parameter's");
+            }
+            return true;
+        }
+
+        // A span's operation (005/07 R23): `span_make` a span's slot written whole, a temporary's, from an array's, a
+        // fixed array's or a span's access of its element, its immediate 0 or 1; `span_slice` likewise from a span's
+        // alone (the bytecode's row reads no source record), with two 64-bit bounds of one type; `span_length` a
+        // span's, an int32; `span_load` a span's and an integer index, a scalar element; `span_store` a span's, an
+        // integer index and a scalar element; those three a span parameter's alone (R27). The span written whole is
+        // never inside another slot, so no span is ever stored.
+        static bool _check_span_call(_verifier_t *verifier, uint32_t instruction)
+        {
+            const function_t *function = verifier->function;
+            const program_t *program = verifier->program;
+            const instruction_t &row = function->instructions.data[instruction];
+            const value_t *operands = function->operands.data + row.first_operand;
+            opcode_t opcode = row.opcode;
+            bool made = opcode == opcode_t::span_make || opcode == opcode_t::span_slice;
+            uint32_t operands_wanted = opcode == opcode_t::span_slice ? 2 : opcode == opcode_t::span_load ? 1 : opcode == opcode_t::span_store ? 2 : 0;
+            uint32_t results_wanted = opcode == opcode_t::span_length || opcode == opcode_t::span_load ? 1 : 0;
+            if (row.access_count != (made ? 2u : 1u) || row.operand_count != operands_wanted || row.result_count != results_wanted)
+            {
+                return _fail(verifier, row.block, instruction, "a span's operation has another number of operands, results or accesses than its opcode");
+            }
+            type_t span = _access_type(verifier, row, 0);
+            if (!is_span(program, span))
+            {
+                return _fail(verifier, row.block, instruction, "a span's operation reaches no span");
+            }
+            type_t element = span_element(program, span);
+            type_t result = row.result_count > 0 ? function->values.data[row.first_result].type : TYPE_NONE;
+            bool held = true;
+            if (made)
+            {
+                const access_t &written = function->accesses.data[row.first_access];
+                type_t source = _access_type(verifier, row, 1);
+                type_t source_element = is_array(program, source) ? array_element(program, source) : is_fixed(program, source) ? fixed_element(program, source) : is_span(program, source) ? span_element(program, source) : TYPE_NONE;
+                held = written.index_count == 0 && written.slot < function->slots.count && function->slots.data[written.slot].kind == slot_kind_t::temporary && same(source_element, element) && row.immediate <= 1;
+                if (opcode == opcode_t::span_slice)
+                {
+                    type_t bound = _type(function, operands[0]);
+                    held = held && is_span(program, source) && is_integer(bound) && bit_width(bound) == 64 && same(_type(function, operands[1]), bound);
+                }
+            }
+            else if (opcode == opcode_t::span_length)
+            {
+                held = same(result, TYPE_INT32) && _reads_a_span_parameter(function, row);
+            }
+            else if (opcode == opcode_t::span_load)
+            {
+                held = is_scalar(element) && is_integer(_type(function, operands[0])) && same(result, element) && _reads_a_span_parameter(function, row);
+            }
+            else
+            {
+                held = is_scalar(element) && is_integer(_type(function, operands[0])) && same(_type(function, operands[1]), element) && _reads_a_span_parameter(function, row);
+            }
+            if (!held)
+            {
+                return _fail(verifier, row.block, instruction, "a span's operation's source, element, index, value or bounds is not of the types its opcode holds, or it reads a span that is no parameter's");
+            }
+            bool tag = false;
+            if (made && row.immediate != 0 && (_enters_optional(verifier, row, 1) || _enters_enumeration(verifier, row, 1, &tag)))
+            {
+                return _fail(verifier, row.block, instruction, "a writable span makes its own an array inside an optional or an enum, which only their whole writes write");
             }
             return true;
         }
@@ -1151,8 +1234,9 @@ namespace pyco_script
                 break;
             case form_t::array_call:
             case form_t::map_call:
+            case form_t::span_call:
                 // By its method and element, which _check_array_call holds, or by its opcode, key and value, which
-                // _check_map_call holds.
+                // _check_map_call holds, or by its opcode and element, which _check_span_call holds.
                 operand_count = row.operand_count;
                 result_count = row.result_count;
                 access_count = row.access_count;
@@ -1491,6 +1575,11 @@ namespace pyco_script
                 {
                     return _fail(verifier, block, instruction, "a copy writes into an optional, which only its whole writes do");
                 }
+                // A span is never copied or moved (005/07 R23, AQ263): its rows alone write its slot.
+                if (info.form != form_t::compare && is_span(verifier->program, _access_type(verifier, row, 0)))
+                {
+                    return _fail(verifier, block, instruction, "a span is copied or moved, which only its make and its slice write");
+                }
                 // A move leaves its source zero, a write of it too.
                 bool tag = false;
                 if (info.form == form_t::move && (_enters_optional(verifier, row, 1) || _enters_enumeration(verifier, row, 0, &tag) || _enters_enumeration(verifier, row, 1, &tag)))
@@ -1613,6 +1702,8 @@ namespace pyco_script
                 return _check_array_call(verifier, instruction);
             case form_t::map_call:
                 return _check_map_call(verifier, instruction);
+            case form_t::span_call:
+                return _check_span_call(verifier, instruction);
             case form_t::map_measure:
                 if (!is_map(verifier->program, _access_type(verifier, row, 0)) || !same(result, TYPE_INT32))
                 {
@@ -1630,9 +1721,9 @@ namespace pyco_script
                 }
                 return true;
             case form_t::zero:
-                if (!is_structure(_access_type(verifier, row, 0)))
+                if (!is_structure(_access_type(verifier, row, 0)) || is_span(verifier->program, _access_type(verifier, row, 0)))
                 {
-                    return _fail(verifier, block, instruction, "it zeroes no struct");
+                    return _fail(verifier, block, instruction, "it zeroes no struct, or a span, which only its make and its slice write");
                 }
                 if (_enters_optional(verifier, row, 0))
                 {
@@ -2020,7 +2111,8 @@ namespace pyco_script
                             form == form_t::fixed_record_load || form == form_t::fixed_slice || form == form_t::element_reference ||
                             (form == form_t::array_call &&
                              (held.opcode == opcode_t::array_last || held.opcode == opcode_t::array_index_of || held.opcode == opcode_t::array_reversed || (held.opcode == opcode_t::array_remove && held.access_count == 2))) ||
-                            (form == form_t::map_call && _map_has_destination(held)))
+                            (form == form_t::map_call && _map_has_destination(held)) ||
+                            (form == form_t::span_call && (held.opcode == opcode_t::span_make || held.opcode == opcode_t::span_slice)))
                         {
                             first_whole = 0; // the destination; a copy's source, its second, is read
                         }
@@ -2101,6 +2193,14 @@ namespace pyco_script
             {
             case form_t::element_reference:
                 return index == 0 ? touch_t::writes : row.immediate != 0 ? touch_t::binds_mutable : touch_t::binds;
+            case form_t::span_call:
+                // A span made binds its source as an element's reference does, for writing when it is writable, so its
+                // storage stays while the span lives (R23); a store writes through the span, the rest read it.
+                if (row.opcode == opcode_t::span_make || row.opcode == opcode_t::span_slice)
+                {
+                    return index == 0 ? touch_t::writes : row.immediate != 0 ? touch_t::binds_mutable : touch_t::binds;
+                }
+                return row.opcode == opcode_t::span_store ? touch_t::writes : touch_t::reads;
             case form_t::array_slice:
             case form_t::array_record_load:
             case form_t::fixed_record_load:

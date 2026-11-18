@@ -857,6 +857,14 @@ namespace pyco_script
 
         // A by-value or `&` argument: any expression of the parameter's type, an untyped constant taking it (03), and
         // no marker (E0509 and E0522, each removed by its fix).
+        // Whether an argument of type `given` binds to a span parameter of type `span` (11, 005/07 R11): an array, a
+        // fixed array or a span of its element, a slice of any of them included, which binds as a view of that part.
+        static bool _binds_span(const type_table_t *types, type_t span, type_t given)
+        {
+            type_t element = span_element(types, span);
+            return (is_array(types, given) && same(array_element(types, given), element)) || (is_fixed(types, given) && same(fixed_element(types, given), element)) || same(given, span);
+        }
+
         PYCO_SCRIPT_NOINLINE static bool _value_argument(_checker_t *checker, const _context_t &context, symbol_t function, uint32_t index, type_t type, uint32_t argument, value_t *folded = nullptr)
         {
             syntax::node_kind_t kind = _kind(context, argument);
@@ -866,10 +874,24 @@ namespace pyco_script
                 inner = syntax::child(context.tree, argument, 0);
                 _marked_argument(checker, context, argument, kind, inner);
             }
-            _operand_t operand = _expression(checker, context, inner, type);
+            // A `&` span's argument is checked as a `[]T` is, so an array literal's elements take its element type.
+            bool span = is_span(&checker->model->types, type);
+            uint32_t span_argument = checker->body.span_argument;
+            checker->body.span_argument = span ? inner : 0;
+            _operand_t operand = _expression(checker, context, inner, span ? _array_type(checker, span_element(&checker->model->types, type)) : type);
+            checker->body.span_argument = span_argument;
             if (same(operand.type, TYPE_ERROR) || same(type, TYPE_ERROR))
             {
                 return false;
+            }
+            if (span)
+            {
+                if (!_binds_span(&checker->model->types, type, operand.type))
+                {
+                    _wrong_argument(checker, function, index, type, operand.type, _range(context, inner));
+                    return false;
+                }
+                return true;
             }
             _adapted_t adapted = _adapt(checker, context, inner, _range(context, inner), &operand, type);
             if (adapted == _adapted_t::failed)
@@ -890,7 +912,7 @@ namespace pyco_script
 
         // The variable a path starts at (11 "Exclusivity"): a name, or a name and the field selectors after it,
         // `player.position.x`; 0 for any other argument, which is a value of its own and overlaps nothing.
-        static symbol_t _path_variable(_checker_t *checker, const _context_t &context, uint32_t node)
+        static symbol_t _path_variable(_checker_t *checker, const _context_t &context, uint32_t node, bool view = false)
         {
             uint32_t name = node;
             if (_kind(context, node) == syntax::node_kind_t::postfix)
@@ -898,10 +920,12 @@ namespace pyco_script
                 uint32_t count = syntax::child_count(context.tree, node);
                 for (uint32_t index = 1; index < count; index++)
                 {
-                    // A field's plain selector, or an element's index (06 R4): `cells[i].height`.
+                    // A field's plain selector, or an element's index (06 R4): `cells[i].height`; and for a span's
+                    // argument (`view`) a slice last, a view of that part of the path (11, 005/07 R11).
                     uint32_t suffix = syntax::child(context.tree, node, index);
                     bool plain = _kind(context, suffix) == syntax::node_kind_t::selector && syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, suffix).first_token)) == syntax::token_kind_t::dot;
-                    if (!plain && _kind(context, suffix) != syntax::node_kind_t::bracket)
+                    bool part = view && index + 1 == count && _kind(context, suffix) == syntax::node_kind_t::slice;
+                    if (!plain && !part && _kind(context, suffix) != syntax::node_kind_t::bracket)
                     {
                         return {0};
                     }
@@ -952,10 +976,12 @@ namespace pyco_script
             for (uint32_t index = 1; index < count; index++)
             {
                 // A field's index, or an element's step, every element of one array the same (11: two element accesses
-                // of one array always overlap).
+                // of one array always overlap), and a span's part of one an element's (07 R25: two parts of one array
+                // overlap whatever their bounds).
                 uint32_t suffix = syntax::child(context.tree, node, index);
                 symbol_t field = core::at(&context.side->symbols, suffix);
-                uint32_t step = _kind(context, suffix) == syntax::node_kind_t::bracket ? _ELEMENT_STEP : field._value != 0 ? field_index(checker->model, field) : UINT32_MAX;
+                bool element = _kind(context, suffix) == syntax::node_kind_t::bracket || _kind(context, suffix) == syntax::node_kind_t::slice;
+                uint32_t step = element ? _ELEMENT_STEP : field._value != 0 ? field_index(checker->model, field) : UINT32_MAX;
                 if (!core::push(&checker->held_fields, step))
                 {
                     _refused(checker);
@@ -1065,7 +1091,7 @@ namespace pyco_script
                 _undefined(checker, context, inner);
                 return false;
             }
-            symbol_t variable = _path_variable(checker, context, inner);
+            symbol_t variable = _path_variable(checker, context, inner, is_span(&checker->model->types, type));
             if (variable._value == 0 || !_writable(checker, variable))
             {
                 _operand_t operand = _expression(checker, context, inner, TYPE_NONE);
@@ -1091,6 +1117,8 @@ namespace pyco_script
                 diagnostics::edit(checker->diagnostics, {.start = written.start, .end = written.start}, core::text("&mutable "));
             }
             type_t passed = TYPE_ERROR;
+            bool writing = checker->body.writing_use;
+            checker->body.writing_use = true; // a write of its path, which a loop over a span holds (07 R24)
             if (_kind(context, inner) == syntax::node_kind_t::name)
             {
                 _symbol_operand(checker, context, inner, variable);
@@ -1099,19 +1127,24 @@ namespace pyco_script
             }
             else
             {
+                uint32_t span_argument = checker->body.span_argument;
+                checker->body.span_argument = is_span(&checker->model->types, type) ? inner : 0;
                 passed = _expression(checker, context, inner, TYPE_NONE).type;
+                checker->body.span_argument = span_argument;
                 // `&mutable scores[key]` passes no place: the index reads a copy (005/07 R4).
                 if (!same(passed, TYPE_ERROR) && _map_index_suffix(checker, context, inner, syntax::child_count(context.tree, inner)) != 0)
                 {
                     _written_through_map(checker, _range(context, inner));
+                    checker->body.writing_use = writing;
                     return false;
                 }
             }
+            checker->body.writing_use = writing;
             if (same(passed, TYPE_ERROR) || same(type, TYPE_ERROR))
             {
                 return false;
             }
-            if (!same(passed, type))
+            if (!same(passed, type) && !(is_span(&checker->model->types, type) && _binds_span(&checker->model->types, type, passed)))
             {
                 _wrong_argument(checker, function, index, type, passed, _range(context, inner));
                 return false;
@@ -1182,7 +1215,7 @@ namespace pyco_script
                     continue;
                 }
                 bool passed = mode == parameter_mode_t::mutable_reference ? _mutable_argument(checker, context, function, index, type, argument, serial) : _value_argument(checker, context, function, index, type, argument);
-                symbol_t variable = mode == parameter_mode_t::reference && passed ? _path_variable(checker, context, argument) : symbol_t{0};
+                symbol_t variable = mode == parameter_mode_t::reference && passed ? _path_variable(checker, context, argument, is_span(types, type)) : symbol_t{0};
                 if (variable._value != 0)
                 {
                     passed = _exclusive(checker, context, serial, _held(checker, context, argument, variable, serial, false));
@@ -1357,7 +1390,7 @@ namespace pyco_script
             for (uint32_t index = 0; index < body.loop_holds.count && variable._value != 0 && clash == nullptr; index++)
             {
                 const _loop_hold_t &hold = body.loop_holds.data[index];
-                bool overlaps = hold.variable._value == variable._value;
+                bool overlaps = hold.variable._value == variable._value && (!hold.writes_only || body.writing_target || body.writing_use);
                 uint32_t shorter = hold.step_count < count ? hold.step_count : count;
                 for (uint32_t step = 0; step < shorter && overlaps; step++)
                 {
@@ -1370,7 +1403,8 @@ namespace pyco_script
             {
                 source::range_t at = last > 0 ? _through(context, node, last) : _range(context, _kind(context, node) == syntax::node_kind_t::postfix ? syntax::child(context.tree, node, 0) : node);
                 diagnostics::report(checker->diagnostics, code_t::e1101, at);
-                diagnostics::label(checker->diagnostics, _range(context, clash->subject), clash->binding ? core::text("the reference binding holds it here") : core::text("the reference loop holds it here"));
+                core::string_view_t label = clash->binding ? core::text("the reference binding holds it here") : clash->writes_only ? core::text("the loop over the span holds it here") : core::text("the reference loop holds it here");
+                diagnostics::label(checker->diagnostics, _range(context, clash->subject), label);
             }
         }
 
@@ -1653,7 +1687,8 @@ namespace pyco_script
 
         // A method's call (06 "Methods"): its selector at suffix `index` of `node`, its arguments after it, the value
         // before the selector its receiver. A mutable method's receiver must be assignable (E0609 at it, R2), and is
-        // written there, never used (02 R8); both kinds hold its path for E0511 (R3).
+        // written there; a declared method's call is a use of its receiver, mutable or not, as a `&mutable` argument
+        // is (02, AQ261), so its read stays counted. Both kinds hold its path for E0511 (R3).
         PYCO_SCRIPT_NOINLINE static _operand_t _method_call(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, symbol_t method)
         {
             uint32_t suffix = syntax::child(context.tree, node, index);
@@ -1672,9 +1707,8 @@ namespace pyco_script
             }
             if (mutable_method)
             {
-                // The base's read, counted as it was checked, is taken back: the receiver is written (05 R5).
+                // Written as well as used (AQ261): the base's read, counted as it was checked, stays.
                 symbol_row_t &row = _row(checker, variable);
-                row.uses -= row.uses > 0 ? 1 : 0;
                 row.writes++;
                 _wrote_in_place(checker, variable);
             }
@@ -1992,11 +2026,14 @@ namespace pyco_script
                 {"sort", resolution_t::array_sort, 0, true, true},          {"reversed", resolution_t::array_reversed, 0, false, true},
                 {"swap", resolution_t::array_swap, 2, true, true},
             };
+            // A span has `length()` alone (11, 005/07 R11): nothing it does changes its length, and 11 gives it no
+            // other.
             bool fixed = is_fixed(types, value.type);
+            bool span = is_span(types, value.type);
             const method_t *method = nullptr;
             for (const method_t &candidate : METHODS)
             {
-                method = method == nullptr && core::equal(text, core::text(candidate.name)) && (!fixed || candidate.fixed_has) ? &candidate : method;
+                method = method == nullptr && core::equal(text, core::text(candidate.name)) && (!fixed || candidate.fixed_has) && (!span || candidate.resolution == resolution_t::array_length) ? &candidate : method;
             }
             bool function_value = core::equal(text, core::text("sort_by"));
             bool coroutine = core::equal(text, core::text("race"));
@@ -2029,7 +2066,7 @@ namespace pyco_script
                 diagnostics::report(checker->diagnostics, code_t::e0505, call);
                 return ERROR_OPERAND;
             }
-            type_t element = fixed ? fixed_element(types, value.type) : array_element(types, value.type);
+            type_t element = fixed ? fixed_element(types, value.type) : span ? span_element(types, value.type) : array_element(types, value.type);
             if (resolution == resolution_t::array_length)
             {
                 // A fixed array's is its type's, folded whatever its value (005/06 R2), and a constant array's its
@@ -2284,12 +2321,13 @@ namespace pyco_script
         // any integer type (E0910 otherwise), compared in full at run time; a slice's bounds are a range's (R24: one
         // integer type, E0301, E0409), compared in full, a new `[]T` of the same type. Where a constant is required a
         // constant's element or slice folds, one out of range E1802 at it naming `index_out_of_bounds` (R8, R11);
-        // anywhere else it runs, trapping as 09 says.
+        // anywhere else it runs, trapping as 09 says. A span's (11, 005/07 R11) are an array's, its slice a span,
+        // never a constant.
         PYCO_SCRIPT_NOINLINE static _operand_t _array_access(_checker_t *checker, const _context_t &context, uint32_t suffix, _operand_t value, source::range_t indexed)
         {
             const type_table_t *types = &checker->model->types;
             bool fixed = is_fixed(types, value.type);
-            type_t element = fixed ? fixed_element(types, value.type) : array_element(types, value.type);
+            type_t element = fixed ? fixed_element(types, value.type) : is_span(types, value.type) ? span_element(types, value.type) : array_element(types, value.type);
             if (_kind(context, suffix) == syntax::node_kind_t::bracket)
             {
                 uint32_t count = syntax::child_count(context.tree, suffix);
@@ -2648,7 +2686,7 @@ namespace pyco_script
                         index += called ? 1 : 0; // its arguments
                         break;
                     }
-                    if (is_array(&checker->model->types, value.type) || is_fixed(&checker->model->types, value.type))
+                    if (is_array(&checker->model->types, value.type) || is_fixed(&checker->model->types, value.type) || is_span(&checker->model->types, value.type))
                     {
                         value = _array_method(checker, context, node, index, called, name, value);
                         index += called ? 1 : 0; // its arguments
@@ -2695,9 +2733,20 @@ namespace pyco_script
                         value = _string_slice(checker, context, suffix, value, _through(context, node, index));
                         break;
                     }
-                    if (is_array(&checker->model->types, value.type) || is_fixed(&checker->model->types, value.type))
+                    // A part of a span is a span, so it stands only where a span parameter takes it, as the whole of
+                    // its argument (11, AQ266): anywhere else it escapes, E1103 at the slice. A caller's own span is
+                    // made, sliced and passed, never read (R27).
+                    if (_kind(context, suffix) == syntax::node_kind_t::slice && is_span(&checker->model->types, value.type) &&
+                        !(node == checker->body.span_argument && index + 1 == syntax::child_count(context.tree, node)))
                     {
-                        // The array's type at its suffix, which the IR builder reads (005/06-1).
+                        diagnostics::report(checker->diagnostics, code_t::e1103, _through(context, node, index));
+                        _suffix_parts(checker, context, node, index);
+                        return ERROR_OPERAND;
+                    }
+                    if (is_array(&checker->model->types, value.type) || is_fixed(&checker->model->types, value.type) || is_span(&checker->model->types, value.type))
+                    {
+                        // The array's type at its suffix, which the IR builder reads (005/06-1), or the span's (005/07
+                        // R11).
                         _record(context, suffix, value.type, {0});
                         value = _array_access(checker, context, suffix, value, _through(context, node, index));
                         break;

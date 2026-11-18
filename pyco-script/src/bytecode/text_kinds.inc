@@ -18,3 +18,4 @@ PYCO_SCRIPT_TEXT_KIND(distinct, "distinct")
 PYCO_SCRIPT_TEXT_KIND(array, "array")
 PYCO_SCRIPT_TEXT_KIND(fixed, "fixed") // 005/06 R12: its elements in place, its length its record's
 PYCO_SCRIPT_TEXT_KIND(map, "map")     // 005/07: its entries in order, `key: value`; children its key's, its value's
+PYCO_SCRIPT_TEXT_KIND(span, "span")   // 005/07 R23, R26: an array's, its elements where its storage holds them; empty `[]T{}`

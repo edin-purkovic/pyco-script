@@ -408,17 +408,29 @@ namespace pyco_script
             return verifier->record_words[_RECORD_WORDS * record + 2] == static_cast<uint32_t>(record_kind_t::fixed);
         }
 
+        static bool _is_span(const _verifier_t *verifier, uint32_t record)
+        {
+            return verifier->record_words[_RECORD_WORDS * record + 2] == static_cast<uint32_t>(record_kind_t::span);
+        }
+
         static bool _is_map(const _verifier_t *verifier, uint32_t record)
         {
             return verifier->record_words[_RECORD_WORDS * record + 2] == static_cast<uint32_t>(record_kind_t::map);
         }
 
-        // Whether a record's slot is a word no struct's field lies in (AQ262): an array's (06 R1, R4) or a map's (07
-        // R1), each listing its element's or its key's and value's types as fields at 0 for its layout alone, no place
-        // in the slot.
+        // Whether a record's slot is a word no struct's field lies in (AQ262): an array's (06 R1, R4), a map's (07 R1)
+        // or a span's (07 R23), each listing its element's or its key's and value's types as fields at 0 for its
+        // layout alone, no place in the slot.
         static bool _is_word_record(const _verifier_t *verifier, uint32_t record)
         {
-            return _is_array(verifier, record) || _is_map(verifier, record);
+            return _is_array(verifier, record) || _is_map(verifier, record) || _is_span(verifier, record);
+        }
+
+        // Whether a row is a span's (07 R23, R28): its make, its slice, its element's reference or its length.
+        static bool _is_span_row(opcode_t opcode)
+        {
+            return opcode == opcode_t::span_make || opcode == opcode_t::span_make_mutable || opcode == opcode_t::span_slice || opcode == opcode_t::span_slice_mutable || opcode == opcode_t::span_element ||
+                   opcode == opcode_t::span_element_mutable || opcode == opcode_t::span_length;
         }
 
         // A fixed array's length, its record's fourth word (06 R2).
@@ -461,9 +473,9 @@ namespace pyco_script
             for (;;)
             {
                 // A string's word is no scalar's: read as one, an owned address would be a register's bits (plans/
-                // 005-data 05 R2), and written as one, a count unkept; nor an array's or a map's, whose fields are
-                // types, no place in the slot (06 R1, R4; AQ262: a map's int32 key was read and written at 0 through a
-                // reference to the map's own slot).
+                // 005-data 05 R2), and written as one, a count unkept; nor an array's, a map's or a span's, whose
+                // fields are types, no place in the slot (06 R1, R4; AQ262: a map's int32 key was read and written
+                // at 0 through a reference to the map's own slot).
                 if (_is_string(verifier, record) || _is_word_record(verifier, record))
                 {
                     return false;
@@ -1218,7 +1230,8 @@ namespace pyco_script
                 bool optional = _is_optional(verifier, record);
                 core::view_t<const uint32_t> fields = _fields_of(verifier, record);
                 bool map = _is_map(verifier, record);
-                if ((_is_string(verifier, record) && fields.count != 0) || ((_is_array(verifier, record) || _is_fixed(verifier, record)) && fields.count != 1) || (map && fields.count != 2))
+                bool span = _is_span(verifier, record);
+                if ((_is_string(verifier, record) && fields.count != 0) || ((_is_array(verifier, record) || _is_fixed(verifier, record) || span) && fields.count != 1) || (map && fields.count != 2))
                 {
                     return _rejected(verifier, rule_t::record_field, NO_FUNCTION, NO_OFFSET);
                 }
@@ -1247,7 +1260,14 @@ namespace pyco_script
                     {
                         return _rejected(verifier, rule_t::record_field, NO_FUNCTION, NO_OFFSET);
                     }
-                    verifier->counted.data[record] = verifier->counted.data[record] || (type >= RECORD_BASE && !array && !map && verifier->counted.data[type - RECORD_BASE]);
+                    // No record holds a span, a span's element none (07 R23): a span is a caller's temporary or a
+                    // parameter's slot alone.
+                    if (type >= RECORD_BASE && _is_span(verifier, type - RECORD_BASE))
+                    {
+                        return _rejected(verifier, rule_t::record_field, NO_FUNCTION, NO_OFFSET);
+                    }
+                    // A span owns nothing, so it is never counted, whatever its element (07 R23, AQ264).
+                    verifier->counted.data[record] = verifier->counted.data[record] || (type >= RECORD_BASE && !array && !map && !span && verifier->counted.data[type - RECORD_BASE]);
                     verifier->hashable.data[record] = verifier->hashable.data[record] && (type < TYPE_COUNT ? !is_float(static_cast<type_t>(type)) : verifier->hashable.data[type - RECORD_BASE]);
                 }
                 if (!enumeration && !optional)
@@ -1338,7 +1358,8 @@ namespace pyco_script
                 // it, and no block can make a copy pass its destination. The canonical walk below steps over a node
                 // only at a field of the node's record, which is strictly shallower than its holder, so a chain of
                 // nodes steps down a level of record depth each, at most RECORD_DEPTH_MAXIMUM, the VM's copy's stack.
-                bool held = entry[0] < verifier->record_count && entry[3] == references_end && uint64_t{entry[3]} + entry[4] <= verifier->constant_reference_count;
+                // Of no span's record (07 R23): a span is a caller's temporary or a parameter's slot alone.
+                bool held = entry[0] < verifier->record_count && !_is_span(verifier, entry[0]) && entry[3] == references_end && uint64_t{entry[3]} + entry[4] <= verifier->constant_reference_count;
                 uint64_t size = held ? verifier->layouts.data[entry[0]].size : 0;
                 uint64_t referenced = 0;
                 uint64_t after = 0;
@@ -1401,7 +1422,7 @@ namespace pyco_script
         static bool _named(text_kind_t kind)
         {
             return kind == text_kind_t::structure || kind == text_kind_t::enumeration || kind == text_kind_t::cases || kind == text_kind_t::distinct || kind == text_kind_t::array || kind == text_kind_t::fixed ||
-                   kind == text_kind_t::map;
+                   kind == text_kind_t::map || kind == text_kind_t::span; // a span's, for its empty text, `[]int{}` (005/07 R26)
         }
 
         // The next name in the names, at `*end` when it has one, and then valid UTF-8; empty and at 0 when it has none.
@@ -1452,6 +1473,8 @@ namespace pyco_script
                 return _record_of_kind(verifier, form.operand, record_kind_t::fixed);
             case text_kind_t::map:
                 return _record_of_kind(verifier, form.operand, record_kind_t::map);
+            case text_kind_t::span:
+                return _record_of_kind(verifier, form.operand, record_kind_t::span);
             }
             return false;
         }
@@ -1474,6 +1497,7 @@ namespace pyco_script
             case text_kind_t::optional:
             case text_kind_t::array:
             case text_kind_t::fixed:
+            case text_kind_t::span:
                 return form.child_count == 1;
             case text_kind_t::result:
             case text_kind_t::map: // its key's form, then its value's
@@ -1682,7 +1706,8 @@ namespace pyco_script
                     }
                     break;
                 case slot_kind_t::result:
-                    if (slot.place != results++)
+                    // No span is a result (07 R23): its elements are its caller's.
+                    if (slot.place != results++ || _is_span(verifier, slot.record))
                     {
                         return false;
                     }
@@ -2149,11 +2174,17 @@ namespace pyco_script
             case format_t::memory_copy:
             case format_t::memory_zero:
             case format_t::memory_compare:
-                if (record_of(instruction) >= verifier->record_count)
+            {
+                // A span's record named by a comparison alone (07 R23: a span is never copied, moved or zeroed); a
+                // span's make names its source's, an array's, a fixed array's or a span's (R28).
+                uint32_t named = record_of(instruction);
+                bool make = instruction.opcode == opcode_t::span_make || instruction.opcode == opcode_t::span_make_mutable;
+                if (named >= verifier->record_count || (make ? !(_is_array(verifier, named) || _is_fixed(verifier, named) || _is_span(verifier, named)) : info.format != format_t::memory_compare && _is_span(verifier, named)))
                 {
                     return _rejected(verifier, rule_t::record_index, index, at);
                 }
                 break;
+            }
             case format_t::memory_case:
                 // A payload record, which one enum lists (C6), or an optional's, which only `make_case` names: an
                 // optional has one case to read, its value, in place (plans/005-data 04 R5).
@@ -2983,7 +3014,7 @@ namespace pyco_script
             *within = false;
             for (uint32_t level = 0; level <= RECORD_DEPTH_MAXIMUM; level++)
             {
-                // No field reference into an enum, nor into an array or a map, whose word is no struct's
+                // No field reference into an enum, nor into an array, a map or a span, whose word is no struct's
                 // (plans/005-data 06 R4, AQ262).
                 if (_is_enumeration(verifier, record) || _is_word_record(verifier, record))
                 {
@@ -3157,14 +3188,20 @@ namespace pyco_script
             if (opcode_info(instruction.opcode).format == format_t::element_at)
             {
                 bool full = false;
-                bool mutable_row = instruction.opcode == opcode_t::array_element_mutable || instruction.opcode == opcode_t::fixed_element_mutable || instruction.opcode == opcode_t::map_value_element_mutable;
+                bool mutable_row = instruction.opcode == opcode_t::array_element_mutable || instruction.opcode == opcode_t::fixed_element_mutable || instruction.opcode == opcode_t::map_value_element_mutable ||
+                                   instruction.opcode == opcode_t::span_element_mutable;
                 bool fixed = instruction.opcode == opcode_t::fixed_element || instruction.opcode == opcode_t::fixed_element_mutable;
-                // A map's row names its map's record (07 R7), its element the map's record value.
+                // A map's row names its map's record (07 R7), its element the map's record value. A span's row names
+                // its span's record (R23, R28), its element a record's or a scalar's, whose target is the span's
+                // record: an element target of a span's record is a scalar element, which only a load or a store
+                // through it at 0 reads (`_check_memory_reads`), and no element target of an array's can be one.
                 bool map = instruction.opcode == opcode_t::map_value_element || instruction.opcode == opcode_t::map_value_element_mutable;
+                bool span = _is_span_row(instruction.opcode);
                 uint32_t named = record_of(instruction);
                 uint32_t element = named >= verifier->record_count ? UINT32_MAX
                                    : fixed ? (_is_fixed(verifier, named) && _fields_of(verifier, named).data[0] >= RECORD_BASE ? _fields_of(verifier, named).data[0] - RECORD_BASE : UINT32_MAX)
                                    : map   ? (_is_map(verifier, named) && _fields_of(verifier, named).data[1] >= RECORD_BASE ? _fields_of(verifier, named).data[1] - RECORD_BASE : UINT32_MAX)
+                                   : span  ? (!_is_span(verifier, named) ? UINT32_MAX : _fields_of(verifier, named).data[0] >= RECORD_BASE ? _fields_of(verifier, named).data[0] - RECORD_BASE : named)
                                            : named;
                 uint32_t target = count == 1 && _is_reference(states[0]) && element != UINT32_MAX ? _element_target(verifier, index, states[0], element, &full) : UINT32_MAX;
                 return target == UINT32_MAX ? _UNSET : _reference(target, mutable_row && _is_mutable(states[0]));
@@ -4159,18 +4196,28 @@ namespace pyco_script
                     return _rejected(verifier, rule_t::reference_read, index, at);
                 }
             }
+            bool span_row = _is_span_row(instruction.opcode);
             for (uint32_t reference = 0; reference < reference_count; reference++)
             {
                 uint32_t held = _target_record(verifier, record, frame[references[reference]]);
+                // A span's record is a span's slot's alone, a frame's or a parameter's, or a scalar element's of a span
+                // (`_written`), which only a load or a store through it reads (07 R23, R28).
+                bool span_element = _is_span(verifier, held) && _is_field_target(record, frame[references[reference]]);
                 bool fits = false;
                 switch (format)
                 {
+                case format_t::string_measure:
+                case format_t::string_slice:
+                    // A span's length of its span; a slice made into a span's memory slot from a span of its record
+                    // (R28).
+                    fits = !span_row                                   ? _is_string(verifier, held)
+                           : format == format_t::string_measure || reference == 1 ? _is_span(verifier, held) && held == _target_record(verifier, record, frame[references[0]])
+                                                                       : _is_span(verifier, held) && _target_of(frame[references[0]]) < _memory_slot_count(verifier, record);
+                    break;
                 case format_t::string_pair:
                 case format_t::string_join:
                 case format_t::string_compare:
-                case format_t::string_measure:
                 case format_t::string_at:
-                case format_t::string_slice:
                 case format_t::trap_message:
                     fits = _is_string(verifier, held);
                     break;
@@ -4194,7 +4241,8 @@ namespace pyco_script
                 }
                 case format_t::through_load:
                 case format_t::through_store:
-                    fits = _field_at(verifier, held, instruction.word, instruction.c, format == format_t::through_store);
+                    // A span's scalar element at 0 of its own type (R28); a span's slot is no scalar's.
+                    fits = span_element ? instruction.word == 0 && instruction.c == _fields_of(verifier, held).data[0] : _field_at(verifier, held, instruction.word, instruction.c, format == format_t::through_store);
                     break;
                 // An array row's array of its element's type; a record row's element slot of its record; split's
                 // []string and its two strings.
@@ -4235,11 +4283,13 @@ namespace pyco_script
                     // element is a record (06 R4).
                     uint32_t named = record_of(instruction);
                     bool fixed = instruction.opcode == opcode_t::fixed_element || instruction.opcode == opcode_t::fixed_element_mutable;
-                    // A map row's map of the record it names, whose value is a record (07 R7).
+                    // A map row's map of the record it names, whose value is a record (07 R7); a span row's span of the
+                    // record it names, its element a scalar or a record (R23, R28).
                     bool map = instruction.opcode == opcode_t::map_value_element || instruction.opcode == opcode_t::map_value_element_mutable;
-                    fits = fixed ? named < verifier->record_count && held == named && _is_fixed(verifier, named) && _fields_of(verifier, named).data[0] >= RECORD_BASE
-                           : map ? named < verifier->record_count && held == named && _is_map(verifier, named) && _fields_of(verifier, named).data[1] >= RECORD_BASE
-                                 : _is_array_of(verifier, held, RECORD_BASE + named);
+                    fits = fixed      ? named < verifier->record_count && held == named && _is_fixed(verifier, named) && _fields_of(verifier, named).data[0] >= RECORD_BASE
+                           : map      ? named < verifier->record_count && held == named && _is_map(verifier, named) && _fields_of(verifier, named).data[1] >= RECORD_BASE
+                           : span_row ? named < verifier->record_count && held == named && _is_span(verifier, named)
+                                      : _is_array_of(verifier, held, RECORD_BASE + named);
                     break;
                 }
                 case format_t::fixed_record_at:
@@ -4339,11 +4389,20 @@ namespace pyco_script
                     fits = held == ((reference == 0) == enumeration_first ? verifier->payload_enumerations.data[payload] : payload);
                     break;
                 }
+                case format_t::memory_copy:
+                {
+                    // A span's make (R28): a span's memory slot whole, of the element of the source the row names.
+                    uint32_t named = record_of(instruction);
+                    fits = !span_row       ? held == named
+                           : reference == 1 ? held == named
+                                            : _is_span(verifier, held) && _target_of(frame[references[0]]) < _memory_slot_count(verifier, record) && _fields_of(verifier, held).data[0] == _fields_of(verifier, named).data[0];
+                    break;
+                }
                 default:
                     fits = held == record_of(instruction);
                     break;
                 }
-                if (!fits)
+                if (!fits || (span_element && format != format_t::through_load && format != format_t::through_store))
                 {
                     return _rejected(verifier, rule_t::reference_record, index, at);
                 }
@@ -4418,8 +4477,11 @@ namespace pyco_script
                     {
                         _state_t expected = _parameter_state(verifier, callee, slot, memory_slots, &ordinal);
                         const slot_t &taken = verifier->slots[callee.slots_first + _target_of(expected)];
-                        // A frame slot's reference, whole or a field's; a program constant's is no argument (R41).
-                        if (_is_constant_target(verifier, record, state) || _target_record(verifier, record, state) != taken.record || (_is_mutable(expected) && !_is_mutable(state)))
+                        // A frame slot's reference, whole or a field's; a program constant's is no argument (R41); a
+                        // span's a whole slot's, never a span's scalar element, whose target has the span's record
+                        // (005/07 R28).
+                        if (_is_constant_target(verifier, record, state) || _target_record(verifier, record, state) != taken.record || (_is_mutable(expected) && !_is_mutable(state)) ||
+                            (_is_span(verifier, taken.record) && _is_field_target(record, state)))
                         {
                             return _rejected(verifier, rule_t::argument_reference, index, at);
                         }
@@ -4841,6 +4903,12 @@ namespace pyco_script
                         case format_t::array_push:
                             reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
                             break;
+                        // An element row (06 R4, 07 R7, R23) reads its array's, fixed array's, map's or span's slot:
+                        // the element target it makes is written as its holder is, so its holder is checked here
+                        // (AQ265: a map's value found through a result slot before the result was written).
+                        case format_t::element_at:
+                            reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                            break;
                         case format_t::array_record_put:
                         case format_t::array_record_push:
                         case format_t::fixed_record_put:
@@ -5192,8 +5260,15 @@ namespace pyco_script
             }
             uint8_t written[2] = {};
             uint32_t written_count = written_references(instruction, written);
-            bool binding = instruction.opcode == opcode_t::array_element_mutable || instruction.opcode == opcode_t::fixed_element_mutable || instruction.opcode == opcode_t::map_value_element_mutable;
+            // A writable span's make binds its source for writing as a writable element's reference does its array
+            // (005/07 R23, R27), and a read one refers to it as a `&` argument does.
+            bool binding = instruction.opcode == opcode_t::array_element_mutable || instruction.opcode == opcode_t::fixed_element_mutable || instruction.opcode == opcode_t::map_value_element_mutable ||
+                           instruction.opcode == opcode_t::span_element_mutable || instruction.opcode == opcode_t::span_make_mutable || instruction.opcode == opcode_t::span_slice_mutable;
             bool scalar_store = instruction.opcode == opcode_t::store_through;
+            if (instruction.opcode == opcode_t::span_make || instruction.opcode == opcode_t::span_slice)
+            {
+                uses[count++] = {.register_index = instruction.b, .touch = _pin_touch_t::refers, .narrowed = false, .offset = 0, .size = 0};
+            }
             for (uint32_t which = 0; which < written_count; which++)
             {
                 uses[count++] = {.register_index = written[which],
@@ -5608,9 +5683,174 @@ namespace pyco_script
             return _chain_next(verifier, record, target) != UINT32_MAX ? target : UINT32_MAX;
         }
 
-        // The audit's oracle, the walk the counts replaced: whether `place` meets a pin of a live register, read whole.
-        static bool _walk_meets(const _verifier_t *verifier, const _function_record_t &record, const uint64_t *set, const _state_t *frame, uint32_t frame_size, const _place_t &place, bool always)
+        // A caller's span slot (005/07 R27, R28): a memory slot of a span's record, made by a make or a slice into it
+        // and consumed by the first call passing it or the first slice made from it, in one block, its source pinned
+        // from its make to its consumer, read or writable as the span is. A block's made spans are at most a call's
+        // arguments, since one call ends the block and a slice consumes one as it makes one; one more is refused at
+        // once (`span_unconsumed`), so the list is a frame's and its searches bounded.
+        struct _span_made_t
         {
+            uint32_t slot;
+            uint32_t source; // the target the span views, pinned by its make
+            bool writable;
+        };
+
+        constexpr uint32_t _SPANS_MADE_MAXIMUM = PARAMETERS_MAXIMUM;
+
+        // The span memory slot register `register_index` refers to, or UINT32_MAX.
+        static uint32_t _span_slot(const _verifier_t *verifier, const _function_record_t &record, const _state_t *frame, uint32_t register_index)
+        {
+            _state_t state = frame[register_index];
+            if (!_is_reference(state))
+            {
+                return UINT32_MAX;
+            }
+            uint32_t target = _target_of(state);
+            return target < _memory_slot_count(verifier, record) && _is_span(verifier, verifier->slots[record.slots_first + target].record) ? target : UINT32_MAX;
+        }
+
+        // A made span's pin on its source raised (`sign` 1) or lowered (-1); a program constant's cell is never
+        // written, so it is never pinned (R41, as `_arguments_meet` passes over it).
+        static bool _pin_span(_verifier_t *verifier, const _function_record_t &record, const _span_made_t &made, int32_t sign)
+        {
+            return _place_of(verifier, record, made.source).root == _CONSTANT_SLOT || _raise(verifier, record, made.source, sign, made.writable ? sign : 0);
+        }
+
+        static uint32_t _span_made_at(const _span_made_t *made, uint32_t count, uint32_t slot)
+        {
+            for (uint32_t at = 0; at < count; at++)
+            {
+                if (made[at].slot == slot)
+                {
+                    return at;
+                }
+            }
+            return UINT32_MAX;
+        }
+
+        // A row's part in its block's spans (R27), once its uses are held to the pins: a make or a slice makes its
+        // slot, a slice from a made span consuming it and taking over its pin; a call consumes each made span it
+        // passes, lowering its pin, a `&mutable` parameter taking a writable one alone; a move carries a reference
+        // as it is; and no other row reads a span's memory slot.
+        static bool _check_span_slots(_verifier_t *verifier, uint32_t index, uint32_t at, const instruction_t &instruction, const _state_t *frame, _span_made_t *made, uint32_t *made_count)
+        {
+            const _function_record_t &record = verifier->records[index];
+            opcode_t opcode = instruction.opcode;
+            bool make = opcode == opcode_t::span_make || opcode == opcode_t::span_make_mutable;
+            bool slice = opcode == opcode_t::span_slice || opcode == opcode_t::span_slice_mutable;
+            if (make || slice)
+            {
+                // `reference_record` held `a` to a span's memory slot whole.
+                _span_made_t making = {.slot = _span_slot(verifier, record, frame, instruction.a), .source = _target_of(frame[instruction.b]), .writable = opcode == opcode_t::span_make_mutable || opcode == opcode_t::span_slice_mutable};
+                PYCO_SCRIPT_ASSERT(making.slot != UINT32_MAX, "a span is made into a span's memory slot (reference_record)");
+                uint32_t from = _span_slot(verifier, record, frame, instruction.b);
+                uint32_t consumed = UINT32_MAX;
+                if (from != UINT32_MAX)
+                {
+                    if (make)
+                    {
+                        return _rejected(verifier, rule_t::span_touched, index, at);
+                    }
+                    consumed = _span_made_at(made, *made_count, from);
+                    if (consumed == UINT32_MAX)
+                    {
+                        return _rejected(verifier, rule_t::span_unmade, index, at);
+                    }
+                    if (making.writable && !made[consumed].writable)
+                    {
+                        return _rejected(verifier, rule_t::span_writable, index, at);
+                    }
+                    making.source = made[consumed].source;
+                }
+                if (_span_made_at(made, *made_count, making.slot) != UINT32_MAX)
+                {
+                    return _rejected(verifier, rule_t::span_remade, index, at);
+                }
+                if (consumed == UINT32_MAX && *made_count == _SPANS_MADE_MAXIMUM)
+                {
+                    return _rejected(verifier, rule_t::span_unconsumed, index, at);
+                }
+                if (!_pin_span(verifier, record, making, 1))
+                {
+                    return false;
+                }
+                if (consumed != UINT32_MAX)
+                {
+                    if (!_pin_span(verifier, record, made[consumed], -1))
+                    {
+                        return false;
+                    }
+                    made[consumed] = made[--*made_count];
+                }
+                made[(*made_count)++] = making;
+                return true;
+            }
+            if (opcode_info(opcode).format == format_t::call)
+            {
+                const _function_record_t &callee = verifier->records[instruction.word];
+                uint32_t memory_slots = _memory_slot_count(verifier, callee);
+                uint32_t ordinal = 0;
+                for (uint32_t slot = 0; slot < instruction.b; slot++)
+                {
+                    if (verifier->types[callee.types_first + slot] != static_cast<uint8_t>(type_t::address))
+                    {
+                        continue;
+                    }
+                    bool writable = _is_mutable(_parameter_state(verifier, callee, slot, memory_slots, &ordinal));
+                    uint32_t passed = _span_slot(verifier, record, frame, instruction.a + slot);
+                    if (passed == UINT32_MAX)
+                    {
+                        continue;
+                    }
+                    uint32_t consumed = _span_made_at(made, *made_count, passed);
+                    if (consumed == UINT32_MAX)
+                    {
+                        return _rejected(verifier, rule_t::span_unmade, index, at);
+                    }
+                    if (writable && !made[consumed].writable)
+                    {
+                        return _rejected(verifier, rule_t::span_writable, index, at);
+                    }
+                    if (!_pin_span(verifier, record, made[consumed], -1))
+                    {
+                        return false;
+                    }
+                    made[consumed] = made[--*made_count];
+                }
+                return true;
+            }
+            if (opcode == opcode_t::move)
+            {
+                return true;
+            }
+            registers_t registers = {};
+            registers_of(instruction, &registers);
+            for (uint32_t read = 0; read < registers.read_count; read++)
+            {
+                if (_span_slot(verifier, record, frame, registers.reads[read]) != UINT32_MAX)
+                {
+                    return _rejected(verifier, rule_t::span_touched, index, at);
+                }
+            }
+            return true;
+        }
+
+        // The audit's oracle, the walk the counts replaced: whether `place` meets a pin of a live register, read whole,
+        // or of a made span (R27).
+        static bool _walk_meets(const _verifier_t *verifier, const _function_record_t &record, const uint64_t *set, const _state_t *frame, uint32_t frame_size, const _place_t &place, bool always, const _span_made_t *made,
+                                uint32_t made_count)
+        {
+            for (uint32_t span = 0; span < made_count; span++)
+            {
+                for (uint32_t pinned = made[span].source; pinned != UINT32_MAX && (always || made[span].writable) && _place_of(verifier, record, made[span].source).root != _CONSTANT_SLOT;
+                     pinned = _chain_next(verifier, record, pinned))
+                {
+                    if (_places_meet(place, _place_of(verifier, record, pinned)))
+                    {
+                        return true;
+                    }
+                }
+            }
             for (uint32_t index = 0; index < frame_size; index++)
             {
                 _state_t held = frame[index];
@@ -5635,8 +5875,9 @@ namespace pyco_script
         // are counts on the places' layout paths (`_raise`), kept as the walk goes: each register's resynced at a
         // block's start to its live-in state and after each row that reads, writes or clobbers it, so no count is
         // kept that the live sets do not give, which the tests' audit holds at every row. Each row's uses of the places
-        // its references name are then held to the pins (`element_pinned`, `element_writable`), each by one path.
-        // Run only for a function with an element row; a call's reference arguments are held apart in `_check_reads`.
+        // its references name are then held to the pins (`element_pinned`, `element_writable`), each by one path, and
+        // its part in its block's spans to R27 (`_check_span_slots`). Run only for a function with an element row, a
+        // span's row or a span's memory slot; a call's reference arguments are held apart in `_check_reads`.
         static bool _check_pins(_verifier_t *verifier, uint32_t index, uint32_t blocks)
         {
             const _function_record_t &record = verifier->records[index];
@@ -5692,6 +5933,8 @@ namespace pyco_script
             uint8_t held_writable[FRAME_REGISTERS_MAXIMUM] = {};
             _pin_lowered_t lowered[FRAME_REGISTERS_MAXIMUM]; // each register's old chain at most once a resync
             uint32_t lowered_count = 0;
+            _span_made_t made[_SPANS_MADE_MAXIMUM]; // the block's made spans (R27), none as a block enters
+            uint32_t made_count = 0;
             for (uint32_t &none : held)
             {
                 none = UINT32_MAX;
@@ -5777,7 +6020,7 @@ namespace pyco_script
                         _pin_touch_t touch = uses[use].touch;
                         bool always = touch == _pin_touch_t::writes || touch == _pin_touch_t::binds_mutable || touch == _pin_touch_t::refers_mutable;
                         bool meets = _meets_pin(verifier, record, place.root, place.offset, place.size, !always);
-                        if (verifier->audit_pins && meets != _walk_meets(verifier, record, set, frame, frame_size, place, always))
+                        if (verifier->audit_pins && meets != _walk_meets(verifier, record, set, frame, frame_size, place, always, made, made_count))
                         {
                             ::pyco_script::_assert_failed(__FILE__, __LINE__, "meets == _walk_meets(...)", "the pins' counts answer as the live references read whole");
                         }
@@ -5785,6 +6028,15 @@ namespace pyco_script
                         {
                             return _rejected(verifier, touch == _pin_touch_t::binds_mutable ? rule_t::element_writable : rule_t::element_pinned, index, at);
                         }
+                    }
+                    if (!_check_span_slots(verifier, index, at, instruction, frame, made, &made_count))
+                    {
+                        return false;
+                    }
+                    // No span made and not consumed when its block ends (R27): no state crosses a block.
+                    if (row + 1 == rows && made_count > 0)
+                    {
+                        return _rejected(verifier, rule_t::span_unconsumed, index, at);
                     }
                     _walk(verifier, index, instruction, frame);
                     // Its registers resynced to the live set after it: those it read (a last read among them) or wrote;
@@ -5866,11 +6118,18 @@ namespace pyco_script
                     {
                         return false;
                     }
-                    elements = elements || opcode_info(instruction.opcode).format == format_t::element_at;
+                    elements = elements || opcode_info(instruction.opcode).format == format_t::element_at || _is_span_row(instruction.opcode);
                     _walk(verifier, index, instruction, frame);
                 }
             }
-            // The element references' pins once every read holds (R43), then the slots' written rule.
+            // The element references' pins once every read holds (R43), and a span's slots (005/07 R27), wherever a
+            // memory slot is a span's, so a call passing one no make made is refused; then the slots' written rule.
+            const _function_record_t &checked = verifier->records[index];
+            uint32_t memory_slots = _memory_slot_count(verifier, checked);
+            for (uint32_t slot = 0; slot < memory_slots && !elements; slot++)
+            {
+                elements = _is_span(verifier, verifier->slots[checked.slots_first + slot].record);
+            }
             if (elements && !_check_pins(verifier, index, blocks))
             {
                 return false;
@@ -6576,7 +6835,8 @@ namespace pyco_script
                                   : row.kind == record_kind_t::array ? counting_t::array
                                   : row.kind == record_kind_t::map   ? counting_t::map
                                                                      : counting_t::none;
-                for (uint32_t field = 0; field < row.fields.count && counting[index] == counting_t::none; field++)
+                // A span owns nothing: it is counted nowhere, whatever its element (005/07 R23, AQ264).
+                for (uint32_t field = 0; field < row.fields.count && counting[index] == counting_t::none && row.kind != record_kind_t::span; field++)
                 {
                     counting[index] = row.fields.data[field] >= RECORD_BASE && counting[row.fields.data[field] - RECORD_BASE] != counting_t::none ? counting_t::walked : counting_t::none;
                 }
@@ -6607,7 +6867,8 @@ namespace pyco_script
                     }
                 }
                 bool filled = enumeration ? row.fields.count > 0 && wide[at - 1] == total && total + largest == layouts[index].size : total == layouts[index].size;
-                plain[index] = kept && row.fields.count > 0 && filled && counting[index] == counting_t::none;
+                // A span is never plain (07 R23): its bytes are its view's address, length and size, not its elements.
+                plain[index] = kept && row.fields.count > 0 && filled && counting[index] == counting_t::none && row.kind != record_kind_t::span;
             }
             core::free(allocator, wide, sizeof(uint64_t) * fields, alignof(uint64_t));
             for (uint32_t index = 0; index < functions; index++)

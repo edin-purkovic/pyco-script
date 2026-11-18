@@ -683,7 +683,6 @@ static const _unsupported_t UNSUPPORTED[] = {
     {"pair :: struct { x int }\n\npair[T].swap :: function() {\n}", "generics", "[T]"},
     {"shape :: interface { area :: function() int }\n\nshape.name :: function() int {\n    return 1\n}", "interfaces", "shape :: interface { area :: function() int }"},
     {"area :: function(side vec3) {\n}", "vectors", "vec3"},
-    {"area :: function(side span[int]) {\n}", "spans", "span[int]"},
     {"area :: function(each function(int) int) {\n}", "function_values", "function(int) int"},
     {"identity :: function[T](value T) T {\n    return value\n}", "generics", "[T]"},
     {"wait :: async function() {\n}", "coroutines", "wait :: async function() {\n}"},

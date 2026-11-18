@@ -161,11 +161,14 @@ namespace pyco_script
                 bool string = row.kind == ir::structure_kind_t::string;
                 bool fixed = row.kind == ir::structure_kind_t::fixed;
                 bool map = row.kind == ir::structure_kind_t::map;
-                // A map's record (005/07 R1): its key's and its value's type words, both made before it.
+                bool span = row.kind == ir::structure_kind_t::span;
+                // A map's record (005/07 R1): its key's and its value's type words, both made before it. A span's
+                // (R23): its element's type word, made before it.
                 bytecode::record_kind_t kind = enumeration ? bytecode::record_kind_t::enumeration
                                                : optional  ? bytecode::record_kind_t::optional
                                                : string    ? bytecode::record_kind_t::string
                                                : map       ? bytecode::record_kind_t::map
+                                               : span      ? bytecode::record_kind_t::span
                                                            : bytecode::record_kind_t::structure;
                 // A fixed array's record (005/06 R2): its element's type word and its length.
                 bytecode::built_t built = fixed ? bytecode::add_fixed_record(state->builder, state->record_words.data[0], row.length, &added)
@@ -200,6 +203,13 @@ namespace pyco_script
                     state->structure_layouts.data[top] = {.size = 8, .alignment = 8, .depth = 1};
                     state->field_offsets.data[row.first_field] = 0;
                     state->field_offsets.data[row.first_field + 1] = 0;
+                }
+                else if (span)
+                {
+                    // Two words, its first element's address, then its length and its element's size, as
+                    // lay_out_records places a span (R23, R28); its one field, its element, at 0, no place in it.
+                    state->structure_layouts.data[top] = {.size = 16, .alignment = 8, .depth = 1};
+                    state->field_offsets.data[row.first_field] = 0;
                 }
                 else if (fixed)
                 {

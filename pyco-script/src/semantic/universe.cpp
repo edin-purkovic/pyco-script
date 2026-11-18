@@ -48,7 +48,7 @@ namespace pyco_script
             {"mat4", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::vectors, SYMBOL_TYPE},
             // Generic types (08, 11) and the constraints (14).
             {"optional", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::generics, SYMBOL_TYPE},
-            {"span", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::spans, SYMBOL_TYPE},
+            {"span", symbol_kind_t::span_type, TYPE_ERROR, built_in_t::none, feature_t::none, SYMBOL_TYPE},
             {"comparable", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::generics, SYMBOL_TYPE},
             {"ordered", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::generics, SYMBOL_TYPE},
             {"numeric", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::generics, SYMBOL_TYPE},

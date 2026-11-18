@@ -932,3 +932,68 @@ void the_verifier_refuses_a_record_from_its_arrays_holder(test::context_t *conte
         }
     }
 }
+
+void the_verifier_holds_a_span_to_its_rows(test::context_t *context)
+{
+    // 005/07 R23, R27, AQ263: a span is written by its make and its slice alone, and only a span parameter's elements
+    // and length are read. `outer` makes a span from its own parameter, passes it to `inner` and reads its parameter's
+    // length, and compares two spans in place. As built it verifies, and its IR holds no copy, move or zeroing of a
+    // span; then its make made a copy of the span (the copy refused), and its length read through the made span (the
+    // read refused).
+    static const char TEXT[] = "inner :: function(&values span[int]) int {\n    return values.length()\n}\n\n"
+                               "outer :: function(&values span[int], &others span[int]) int {\n    same := values == others\n    return inner(values) + values.length() + (if same then 1 else 0)\n}\n\n"
+                               "main :: function() int {\n    numbers := [1, 2]\n    return outer(numbers, numbers)\n}\n";
+    for (uint32_t trial = 0; trial < 3; trial++)
+    {
+        built_program_t built = {};
+        build_text(context->allocator, TEXT, &built);
+        if (!built.built || built.ir.functions.count != 3)
+        {
+            printf("spans: not built (compiled %d): %.*s\n", built.compiled ? 1 : 0, static_cast<int>(built.violation.bytes.count), built.violation.bytes.data);
+            PYCO_SCRIPT_CHECK(context, false);
+            destroy(&built);
+            return;
+        }
+        ir::function_t *outer = &built.ir.functions.data[1];
+        uint32_t make = _find(outer, ir::opcode_t::span_make);
+        uint32_t length = _find(outer, ir::opcode_t::span_length);
+        bool copies = false;
+        for (uint32_t function = 0; function < built.ir.functions.count; function++)
+        {
+            const ir::function_t &shown = built.ir.functions.data[function];
+            for (uint32_t index = 0; index < shown.instructions.count; index++)
+            {
+                const ir::instruction_t &row = shown.instructions.data[index];
+                ir::form_t form = ir::operation_info(row.opcode).form;
+                uint32_t leaf = 0;
+                bool written = form == ir::form_t::copy || form == ir::form_t::move || form == ir::form_t::zero;
+                copies = copies || (written && ir::is_span(&built.ir, ir::access_type(&built.ir, &shown, shown.accesses.data[row.first_access], &leaf)));
+            }
+        }
+        const char *expected = nullptr;
+        bool changed = make != UINT32_MAX && length != UINT32_MAX && !copies;
+        if (changed && trial == 1)
+        {
+            outer->instructions.data[make].opcode = ir::opcode_t::copy;
+            outer->instructions.data[make].immediate = 0;
+            expected = "a span is copied or moved";
+        }
+        if (changed && trial == 2)
+        {
+            const ir::access_t &made = outer->accesses.data[outer->instructions.data[make].first_access];
+            outer->accesses.data[outer->instructions.data[length].first_access].slot = made.slot;
+            expected = "reads a span that is no parameter's";
+        }
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        ir::verified_t verified = ir::verify(&built.ir, 1, &message);
+        uint32_t at = 0;
+        bool held = changed && (trial == 0 ? verified == ir::verified_t::held : verified == ir::verified_t::violated && core::find(core::view(&message), core::text(expected), &at));
+        if (!held)
+        {
+            printf("spans, trial %u: changed %d, verified %u: %.*s\n", trial, changed ? 1 : 0, static_cast<uint32_t>(verified), static_cast<int>(message.bytes.count), reinterpret_cast<const char *>(message.bytes.data));
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        core::destroy(&message.bytes);
+        destroy(&built);
+    }
+}

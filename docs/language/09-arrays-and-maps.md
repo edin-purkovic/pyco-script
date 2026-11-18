@@ -441,7 +441,8 @@ map, or for each value of a range ([04](04-statements.md#for)). Iterating anythi
   common order instead. Indices and keys are always read-only.
 - **A by-value loop iterates the collection as it was when the loop began.** Taking that snapshot costs O(1), because
   the storage is shared. The body may change the collection (push to it, sort it, assign it); the loop goes on over
-  the snapshot, and the change costs one copy of the storage, only if it happens.
+  the snapshot, and the change costs one copy of the storage, only if it happens. A span has no storage to share, so a
+  by-value loop over one holds it against writes instead ([11](11-values-and-references.md#spans)).
 - **A reference loop (`&item`, `&mutable item`) holds the collection exclusively** while it runs: anything else in the
   body that uses the collection is an error ([11](11-values-and-references.md#exclusivity)). That is what lets `item`
   be the element itself. Its subject must be a variable or a module's constant, or a field or element of one; a `&`

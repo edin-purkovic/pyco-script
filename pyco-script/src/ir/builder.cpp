@@ -226,6 +226,17 @@ namespace pyco_script
                     }
                     continue;
                 }
+                // A span (005/07 R11, R23): one field, its element, interned before it, two leaves, neither counted.
+                if (semantic::is_span(types, {type}))
+                {
+                    if (!same(_lowered(model, ir, semantic::span_element(types, {type})), TYPE_NONE))
+                    {
+                        uint32_t index = ir->structures.count;
+                        kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 1, .leaves = 2, .kind = structure_kind_t::span, .checker_type = {type}}) &&
+                               core::insert(&ir->_by_structure, type, TYPE_COUNT + index);
+                    }
+                    continue;
+                }
                 // A fixed array (005/06 R2): one field, its element, interned before it, `length` of them inline.
                 if (semantic::is_fixed(types, {type}))
                 {
@@ -313,6 +324,9 @@ namespace pyco_script
                         // Its key, then its value.
                         type = _lowered(model, ir, field == 0 ? semantic::map_key(types, row.checker_type) : semantic::map_value(types, row.checker_type));
                         break;
+                    case structure_kind_t::span:
+                        type = _lowered(model, ir, semantic::span_element(types, row.checker_type)); // its element
+                        break;
                     }
                     kept = core::push(&ir->fields, type) && core::push(&ir->field_leaves, 0u);
                 }
@@ -333,7 +347,7 @@ namespace pyco_script
                     bool strings = row.kind == structure_kind_t::string || row.kind == structure_kind_t::array || row.kind == structure_kind_t::map;
                     bool arrays = row.kind == structure_kind_t::array;
                     bool maps = row.kind == structure_kind_t::map;
-                    bool array_row = row.kind == structure_kind_t::array || row.kind == structure_kind_t::map;
+                    bool array_row = row.kind == structure_kind_t::array || row.kind == structure_kind_t::map || row.kind == structure_kind_t::span;
                     // An array's one field, its element, is elsewhere, as a map's key and value are (005/07): the row
                     // waits on nothing and reads nothing of them, so a type that holds an array of itself (06 R25) is
                     // counted and laid out in one pass, the array a word one level deep. (AQ170: waiting on the
@@ -359,7 +373,8 @@ namespace pyco_script
                     }
                     // A string's, an array's and a map's one word; a fixed array's its elements' leaves, `length` of
                     // its one field's.
-                    row.leaves = row.kind == structure_kind_t::string || array_row ? 1 : (row.kind == structure_kind_t::fixed ? leaves * row.length : leaves);
+                    // A span's two, its address and its length (R23).
+                    row.leaves = row.kind == structure_kind_t::span ? 2 : row.kind == structure_kind_t::string || array_row ? 1 : (row.kind == structure_kind_t::fixed ? leaves * row.length : leaves);
                     row.strings = strings;
                     row.arrays = arrays;
                     row.maps = maps;
@@ -391,6 +406,10 @@ namespace pyco_script
                     else if (row.kind == structure_kind_t::fixed)
                     {
                         layout = bytecode::lay_out_fixed(laid.data[0], row.length);
+                    }
+                    else if (row.kind == structure_kind_t::span)
+                    {
+                        layout = {.size = 16, .alignment = 8, .depth = 1}; // its address, then its length (R23)
                     }
                     else if (row.kind != structure_kind_t::string && !array_row)
                     {
@@ -686,6 +705,7 @@ namespace pyco_script
             value_t index; // an array's index, or a map's live position (005/07 R7)
             bool fixed;
             bool map;
+            bool span; // a span's element, written back by span_store (005/07 R23)
         };
 
         // A call's argument through an element, made after every argument is evaluated (06 R4.4): its path, its index
@@ -700,6 +720,13 @@ namespace pyco_script
             uint32_t at;         // in `places` for a record's, in `scratch` for a scalar's
             uint32_t write_back; // a scalar `&mutable` one's in `write_backs`, or UINT32_MAX
             type_t type;
+            // A span's (005/07 R23): made last into a temporary from its source, its place when its path reaches no
+            // element (else `node` to `end` with its indexes), a part of it when `sliced`, between its two bounds.
+            bool span;
+            bool sliced;
+            bool through;
+            _place_t source;
+            value_t bounds[2];
         };
 
         // A scalar element's write-back (R43's Q1): stored into its array at its index after the call.
@@ -708,6 +735,7 @@ namespace pyco_script
             _place_t array;
             value_t index;
             bool fixed;
+            bool span; // a span's element, stored through the span (005/07 R23, AQ267)
         };
 
         struct _builder_t
@@ -1300,7 +1328,8 @@ namespace pyco_script
                 // for a record's (005/06 R6, R2; AQ185: a fixed array's element was declared an `int`).
                 type_t iterated = text ? _type(builder, range) : TYPE_NONE;
                 bool fixed = is_fixed(builder->ir, iterated);
-                bool array = is_array(builder->ir, iterated) || fixed;
+                bool span = is_span(builder->ir, iterated); // a span's as an array's (005/07 R23)
+                bool array = is_array(builder->ir, iterated) || fixed || span;
                 // A map's (005/07 R6): with two names its key, then its value; with one its value.
                 bool map = is_map(builder->ir, iterated);
                 // A reference loop's record element is the element itself, an element slot bound at each step (06 R4),
@@ -1312,7 +1341,7 @@ namespace pyco_script
                     bool value = name + 1 == _count(builder, bindings);
                     type_t type = !text ? _type(builder, range)
                                   : map    ? (value ? map_value(builder->ir, iterated) : map_key(builder->ir, iterated))
-                                  : array && value ? (fixed ? fixed_element(builder->ir, iterated) : array_element(builder->ir, iterated))
+                                  : array && value ? (fixed ? fixed_element(builder->ir, iterated) : span ? span_element(builder->ir, iterated) : array_element(builder->ir, iterated))
                                                    : TYPE_INT32;
                     if (is_structure(type))
                     {
@@ -2024,6 +2053,7 @@ namespace pyco_script
         static bool _through_element(const _builder_t *builder, uint32_t node, uint32_t end);
         static _place_t _written_place(_builder_t *builder, uint32_t node, uint32_t end, const value_t *indexes = nullptr, bool writable = true);
         static void _path_indexes(_builder_t *builder, uint32_t node, uint32_t end, core::array_t<value_t> *values);
+        static void _wide_bounds(_builder_t *builder, uint32_t suffix, source::range_t range, value_t (&bounds)[2]);
         static void _place_into(_builder_t *builder, uint32_t node, _place_t destination);
         static void _map_part(_builder_t *builder, uint32_t argument, type_t type, _place_t *places, uint32_t *place_count, value_t *operands, uint32_t *operand_count);
         static _place_t _match_into(_builder_t *builder, uint32_t node, _place_t result);
@@ -2528,7 +2558,7 @@ namespace pyco_script
                 {
                     value_t operands[2] = {element.index, value};
                     _place_t items = element.items;
-                    opcode_t store = element.map ? opcode_t::map_value_store : element.fixed ? opcode_t::fixed_store : opcode_t::array_store;
+                    opcode_t store = element.map ? opcode_t::map_value_store : element.span ? opcode_t::span_store : element.fixed ? opcode_t::fixed_store : opcode_t::array_store;
                     _emit_places(builder, store, operands, 2, nullptr, 0, 0, range, &items, 1);
                     return;
                 }
@@ -3157,6 +3187,7 @@ namespace pyco_script
             case semantic::type_kind_t::optional:
             case semantic::type_kind_t::array:
             case semantic::type_kind_t::fixed:
+            case semantic::type_kind_t::span: // its element (005/07 R23)
                 return 1;
             case semantic::type_kind_t::result:
             case semantic::type_kind_t::map: // its key, then its value (005/07)
@@ -3200,6 +3231,8 @@ namespace pyco_script
                 return {.kind = _text_item_kind_t::type, .of = semantic::array_element(types, type)._value, .expanded = false};
             case semantic::type_kind_t::fixed:
                 return {.kind = _text_item_kind_t::type, .of = semantic::fixed_element(types, type)._value, .expanded = false};
+            case semantic::type_kind_t::span:
+                return {.kind = _text_item_kind_t::type, .of = semantic::span_element(types, type)._value, .expanded = false};
             case semantic::type_kind_t::map:
                 return {.kind = _text_item_kind_t::type, .of = (at == 0 ? semantic::map_key(types, type) : semantic::map_value(types, type))._value, .expanded = false};
             case semantic::type_kind_t::result:
@@ -3313,13 +3346,16 @@ namespace pyco_script
                 case semantic::type_kind_t::array:
                 case semantic::type_kind_t::fixed:
                 case semantic::type_kind_t::map:
+                case semantic::type_kind_t::span:
                 {
                     // Named by its type, which its empty form writes, `[]int{}` and `[0]int{}` (10, 005/06 R12), and
-                    // `[string: int]{}` (005/07).
+                    // `[string: int]{}` (005/07); a span's an empty dynamic array's, `[]int{}` (07 R26).
                     semantic::type_kind_t kind = semantic::kind_of(types, type);
-                    made.kind = kind == semantic::type_kind_t::fixed ? text_kind_t::fixed : kind == semantic::type_kind_t::map ? text_kind_t::map : text_kind_t::array;
+                    bool span = kind == semantic::type_kind_t::span;
+                    made.kind = kind == semantic::type_kind_t::fixed ? text_kind_t::fixed : kind == semantic::type_kind_t::map ? text_kind_t::map : span ? text_kind_t::span : text_kind_t::array;
                     core::string_builder_t written = {.bytes = {.allocator = builder->allocator}};
-                    bool appended = semantic::append_written_type(&written, model, builder->program, type);
+                    bool appended = span ? core::append(&written, core::text("[]")) && semantic::append_written_type(&written, model, builder->program, semantic::span_element(types, type))
+                                         : semantic::append_written_type(&written, model, builder->program, type);
                     made.name_first = ir->text_names.count;
                     for (uint32_t at = 0; appended && at < written.bytes.count; at++)
                     {
@@ -3871,13 +3907,15 @@ namespace pyco_script
         }
 
         // `a == b` of two structs (11 "Equality"): the left kept from the right's evaluation, then compared field by
-        // field; of two strings by bytes, and their orderings too, which for UTF-8 is the code points' order (10).
+        // field; of two strings by bytes, and their orderings too, which for UTF-8 is the code points' order (10). Two
+        // spans are compared where they are (005/07 R23, AQ263): a span is never copied, and a span operand is a
+        // parameter's name, whose evaluation changes nothing.
         PYCO_SCRIPT_NOINLINE static value_t _structures_compared(_builder_t *builder, uint32_t node, type_t type)
         {
             uint32_t written = syntax::operator_token(builder->tree, node, 1);
             source::range_t range = _token_range(builder, written);
             _place_t left = _place(builder, _child(builder, node, 0));
-            _place_t places[2] = {is_string(builder->ir, type) ? _kept_from(builder, left, type, _child(builder, node, 1), range) : _kept(builder, left, type, range), _no_place(builder)};
+            _place_t places[2] = {is_span(builder->ir, type) ? left : is_string(builder->ir, type) ? _kept_from(builder, left, type, _child(builder, node, 1), range) : _kept(builder, left, type, range), _no_place(builder)};
             places[1] = _place(builder, _child(builder, node, 1));
             opcode_t opcode = _token(builder, written) == token_kind_t::bang_equal ? opcode_t::not_equal_structures : opcode_t::equal_structures;
             switch (_token(builder, written))
@@ -4991,6 +5029,34 @@ namespace pyco_script
                 uint32_t argument = written_index + skipped;
                 uint32_t written = _child(builder, arguments, written_index);
                 uint32_t path = _argument_node(builder, written);
+                if (is_span(builder->ir, types[argument]))
+                {
+                    // A span's argument (11, 005/07 R11, R23): its source's place, or its path's indexes when it goes
+                    // through an element, and a slice's bounds, now, in order; the span made last, after every
+                    // argument, as an element argument's reference is (06 R4.4), so it binds its source for the call.
+                    uint32_t end = _kind(builder, path) == node_kind_t::postfix ? _count(builder, path) : 0;
+                    bool sliced = end > 1 && _kind(builder, _child(builder, path, end - 1)) == node_kind_t::slice;
+                    uint32_t source_end = sliced ? end - 1 : end;
+                    bool deep = source_end > 1 && _through_element(builder, path, source_end);
+                    bool mutable_reference = modes[argument] == semantic::parameter_mode_t::mutable_reference;
+                    _deferred_argument_t made = {.node = path, .end = source_end, .first_index = builder->deferred_indexes.count, .record = true, .writable = mutable_reference, .at = builder->places.count,
+                                                 .write_back = UINT32_MAX, .type = types[argument], .span = true, .sliced = sliced, .through = deep, .source = _no_place(builder), .bounds = {}};
+                    if (deep)
+                    {
+                        _path_indexes(builder, path, source_end, &builder->deferred_indexes);
+                    }
+                    else
+                    {
+                        made.source = sliced ? _prefix_place(builder, path, source_end, _type(builder, _child(builder, path, end - 1))) : _place(builder, path);
+                    }
+                    if (sliced)
+                    {
+                        _wide_bounds(builder, _child(builder, path, end - 1), _range(builder, path), made.bounds);
+                    }
+                    _push(builder, &builder->deferred_arguments, made);
+                    _push(builder, &builder->places, _no_place(builder));
+                    continue;
+                }
                 bool through = modes[argument] != semantic::parameter_mode_t::value && _kind(builder, path) == node_kind_t::postfix && _through_element(builder, path, _count(builder, path));
                 if (through)
                 {
@@ -5059,6 +5125,24 @@ namespace pyco_script
             {
                 const _deferred_argument_t made = core::at(&builder->deferred_arguments, at);
                 const value_t *indexes = builder->deferred_indexes.data + made.first_index;
+                if (made.span)
+                {
+                    // The span made into a temporary from its source, writable for a `&mutable` parameter (its
+                    // array made its own), binding its source for the call (R23); a part of it sliced from that span
+                    // into another, the first consumed by the slice as a call would consume it (R27), since a slice
+                    // reads a span alone.
+                    _place_t spanned[2] = {_temporary(builder, made.type), made.through ? _written_place(builder, made.node, made.end, indexes, made.writable) : made.source};
+                    source::range_t span_range = _range(builder, made.node);
+                    _emit_places(builder, opcode_t::span_make, nullptr, 0, nullptr, 0, made.writable ? 1 : 0, span_range, spanned, 2);
+                    if (made.sliced)
+                    {
+                        _place_t sliced[2] = {_temporary(builder, made.type), spanned[0]};
+                        _emit_places(builder, opcode_t::span_slice, made.bounds, 2, nullptr, 0, made.writable ? 1 : 0, span_range, sliced, 2);
+                        spanned[0] = sliced[0];
+                    }
+                    core::at(&builder->places, made.at) = spanned[0];
+                    continue;
+                }
                 if (made.record)
                 {
                     core::at(&builder->places, made.at) = _written_place(builder, made.node, made.end, indexes, made.writable);
@@ -5073,14 +5157,18 @@ namespace pyco_script
                     {
                         before += _kind(builder, _child(builder, made.node, step)) == node_kind_t::bracket ? 1 : 0;
                     }
+                    // A scalar element of an array, a fixed array or a span (AQ267: a span's by its own rows, read
+                    // through the span parameter that holds it).
                     _place_t array = _written_place(builder, made.node, made.end - 1, indexes, made.writable);
                     bool fixed = is_fixed(builder->ir, _place_type(builder, array));
+                    bool span = is_span(builder->ir, _place_type(builder, array));
                     type_t element = made.type;
-                    uint32_t instruction = _emit_places(builder, fixed ? opcode_t::fixed_load : opcode_t::array_load, &indexes[before], 1, &element, 1, 0, reached, &array, 1);
+                    opcode_t load = span ? opcode_t::span_load : fixed ? opcode_t::fixed_load : opcode_t::array_load;
+                    uint32_t instruction = _emit_places(builder, load, &indexes[before], 1, &element, 1, 0, reached, &array, 1);
                     core::at(&builder->scratch, made.at) = instruction == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, instruction).first_result};
                     if (made.write_back != UINT32_MAX)
                     {
-                        core::at(&builder->write_back_elements, made.write_back) = {.array = array, .index = indexes[before], .fixed = fixed};
+                        core::at(&builder->write_back_elements, made.write_back) = {.array = array, .index = indexes[before], .fixed = fixed, .span = span};
                     }
                     continue;
                 }
@@ -5140,7 +5228,8 @@ namespace pyco_script
                 if (element.array.slot != 0)
                 {
                     value_t operands[2] = {element.index, written};
-                    _emit_places(builder, element.fixed ? opcode_t::fixed_store : opcode_t::array_store, operands, 2, nullptr, 0, 0, range, &element.array, 1);
+                    opcode_t store = element.span ? opcode_t::span_store : element.fixed ? opcode_t::fixed_store : opcode_t::array_store;
+                    _emit_places(builder, store, operands, 2, nullptr, 0, 0, range, &element.array, 1);
                 }
                 else if (field.slot != 0)
                 {
@@ -6086,6 +6175,14 @@ namespace pyco_script
             _place_t destination = builder->destination;
             builder->destination = _no_place(builder);
             bool fixed = is_fixed(builder->ir, array);
+            if (!_stopped(builder) && is_span(builder->ir, array))
+            {
+                // A span's `length()`, the one method it has (R11).
+                _place_t place = _through_element(builder, node, end - 2) ? _written_place(builder, node, end - 2, nullptr, false) : _prefix_place(builder, node, end - 2, array);
+                type_t result = TYPE_INT32;
+                uint32_t instruction = _emit_places(builder, opcode_t::span_length, nullptr, 0, &result, 1, 0, range, &place, 1);
+                return {instruction == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, instruction).first_result}, 1, 0, nullptr};
+            }
             if (_stopped(builder) || (!is_array(builder->ir, array) && !fixed))
             {
                 return {{0}, 0, 0, nullptr};
@@ -6402,14 +6499,30 @@ namespace pyco_script
             _place_t destination = builder->destination;
             builder->destination = _no_place(builder);
             bool fixed = is_fixed(builder->ir, array); // a fixed array's element in place (005/06 R2)
-            if (_stopped(builder) || (!is_array(builder->ir, array) && !fixed))
+            bool span = is_span(builder->ir, array);   // a span's where its storage holds it (005/07 R23)
+            if (_stopped(builder) || (!is_array(builder->ir, array) && !fixed && !span))
             {
                 return {{0}, 0, 0, nullptr};
             }
-            type_t element = fixed ? fixed_element(builder->ir, array) : array_element(builder->ir, array);
+            type_t element = fixed ? fixed_element(builder->ir, array) : span ? span_element(builder->ir, array) : array_element(builder->ir, array);
             uint32_t index_node = _child(builder, suffix, 0);
-            _place_t place = _kept_from(builder, _prefix_place(builder, node, end - 1, array), array, index_node, range);
+            _place_t place = span ? _prefix_place(builder, node, end - 1, array) : _kept_from(builder, _prefix_place(builder, node, end - 1, array), array, index_node, range);
             value_t index = _value(builder, index_node);
+            if (span && is_structure(element))
+            {
+                // A record element read: bound by its reference, then copied out whole (R23).
+                _place_t bound = {.slot = _new_slot(builder, slot_kind_t::element, element, 0), .first = builder->path.count, .count = 0};
+                _place_t places[2] = {bound, place};
+                _emit_places(builder, opcode_t::element_reference, &index, 1, nullptr, 0, 0, range, places, 2);
+                _place_t copied = destination.slot != 0 ? destination : _temporary(builder, element);
+                _copy(builder, copied, bound, range);
+                return {{0}, 1, copied.slot, nullptr};
+            }
+            if (span)
+            {
+                uint32_t instruction = _emit_places(builder, opcode_t::span_load, &index, 1, &element, 1, 0, range, &place, 1);
+                return {instruction == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, instruction).first_result}, 1, 0, nullptr};
+            }
             if (is_structure(element))
             {
                 _place_t places[2] = {destination.slot != 0 ? destination : _temporary(builder, element), place};
@@ -6446,6 +6559,28 @@ namespace pyco_script
         // slot. Its bounds are widened to 64 bits of their signedness, each a uint64's bits to the row, so a negative
         // one is outside; `..=`'s end is one past its last, wrapping for a signed bound (`0 ..= -1` empty) and
         // saturating for an unsigned one (an all-ones last stays outside).
+        // A slice's two bounds as a fixed array's and a span's rows take them (AQ184, 005/07 R23): each widened to 64
+        // bits of its signedness, a uint64's bits to the row, so a negative one is outside; `..=`'s end one past its
+        // last, wrapping for a signed bound (`0 ..= -1` empty) and saturating for an unsigned one (an all-ones last
+        // stays outside).
+        static void _wide_bounds(_builder_t *builder, uint32_t suffix, source::range_t range, value_t (&bounds)[2])
+        {
+            uint32_t first = _child(builder, suffix, 0);
+            uint32_t last = _child(builder, suffix, 1);
+            bounds[0] = _value(builder, first);
+            bounds[1] = _value(builder, last);
+            type_t bound = _type(builder, first);
+            type_t wide = is_signed(bound) ? TYPE_INT64 : TYPE_UINT64;
+            for (uint32_t index = 0; index < 2; index++)
+            {
+                bounds[index] = same(bound, wide) ? bounds[index] : _unary_operation(builder, opcode_t::convert, bounds[index], wide, range);
+            }
+            if ((_node(builder, suffix).flags & syntax::NODE_INCLUSIVE) != 0)
+            {
+                bounds[1] = _binary_operation(builder, is_signed(wide) ? opcode_t::wrapping_add : opcode_t::saturating_add, bounds[1], _constant(builder, wide, 1), wide, range);
+            }
+        }
+
         PYCO_SCRIPT_NOINLINE static uint32_t _fixed_slice(_builder_t *builder, uint32_t node, uint32_t end, type_t fixed)
         {
             const semantic::model_t *model = builder->model;
@@ -6463,18 +6598,8 @@ namespace pyco_script
             type_t array = _lowered(model, builder->ir, made);
             _place_t source = _prefix_place(builder, node, end - 1, fixed);
             source = _changes_nothing(builder, first) && _changes_nothing(builder, last) ? source : _kept(builder, source, fixed, range);
-            value_t bounds[2] = {_value(builder, first), {0}};
-            bounds[1] = _value(builder, last);
-            type_t bound = _type(builder, first);
-            type_t wide = is_signed(bound) ? TYPE_INT64 : TYPE_UINT64;
-            for (uint32_t index = 0; index < 2; index++)
-            {
-                bounds[index] = same(bound, wide) ? bounds[index] : _unary_operation(builder, opcode_t::convert, bounds[index], wide, range);
-            }
-            if ((_node(builder, suffix).flags & syntax::NODE_INCLUSIVE) != 0)
-            {
-                bounds[1] = _binary_operation(builder, is_signed(wide) ? opcode_t::wrapping_add : opcode_t::saturating_add, bounds[1], _constant(builder, wide, 1), wide, range);
-            }
+            value_t bounds[2] = {};
+            _wide_bounds(builder, suffix, range, bounds);
             _place_t places[2] = {destination.slot != 0 ? destination : _temporary(builder, array), source};
             _emit_places(builder, opcode_t::fixed_slice, bounds, 2, nullptr, 0, 0, range, places, 2);
             return places[0].slot;
@@ -6816,7 +6941,7 @@ namespace pyco_script
                 if (_kind(builder, suffix) == node_kind_t::bracket)
                 {
                     type_t array = _lowered(builder->model, builder->ir, semantic::type_of(builder->model, builder->file, suffix));
-                    if (!is_array(builder->ir, array) && !is_fixed(builder->ir, array))
+                    if (!is_array(builder->ir, array) && !is_fixed(builder->ir, array) && !is_span(builder->ir, array))
                     {
                         return false;
                     }
@@ -6848,7 +6973,7 @@ namespace pyco_script
                     continue;
                 }
                 type_t array = _place_type(builder, place);
-                type_t element = is_fixed(builder->ir, array) ? fixed_element(builder->ir, array) : array_element(builder->ir, array);
+                type_t element = is_fixed(builder->ir, array) ? fixed_element(builder->ir, array) : is_span(builder->ir, array) ? span_element(builder->ir, array) : array_element(builder->ir, array);
                 value_t at = indexes != nullptr ? indexes[taken++] : _value(builder, _child(builder, suffix, 0));
                 _place_t bound = {.slot = _new_slot(builder, slot_kind_t::element, element, 0), .first = builder->path.count, .count = 0};
                 _place_t places[2] = {bound, place};
@@ -6887,6 +7012,7 @@ namespace pyco_script
             value_t index;
             type_t element;
             bool fixed; // a fixed array's (005/06 R2), its element in place by fixed_load and fixed_store
+            bool span;  // a span's (005/07 R23): a scalar by span_load and span_store, a record through its reference
         };
 
         static bool _element_target(_builder_t *builder, uint32_t target, _element_target_t *found)
@@ -6898,12 +7024,13 @@ namespace pyco_script
             }
             uint32_t suffix = _child(builder, target, end - 1);
             type_t array = _lowered(builder->model, builder->ir, semantic::type_of(builder->model, builder->file, suffix)); // the checker's, there
-            if (!is_array(builder->ir, array) && !is_fixed(builder->ir, array))
+            if (!is_array(builder->ir, array) && !is_fixed(builder->ir, array) && !is_span(builder->ir, array))
             {
                 return false;
             }
             found->fixed = is_fixed(builder->ir, array);
-            found->element = found->fixed ? fixed_element(builder->ir, array) : array_element(builder->ir, array);
+            found->span = is_span(builder->ir, array);
+            found->element = found->fixed ? fixed_element(builder->ir, array) : found->span ? span_element(builder->ir, array) : array_element(builder->ir, array);
             found->array = _through_element(builder, target, end - 1) ? _written_place(builder, target, end - 1) : _prefix_place(builder, target, end - 1, array);
             found->index = _value(builder, _child(builder, suffix, 0));
             return true;
@@ -6912,6 +7039,21 @@ namespace pyco_script
         // A value stored into an array's element: a scalar's by array_store, a record's copied in from its place.
         static void _store_element(_builder_t *builder, const _element_target_t &target, value_t value, _place_t place, source::range_t range)
         {
+            if (target.span && is_structure(target.element))
+            {
+                // A span's record element written whole where it stands, through its reference bound for writing (R23).
+                _place_t bound = {.slot = _new_slot(builder, slot_kind_t::element, target.element, 0), .first = builder->path.count, .count = 0};
+                _place_t places[2] = {bound, target.array};
+                _emit_places(builder, opcode_t::element_reference, &target.index, 1, nullptr, 0, 1, range, places, 2);
+                _copy(builder, bound, place, range);
+                return;
+            }
+            if (target.span)
+            {
+                value_t operands[2] = {target.index, value};
+                _emit_places(builder, opcode_t::span_store, operands, 2, nullptr, 0, 0, range, &target.array, 1);
+                return;
+            }
             if (is_structure(target.element))
             {
                 _place_t places[2] = {target.array, place};
@@ -6925,7 +7067,8 @@ namespace pyco_script
         static value_t _load_element(_builder_t *builder, const _element_target_t &target, source::range_t range)
         {
             type_t element = target.element;
-            uint32_t instruction = _emit_places(builder, target.fixed ? opcode_t::fixed_load : opcode_t::array_load, &target.index, 1, &element, 1, 0, range, &target.array, 1);
+            opcode_t opcode = target.span ? opcode_t::span_load : target.fixed ? opcode_t::fixed_load : opcode_t::array_load;
+            uint32_t instruction = _emit_places(builder, opcode, &target.index, 1, &element, 1, 0, range, &target.array, 1);
             return instruction == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, instruction).first_result};
         }
 
@@ -7136,7 +7279,19 @@ namespace pyco_script
                 {
                     _place_t text = _temporary(builder, type);
                     _place_t loaded[2] = {text, element.array};
-                    _emit_places(builder, element.fixed ? opcode_t::fixed_load_record : opcode_t::array_load_record, &element.index, 1, nullptr, 0, 0, _range(builder, target), loaded, 2);
+                    if (element.span)
+                    {
+                        // A span's string element copied out through its reference (R23, AQ267: an array's row named
+                        // the span), appended to, and copied in through a writable one by `_store_element`.
+                        _place_t bound = {.slot = _new_slot(builder, slot_kind_t::element, type, 0), .first = builder->path.count, .count = 0};
+                        _place_t reached[2] = {bound, element.array};
+                        _emit_places(builder, opcode_t::element_reference, &element.index, 1, nullptr, 0, 0, _range(builder, target), reached, 2);
+                        _copy(builder, text, bound, _range(builder, target));
+                    }
+                    else
+                    {
+                        _emit_places(builder, element.fixed ? opcode_t::fixed_load_record : opcode_t::array_load_record, &element.index, 1, nullptr, 0, 0, _range(builder, target), loaded, 2);
+                    }
                     _place_t appended[2] = {text, _place(builder, _child(builder, node, 1))};
                     _emit_places(builder, opcode_t::string_append, nullptr, 0, nullptr, 0, 0, _token_range(builder, written), appended, 2);
                     _store_element(builder, element, value_t{0}, text, _range(builder, target));
@@ -7581,7 +7736,7 @@ namespace pyco_script
             uint32_t range = _child(builder, node, index + 1);
             if (_kind(builder, range) != node_kind_t::range)
             {
-                if (is_array(builder->ir, _type(builder, range)) || is_fixed(builder->ir, _type(builder, range)))
+                if (is_array(builder->ir, _type(builder, range)) || is_fixed(builder->ir, _type(builder, range)) || is_span(builder->ir, _type(builder, range)))
                 {
                     _for_array(builder, node, bindings, range);
                     return;
@@ -7774,7 +7929,11 @@ namespace pyco_script
             uint32_t count = _count(builder, node);
             type_t type = _type(builder, subject);
             bool fixed = is_fixed(builder->ir, type);
-            type_t element = fixed ? fixed_element(builder->ir, type) : array_element(builder->ir, type);
+            // A span is walked where its storage is, by value too, which the checker holds against writes (005/07 R24):
+            // its length by `span_length`, a scalar by `span_load`, a record bound by its reference and, by value,
+            // copied into its variable's slot.
+            bool span = is_span(builder->ir, type);
+            type_t element = fixed ? fixed_element(builder->ir, type) : span ? span_element(builder->ir, type) : array_element(builder->ir, type);
             source::range_t keyword = _keyword(builder, node);
             source::range_t range = _range(builder, subject);
             // A reference loop walks its array where it is, each record element bound in place (06 R4, R43), the
@@ -7784,14 +7943,14 @@ namespace pyco_script
             bool writable = reference && (_node(builder, node).flags & syntax::NODE_MUTABLE) != 0;
             _place_t items = reference && _through_element(builder, subject, _count(builder, subject)) ? _written_place(builder, subject, _count(builder, subject), nullptr, writable) : _place(builder, subject);
             // A fixed array whose body writes nothing in place from its variable is walked where it is (R6, AQ188).
-            bool in_place = reference || (fixed && items.slot != 0 && semantic::resolution_of(builder->model, builder->file, node) == semantic::resolution_t::fixed_walk_in_place);
+            bool in_place = reference || span || (fixed && items.slot != 0 && semantic::resolution_of(builder->model, builder->file, node) == semantic::resolution_t::fixed_walk_in_place);
             if (!in_place && (items.slot == 0 || items.count != 0 || core::at(&builder->function->slots, items.slot).kind != slot_kind_t::temporary))
             {
                 _place_t copy = _temporary(builder, type);
                 _copy(builder, copy, items, range);
                 items = copy;
             }
-            uint32_t instruction = fixed ? UINT32_MAX : _emit_places(builder, opcode_t::array_length, nullptr, 0, &TYPE_INT32, 1, 0, range, &items, 1);
+            uint32_t instruction = fixed ? UINT32_MAX : _emit_places(builder, span ? opcode_t::span_length : opcode_t::array_length, nullptr, 0, &TYPE_INT32, 1, 0, range, &items, 1);
             value_t length = fixed ? _constant(builder, TYPE_INT32, structure(builder->ir, type).length)
                                    : (instruction == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, instruction).first_result});
             value_t zero = _constant(builder, TYPE_INT32, 0);
@@ -7833,6 +7992,13 @@ namespace pyco_script
                 {
                     _emit_places(builder, opcode_t::element_reference, &current, 1, nullptr, 0, writable ? 1 : 0, keyword, places, 2);
                 }
+                else if (span)
+                {
+                    _place_t bound = {.slot = _new_slot(builder, slot_kind_t::element, element, 0), .first = builder->path.count, .count = 0};
+                    _place_t reached[2] = {bound, items};
+                    _emit_places(builder, opcode_t::element_reference, &current, 1, nullptr, 0, 0, keyword, reached, 2);
+                    _copy(builder, places[0], bound, keyword);
+                }
                 else
                 {
                     _emit_places(builder, fixed ? opcode_t::fixed_load_record : opcode_t::array_load_record, &current, 1, nullptr, 0, 0, keyword, places, 2);
@@ -7840,7 +8006,7 @@ namespace pyco_script
             }
             else if (value_variable != _NO_VARIABLE)
             {
-                instruction = _emit_places(builder, fixed ? opcode_t::fixed_load : opcode_t::array_load, &current, 1, &element, 1, 0, keyword, &items, 1);
+                instruction = _emit_places(builder, span ? opcode_t::span_load : fixed ? opcode_t::fixed_load : opcode_t::array_load, &current, 1, &element, 1, 0, keyword, &items, 1);
                 core::at(&builder->values, value_variable) = instruction == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, instruction).first_result};
             }
             if (index_variable != _NO_VARIABLE)
@@ -7853,7 +8019,7 @@ namespace pyco_script
             if (reference && writable && value_variable != _NO_VARIABLE)
             {
                 // A scalar element (R43's Q1): every write of its variable stored into the element at this index.
-                _push(builder, &builder->element_variables, _element_variable_t{.variable = value_variable, .items = items, .index = current, .fixed = fixed, .map = false});
+                _push(builder, &builder->element_variables, _element_variable_t{.variable = value_variable, .items = items, .index = current, .fixed = fixed, .map = false, .span = span});
             }
             _push_loop(builder, {.node = node, .region = loop, .merge = merge, .continue_join = advance, .header = NO_BLOCK, .header_variables = variables});
             _block(builder, _child(builder, node, count - 1));

@@ -82,6 +82,7 @@ namespace pyco_script
             array,           // `[]T` (09): its one operand, its element's type, structural, as an optional is (005/06 R1)
             fixed,           // `[N]T` (09): its element's type, then its length, structural (005/06 R2)
             map,             // `[K: V]` (09): its key's type, then its value's, structural (005/07 R1)
+            span,            // `span[T]` (11): its element's type, structural, a parameter's alone (005/07 R11)
         };
 
         // The built-in types have fixed handles, in type_kind_t's order, so a handle's kind is its value for them.
@@ -192,6 +193,11 @@ namespace pyco_script
         bool is_map(const type_table_t *table, type_t type);
         type_t map_key(const type_table_t *table, type_t map);
         type_t map_value(const type_table_t *table, type_t map);
+        // `span[T]` of `element`, interned: one type however it is spelled, a `&` or `&mutable` parameter's alone
+        // (005/07 R11).
+        [[nodiscard]] bool intern_span(type_table_t *table, type_t element, type_t *span);
+        bool is_span(const type_table_t *table, type_t type);
+        type_t span_element(const type_table_t *table, type_t span);
         type_t result_success(const type_table_t *table, type_t result);
         type_t result_error(const type_table_t *table, type_t result);
         // The type a value is below the checker (005/02 R6, 005/03 R1): its representation, and an enum's
@@ -257,6 +263,7 @@ namespace pyco_script
             built_in_type,          // the universe's scalar types
             built_in_function,      // the universe's functions, `built_in` says which
             unsupported_built_in,   // a universe name beyond M3's subset, `feature` says which; its use ends unsupported
+            span_type,              // the universe's `span`, a type of one type argument, a parameter's alone (11, 005/07 R11)
             module_name,            // a qualified import's name in its file (17): `target_module` is what it reaches
             imported_name,          // a selectively imported name in its file: `target` is what it names
             local,                  // a `:=` local of a function body (02)

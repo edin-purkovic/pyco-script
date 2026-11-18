@@ -1890,6 +1890,77 @@ namespace pyco_script
             return bytecode::trap_t::none;
         }
 
+        // ---- spans (plans/005-data 07 R23, R27, R28) ---------------------------------------------------------------
+
+        // A span made into `to` from the source the row names: a dynamic array's elements where its storage holds
+        // them, made its own first for a writable span (R5), which may run out of memory; a fixed array's in place; or
+        // a span's own. Its length and its element's size beside its address, the VM's own (R28): a length is at most
+        // R1's bound, and an empty one has no address.
+        static bytecode::trap_t _make_span(const context_t *context, uint8_t *to, uint8_t *from, uint32_t record, bool writable)
+        {
+            bytecode::record_t source = bytecode::record(bytecode::program(context->program), record);
+            bytecode::span_slot_t made = {};
+            if (source.kind == bytecode::record_kind_t::span)
+            {
+                memcpy(&made, from, sizeof(made));
+            }
+            else if (source.kind == bytecode::record_kind_t::fixed)
+            {
+                bytecode::fixed_shape_t shape = bytecode::fixed_shape(context->program, record);
+                made = {.address = from, .length = shape.length, .size = shape.stride};
+            }
+            else
+            {
+                uint32_t element = source.fields.data[0];
+                uint32_t length = _array_length(_word_at(from));
+                made = {.address = nullptr, .length = length, .size = static_cast<uint32_t>(_stride(context->program, element))};
+                if (length > 0)
+                {
+                    bytecode::array_header_t *header = writable ? _unique(context, from, element, length) : _array(_word_at(from));
+                    if (header == nullptr)
+                    {
+                        return bytecode::trap_t::out_of_memory;
+                    }
+                    made.address = header->elements;
+                }
+            }
+            memcpy(to, &made, sizeof(made));
+            return bytecode::trap_t::none;
+        }
+
+        // A part of the span at `from` made into `to` (R28), its bounds as a string's slice reads them
+        // (`_slice_range`), outside the span `index_out_of_bounds`.
+        static bytecode::trap_t _slice_span(uint8_t *to, const uint8_t *from, uint64_t first, uint64_t last, bool inclusive, bool is_unsigned)
+        {
+            bytecode::span_slot_t source = {};
+            memcpy(&source, from, sizeof(source));
+            uint64_t end = 0;
+            if (!_slice_range(first, last, inclusive, is_unsigned, source.length, &end))
+            {
+                return bytecode::trap_t::index_out_of_bounds;
+            }
+            bytecode::span_slot_t made = {.address = first == 0 ? source.address : source.address + first * source.size, .length = static_cast<uint32_t>(end - first), .size = source.size};
+            memcpy(to, &made, sizeof(made));
+            return bytecode::trap_t::none;
+        }
+
+        // An element of the span at `span` by reference (R23, R28): its index compared in full against the length, its
+        // address by the span's own size, which the verifier holds to the record's element and a debug build asserts.
+        static bytecode::trap_t _span_place(const context_t *context, const uint8_t *span, uint64_t index, uint32_t record, uint64_t *place)
+        {
+            bytecode::span_slot_t view = {};
+            memcpy(&view, span, sizeof(view));
+            if (index >= view.length)
+            {
+                return bytecode::trap_t::index_out_of_bounds;
+            }
+            PYCO_SCRIPT_ASSERT(view.size == _stride(context->program, bytecode::record(bytecode::program(context->program), record).fields.data[0]), "a span's size is its record's element's (R28)");
+            PYCO_SCRIPT_UNUSED(context);
+            PYCO_SCRIPT_UNUSED(record);
+            *place = reinterpret_cast<uint64_t>(view.address + index * view.size);
+            return bytecode::trap_t::none;
+        }
+
         static bytecode::trap_t _store_fixed(const context_t *context, uint8_t *fixed, const uint8_t *from, uint64_t index, uint32_t record)
         {
             bytecode::fixed_shape_t shape = bytecode::fixed_shape(context->program, record);
@@ -2328,6 +2399,26 @@ namespace pyco_script
                         continue;
                     }
                     top = {.left = reinterpret_cast<const uint8_t *>(_map(first)), .right = reinterpret_cast<const uint8_t *>(_map(second)), .type = _WALK_MAP_PAIRS, .next = 0};
+                    continue;
+                }
+                if (row.kind == bytecode::record_kind_t::span)
+                {
+                    // Two spans as two arrays (005/07 R23): their lengths, then element by element where their
+                    // storage holds them, counted as an array's are, since a span may be as long.
+                    bytecode::span_slot_t first = {};
+                    bytecode::span_slot_t second = {};
+                    memcpy(&first, top.left, sizeof(first));
+                    memcpy(&second, top.right, sizeof(second));
+                    if (first.length != second.length)
+                    {
+                        return _equality_t::unequal;
+                    }
+                    if (first.length == 0)
+                    {
+                        walk->count--;
+                        continue;
+                    }
+                    top = {.left = first.address, .right = second.address, .type = row.fields.data[0] | _WALK_ELEMENTS | _WALK_COUNTED, .next = first.length};
                     continue;
                 }
                 if (row.kind == bytecode::record_kind_t::fixed)
@@ -3850,6 +3941,15 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_COUNT(name)
 #endif
 
+        // A row's body, its format's, in a scope of its own that names its row as a constant, so a body a row of
+        // another family shares (07 R23's span rows) tells them apart by `if constexpr`, at no cost to the rows it
+        // serves.
+#define PYCO_SCRIPT_VM_ROW(name, format, page, result, operands, evaluation, kind, other) \
+    {                                                                                     \
+        [[maybe_unused]] constexpr opcode_t row_opcode = opcode_t::name;                  \
+        PYCO_SCRIPT_VM_BODY_##format(format, page, result, operands, evaluation, kind, other) \
+    }
+
         // A row's handler, by its format: a value-writing row's _value, a branch's _branch, and the control rows' own
         // code in _execute, `step` and `jump` here, being short.
 #define PYCO_SCRIPT_VM_VALUE(format, page, result, operands, evaluation, kind, other)                                                                                 \
@@ -3952,6 +4052,17 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_memory_copy(format, page, result, operands, evaluation, kind, other)                     \
     {                                                                                                              \
         _check<format_t::memory_copy, page_t::extended, type_class_t::none>(net, pc, registers);                   \
+        if constexpr (row_opcode == opcode_t::span_make || row_opcode == opcode_t::span_make_mutable)              \
+        {                                                                                                          \
+            trap = _make_span(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), reinterpret_cast<uint8_t *>(registers[_b(word)]), pc[1] >> 8, \
+                              row_opcode == opcode_t::span_make_mutable);                                          \
+            if (trap != bytecode::trap_t::none) [[unlikely]]                                                       \
+            {                                                                                                      \
+                goto _trapped;                                                                                     \
+            }                                                                                                      \
+            pc += _WORDS<format_t::memory_copy, page_t::extended>;                                                 \
+            PYCO_SCRIPT_VM_NEXT();                                                                                 \
+        }                                                                                                          \
         uint32_t record = pc[1] >> 8;                                                                              \
         uint8_t *to = reinterpret_cast<uint8_t *>(registers[_a(word)]);                                            \
         uint8_t *from = reinterpret_cast<uint8_t *>(registers[_b(word)]);                                          \
@@ -4131,6 +4242,12 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_string_measure(format, page, result, operands, evaluation, kind, other)                \
     {                                                                                                             \
         _check<format_t::string_measure, page_t::extended, type_class_t::none>(net, pc, registers);               \
+        if constexpr (row_opcode == opcode_t::span_length)                                                        \
+        {                                                                                                         \
+            registers[_a(word)] = reinterpret_cast<const bytecode::span_slot_t *>(registers[_b(word)])->length;   \
+            pc += _WORDS<format_t::string_measure, page_t::extended>;                                             \
+            PYCO_SCRIPT_VM_NEXT();                                                                                \
+        }                                                                                                         \
         registers[_a(word)] = _text_length(_word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)])));     \
         pc += _WORDS<format_t::string_measure, page_t::extended>;                                                 \
         PYCO_SCRIPT_VM_NEXT();                                                                                    \
@@ -4153,6 +4270,17 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_string_slice(format, page, result, operands, evaluation, kind, other)                                                  \
     {                                                                                                                                             \
         _check<format_t::string_slice, page_t::extended, type_class_t::none>(net, pc, registers);                                                 \
+        if constexpr (row_opcode == opcode_t::span_slice || row_opcode == opcode_t::span_slice_mutable)                                           \
+        {                                                                                                                                         \
+            trap = _slice_span(reinterpret_cast<uint8_t *>(registers[_a(word)]), reinterpret_cast<const uint8_t *>(registers[_b(word)]), registers[pc[1] & 0xFF], \
+                               registers[(pc[1] >> 8) & 0xFF], (pc[1] & bytecode::SLICE_INCLUSIVE) != 0, (pc[1] & bytecode::SLICE_UNSIGNED) != 0); \
+            if (trap != bytecode::trap_t::none) [[unlikely]]                                                                                      \
+            {                                                                                                                                     \
+                goto _trapped;                                                                                                                    \
+            }                                                                                                                                     \
+            pc += _WORDS<format_t::string_slice, page_t::extended>;                                                                               \
+            PYCO_SCRIPT_VM_NEXT();                                                                                                                \
+        }                                                                                                                                         \
         uint32_t second = pc[1];                                                                                                                  \
         uint64_t slice_source = _word_at(reinterpret_cast<const uint8_t *>(registers[_b(word)]));                                                         \
         uint64_t slice_end = 0;                                                                                                                            \
@@ -4339,6 +4467,17 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_element_at(format, page, result, operands, evaluation, kind, other)                                        \
     {                                                                                                                                 \
         _check<format_t::element_at, page_t::extended, type_class_t::none>(net, pc, registers);                                       \
+        if constexpr (row_opcode == opcode_t::span_element || row_opcode == opcode_t::span_element_mutable)                           \
+        {                                                                                                                             \
+            trap = _span_place(context, reinterpret_cast<const uint8_t *>(registers[_b(word)]), registers[_c<format_t::element_at, page_t::extended>(word, pc)], pc[1] >> 8, \
+                               &registers[_a(word)]);                                                                                 \
+            if (trap != bytecode::trap_t::none) [[unlikely]]                                                                          \
+            {                                                                                                                         \
+                goto _trapped;                                                                                                        \
+            }                                                                                                                         \
+            pc += _WORDS<format_t::element_at, page_t::extended>;                                                                     \
+            PYCO_SCRIPT_VM_NEXT();                                                                                                    \
+        }                                                                                                                             \
         trap = _element_place(context, word >> 24, reinterpret_cast<uint8_t *>(registers[_b(word)]), registers[_c<format_t::element_at, page_t::extended>(word, pc)], \
                               pc[1] >> 8, &registers[_a(word)]);                                                                      \
         if (trap != bytecode::trap_t::none) [[unlikely]]                                                                              \
@@ -4636,7 +4775,8 @@ namespace pyco_script
         _redispatch:
             switch (code)
             {
-#define PYCO_SCRIPT_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, writes, semantics) PYCO_SCRIPT_VM_HANDLER(name) PYCO_SCRIPT_VM_COUNT(name) PYCO_SCRIPT_VM_BODY_##format(format, page, result, operands, evaluation, kind, other)
+#define PYCO_SCRIPT_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, writes, semantics) \
+    PYCO_SCRIPT_VM_HANDLER(name) PYCO_SCRIPT_VM_COUNT(name) PYCO_SCRIPT_VM_ROW(name, format, page, result, operands, evaluation, kind, other)
 #include "../bytecode/opcodes.inc"
 #undef PYCO_SCRIPT_OPCODE
             default:
@@ -4648,7 +4788,8 @@ namespace pyco_script
             }
 #else
             PYCO_SCRIPT_VM_NEXT();
-#define PYCO_SCRIPT_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, writes, semantics) PYCO_SCRIPT_VM_HANDLER(name) PYCO_SCRIPT_VM_COUNT(name) PYCO_SCRIPT_VM_BODY_##format(format, page, result, operands, evaluation, kind, other)
+#define PYCO_SCRIPT_OPCODE(name, format, page, result, operands, traps, evaluation, kind, other, writes, semantics) \
+    PYCO_SCRIPT_VM_HANDLER(name) PYCO_SCRIPT_VM_COUNT(name) PYCO_SCRIPT_VM_ROW(name, format, page, result, operands, evaluation, kind, other)
 #include "../bytecode/opcodes.inc"
 #undef PYCO_SCRIPT_OPCODE
 #endif

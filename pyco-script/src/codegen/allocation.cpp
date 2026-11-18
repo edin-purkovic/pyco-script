@@ -294,19 +294,24 @@ namespace pyco_script
                    form == ir::form_t::array_record_load || form == ir::form_t::array_record_store || form == ir::form_t::array_record_push || form == ir::form_t::array_record_pop || form == ir::form_t::array_split ||
                    form == ir::form_t::fixed_load || form == ir::form_t::fixed_store || form == ir::form_t::fixed_record_load || form == ir::form_t::fixed_record_store || form == ir::form_t::fixed_fill ||
                    form == ir::form_t::fixed_record_fill || form == ir::form_t::fixed_slice || form == ir::form_t::array_call || form == ir::form_t::element_reference || form == ir::form_t::map_call ||
-                   form == ir::form_t::map_measure;
+                   form == ir::form_t::map_measure || form == ir::form_t::span_call;
         }
 
         // Whether access `access` of `row` only reads its slot, through a reference that a program constant's
         // read-only one may be (plans/005-data 06 R41): a whole slot's, of a row that takes references and reads it by
         // the closed table (`_slot_effect`), never a call's argument (the verifier's `argument_reference`) or a move's
-        // source. A row that wrote through it would be the verifier's `reference_mutable`.
+        // source. A row that wrote through it would be the verifier's `reference_mutable`. A read span's make reads its
+        // source in place too (005/07 R28): it binds a writable one alone, and the verifier pins no constant's cell.
         static bool _reads_in_place(const ir::instruction_t &row, uint32_t access, const ir::access_t &taken)
         {
             ir::form_t form = ir::operation_info(row.opcode).form;
             if (taken.index_count != 0 || !_takes_references(form) || form == ir::form_t::call || form == ir::form_t::move)
             {
                 return false;
+            }
+            if (row.opcode == ir::opcode_t::span_make)
+            {
+                return access == 1 && row.immediate == 0;
             }
             _slot_effect_t effect = _slot_effect(row.opcode);
             return effect == _slot_effect_t::reads || (effect == _slot_effect_t::writes_first && access > 0);
@@ -795,10 +800,12 @@ namespace pyco_script
                         return false;
                     }
                 }
-                else if (references && taken.index_count > 0)
+                else if (references && (taken.index_count > 0 || (access == 0 && (row.opcode == ir::opcode_t::span_load || row.opcode == ir::opcode_t::span_store))))
                 {
                     // A field path's reference (R22): a register of its own, the slot's reference or address and then
-                    // `address_field` to the field.
+                    // `address_field` to the field. A span's scalar element's (005/07 R23) likewise a register of its
+                    // own for the instruction, which its element's reference is made into, the span read from the
+                    // slot's reference or address.
                     state->access_feeds.data[row.first_access + access] = values + state->loads.count;
                     if (!core::push(&state->loads, _load_t{.constant = row.first_access + access, .loop = _NONE, .use = instruction, .kind = _load_kind_t::address, .slot = slot}))
                     {
@@ -975,9 +982,11 @@ namespace pyco_script
                     case ir::form_t::fixed_record_fill:
                     case ir::form_t::fixed_slice:
                     case ir::form_t::array_call:
-                    // A map's scalar key and value and a loop's position likewise (005/07).
+                    // A map's scalar key and value and a loop's position likewise (005/07), and a span's bounds, index
+                    // and scalar value (R23).
                     case ir::form_t::map_call:
                     case ir::form_t::map_measure:
+                    case ir::form_t::span_call:
                         // A string's offsets in registers, a constant loaded into one (005/05), and a text write's
                         // scalar value (R27).
                         for (uint32_t slot = 0; slot < row.operand_count; slot++)
@@ -1745,7 +1754,13 @@ namespace pyco_script
             case ir::opcode_t::zero:
                 return _slot_effect_t::zeroes;
             case ir::opcode_t::element_reference:
-                return _slot_effect_t::binds;
+            case ir::opcode_t::span_make:
+            case ir::opcode_t::span_slice:
+                return _slot_effect_t::binds; // a span made in its temporary from its source, made its own when writable
+            case ir::opcode_t::span_length:
+            case ir::opcode_t::span_load:
+            case ir::opcode_t::span_store:
+                return _slot_effect_t::reads; // the span's slot read; a store writes the storage another slot owns
             case ir::opcode_t::move:
                 return _slot_effect_t::moves;
             }

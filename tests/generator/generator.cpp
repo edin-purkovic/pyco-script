@@ -131,7 +131,7 @@ namespace pyco_script
                                                        "fixed locals", "fixed comparisons", "fixed fields", "fixed fills", "fixed slices", "fixed empties", "array methods", "array searches", "fixed methods",
                                                        "array reference loops", "element arguments", "trees built", "trees walked", "map locals", "map literals", "map inserts", "map removals",
                                                        "map reads", "map loops", "map reference loops", "map bindings", "map writes through this",
-                                                       "bound indexes"};
+                                                       "bound indexes", "span calls", "span writes"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -325,6 +325,7 @@ namespace pyco_script
             uint32_t fixed[_FIXED_NAMES]; // the root's fixed family (005/06-2b), with FEATURE_ARRAYS and FEATURE_STRUCTS
             uint32_t tree_number;       // the root's tree, `t_N :: struct { v int, kids []t_N }` (06 R25), with
                                         // FEATURE_ARRAYS and FEATURE_STRUCTS, or 0
+            uint32_t span_number;       // the root's span family, `p_N` and its kin (005/07 R23), with FEATURE_ARRAYS, or 0
             uint32_t counter_number;    // the root's counter, `k_N :: struct { m [int: int] }` and its mutable methods
                                         // (AQ260), with FEATURE_MAPS and FEATURE_STRUCTS, or 0
             uint64_t unbudgeted;        // the wide family's bytes, its declarations' and its statements', outside the budget
@@ -3183,6 +3184,46 @@ namespace pyco_script
             state->unbudgeted += state->out.bytes.count - before;
         }
 
+        // The span family (005/07 R11, R23), with FEATURE_ARRAYS: `p_N` folds a `&` span of ints, its length, its
+        // elements and its text's length by `^`; `p_N_fill` writes each element of a `&mutable` one, then its first
+        // from its last; `p_N_part` passes a part of its `&mutable` span on to `p_N_fill`, its first element to
+        // `p_N_bump` by `&mutable` and its last to `p_N_peek` by `&`, then reads it whole and compares it with itself.
+        // Only `_span_statement` calls them; outside the budget, as the counter is.
+        static void _write_spans(_state_t *state)
+        {
+            state->span_number = 0;
+            if (!_has(state, FEATURE_ARRAYS))
+            {
+                return;
+            }
+            uint64_t before = state->out.bytes.count;
+            state->span_number = _name(state);
+            _write_name(state, "p_", state->span_number);
+            _write(state, " :: function(&values span[int]) int {\n    total := values.length()\n    for value in values {\n        total = total ^ value\n    }\n"
+                          "    return total ^ \"{values}\".length()\n}\n\n");
+            _write_name(state, "p_", state->span_number);
+            _write(state, "_fill :: function(&mutable values span[int], seed int) {\n    for &mutable item in values {\n        item = item ^ seed\n    }\n"
+                          "    if values.length() > 0 {\n        values[0] = values[values.length() - 1] ^ seed\n    }\n}\n\n");
+            // A scalar element passed on by `&mutable` and by `&` (AQ267: each was an array's row over the span).
+            _write_name(state, "p_", state->span_number);
+            _write(state, "_bump :: function(&mutable item int, seed int) {\n    item = item ^ seed\n}\n\n");
+            _write_name(state, "p_", state->span_number);
+            _write(state, "_peek :: function(&item int) int {\n    return item\n}\n\n");
+            _write_name(state, "p_", state->span_number);
+            _write(state, "_part :: function(&mutable values span[int], seed int) int {\n    if values.length() > 1 {\n        ");
+            _write_name(state, "p_", state->span_number);
+            _write(state, "_fill(&mutable values[1 ..< values.length()], seed)\n    }\n    if values.length() > 0 {\n        ");
+            _write_name(state, "p_", state->span_number);
+            _write(state, "_bump(&mutable values[0], seed)\n        return ");
+            _write_name(state, "p_", state->span_number);
+            _write(state, "(values) ^ ");
+            _write_name(state, "p_", state->span_number);
+            _write(state, "_peek(values[values.length() - 1])\n    }\n    return ");
+            _write_name(state, "p_", state->span_number);
+            _write(state, "(values) ^ (if values == values then 1 else 0)\n}\n\n");
+            state->unbudgeted += state->out.bytes.count - before;
+        }
+
         // A literal's digits, from 1 to 99: a wide struct's leaves are not zero, so its node holds them.
         static void _write_leaf_value(_state_t *state)
         {
@@ -5965,6 +6006,93 @@ namespace pyco_script
             return true;
         }
 
+        // Whether the span family may be called where the generator is: in the root's file, outside a twin.
+        static bool _spans_here(const _state_t *state)
+        {
+            return state->span_number != 0 && state->module == 0 && state->twin == _twin_mode_t::none;
+        }
+
+        // A span's statement (005/07 R23, R27), in a block of its own: an array of 0 to 4 `int` expressions and a
+        // `[3]int`, the fixed array written whole through `p_N_fill`; each passed to `p_N` whole and in part, the
+        // parts' bounds literals within the array's length, `..<` and `..=`; a part of the array written through
+        // `p_N_fill`, and the array passed to `p_N_part`, which passes a part of its span on; all folded into an `int`
+        // local by `^`. False when there is no `int` local to fold into.
+        static bool _span_statement(_state_t *state)
+        {
+            _variable_t sink = {};
+            if (!_pick_variable(state, ir::TYPE_INT32, true, &sink))
+            {
+                return false;
+            }
+            uint64_t before = state->out.bytes.count;
+            _write(state, "{\n");
+            state->indent++;
+            uint32_t length = _below(state, 5);
+            uint32_t array = _wide_local(state);
+            if (length == 0)
+            {
+                _write(state, "[]int{}");
+            }
+            for (uint32_t element = 0; element < length; element++)
+            {
+                _write(state, element == 0 ? "[" : ", ");
+                _expression(state, ir::TYPE_INT32, 0);
+            }
+            _write(state, length > 0 ? "]\n" : "\n");
+            uint32_t fixed = _wide_local(state);
+            _write(state, "[3]int{}\n");
+            _write_indent(state);
+            _write_name(state, "p_", state->span_number);
+            _write_name(state, "_fill(&mutable v_", fixed);
+            _write(state, ", ");
+            _expression(state, ir::TYPE_INT32, 0);
+            _write(state, ")\n");
+            uint32_t first = _below(state, length + 1);
+            uint32_t last = first + _below(state, length - first + 1);
+            _write_indent(state);
+            _write_name(state, "v_", sink.number);
+            _write_name(state, " = v_", sink.number);
+            _write_name(state, " ^ p_", state->span_number);
+            _write_name(state, "(v_", array);
+            _write_name(state, ") ^ p_", state->span_number);
+            _write_name(state, "(v_", array);
+            _write(state, "[");
+            _write_unsigned(state, first);
+            _write(state, " ..< ");
+            _write_unsigned(state, last);
+            _write_name(state, "]) ^ p_", state->span_number);
+            _write_name(state, "(v_", fixed);
+            _write(state, "[1 ..= 2])\n");
+            _write_indent(state);
+            _write_name(state, "p_", state->span_number);
+            _write_name(state, "_fill(&mutable v_", array);
+            _write(state, "[");
+            _write_unsigned(state, first);
+            _write(state, " ..< ");
+            _write_unsigned(state, last);
+            _write(state, "], ");
+            _expression(state, ir::TYPE_INT32, 0);
+            _write(state, ")\n");
+            _write_indent(state);
+            _write_name(state, "v_", sink.number);
+            _write_name(state, " = v_", sink.number);
+            _write_name(state, " ^ p_", state->span_number);
+            _write_name(state, "_part(&mutable v_", array);
+            _write(state, ", ");
+            _expression(state, ir::TYPE_INT32, 0);
+            _write_name(state, ") ^ p_", state->span_number);
+            _write_name(state, "(v_", fixed);
+            _write_name(state, ") ^ v_", array);
+            _write(state, ".length()\n");
+            state->indent--;
+            _write_indent(state);
+            _write(state, "}");
+            _count(state, construct_t::span_call);
+            _count(state, construct_t::span_write);
+            state->unbudgeted += state->out.bytes.count - before; // outside the budget, as the family is
+            return true;
+        }
+
         // A tree's statement (06 R25), in a block of its own, folded into an `int` local:
         // - built: a tree given a child, pushed into that child's children and the child inserted before itself (each
         //   source meeting its destination, so copied first: AQ227), copied, a leaf three deep written in the copy, the
@@ -6424,7 +6552,10 @@ namespace pyco_script
             // The counter's one time in twelve, where it is (AQ260); drawn last, so a program without it draws as
             // before.
             bool counter = !strings && !arrays && !wide && !fixed && !tree && !maps && _counter_here(state) && _below(state, 12) == 0;
-            uint32_t pick = strings || arrays || wide || fixed || tree || maps || counter ? 0 : _below(state, 20);
+            // The span family's one time in twelve, where it is (005/07 R23); drawn last, so a program without it draws
+            // as before.
+            bool spans = !strings && !arrays && !wide && !fixed && !tree && !maps && !counter && _spans_here(state) && _below(state, 12) == 0;
+            uint32_t pick = strings || arrays || wide || fixed || tree || maps || counter || spans ? 0 : _below(state, 20);
             bool deep = depth >= state->options.statement_depth || _spent(state);
             if (strings)
             {
@@ -6446,7 +6577,10 @@ namespace pyco_script
             else if (counter && _counter_statement(state))
             {
             }
-            else if (wide || fixed || tree || counter)
+            else if (spans && _span_statement(state))
+            {
+            }
+            else if (wide || fixed || tree || counter || spans)
             {
                 _declaration(state, depth);
             }
@@ -7298,6 +7432,7 @@ namespace pyco_script
             _write_fixed(state);
             _write_tree(state);
             _write_counter(state);
+            _write_spans(state);
             _write_enumerations(state);
             if (_has(state, FEATURE_OPTIONALS))
             {

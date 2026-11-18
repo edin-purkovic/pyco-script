@@ -413,6 +413,14 @@ namespace pyco_script
             return verifier->record_words[_RECORD_WORDS * record + 2] == static_cast<uint32_t>(record_kind_t::map);
         }
 
+        // Whether a record's slot is a word no struct's field lies in (AQ262): an array's (06 R1, R4) or a map's (07
+        // R1), each listing its element's or its key's and value's types as fields at 0 for its layout alone, no place
+        // in the slot.
+        static bool _is_word_record(const _verifier_t *verifier, uint32_t record)
+        {
+            return _is_array(verifier, record) || _is_map(verifier, record);
+        }
+
         // A fixed array's length, its record's fourth word (06 R2).
         static uint32_t _fixed_length(const _verifier_t *verifier, uint32_t record)
         {
@@ -453,9 +461,10 @@ namespace pyco_script
             for (;;)
             {
                 // A string's word is no scalar's: read as one, an owned address would be a register's bits (plans/
-                // 005-data 05 R2), and written as one, a count unkept; nor an array's, whose one field is its element's
-                // type, no place in the slot (06 R1, R4).
-                if (_is_string(verifier, record) || _is_array(verifier, record))
+                // 005-data 05 R2), and written as one, a count unkept; nor an array's or a map's, whose fields are
+                // types, no place in the slot (06 R1, R4; AQ262: a map's int32 key was read and written at 0 through a
+                // reference to the map's own slot).
+                if (_is_string(verifier, record) || _is_word_record(verifier, record))
                 {
                     return false;
                 }
@@ -2974,8 +2983,9 @@ namespace pyco_script
             *within = false;
             for (uint32_t level = 0; level <= RECORD_DEPTH_MAXIMUM; level++)
             {
-                // No field reference into an enum, nor into an array, whose word is no struct's (plans/005-data 06 R4).
-                if (_is_enumeration(verifier, record) || _is_array(verifier, record))
+                // No field reference into an enum, nor into an array or a map, whose word is no struct's
+                // (plans/005-data 06 R4, AQ262).
+                if (_is_enumeration(verifier, record) || _is_word_record(verifier, record))
                 {
                     return UINT32_MAX;
                 }
@@ -5278,7 +5288,7 @@ namespace pyco_script
         // holds.
         static bool _holding_field(const _verifier_t *verifier, uint32_t holder, uint64_t offset, uint64_t size, uint64_t *at, uint32_t *inner)
         {
-            if (_is_enumeration(verifier, holder) || _is_array(verifier, holder))
+            if (_is_enumeration(verifier, holder) || _is_word_record(verifier, holder))
             {
                 return false;
             }

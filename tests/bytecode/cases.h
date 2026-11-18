@@ -228,6 +228,7 @@ void a_reference_inside_a_maps_value_pins_its_map(pyco_script::test::context_t *
 void array_records_name_any_record_but_a_cycle_of_arrays_alone(pyco_script::test::context_t *context);
 void a_record_pushed_from_its_arrays_holder_is_refused(pyco_script::test::context_t *context);
 void a_record_inserted_from_its_maps_holder_is_refused(pyco_script::test::context_t *context);
+void a_maps_word_is_no_field_of_its_slot(pyco_script::test::context_t *context);
 // R43 under R19: the pin pass linear in the code, 240 references live through a growing function of many blocks.
 void verifying_pins_is_linear(pyco_script::test::context_t *context);
 // R43: the pass at the ladder's top, flat and nested to the depth's most, for the auditor's figures.

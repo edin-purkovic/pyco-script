@@ -5651,3 +5651,63 @@ void constant_maps_cost_their_blocks_bytes(test::context_t *context)
     const char *const equals[2] = {"verifying a pool of equal strings beside a map", "loading it"};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, equals, 2, _measure_pool, const_cast<_pool_shape_t *>(&equal), 40000));
 }
+
+void a_maps_word_is_no_field_of_its_slot(test::context_t *context)
+{
+    // AQ262: a map's record lists its key's and its value's types as fields at 0, for its layout alone; its slot is one
+    // word, no place in it a field's. With record 0 [int32: int32] and record 2 [int32: point] (point record 1), a
+    // load or a store of an int32 at 0 through a reference to the first map's own slot, and a field reference at 0
+    // into the second's (a struct's walk took the last field at 0, the point, for a field there), are each refused;
+    // an int32 read at 0 of a point is accepted. (The long fuzz's mutant on
+    // 63b202d, seed 2302274748: a `map_value_element_mutable`'s register moved, so the next rows read and wrote the
+    // map's word as its int32 key, and the run broke memory.)
+    const uint32_t int32 = static_cast<uint32_t>(bytecode::type_t::int32);
+    const uint32_t KEY_VALUE[] = {int32, int32};
+    const uint32_t POINT[] = {int32, int32};
+    const uint32_t POINT_VALUED[] = {int32, bytecode::RECORD_BASE + 1};
+    const hand_record_t RECORDS[] = {{{KEY_VALUE, 2}, bytecode::record_kind_t::map}, {{POINT, 2}}, {{POINT_VALUED, 2}, bytecode::record_kind_t::map}};
+    const hand_memory_t MEMORY = {{RECORDS, 3}, {}, {}, {}, {}, {}};
+    const bytecode::slot_t SLOTS[] = {{bytecode::slot_kind_t::memory, 0, 0}, {bytecode::slot_kind_t::memory, 2, 8}, {bytecode::slot_kind_t::memory, 1, 16}};
+    struct trial_t
+    {
+        const char *name;
+        instruction_t reached;
+        bool accepted;
+        bytecode::rule_t rule;
+    };
+    // r0 the first map's slot, r1 the second's, r2 the point's, r3 an int32.
+    const trial_t TRIALS[] = {
+        {"an int32 loaded at 0 of a map's slot", {.opcode = opcode_t::load_through, .a = 3, .b = 0, .c = static_cast<uint8_t>(bytecode::type_t::int32), .d = 0, .word = 0}, false, bytecode::rule_t::reference_record},
+        {"an int32 stored at 0 of a map's slot", {.opcode = opcode_t::store_through, .a = 3, .b = 0, .c = static_cast<uint8_t>(bytecode::type_t::int32), .d = 0, .word = 0}, false, bytecode::rule_t::reference_record},
+        {"a field reference at 0 of a map's slot", {.opcode = opcode_t::address_field, .a = 3, .b = 1, .c = 0, .d = 0, .word = 0}, false, bytecode::rule_t::field_offset},
+        {"an int32 loaded at 0 of a point", {.opcode = opcode_t::load_through, .a = 3, .b = 2, .c = static_cast<uint8_t>(bytecode::type_t::int32), .d = 0, .word = 0}, true, bytecode::rule_t{}},
+    };
+    for (const trial_t &trial : TRIALS)
+    {
+        const instruction_t code[] = {
+            {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+            {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0u << 8},
+            {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 8},
+            {.opcode = opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = 2u << 8},
+            {.opcode = opcode_t::address_of, .a = 2, .b = 0, .c = 0, .d = 0, .word = 16},
+            {.opcode = opcode_t::zero, .a = 2, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+            {.opcode = opcode_t::load_immediate, .a = 3, .b = static_cast<uint8_t>(bytecode::type_t::int32), .c = 0, .d = 0, .word = 7},
+            trial.reached,
+            {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        };
+        const hand_function_t main_function = {.name = "main", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 4, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {code, 9},
+                                                .name_range = {}, .modes = {}, .slots = {SLOTS, 3}, .memory_size = 24, .counted_first = 0, .counted_count = 2};
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &main_function, 1, false, &program, &MEMORY));
+        bytecode::rejection_t rejection = {};
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
+        bool held = trial.accepted ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == trial.rule && rejection.offset == 14;
+        if (!held)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: verified %u, %.*s at function %u, offset %u\n", trial.name, static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        bytecode::destroy(&program);
+    }
+}

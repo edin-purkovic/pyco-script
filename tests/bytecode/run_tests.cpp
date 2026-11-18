@@ -53,6 +53,7 @@ static const test::case_t CASES[] = {
     {"array_records_name_any_record_but_a_cycle_of_arrays_alone", array_records_name_any_record_but_a_cycle_of_arrays_alone},
     {"a_record_pushed_from_its_arrays_holder_is_refused", a_record_pushed_from_its_arrays_holder_is_refused},
     {"a_record_inserted_from_its_maps_holder_is_refused", a_record_inserted_from_its_maps_holder_is_refused},
+    {"a_maps_word_is_no_field_of_its_slot", a_maps_word_is_no_field_of_its_slot},
     {"verifying_pins_is_linear", verifying_pins_is_linear, true},
     {"the_pins_cost_at_the_top", the_pins_cost_at_the_top, true},
     {"struct_constant_nodes_are_held", struct_constant_nodes_are_held},

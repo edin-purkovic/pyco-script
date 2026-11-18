@@ -144,7 +144,12 @@ struct _change_t
     uint32_t text_kind;     // a text form's mutation's: which of the nine, from 1 (005/05 R27)
     uint32_t array_kind;    // an array's mutation's: which of the seven, from 1 (005/06 R15, R41, R25)
     uint32_t element_kind;  // an element reference's mutation's: which of the seventeen, from 1 (005/06 R43)
-    uint32_t map_kind;      // a map's mutation's: which of the seven, from 1 (005/07 Q18, AQ255)
+    uint32_t map_kind;      // a map's mutation's: which of the ten, from 1 (005/07 Q18, AQ255, AQ262)
+    // An aimed mutation whose rule must fall at its own row (AQ262), its function and the row's word: a hole there
+    // could let the verifier refuse the mutant later by the same rule.
+    bool expects_here;
+    uint32_t expected_function;
+    uint32_t expected_offset;
 };
 
 constexpr uint32_t _ENUM_KINDS = 5;
@@ -153,7 +158,7 @@ constexpr uint32_t _STRING_KINDS = 6;
 constexpr uint32_t _TEXT_KINDS = 9;
 constexpr uint32_t _ARRAY_KINDS = 7;
 constexpr uint32_t _ELEMENT_KINDS = 19;
-constexpr uint32_t _MAP_KINDS = 7;
+constexpr uint32_t _MAP_KINDS = 10;
 
 // The block's 32-bit word at byte `offset`, read and written through memcpy, as the block's alignment may not hold.
 static uint32_t _word_at(const uint8_t *block, uint32_t offset)
@@ -1090,7 +1095,13 @@ static bool _has_map(const bytecode::program_t *program)
 // `address_of` made a program constant's cell (`_address_made_a_cell`); an insert's value made the map's own
 // reference (refused); and a `map_next`, or a binding's `map_find` (R20), made a `load_immediate` of a crafted
 // position, 0 to 7, into its register (AQ255): the verifier can't hold a position, so the mutant runs, and the
-// evaluator and the VM name the same entry at it, or both trap. False when the block has nothing of the kind drawn.
+// evaluator and the VM name the same entry at it, or both trap. And three aimed at a map's word (AQ262): a map's own
+// element row, `map_value_element[_mutable] a, b[c]`, b the map's reference and c an int32 position, made a row
+// through b at 0 that no field of a map's slot holds: 7 `load_through a, T, [b + 0]`, T the scalar a struct's walk
+// finds at 0 of the map's value, and 8 `store_through int32 [b + 0], c` where that scalar is an int32, each refused by
+// reference_record; 9 `address_field a, b, 0` where the value is a record, refused by field_offset. Each must be
+// refused at its own row: the hole AQ262 closed took them for the map's value's fields. False when the block has
+// nothing of the kind drawn.
 static bool _mutate_map(const bytecode::verified_program_t *verified, uint8_t *block, test::random_t *random, _change_t *change)
 {
     const bytecode::program_t *program = bytecode::program(verified);
@@ -1173,10 +1184,27 @@ static bool _mutate_map(const bytecode::verified_program_t *verified, uint8_t *b
             {
                 matches = at_hand.opcode == bytecode::opcode_t::map_next || at_hand.opcode == bytecode::opcode_t::map_find;
             }
+            else if (kind >= 7 && (at_hand.opcode == bytecode::opcode_t::map_value_element || at_hand.opcode == bytecode::opcode_t::map_value_element_mutable))
+            {
+                // The scalar a struct's walk finds at 0 of the map's value, its first field level by level down
+                // structs alone; for the field reference, a record value. The scalar is carried in `d`, unused here.
+                uint32_t map = at_hand.word >> 8;
+                uint32_t value = map < bytecode::record_count(program) ? bytecode::record(program, map).fields.data[1] : 0;
+                uint32_t scalar = value;
+                while (scalar >= bytecode::RECORD_BASE && bytecode::record(program, scalar - bytecode::RECORD_BASE).kind == bytecode::record_kind_t::structure &&
+                       bytecode::record(program, scalar - bytecode::RECORD_BASE).fields.count > 0)
+                {
+                    scalar = bytecode::record(program, scalar - bytecode::RECORD_BASE).fields.data[0];
+                }
+                matches = kind == 9 ? value >= bytecode::RECORD_BASE : kind == 8 ? scalar == static_cast<uint32_t>(bytecode::type_t::int32) : scalar < bytecode::TYPE_COUNT;
+                at_hand.d = static_cast<uint8_t>(scalar < bytecode::TYPE_COUNT ? scalar : 0);
+            }
             if (matches && test::below(random, ++found) == 0)
             {
                 offset = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(shown.code.data + at) - program->block);
                 instruction = at_hand;
+                change->expected_function = function;
+                change->expected_offset = at;
             }
         }
     }
@@ -1201,6 +1229,20 @@ static bool _mutate_map(const bytecode::verified_program_t *verified, uint8_t *b
         _set_word(block, offset + 4, test::below(random, 8), change);
         _set_word(block, offset, bytecode::code_of(bytecode::opcode_t::load_immediate) | static_cast<uint32_t>(instruction.a) << 8 | static_cast<uint32_t>(bytecode::type_t::int32) << 16, change);
         return true;
+    case 7:
+    case 8:
+    case 9:
+    {
+        // The element row's two words made a row through the map's reference at 0, refused at its own row.
+        instruction_t made = kind == 7   ? instruction_t{.opcode = bytecode::opcode_t::load_through, .a = instruction.a, .b = instruction.b, .c = instruction.d, .d = 0, .word = 0}
+                             : kind == 8 ? instruction_t{.opcode = bytecode::opcode_t::store_through, .a = instruction.c, .b = instruction.b, .c = instruction.d, .d = 0, .word = 0}
+                                         : instruction_t{.opcode = bytecode::opcode_t::address_field, .a = instruction.a, .b = instruction.b, .c = 0, .d = 0, .word = 0};
+        _set_instruction(block, offset, made, change);
+        change->expects = true;
+        change->expects_here = true;
+        change->expected = kind == 9 ? bytecode::rule_t::field_offset : bytecode::rule_t::reference_record;
+        return true;
+    }
     default:
         // The inserted value's register `c` made the map's reference, `a`.
         _set_byte(block, offset, 3, instruction.a, change);
@@ -4180,7 +4222,8 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         {
             what = "an aimed mutation that only a rejection fits was accepted";
         }
-        else if (change.expects && (verified != bytecode::verified_t::rejected || rejection.rule != change.expected))
+        else if (change.expects && (verified != bytecode::verified_t::rejected || rejection.rule != change.expected ||
+                                    (change.expects_here && (rejection.function != change.expected_function || rejection.offset != change.expected_offset))))
         {
             core::string_view_t rule = verified == bytecode::verified_t::rejected ? bytecode::rule_name(rejection.rule) : core::text("nothing, accepted");
             core::string_view_t expected = bytecode::rule_name(change.expected);
@@ -4202,9 +4245,16 @@ void bytecode_survives_mutated_programs(test::context_t *context)
             core::string_view_t anchor = chosen.example == _STRUCT_SEED ? core::text("a hand-built struct program") : specification.examples.data[chosen.example].anchor;
             printf("the bytecode fuzz, seed %llu, iteration %u: example %u (#%.*s), %s, %s at byte %u, 0x%llx to 0x%llx: %s\n", static_cast<unsigned long long>(seed), step, chosen.example, static_cast<int>(anchor.length), anchor.data,
                    chosen.optimized ? "optimized" : "at O0", _MUTATION_NAMES[static_cast<uint32_t>(change.mutation)], change.offset, static_cast<unsigned long long>(change.before), static_cast<unsigned long long>(change.after), what);
-            // The mutant as it stands, so a finding's block is read from the log, not rebuilt from its seed.
+            // The mutant as it stands when it was accepted, so a finding's block is read from the log, not rebuilt from
+            // its seed; a rejected one was never loaded, so its unverified block is no listing's, and the original's is
+            // shown, the change at the byte above (AQ262: listing the rejected mutant's empty program read past null).
             core::string_builder_t listing = {.bytes = {.allocator = context->allocator}};
-            if (bytecode::disassemble(bytecode::program(&verified_program), nullptr, &listing))
+            bool loaded = verified == bytecode::verified_t::accepted;
+            if (!loaded)
+            {
+                printf("the mutant was not loaded; the original block, the change at the byte above:\n");
+            }
+            if (bytecode::disassemble(loaded ? bytecode::program(&verified_program) : original, nullptr, &listing))
             {
                 printf("%.*s\n", static_cast<int>(listing.bytes.count), reinterpret_cast<const char *>(listing.bytes.data));
             }
@@ -4265,8 +4315,8 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, array_kinds[kind] > 0);
     }
     printf("pyco-script-spec-tests: the bytecode fuzz's map mutations (005/07 Q18): a map's length %u, two keys made equal %u, a row's record %u, a word loaded as a scalar %u, an address made a constant's cell %u, an "
-           "inserted value its map's reference %u, a position crafted %u\n",
-           map_kinds[0], map_kinds[1], map_kinds[2], map_kinds[3], map_kinds[4], map_kinds[5], map_kinds[6]);
+           "inserted value its map's reference %u, a position crafted %u; aimed at its word (AQ262): a scalar loaded at 0 %u, stored at 0 %u, a field referenced at 0 %u\n",
+           map_kinds[0], map_kinds[1], map_kinds[2], map_kinds[3], map_kinds[4], map_kinds[5], map_kinds[6], map_kinds[7], map_kinds[8], map_kinds[9]);
     for (uint32_t kind = 0; kind < _MAP_KINDS && count >= 2000; kind++)
     {
         PYCO_SCRIPT_CHECK(context, map_kinds[kind] > 0);

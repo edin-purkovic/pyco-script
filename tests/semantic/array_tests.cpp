@@ -578,3 +578,74 @@ void folds_are_held_to_compile_time_limits(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, peaks[1] <= peaks[0] + peaks[0] / 8);
     }
 }
+
+void cycles_through_composed_types_are_e0210(test::context_t *context)
+{
+    // AQ271: a constant whose value reaches a struct by value through a composed type depends on that struct's layout,
+    // its fields' types, so a length naming the constant is a cycle (E0210 at the first field in it, labelled at the
+    // constant): through an optional, a fixed array, a constant holding one, an alias and a distinct type over each,
+    // and an enum's payload. Before the fix each compiled with the error type in its model and nothing reported. An
+    // array's elements and a map's values are held apart, so a constant through them is no cycle and compiles.
+    const char *const HOLDER = "holder :: struct { cells [N]int, size int = 4 }\n\n";
+    struct shape_t
+    {
+        const char *name;
+        const char *constants;
+        const char *listing;
+    };
+    const char *const AT_THREE = "E0210 main.pyco:1 `cells`\n  label main.pyco:3 `N` in the cycle\n";
+    const char *const AT_FIVE = "E0210 main.pyco:1 `cells`\n  label main.pyco:5 `N` in the cycle\n";
+    const shape_t SHAPES[] = {
+        {"the fuzz's mutant", "N ::?holder{}.size\n", AT_THREE},
+        {"an optional's value", "N :: ?holder{}?.size ?? 1\n", AT_THREE},
+        {"a fixed array's element", "N :: [2]holder{}[0].size\n", AT_THREE},
+        {"a constant holding an optional", "EMPTY :: ?holder{}\n\nN :: if EMPTY == none then 1 else 2\n",
+         "E0210 main.pyco:1 `cells`\n  label main.pyco:3 `EMPTY` in the cycle\n  label main.pyco:5 `N` in the cycle\n"},
+        {"an alias of an optional", "maybe :: ?holder\n\nN :: maybe{}?.size ?? 1\n", AT_FIVE},
+        {"a distinct fixed array", "pair :: distinct [2]holder\n\nN :: if pair{} == pair{} then 1 else 2\n", AT_FIVE},
+        {"an enum's payload", "shape :: enum { empty, boxed(inner holder) }\n\nN :: if ?shape{} == none then 1 else 2\n", AT_FIVE},
+        {"a struct holding it", "outer :: struct { inner holder }\n\nN :: if ?outer{} == none then 1 else 2\n", AT_FIVE},
+        {"a struct's field of a composed type", "outer :: struct { inner ?[2]holder }\n\nN :: if outer{}.inner == none then 1 else 2\n", AT_FIVE},
+        {"no cycle: an array's elements", "N :: []holder{}.length() + 2\n", ""},
+        {"no cycle: a map's values", "N :: [string: holder]{}.length() + 3\n", ""},
+        {"no cycle: an optional array", "EMPTY :: ?[]holder{}\n\nN :: if EMPTY == none then 1 else 2\n", ""},
+        {"an array literal's element", "N :: [?holder{}].length()\n", AT_THREE},
+        {"a map literal's value", "N :: [1: ?holder{}].length()\n", AT_THREE},
+        {"a result's success", "failure :: enum { bad }\n\noutcome :: holder or failure\n\nN :: if outcome{} == outcome{} then 1 else 2\n",
+         "E0210 main.pyco:1 `cells`\n  label main.pyco:7 `N` in the cycle\n"},
+        // AQ280: a value of a type made with no literal, by each form of 18 that names a type in a constant's
+        // expression: an enum's case (with no payload, with one, and through a constant), a conversion to an alias
+        // and to a distinct type, and a type argument. A script call names no type; its case ends `unsupported`
+        // (compile-time calls), so its empty listing holds nothing about a cycle. Once a script call is constant, its
+        // result's type and its body's types join the walk (AQ283).
+        {"an enum's case", "wrap :: enum { empty, full(inside holder) }\n\nN :: if wrap.empty == wrap.empty then 1 else 2\n", AT_FIVE},
+        {"an enum's case with a payload", "wrap :: enum { empty, count(n int), full(inside holder) }\n\nN :: if wrap.count(1) == wrap.empty then 1 else 2\n", AT_FIVE},
+        {"a constant holding a case", "wrap :: enum { empty, full(inside holder) }\n\nKEPT :: wrap.empty\n\nN :: if KEPT == KEPT then 1 else 2\n",
+         "E0210 main.pyco:1 `cells`\n  label main.pyco:5 `KEPT` in the cycle\n  label main.pyco:7 `N` in the cycle\n"},
+        {"a conversion to an alias", "maybe :: ?holder\n\nN :: if maybe(none) == none then 1 else 2\n", AT_FIVE},
+        {"a conversion to a distinct type", "maybe :: distinct ?holder\n\nN :: if maybe(none) == maybe(none) then 1 else 2\n", AT_FIVE},
+        {"a type argument", "empty :: function[T]() ?T {\n    return none\n}\n\nN :: if empty[holder]() == none then 1 else 2\n",
+         "E0210 main.pyco:1 `cells`\n  label main.pyco:7 `N` in the cycle\n"},
+        {"a script call's result", "empty :: function() ?holder {\n    return none\n}\n\nN :: if empty() == none then 1 else 2\n", ""},
+        {"no cycle: a case of an array's payload", "wrap :: enum { empty, many(items []holder) }\n\nN :: if wrap.empty == wrap.empty then 1 else 2\n", ""},
+        {"no cycle: an index's constant", "ITEMS :: [3, 4]\n\nAT :: 1\n\nN :: ITEMS[AT]\n", "W0203 main.pyco:1 `holder`\n"},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(SHAPES); index++)
+    {
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        PYCO_SCRIPT_REQUIRE(context, core::append(&text, core::text(HOLDER)) && core::append(&text, core::text(SHAPES[index].constants)) &&
+                                         core::append(&text, core::text("\nmain :: function() int {\n    return N\n}\n")) && core::append_byte(&text, 0));
+        const program_case_t one = {.name = SHAPES[index].name, .files = {{"main.pyco", reinterpret_cast<const char *>(text.bytes.data)}}, .count = 1, .listing = SHAPES[index].listing};
+        run_programs(context, &one, 1, "main", __FILE__, __LINE__);
+        core::destroy(&text.bytes);
+    }
+    // AQ280: a type argument to another module's function; that module's own types need no constant of this one (17's
+    // imports are acyclic), so only its brackets are walked.
+    const program_case_t QUALIFIED = {
+        .name = "a type argument to another module's function",
+        .files = {{"main.pyco", "import shapes\n\nholder :: struct { cells [N]int, size int = 4 }\n\nN :: if shapes.empty[holder]() == none then 1 else 2\n\nmain :: function() int {\n    return N\n}\n"},
+                  {"shapes.pyco", "export empty :: function[T]() ?T {\n    return none\n}\n"}},
+        .count = 2,
+        .listing = "E0210 main.pyco:3 `cells`\n  label main.pyco:5 `N` in the cycle\n"};
+    run_programs(context, &QUALIFIED, 1, "main", __FILE__, __LINE__);
+}

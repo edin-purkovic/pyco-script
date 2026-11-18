@@ -540,6 +540,43 @@ PYCO_SCRIPT_OPCODE(span_length, string_measure, extended, int32, address, 0, non
 // reference: every row reads it as it reads a slot, and none writes, moves or passes it (the verifier).
 PYCO_SCRIPT_OPCODE(constant_address, constant_address, extended, address, none, 0, none, none, none, none, "a = the address of the program constant's cell the second word names, read-only")
 
+// Vectors (plans/005-data 08 R19, R23): one row a vector operation, each of the `vector` format, every vector an
+// address in a register, n the second word's, the routine core/vectors.h's fixed form for it. A float vector's rows
+// never trap; an int vector's trap per component in order, nothing written then (Q4). Its equality is
+// `equal_records`, its bytes (R1). All extended (R19).
+PYCO_SCRIPT_OPCODE(vector_add, vector, extended, none, address, 0, none, none, none, a, "a's vector = b's + c's, component by component")
+PYCO_SCRIPT_OPCODE(vector_subtract, vector, extended, none, address, 0, none, none, none, a, "a's vector = b's - c's")
+PYCO_SCRIPT_OPCODE(vector_multiply, vector, extended, none, address, 0, none, none, none, a, "a's vector = b's * c's")
+PYCO_SCRIPT_OPCODE(vector_divide, vector, extended, none, address, 0, none, none, none, a, "a's vector = b's / c's")
+PYCO_SCRIPT_OPCODE(vector_scale, vector, extended, none, address, 0, none, none, none, a, "a's vector = b's * the scalar c")
+PYCO_SCRIPT_OPCODE(vector_divide_scalar, vector, extended, none, address, 0, none, none, none, a, "a's vector = b's / the scalar c")
+PYCO_SCRIPT_OPCODE(vector_scalar_divide, vector, extended, none, address, 0, none, none, none, a, "a's vector = the scalar c / each of b's")
+PYCO_SCRIPT_OPCODE(vector_negate, vector, extended, none, address, 0, none, none, none, a, "a's vector = -b's")
+PYCO_SCRIPT_OPCODE(vector_absolute, vector, extended, none, address, 0, none, none, none, a, "a's vector = abs(b's)")
+PYCO_SCRIPT_OPCODE(vector_minimum, vector, extended, none, address, 0, none, none, none, a, "a's vector = min(b's, c's)")
+PYCO_SCRIPT_OPCODE(vector_maximum, vector, extended, none, address, 0, none, none, none, a, "a's vector = max(b's, c's)")
+PYCO_SCRIPT_OPCODE(vector_clamp, vector, extended, none, address, 0, none, none, none, a, "a's vector = clamp(b's, c's, d's)")
+PYCO_SCRIPT_OPCODE(vector_equal, vector, extended, boolean, address, 0, none, none, none, none, "a = b's vector == c's, by IEEE per component")
+PYCO_SCRIPT_OPCODE(ivector_add, vector, extended, none, address, TRAP_INTEGER_OVERFLOW, none, none, none, a, "a's vector = b's + c's, trapping per component in order")
+PYCO_SCRIPT_OPCODE(ivector_subtract, vector, extended, none, address, TRAP_INTEGER_OVERFLOW, none, none, none, a, "a's vector = b's - c's, trapping per component in order")
+PYCO_SCRIPT_OPCODE(ivector_multiply, vector, extended, none, address, TRAP_INTEGER_OVERFLOW, none, none, none, a, "a's vector = b's * c's, trapping per component in order")
+PYCO_SCRIPT_OPCODE(ivector_divide, vector, extended, none, address, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO, none, none, none, a, "a's vector = b's / c's, trapping per component in order")
+PYCO_SCRIPT_OPCODE(ivector_remainder, vector, extended, none, address, TRAP_DIVISION_BY_ZERO, none, none, none, a, "a's vector = b's % c's, trapping per component in order")
+PYCO_SCRIPT_OPCODE(ivector_scale, vector, extended, none, address, TRAP_INTEGER_OVERFLOW, none, none, none, a, "a's vector = b's * the scalar c, trapping per component in order")
+PYCO_SCRIPT_OPCODE(ivector_divide_scalar, vector, extended, none, address, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO, none, none, none, a, "a's vector = b's / the scalar c, trapping per component in order")
+PYCO_SCRIPT_OPCODE(ivector_scalar_divide, vector, extended, none, address, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO, none, none, none, a, "a's vector = the scalar c / each of b's, trapping per component in order")
+PYCO_SCRIPT_OPCODE(ivector_remainder_scalar, vector, extended, none, address, TRAP_DIVISION_BY_ZERO, none, none, none, a, "a's vector = b's % the scalar c, trapping per component in order")
+PYCO_SCRIPT_OPCODE(ivector_scalar_remainder, vector, extended, none, address, TRAP_DIVISION_BY_ZERO, none, none, none, a, "a's vector = the scalar c % each of b's, trapping per component in order")
+PYCO_SCRIPT_OPCODE(ivector_negate, vector, extended, none, address, TRAP_INTEGER_OVERFLOW, none, none, none, a, "a's vector = -b's, trapping on a component's minimum")
+PYCO_SCRIPT_OPCODE(ivector_absolute, vector, extended, none, address, TRAP_INTEGER_OVERFLOW, none, none, none, a, "a's vector = abs(b's), trapping on a component's minimum")
+PYCO_SCRIPT_OPCODE(ivector_minimum, vector, extended, none, address, 0, none, none, none, a, "a's vector = min(b's, c's)")
+PYCO_SCRIPT_OPCODE(ivector_maximum, vector, extended, none, address, 0, none, none, none, a, "a's vector = max(b's, c's)")
+PYCO_SCRIPT_OPCODE(ivector_clamp, vector, extended, none, address, 0, none, none, none, a, "a's vector = clamp(b's, c's, d's)")
+PYCO_SCRIPT_OPCODE(vector_to_ivector, vector, extended, none, address, TRAP_CONVERSION_OUT_OF_RANGE, none, none, none, a, "a's ivec = b's vec, each component truncated, trapping in order")
+PYCO_SCRIPT_OPCODE(ivector_to_vector, vector, extended, none, address, 0, none, none, none, a, "a's vec = b's ivec, each component rounded to nearest")
+PYCO_SCRIPT_OPCODE(swizzle_read, vector, extended, none, address, 0, none, none, none, a, "a's vector = b's at the lanes")
+PYCO_SCRIPT_OPCODE(swizzle_write, vector, extended, none, address, 0, none, none, none, a, "a's vector at the lanes = b's")
+
 // Control (R4, 06 R5). `jump_table` is the IR's `switch`; `step` counts V14's step at a loop body's entry; `call`
 // checks the depth, then counts its step, then enters the callee with its window at register a, b arguments in, c
 // results back there; `return_values` gives its caller the b registers from a; `trap` raises the trap in a; `extended`

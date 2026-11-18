@@ -216,8 +216,8 @@ row('SP30 a read span\'s constant source copied into a temporary', 'pyco-script/
     suite_name='codegen')
 # The verifier's text form of a span named.
 row('SP31 a span\'s text form unnamed (text_form_name)', BVR,
-    '                   kind == text_kind_t::map || kind == text_kind_t::span; // a span\'s, for its empty text',
-    '                   kind == text_kind_t::map; // a span\'s, for its empty text',
+    '                   kind == text_kind_t::map || kind == text_kind_t::span || // a span\'s, for its empty text',
+    '                   kind == text_kind_t::map || // a span\'s, for its empty text',
     suite_name='spec')
 # The checker.
 row('SP32 a by-value loop over a span holding nothing (R24, E1101)', 'pyco-script/src/semantic/bodies.cpp',

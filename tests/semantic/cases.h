@@ -119,6 +119,7 @@ void array_methods_and_loops_are_checked(pyco_script::test::context_t *context);
 void arrays_are_fields_of_structs(pyco_script::test::context_t *context);
 void types_may_hold_arrays_of_themselves(pyco_script::test::context_t *context);
 void fixed_arrays_are_checked(pyco_script::test::context_t *context);
+void cycles_through_composed_types_are_e0210(pyco_script::test::context_t *context);
 void fixed_lengths_resolve_across_modules_and_chains(pyco_script::test::context_t *context);
 void alias_roads_count_at_their_depth(pyco_script::test::context_t *context);
 void values_without_elements_are_e0914(pyco_script::test::context_t *context);
@@ -135,6 +136,15 @@ void spans_are_read_and_written_as_arrays(pyco_script::test::context_t *context)
 void a_part_of_a_span_is_an_argument_alone(pyco_script::test::context_t *context);
 void span_loops_and_parts_hold_their_paths(pyco_script::test::context_t *context);
 void map_constants_fold(pyco_script::test::context_t *context);
+// vector_tests.cpp: the vectors in the checker (15, plans/005-data 08-1).
+void vectors_are_made_by_one_rule(pyco_script::test::context_t *context);
+void vector_components_and_swizzles_are_read(pyco_script::test::context_t *context);
+void vector_operators_are_the_tables(pyco_script::test::context_t *context);
+void vector_functions_and_keys(pyco_script::test::context_t *context);
+void vector_components_and_swizzles_are_written(pyco_script::test::context_t *context);
+void vector_literals_defaults_and_constants(pyco_script::test::context_t *context);
+void vector_optionals_compile_whole(pyco_script::test::context_t *context);
+void a_bit_cast_of_no_scalar_is_e0318(pyco_script::test::context_t *context);
 // conversion_tests.cpp: every conversion by its target's kind and its operand's (AQ176).
 void conversions_cover_every_pair(pyco_script::test::context_t *context);
 // scale_tests.cpp: long inputs, each a cost paid once per item of a program (003-05-2's AL1-AL2 and their sweep).

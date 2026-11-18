@@ -41,6 +41,7 @@ void the_verifier_refuses_broken_string_forms(pyco_script::test::context_t *cont
 void conversions_run_to_their_values(pyco_script::test::context_t *context);
 // ir/array_tests.cpp: dynamic arrays run as values (005/06), every count released.
 void arrays_run_as_values(pyco_script::test::context_t *context);
+void compound_writes_through_an_element_keep_04s_order(pyco_script::test::context_t *context);
 void a_deep_tree_is_written_whole(pyco_script::test::context_t *context);
 void a_listed_fixed_constant_of_one_scalar_is_filled(pyco_script::test::context_t *context);
 void maps_run_as_values(pyco_script::test::context_t *context);
@@ -107,3 +108,6 @@ void optimizing_deciding_ifs_scales_linearly(pyco_script::test::context_t *conte
 void functions_past_e9908_are_not_built(pyco_script::test::context_t *context);
 void builder_stack_at_the_nesting_limit(pyco_script::test::context_t *context);
 void a_function_builds_alone(pyco_script::test::context_t *context);
+// vector_tests.cpp (plans/005-data 08)
+void vectors_run_as_15_says(pyco_script::test::context_t *context);
+void a_vectors_text_takes_no_specifier(pyco_script::test::context_t *context);

@@ -66,7 +66,12 @@ void an_interrupt_from_another_thread_stops_a_run(pyco_script::test::context_t *
 void limits_change_between_entries(pyco_script::test::context_t *context);
 void a_refusal_anywhere_in_the_api_ends_clean(pyco_script::test::context_t *context);
 void a_refusal_anywhere_in_a_failing_compile_ends_clean(pyco_script::test::context_t *context);
-void a_refusal_anywhere_in_the_checker_ends_clean(pyco_script::test::context_t *context);
+// The checker's refusal sweep in five parts (plans/005-data 08 R22, AQ269).
+void a_refusal_in_the_checkers_messages_ends_clean(pyco_script::test::context_t *context);
+void a_refusal_in_the_checkers_optional_paths_ends_clean_at_even_fillers(pyco_script::test::context_t *context);
+void a_refusal_in_the_checkers_optional_paths_ends_clean_at_odd_fillers(pyco_script::test::context_t *context);
+void a_refusal_in_the_checkers_array_paths_ends_clean_at_even_fillers(pyco_script::test::context_t *context);
+void a_refusal_in_the_checkers_array_paths_ends_clean_at_odd_fillers(pyco_script::test::context_t *context);
 void a_refused_listing_ends_the_compile_refused_whatever_the_host_answers(pyco_script::test::context_t *context);
 
 // api/fuzz_tests.cpp: random operations over pools of compilers, programs and contexts, interrupted at random (R9), and

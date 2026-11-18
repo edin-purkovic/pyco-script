@@ -169,7 +169,9 @@ bool lists_as(test::context_t *context, const compiled_program_t *compiled, cons
     bool accounted = !compiled->checked || errors_accounted_for(&compiled->model);
     if (!accounted)
     {
-        printf("`%s` ends `compiled` with no error reported, and its model holds the error type or an erroneous symbol: an error went unreported (V3)\n", name);
+        // AQ278: the net's own verdict named as it is, so a `faulted` compile does not read as one built from.
+        bool faulted = compiled->model.status == semantic::status_t::faulted;
+        printf("`%s` ends `%s` with no error reported, and its model holds the error type or an erroneous symbol: an error went unreported (V3)\n", name, faulted ? "faulted" : "compiled");
     }
     core::destroy(&out);
     return same && accounted;

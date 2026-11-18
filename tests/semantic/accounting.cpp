@@ -6,6 +6,11 @@ using namespace pyco_script;
 
 bool errors_accounted_for(const semantic::model_t *model)
 {
+    // The checker's own finding of the same fault (AQ271): never accounted for.
+    if (model->status == semantic::status_t::faulted)
+    {
+        return false;
+    }
     if (model->status != semantic::status_t::compiled)
     {
         return true;

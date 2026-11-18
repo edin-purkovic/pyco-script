@@ -131,7 +131,8 @@ namespace pyco_script
                                                        "fixed locals", "fixed comparisons", "fixed fields", "fixed fills", "fixed slices", "fixed empties", "array methods", "array searches", "fixed methods",
                                                        "array reference loops", "element arguments", "trees built", "trees walked", "map locals", "map literals", "map inserts", "map removals",
                                                        "map reads", "map loops", "map reference loops", "map bindings", "map writes through this",
-                                                       "bound indexes", "span calls", "span writes"};
+                                                       "bound indexes", "span calls", "span writes", "lent passed over", "hidden passed over",
+                                                       "vector calls", "integer vector calls", "vectors of two", "vectors of three", "vectors of four"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -304,6 +305,12 @@ namespace pyco_script
             // caller's, and restores the count after.
             uint32_t lent[256];
             uint32_t lent_count;
+            // The variables references hold, hidden from the draws (`_hide`): each one's scope index and the type and
+            // assignability it had, so a draw that would have taken one counts its passing over (AQ270).
+            uint32_t hidden_index[16];
+            type_t hidden_type[16];
+            bool hidden_assignable[16];
+            uint32_t hidden_count;
             type_t main_results[_RESULTS_MOST];
             uint32_t main_result_count;
             uint32_t pressure_number; // the pressure function's, 0 for none
@@ -326,6 +333,9 @@ namespace pyco_script
             uint32_t tree_number;       // the root's tree, `t_N :: struct { v int, kids []t_N }` (06 R25), with
                                         // FEATURE_ARRAYS and FEATURE_STRUCTS, or 0
             uint32_t span_number;       // the root's span family, `p_N` and its kin (005/07 R23), with FEATURE_ARRAYS, or 0
+            uint32_t vector_number;     // the root's vector family, `g_N` and its kin (005/08 Q14), with FEATURE_VECTORS, or 0
+            uint32_t vector_length;     // its float vectors' length, 2 to 4
+            uint32_t cell_length;       // its integer vectors' length, 2 to 4
             uint32_t counter_number;    // the root's counter, `k_N :: struct { m [int: int] }` and its mutable methods
                                         // (AQ260), with FEATURE_MAPS and FEATURE_STRUCTS, or 0
             uint64_t unbudgeted;        // the wide family's bytes, its declarations' and its statements', outside the budget
@@ -738,6 +748,13 @@ namespace pyco_script
                 hidden.assignable = state->scope.data[hidden.index].assignable;
                 state->scope.data[hidden.index].type = ir::TYPE_NONE;
                 state->scope.data[hidden.index].assignable = false;
+                if (state->hidden_count < 16)
+                {
+                    state->hidden_index[state->hidden_count] = hidden.index;
+                    state->hidden_type[state->hidden_count] = hidden.type;
+                    state->hidden_assignable[state->hidden_count] = hidden.assignable;
+                }
+                state->hidden_count++;
             }
             return hidden;
         }
@@ -746,6 +763,7 @@ namespace pyco_script
         {
             if (hidden.index != UINT32_MAX)
             {
+                state->hidden_count--;
                 state->scope.data[hidden.index].type = hidden.type;
                 state->scope.data[hidden.index].assignable = hidden.assignable;
             }
@@ -782,10 +800,27 @@ namespace pyco_script
         static bool _pick_variable(_state_t *state, type_t type, bool assignable, _variable_t *picked)
         {
             uint32_t count = 0;
+            bool lent = false;
             for (uint32_t index = 0; index < state->scope.count; index++)
             {
                 const _variable_t &variable = state->scope.data[index];
                 count += ir::same(variable.type, type) && (!assignable || (variable.assignable && !_lent(state, variable.number))) ? 1 : 0;
+                lent = lent || (assignable && ir::same(variable.type, type) && variable.assignable && _lent(state, variable.number));
+            }
+            // The draws E0511's and E1101's rules keep from a variable, counted so every run is seen to make them
+            // (AQ270: GL1 and RX15 were caught only when a seed drew them).
+            bool hidden = false;
+            for (uint32_t at = 0; at < state->hidden_count && at < 16; at++)
+            {
+                hidden = hidden || (ir::same(state->hidden_type[at], type) && (!assignable || state->hidden_assignable[at]));
+            }
+            if (lent)
+            {
+                _count(state, construct_t::lent_passed_over);
+            }
+            if (hidden)
+            {
+                _count(state, construct_t::hidden_passed_over);
             }
             if (count == 0)
             {
@@ -2796,12 +2831,13 @@ namespace pyco_script
             state->scope.count = marked;
         }
 
-        // An element's index `at`, one time in four where the root's result functions are a `match` on a result call
+        // An element's index `at`, one time in two where the root's result functions are a `match` on a result call
         // whose every arm binds a payload and gives `at`, by `at + (b - b)`, which no value overflows: so a path
-        // written through, a store's target or a `&mutable` argument's, holds bindings inside its index (AQ245).
+        // written through, a store's target or a `&mutable` argument's, holds bindings inside its index (AQ245). One
+        // in four wrote 4 to 8 in 400 programs, and seed 12707034999430308501 none, failing the census (005/08-1).
         static void _bound_index(_state_t *state, uint32_t at)
         {
-            if (!_results_here(state) || _spent(state) || _below(state, 4) != 0)
+            if (!_results_here(state) || _spent(state) || _below(state, 2) != 0)
             {
                 _write_unsigned(state, at);
                 return;
@@ -3221,6 +3257,110 @@ namespace pyco_script
             _write(state, "_peek(values[values.length() - 1])\n    }\n    return ");
             _write_name(state, "p_", state->span_number);
             _write(state, "(values) ^ (if values == values then 1 else 0)\n}\n\n");
+            state->unbudgeted += state->out.bytes.count - before;
+        }
+
+        // The vector family (005/08 Q14), with FEATURE_VECTORS: `g_N` takes two `vecN` and a `float` through every
+        // operator and scalar form, `min`, `max`, `abs` and `clamp` (a constant's splat among them, R23), a swizzle
+        // read and one written whole and compound, a struct's field in an array and a map's values; `g_N_cells`
+        // likewise over `ivecM`, `%` and `/` by its second vector, and a map keyed by vectors (09). Each folds what it
+        // made into an `int` by `^`, a float's by its bits, so the engines are compared on bits, never text. Each
+        // also clamps `c` by a name and a call that changes `c` (`g_N_bump`, `g_N_lift`), so a vector argument must be
+        // read before a later argument's call, by 04's order (AQ281), and writes an element's vector field by a value
+        // read from the same array (AQ282). Only `_vector_statement` calls them; outside the budget, as the span
+        // family is.
+        static void _write_vector_type(_state_t *state, bool integer, uint32_t length)
+        {
+            _write(state, integer ? "ivec" : "vec");
+            _write_unsigned(state, length);
+        }
+
+        static void _write_vectors(_state_t *state)
+        {
+            state->vector_number = 0;
+            if (!_has(state, FEATURE_VECTORS))
+            {
+                return;
+            }
+            uint64_t before = state->out.bytes.count;
+            state->vector_number = _name(state);
+            state->vector_length = 2 + _below(state, 3);
+            state->cell_length = 2 + _below(state, 3);
+            static const char *const REVERSED[5] = {"", "", "yx", "zyx", "wzyx"};
+            static const char *const WRITTEN[5] = {"", "", "yx", "zx", "wy"};
+            uint32_t n = state->vector_length;
+            uint32_t m = state->cell_length;
+            // The struct both hold vectors in.
+            _write_name(state, "g_", state->vector_number);
+            _write(state, "_body :: struct { at ");
+            _write_vector_type(state, false, n);
+            _write(state, ", cell ");
+            _write_vector_type(state, true, m);
+            _write(state, ", tag int }\n\n");
+            // A call that changes its argument's variable, one of each kind (AQ281).
+            _write_name(state, "g_", state->vector_number);
+            _write(state, "_bump :: function(&mutable value ");
+            _write_vector_type(state, false, n);
+            _write(state, ") ");
+            _write_vector_type(state, false, n);
+            _write(state, " {\n    value = value + ");
+            _write_vector_type(state, false, n);
+            _write(state, "(1.0)\n    return value * 2.0\n}\n\n");
+            _write_name(state, "g_", state->vector_number);
+            _write(state, "_lift :: function(&mutable value ");
+            _write_vector_type(state, true, m);
+            _write(state, ") ");
+            _write_vector_type(state, true, m);
+            _write(state, " {\n    value = value + ");
+            _write_vector_type(state, true, m);
+            _write(state, "(1)\n    return value * 2\n}\n\n");
+            // The float function.
+            _write_name(state, "g_", state->vector_number);
+            _write(state, " :: function(a ");
+            _write_vector_type(state, false, n);
+            _write(state, ", b ");
+            _write_vector_type(state, false, n);
+            _write(state, ", s float) int {\n    c := a + b * s - a / 2.0\n    c = -c + s * b\n    d := abs(min(c, b)) + max(a, 0.5)\n"
+                          "    e := clamp(c, 0.0, 1.0)\n    f := clamp(c, min(a, b), max(a, b))\n    h := clamp(c, e, ");
+            _write_name(state, "g_", state->vector_number);
+            _write(state, "_bump(&mutable c))\n    w := c.");
+            _write(state, REVERSED[n]);
+            _write(state, "\n    c.");
+            _write(state, WRITTEN[n]);
+            _write(state, " = w.yx + vec2(1.0, 2.0)\n    c.");
+            _write(state, WRITTEN[n]);
+            _write(state, " += vec2(s)\n    c.x *= 2.0\n    items := [");
+            _write_name(state, "g_", state->vector_number);
+            _write(state, "_body { .at = c, .tag = 1 }, ");
+            _write_name(state, "g_", state->vector_number);
+            _write(state, "_body { .at = d }]\n    items[1].at += e\n    items[1].at += items[0].at\n    items.push(");
+            _write_name(state, "g_", state->vector_number);
+            _write(state, "_body { .at = f })\n    places := [1: c]\n    places[2] = w\n    total := items.length()\n"
+                          "    for item in items {\n        total = total ^ bit_cast[int](item.at.x) ^ bit_cast[int](item.at.y) ^ item.tag\n    }\n"
+                          "    return total ^ bit_cast[int]((places[2] ?? e).y) ^ (if c == d then 1 else 0) ^ (if e != f then 2 else 0) ^ bit_cast[int](w.x) ^ bit_cast[int](h.y)\n}\n\n");
+            // The integer function: its operands small, so nothing overflows; `b` the divisor its caller guards.
+            _write_name(state, "g_", state->vector_number);
+            _write(state, "_cells :: function(a ");
+            _write_vector_type(state, true, m);
+            _write(state, ", b ");
+            _write_vector_type(state, true, m);
+            _write(state, ", s int) int {\n    c := a * b + ");
+            _write_vector_type(state, true, m);
+            _write(state, "(s) - a % b\n    d := c / b\n    c = -c + s * b\n    c -= abs(min(c, a))\n    e := clamp(c, -5, 5)\n    h := clamp(c, e, ");
+            _write_name(state, "g_", state->vector_number);
+            _write(state, "_lift(&mutable c))\n    w := c.");
+            _write(state, REVERSED[m]);
+            _write(state, "\n    c.");
+            _write(state, WRITTEN[m]);
+            _write(state, " = w.yx + ivec2(1, 2)\n    c.");
+            _write(state, WRITTEN[m]);
+            _write(state, " += ivec2(s)\n    seen := [");
+            _write_vector_type(state, true, m);
+            _write(state, ": int]{}\n    seen[c] = 1\n    seen[d] = 2\n    seen[e] = 3\n    _ = seen.remove(w)\n    bodies := [");
+            _write_name(state, "g_", state->vector_number);
+            _write(state, "_body { .cell = c }]\n    bodies[0].cell += d\n    bodies[0].cell += bodies[0].cell\n    total := seen.length() ^ (seen[c] ?? 7) ^ (if c == d then 1 else 0)\n"
+                          "    for key, value in seen {\n        total = total ^ key.x ^ value\n    }\n"
+                          "    return total ^ bodies[0].cell.y ^ w.x ^ e.x ^ h.y\n}\n\n");
             state->unbudgeted += state->out.bytes.count - before;
         }
 
@@ -5898,6 +6038,13 @@ namespace pyco_script
                 _write(state, " { .n = ");
                 _expression(state, ir::TYPE_INT32, 0);
                 _write(state, " }\n");
+                // A compound write through the element whose value reads the array written (AQ282), by bits alone so
+                // it never traps.
+                _write_indent(state);
+                _write_name(state, "v_", written);
+                _write_name(state, "[0].n ^= (v_", written);
+                _write_name(state, "[0].n >> 1) ^ v_", written);
+                _write(state, ".length()\n");
                 uint32_t keeper = _wide_local(state);
                 _write_name(state, "w_", wide[_WIDE_KEEPER]);
                 _write(state, "{}\n");
@@ -6010,6 +6157,116 @@ namespace pyco_script
         static bool _spans_here(const _state_t *state)
         {
             return state->span_number != 0 && state->module == 0 && state->twin == _twin_mode_t::none;
+        }
+
+        // Whether the vector family may be called where the generator is: in the root's file, outside a twin.
+        static bool _vectors_here(const _state_t *state)
+        {
+            return state->vector_number != 0 && state->module == 0 && state->twin == _twin_mode_t::none;
+        }
+
+        // A vector's arguments: `count` components of `float` expressions (literals without FEATURE_FLOATS), or of
+        // `int` ones masked to 0..15; a divisor's kept from zero by `| 1`, or one of them planted zero where traps are,
+        // by an expression that varies, so the trap is a run's and never a constant the checker folds.
+        static void _vector_argument(_state_t *state, bool integer, uint32_t count, bool divisor)
+        {
+            _write_vector_type(state, integer, count);
+            uint32_t planted = UINT32_MAX;
+            if (divisor && _has(state, FEATURE_TRAPS) && _chance(state, state->options.trap_per_thousand))
+            {
+                planted = _below(state, count);
+            }
+            for (uint32_t component = 0; component < count; component++)
+            {
+                _write(state, component == 0 ? "(" : ", ");
+                if (!integer)
+                {
+                    if (_has(state, FEATURE_FLOATS))
+                    {
+                        _expression(state, ir::TYPE_FLOAT32, 0);
+                    }
+                    else
+                    {
+                        _write_unsigned(state, _below(state, 10));
+                        _write(state, ".5");
+                    }
+                    continue;
+                }
+                if (component == planted)
+                {
+                    uint32_t mark = _here(state);
+                    uint32_t ranges = state->program->ranges.count;
+                    _write(state, "(");
+                    bool varying = _expression(state, ir::TYPE_INT32, 0);
+                    _write(state, " & 0)");
+                    if (varying)
+                    {
+                        state->program->planted[static_cast<uint32_t>(trap_t::division_by_zero)]++;
+                        continue;
+                    }
+                    state->kept = state->kept && core::resize(&state->out.bytes, mark);
+                    state->program->ranges.count = ranges;
+                    _write(state, "1");
+                    continue;
+                }
+                _write(state, divisor ? "((" : "(");
+                _expression(state, ir::TYPE_INT32, 0);
+                _write(state, divisor ? " & 7) | 1)" : " & 15)");
+            }
+            _write(state, ")");
+        }
+
+        // A vector statement (005/08 Q14), in a block of its own: the family's two functions called with vectors of
+        // the root's expressions, folded into an `int` local by `^`. False when there is no `int` local to fold into.
+        static bool _vector_statement(_state_t *state)
+        {
+            _variable_t sink = {};
+            if (!_pick_variable(state, ir::TYPE_INT32, true, &sink))
+            {
+                return false;
+            }
+            uint64_t before = state->out.bytes.count;
+            _write(state, "{\n");
+            state->indent++;
+            _write_indent(state);
+            _write_name(state, "v_", sink.number);
+            _write_name(state, " = v_", sink.number);
+            _write_name(state, " ^ g_", state->vector_number);
+            _write(state, "(");
+            _vector_argument(state, false, state->vector_length, false);
+            _write(state, ", ");
+            _vector_argument(state, false, state->vector_length, false);
+            _write(state, ", ");
+            if (_has(state, FEATURE_FLOATS))
+            {
+                _expression(state, ir::TYPE_FLOAT32, 0);
+            }
+            else
+            {
+                _write(state, "1.5");
+            }
+            _write_name(state, ") ^ g_", state->vector_number);
+            _write(state, "_cells(");
+            _vector_argument(state, true, state->cell_length, false);
+            _write(state, ", ");
+            _vector_argument(state, true, state->cell_length, true);
+            _write(state, ", (");
+            _expression(state, ir::TYPE_INT32, 0);
+            _write(state, " & 15))\n");
+            state->indent--;
+            _write_indent(state);
+            _write(state, "}");
+            _count(state, construct_t::vector_call);
+            _count(state, construct_t::integer_vector_call);
+            // Each length the call's vectors take, float and integer, so a run is held to reach each type (Q14).
+            static const construct_t LENGTHS[5] = {construct_t::count, construct_t::count, construct_t::vectors_of_two, construct_t::vectors_of_three, construct_t::vectors_of_four};
+            _count(state, LENGTHS[state->vector_length]);
+            if (state->cell_length != state->vector_length)
+            {
+                _count(state, LENGTHS[state->cell_length]);
+            }
+            state->unbudgeted += state->out.bytes.count - before; // outside the budget, as the family is
+            return true;
         }
 
         // A span's statement (005/07 R23, R27), in a block of its own: an array of 0 to 4 `int` expressions and a
@@ -6397,9 +6654,34 @@ namespace pyco_script
                     _write(state, " ^ ");
                 }
                 uint32_t lent = _lend(state, bound);
-                PYCO_SCRIPT_UNUSED(_expression(state, ir::TYPE_INT32, 1));
+                // A list's push takes, one time in two, another list's pop (AQ270): a draw that passes the bound list
+                // over, lent while its push's argument is written (E0511: `v.push(v.pop())`, GL1's).
+                _variable_t popped = {};
+                if (lists && _below(state, 2) == 0 && _pick_variable(state, _ARRAY_INT, true, &popped))
+                {
+                    _write(state, "if v_");
+                    _write_unsigned(state, popped.number);
+                    _write(state, ".length() > 0 then v_");
+                    _write_unsigned(state, popped.number);
+                    _write(state, ".pop() else 0");
+                    _count(state, construct_t::array_pop);
+                }
+                else
+                {
+                    PYCO_SCRIPT_UNUSED(_expression(state, ir::TYPE_INT32, 1));
+                }
                 state->lent_count = lent;
                 _write(state, lists ? ")\n" : "\n");
+                // Another map of the type read, a draw that passes the hidden one over (AQ270: E1101, RX15's).
+                _variable_t other = {};
+                if (_pick_variable(state, type, false, &other))
+                {
+                    _write_indent(state);
+                    _write(state, "_ = v_");
+                    _write_unsigned(state, other.number);
+                    _write(state, ".length()\n");
+                    _count(state, construct_t::map_read);
+                }
                 state->indent--;
                 _unhide(state, hidden);
                 state->scope.count = marked;
@@ -6555,7 +6837,10 @@ namespace pyco_script
             // The span family's one time in twelve, where it is (005/07 R23); drawn last, so a program without it draws
             // as before.
             bool spans = !strings && !arrays && !wide && !fixed && !tree && !maps && !counter && _spans_here(state) && _below(state, 12) == 0;
-            uint32_t pick = strings || arrays || wide || fixed || tree || maps || counter || spans ? 0 : _below(state, 20);
+            // The vector family's one time in twelve, where it is (005/08 Q14); drawn last, so a program without it
+            // draws as before.
+            bool vectors = !strings && !arrays && !wide && !fixed && !tree && !maps && !counter && !spans && _vectors_here(state) && _below(state, 12) == 0;
+            uint32_t pick = strings || arrays || wide || fixed || tree || maps || counter || spans || vectors ? 0 : _below(state, 20);
             bool deep = depth >= state->options.statement_depth || _spent(state);
             if (strings)
             {
@@ -6580,7 +6865,10 @@ namespace pyco_script
             else if (spans && _span_statement(state))
             {
             }
-            else if (wide || fixed || tree || counter || spans)
+            else if (vectors && _vector_statement(state))
+            {
+            }
+            else if (wide || fixed || tree || counter || spans || vectors)
             {
                 _declaration(state, depth);
             }
@@ -7433,6 +7721,7 @@ namespace pyco_script
             _write_tree(state);
             _write_counter(state);
             _write_spans(state);
+            _write_vectors(state);
             _write_enumerations(state);
             if (_has(state, FEATURE_OPTIONALS))
             {
@@ -7759,6 +8048,10 @@ namespace pyco_script
                               .current = UINT32_MAX,
                               .lent = {},
                               .lent_count = 0,
+                              .hidden_index = {},
+                              .hidden_type = {},
+                              .hidden_assignable = {},
+                              .hidden_count = 0,
                               .main_results = {},
                               .main_result_count = 0,
                               .pressure_number = 0,

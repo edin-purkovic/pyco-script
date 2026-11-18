@@ -169,7 +169,7 @@ namespace pyco_script
                    info.form == form_t::array_record_store || info.form == form_t::array_record_push || info.form == form_t::array_record_pop || info.form == form_t::array_split || info.form == form_t::fixed_store ||
                    info.form == form_t::fixed_record_load || info.form == form_t::fixed_record_store || info.form == form_t::fixed_fill || info.form == form_t::fixed_record_fill ||
                    info.form == form_t::fixed_slice || info.form == form_t::array_call || info.form == form_t::element_reference || info.form == form_t::map_call ||
-                   info.form == form_t::span_call;
+                   info.form == form_t::span_call || (info.form == form_t::vector_call && opcode != opcode_t::vector_equal);
         }
 
         // A specifier's fields, each at a place of its own: its width's 16 bits, its precision's 16 above them, then
@@ -430,6 +430,134 @@ namespace pyco_script
         {
             PYCO_SCRIPT_ASSERT(is_fixed(program, type), "a fixed array's structure");
             return field_type(program, type, 0);
+        }
+
+        bool is_vector(const program_t *program, type_t type)
+        {
+            return is_structure(type) && type._value - TYPE_COUNT < program->structures.count && structure(program, type).kind == structure_kind_t::vector;
+        }
+
+        type_t vector_component(const program_t *program, type_t type)
+        {
+            PYCO_SCRIPT_ASSERT(is_vector(program, type), "a vector's structure");
+            return field_type(program, type, 0);
+        }
+
+        uint32_t vector_count(const program_t *program, type_t type)
+        {
+            PYCO_SCRIPT_ASSERT(is_vector(program, type), "a vector's structure");
+            return structure(program, type).field_count;
+        }
+
+        vector_shape_t vector_shape(opcode_t opcode)
+        {
+            switch (opcode)
+            {
+            case opcode_t::vector_scale:
+            case opcode_t::vector_divide_scalar:
+            case opcode_t::vector_scalar_divide:
+            case opcode_t::ivector_scale:
+            case opcode_t::ivector_divide_scalar:
+            case opcode_t::ivector_scalar_divide:
+            case opcode_t::ivector_remainder_scalar:
+            case opcode_t::ivector_scalar_remainder:
+                return vector_shape_t::scalar;
+            case opcode_t::vector_negate:
+            case opcode_t::vector_absolute:
+            case opcode_t::ivector_negate:
+            case opcode_t::ivector_absolute:
+                return vector_shape_t::unary;
+            case opcode_t::vector_clamp:
+            case opcode_t::ivector_clamp:
+                return vector_shape_t::clamp;
+            case opcode_t::vector_equal:
+                return vector_shape_t::equal;
+            case opcode_t::vector_to_ivector:
+            case opcode_t::ivector_to_vector:
+                return vector_shape_t::convert;
+            case opcode_t::swizzle_read:
+                return vector_shape_t::swizzle_read;
+            case opcode_t::swizzle_write:
+                return vector_shape_t::swizzle_write;
+            default:
+                return vector_shape_t::binary;
+            }
+        }
+
+        bool vector_operation_is_integer(opcode_t opcode)
+        {
+            switch (opcode)
+            {
+            case opcode_t::ivector_add:
+            case opcode_t::ivector_subtract:
+            case opcode_t::ivector_multiply:
+            case opcode_t::ivector_divide:
+            case opcode_t::ivector_remainder:
+            case opcode_t::ivector_scale:
+            case opcode_t::ivector_divide_scalar:
+            case opcode_t::ivector_scalar_divide:
+            case opcode_t::ivector_remainder_scalar:
+            case opcode_t::ivector_scalar_remainder:
+            case opcode_t::ivector_negate:
+            case opcode_t::ivector_absolute:
+            case opcode_t::ivector_minimum:
+            case opcode_t::ivector_maximum:
+            case opcode_t::ivector_clamp:
+            case opcode_t::ivector_to_vector:
+                return true;
+            default:
+                return false;
+            }
+        }
+
+        core::vector_operation_t vector_operation(opcode_t opcode)
+        {
+            switch (opcode)
+            {
+            case opcode_t::vector_subtract:
+            case opcode_t::ivector_subtract:
+                return core::vector_operation_t::subtract;
+            case opcode_t::vector_multiply:
+            case opcode_t::ivector_multiply:
+                return core::vector_operation_t::multiply;
+            case opcode_t::vector_divide:
+            case opcode_t::ivector_divide:
+                return core::vector_operation_t::divide;
+            case opcode_t::ivector_remainder:
+                return core::vector_operation_t::remainder;
+            case opcode_t::vector_scale:
+            case opcode_t::ivector_scale:
+                return core::vector_operation_t::scale;
+            case opcode_t::vector_divide_scalar:
+            case opcode_t::ivector_divide_scalar:
+                return core::vector_operation_t::divide_scalar;
+            case opcode_t::vector_scalar_divide:
+            case opcode_t::ivector_scalar_divide:
+                return core::vector_operation_t::scalar_divide;
+            case opcode_t::ivector_remainder_scalar:
+                return core::vector_operation_t::remainder_scalar;
+            case opcode_t::ivector_scalar_remainder:
+                return core::vector_operation_t::scalar_remainder;
+            case opcode_t::vector_negate:
+            case opcode_t::ivector_negate:
+                return core::vector_operation_t::negate;
+            case opcode_t::vector_absolute:
+            case opcode_t::ivector_absolute:
+                return core::vector_operation_t::absolute;
+            case opcode_t::vector_minimum:
+            case opcode_t::ivector_minimum:
+                return core::vector_operation_t::minimum;
+            case opcode_t::vector_maximum:
+            case opcode_t::ivector_maximum:
+                return core::vector_operation_t::maximum;
+            case opcode_t::vector_clamp:
+            case opcode_t::ivector_clamp:
+                return core::vector_operation_t::clamp;
+            case opcode_t::vector_equal:
+                return core::vector_operation_t::equal;
+            default:
+                return core::vector_operation_t::add;
+            }
         }
 
         bool is_result(const program_t *program, type_t type)

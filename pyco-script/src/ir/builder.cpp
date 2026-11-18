@@ -162,6 +162,78 @@ namespace pyco_script
             return false;
         }
 
+        // Marks in `used` each of the six vectors (005/08 R2, at TYPE_VEC2 on) that `type` is.
+        static void _mark_vector(const semantic::type_table_t *types, semantic::type_t type, bool *used)
+        {
+            type = semantic::representation(types, type);
+            if (semantic::is_vector(types, type))
+            {
+                used[type._value - semantic::TYPE_VEC2._value] = true;
+            }
+        }
+
+        // Which of the six vectors the program uses, so only those become structures and a program with none keeps
+        // its records: a symbol's type, an expression's, and each type of the table that holds one directly (an
+        // array's or a fixed array's element, a map's key or value, a span's element, an optional's value, a
+        // result's values and error, a signature's parameters and result); a type nested deeper has its own row.
+        static void _vectors_used(const semantic::model_t *model, bool *used)
+        {
+            const semantic::type_table_t *types = &model->types;
+            for (uint32_t symbol = model->first_declared; symbol < model->symbols.count; symbol++)
+            {
+                _mark_vector(types, semantic::symbol(model, {symbol}).type, used);
+            }
+            for (uint32_t file = 0; file < model->files.count; file++)
+            {
+                const semantic::file_model_t &held = model->files.data[file];
+                for (uint32_t node = 0; node < held.types.count; node++)
+                {
+                    _mark_vector(types, held.types.data[node], used);
+                }
+            }
+            for (uint32_t type = semantic::BUILT_IN_TYPE_COUNT; type < types->rows.count; type++)
+            {
+                switch (semantic::kind_of(types, {type}))
+                {
+                case semantic::type_kind_t::array:
+                    _mark_vector(types, semantic::array_element(types, {type}), used);
+                    break;
+                case semantic::type_kind_t::fixed:
+                    _mark_vector(types, semantic::fixed_element(types, {type}), used);
+                    break;
+                case semantic::type_kind_t::map:
+                    _mark_vector(types, semantic::map_key(types, {type}), used);
+                    _mark_vector(types, semantic::map_value(types, {type}), used);
+                    break;
+                case semantic::type_kind_t::span:
+                    _mark_vector(types, semantic::span_element(types, {type}), used);
+                    break;
+                case semantic::type_kind_t::optional:
+                    _mark_vector(types, semantic::optional_value(types, {type}), used);
+                    break;
+                case semantic::type_kind_t::result:
+                    _mark_vector(types, semantic::result_error(types, {type}), used);
+                    _mark_vector(types, semantic::result_success(types, {type}), used);
+                    break;
+                case semantic::type_kind_t::results:
+                    for (uint32_t index = 0; index < semantic::result_count(types, {type}); index++)
+                    {
+                        _mark_vector(types, semantic::result_at(types, {type}, index), used);
+                    }
+                    break;
+                case semantic::type_kind_t::signature:
+                    for (uint32_t index = 0; index < semantic::parameter_count(types, {type}); index++)
+                    {
+                        _mark_vector(types, semantic::parameter_type(types, {type}, index), used);
+                    }
+                    _mark_vector(types, semantic::result_type(types, {type}), used);
+                    break;
+                default:
+                    break;
+                }
+            }
+        }
+
         static bool _declare_structures(const semantic::model_t *model, program_t *ir)
         {
             bool kept = true;
@@ -202,8 +274,21 @@ namespace pyco_script
             // enum of the two as R9 lays one out (R5). One whose value the IR has no type for is in no program that
             // compiled.
             const semantic::type_table_t *types = &model->types;
+            bool vectors[6] = {};
+            _vectors_used(model, vectors);
             for (uint32_t type = semantic::BUILT_IN_TYPE_COUNT; type < types->rows.count && kept; type++)
             {
+                // A vector (005/08 R2), one the program uses: its components, each a field of its component's type.
+                if (semantic::is_vector(types, {type}))
+                {
+                    if (vectors[type - semantic::TYPE_VEC2._value])
+                    {
+                        uint32_t index = ir->structures.count;
+                        kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = semantic::vector_count(types, {type}), .leaves = 0, .kind = structure_kind_t::vector, .checker_type = {type}}) &&
+                               core::insert(&ir->_by_structure, type, TYPE_COUNT + index);
+                    }
+                    continue;
+                }
                 // A dynamic array (005/06 R1): one field, its element, interned before it, and one counted leaf.
                 if (semantic::kind_of(types, {type}) == semantic::type_kind_t::array)
                 {
@@ -326,6 +411,9 @@ namespace pyco_script
                         break;
                     case structure_kind_t::span:
                         type = _lowered(model, ir, semantic::span_element(types, row.checker_type)); // its element
+                        break;
+                    case structure_kind_t::vector:
+                        type = _lowered(model, ir, semantic::vector_component(types, row.checker_type)); // a component
                         break;
                     }
                     kept = core::push(&ir->fields, type) && core::push(&ir->field_leaves, 0u);
@@ -2082,7 +2170,7 @@ namespace pyco_script
             semantic::type_t type = semantic::representation(&model->types, semantic::constant(model, value).type);
             return semantic::is_structure(&model->types, type) || semantic::is_optional(&model->types, type) || semantic::is_result(&model->types, type) ||
                    semantic::is_string(&model->types, type) || semantic::is_array(&model->types, type) || semantic::is_fixed(&model->types, type) ||
-                   semantic::is_map(&model->types, type) || (semantic::is_enumeration(&model->types, type) && semantic::has_payloads(&model->types, type));
+                   semantic::is_map(&model->types, type) || semantic::is_vector(&model->types, type) || (semantic::is_enumeration(&model->types, type) && semantic::has_payloads(&model->types, type));
         }
 
         // A record value's members in the model: a struct's fields, an optional's value and then its presence, as the
@@ -2105,6 +2193,10 @@ namespace pyco_script
             if (semantic::is_fixed(&model->types, type))
             {
                 return semantic::array_length(model, value); // its elements listed, or its repeated one (005/06 R35)
+            }
+            if (semantic::is_vector(&model->types, type))
+            {
+                return semantic::vector_count(&model->types, type); // its components (005/08 R2)
             }
             uint64_t tag = semantic::constant(model, semantic::member(model, value, 0)).bits;
             if (semantic::is_result(&model->types, type))
@@ -2608,6 +2700,310 @@ namespace pyco_script
             return _changes_nothing(builder, next) ? place : _kept(builder, place, type, range);
         }
 
+        // ---- vectors (005/08) ---------------------------------------------------------------------------------------
+
+        static opcode_t _arithmetic_opcode(token_kind_t written, type_t type);
+        static bool _is_untyped(const _builder_t *builder, uint32_t node);
+        static _place_t _prefix_place(_builder_t *builder, uint32_t node, uint32_t end, type_t type);
+        static uint32_t _lanes(const _builder_t *builder, uint32_t selector, uint32_t lanes[4]);
+
+        // A vector's operation into `destination`, its sources `sources`, and a scalar operand when it has one.
+        static void _vector_operation(_builder_t *builder, opcode_t opcode, _place_t destination, const _place_t *sources, uint32_t source_count, const value_t *scalar, source::range_t range)
+        {
+            _place_t places[4] = {destination, _no_place(builder), _no_place(builder), _no_place(builder)};
+            for (uint32_t index = 0; index < source_count; index++)
+            {
+                places[index + 1] = sources[index];
+            }
+            _emit_places(builder, opcode, scalar, scalar ? 1 : 0, nullptr, 0, 0, range, places, source_count + 1);
+        }
+
+        // A scalar standing for every component of a vector of `type` (15: `min`, `max` and `clamp` take one in place
+        // of any vector argument): the vector made of it, each component stored. A constant's is a program constant
+        // of the vector, copied whole, which codegen reads in place at the optimized level, so it costs no row
+        // (005/08 R23: `clamp(color, 0.0, 1.0)` is its row alone).
+        static _place_t _splat(_builder_t *builder, type_t type, value_t scalar, source::range_t range)
+        {
+            _place_t made = _temporary(builder, type);
+            const value_row_t *row = scalar._value != 0 && !_stopped(builder) ? &core::at(&builder->function->values, scalar._value) : nullptr;
+            if (row && row->kind == value_kind_t::constant)
+            {
+                program_t *ir = builder->ir;
+                uint32_t constant = ir->constants.count;
+                core::array_t<uint64_t> leaves = {.allocator = builder->allocator};
+                for (uint32_t index = 0; index < vector_count(ir, type) && !_stopped(builder); index++)
+                {
+                    _push(builder, &leaves, row->bits);
+                }
+                _push(builder, &ir->constants, structure_constant_t{.type = type, .first_leaf = ir->leaves.count, .first_reference = ir->constant_references.count, .reference_count = 0});
+                _append_leaves(builder, leaves);
+                core::destroy(&leaves);
+                _emit_places(builder, opcode_t::copy_constant, nullptr, 0, nullptr, 0, constant, range, &made, 1);
+                return made;
+            }
+            _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &made, 1); // a whole write first
+            for (uint32_t index = 0; index < vector_count(builder->ir, type) && !_stopped(builder); index++)
+            {
+                _store(builder, _field_of(builder, made, index), scalar, range);
+            }
+            return made;
+        }
+
+        // A vector operand's place, or a scalar's made into a vector of `type`: a place read by the operation after
+        // every operand is evaluated, so it is kept first when `later` says a later operand may change it (04's order,
+        // 005/01 R5).
+        static _place_t _vector_operand(_builder_t *builder, uint32_t node, type_t type, bool later, source::range_t range)
+        {
+            type_t given = _type(builder, node);
+            if (!is_vector(builder->ir, given))
+            {
+                return _splat(builder, type, _value(builder, node), range);
+            }
+            _place_t place = _place(builder, node);
+            return later ? _kept(builder, place, given, range) : place;
+        }
+
+        // Whether evaluating any of `node`'s children from `first` on may change a place read before them: every one
+        // of them, not the next alone, since the operation reads its sources after the last (AQ281).
+        static bool _later_changes(const _builder_t *builder, uint32_t node, uint32_t first, uint32_t count)
+        {
+            for (uint32_t index = first; index < count; index++)
+            {
+                if (!_changes_nothing(builder, _child(builder, node, index)))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // A vector's constructor (15, R3), into `made`: one vector of the other component, converted; one scalar, the
+        // splat; or else its arguments' components in order, a scalar's one and a vector's each.
+        static void _vector_made_into(_builder_t *builder, uint32_t arguments, type_t type, _place_t made)
+        {
+            source::range_t range = _range(builder, arguments);
+            uint32_t count = _count(builder, arguments);
+            bool whole = count == 1 && is_vector(builder->ir, _type(builder, _child(builder, arguments, 0)));
+            if (!whole)
+            {
+                _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &made, 1); // a whole write before the stores
+            }
+            if (count == 1)
+            {
+                uint32_t argument = _child(builder, arguments, 0);
+                type_t given = _type(builder, argument);
+                if (!is_vector(builder->ir, given))
+                {
+                    value_t scalar = _value(builder, argument);
+                    for (uint32_t index = 0; index < vector_count(builder->ir, type) && !_stopped(builder); index++)
+                    {
+                        _store(builder, _field_of(builder, made, index), scalar, range);
+                    }
+                    return;
+                }
+                _place_t source = _place(builder, argument);
+                if (!same(vector_component(builder->ir, given), vector_component(builder->ir, type)))
+                {
+                    _vector_operation(builder, same(vector_component(builder->ir, type), TYPE_INT32) ? opcode_t::vector_to_ivector : opcode_t::ivector_to_vector, made, &source, 1, nullptr, range);
+                    return;
+                }
+                _copy(builder, made, source, range);
+                return;
+            }
+            uint32_t component = 0;
+            for (uint32_t index = 0; index < count && !_stopped(builder); index++)
+            {
+                uint32_t argument = _child(builder, arguments, index);
+                type_t given = _type(builder, argument);
+                if (!is_vector(builder->ir, given))
+                {
+                    _store(builder, _field_of(builder, made, component++), _value(builder, argument), _range(builder, argument));
+                    continue;
+                }
+                // A vector's components, each loaded from a place of its own, so a later argument reads none it
+                // writes (the arguments are evaluated in order, 05).
+                _place_t source = _kept(builder, _place(builder, argument), given, _range(builder, argument));
+                for (uint32_t at = 0; at < vector_count(builder->ir, given) && !_stopped(builder); at++)
+                {
+                    value_t loaded = _load(builder, _field_of(builder, source, at), vector_component(builder->ir, given), _range(builder, argument));
+                    _store(builder, _field_of(builder, made, component++), loaded, _range(builder, argument));
+                }
+            }
+        }
+
+        // A swizzle read (R5): the lanes of the vector before suffix `end - 1` of postfix `node` into a vector of their
+        // count, by `swizzle_read`.
+        static _place_t _swizzle_read(_builder_t *builder, uint32_t node, uint32_t end)
+        {
+            uint32_t selector = _child(builder, node, end - 1);
+            uint32_t lanes[4] = {};
+            uint32_t count = _lanes(builder, selector, lanes);
+            type_t type = _type(builder, selector);
+            _place_t source = end - 1 == 1 ? _place(builder, _child(builder, node, 0)) : _prefix_place(builder, node, end - 1, TYPE_NONE);
+            _place_t read = _temporary(builder, type);
+            _place_t places[2] = {read, source};
+            _emit_places(builder, opcode_t::swizzle_read, nullptr, 0, nullptr, 0, swizzle_immediate(lanes, count), _range(builder, selector), places, 2);
+            return read;
+        }
+
+        // The vector operation of an operator token on vectors of one component (R6, R8): two vectors; a vector and a
+        // scalar on its right (`scalar_right`); or a scalar on its left.
+        static opcode_t _vector_opcode(token_kind_t token, bool integer, bool left_vector, bool right_vector)
+        {
+            bool both = left_vector && right_vector;
+            switch (token)
+            {
+            case token_kind_t::plus:
+            case token_kind_t::plus_equal:
+                return integer ? opcode_t::ivector_add : opcode_t::vector_add;
+            case token_kind_t::minus:
+            case token_kind_t::minus_equal:
+                return integer ? opcode_t::ivector_subtract : opcode_t::vector_subtract;
+            case token_kind_t::star:
+            case token_kind_t::star_equal:
+                return both ? (integer ? opcode_t::ivector_multiply : opcode_t::vector_multiply) : (integer ? opcode_t::ivector_scale : opcode_t::vector_scale);
+            case token_kind_t::slash:
+            case token_kind_t::slash_equal:
+                if (both)
+                {
+                    return integer ? opcode_t::ivector_divide : opcode_t::vector_divide;
+                }
+                return left_vector ? (integer ? opcode_t::ivector_divide_scalar : opcode_t::vector_divide_scalar) : (integer ? opcode_t::ivector_scalar_divide : opcode_t::vector_scalar_divide);
+            case token_kind_t::percent:
+            case token_kind_t::percent_equal:
+                return both ? opcode_t::ivector_remainder : left_vector ? opcode_t::ivector_remainder_scalar : opcode_t::ivector_scalar_remainder;
+            default:
+                PYCO_SCRIPT_ASSERT(false, "a vector's arithmetic operator (R6)");
+                return opcode_t::vector_add;
+            }
+        }
+
+        // One step of a vector's operator chain, `left op right` into `destination`: either may be a scalar of the
+        // component (R8), the vector's place the step's source and the scalar its operand.
+        static void _vector_step(_builder_t *builder, token_kind_t token, type_t type, _place_t left, value_t left_scalar, _place_t right, value_t right_scalar, _place_t destination, source::range_t range)
+        {
+            bool integer = same(vector_component(builder->ir, type), TYPE_INT32);
+            bool left_vector = left.slot != 0;
+            bool right_vector = right.slot != 0;
+            opcode_t opcode = _vector_opcode(token, integer, left_vector, right_vector);
+            if (left_vector && right_vector)
+            {
+                const _place_t sources[2] = {left, right};
+                _vector_operation(builder, opcode, destination, sources, 2, nullptr, range);
+                return;
+            }
+            _vector_operation(builder, opcode, destination, left_vector ? &left : &right, 1, left_vector ? &right_scalar : &left_scalar, range);
+        }
+
+        // A chain of `+` and `-`, or of `*`, `/` and `%`, whose type is a vector (R6, R8), left to right: its leading
+        // scalars as scalars, the chain's prefix of untyped constants folded by the model, then from its first vector
+        // operand each step a vector operation into a temporary of its own, the last into `into`.
+        static _place_t _vector_chain_into(_builder_t *builder, uint32_t node, _place_t into)
+        {
+            uint32_t count = _count(builder, node);
+            type_t type = _type(builder, node);
+            type_t component = vector_component(builder->ir, type);
+            _place_t vector = _no_place(builder);
+            value_t scalar = {0};
+            uint32_t next = 1;
+            semantic::value_t prefix = semantic::prefix_of(builder->model, builder->file, node);
+            if (prefix._value != 0)
+            {
+                while (next < count && _is_untyped(builder, _child(builder, node, next)))
+                {
+                    next++;
+                }
+                scalar = _model_constant(builder, prefix);
+            }
+            else if (is_vector(builder->ir, _type(builder, _child(builder, node, 0))))
+            {
+                vector = _vector_operand(builder, _child(builder, node, 0), type, _later_changes(builder, node, 1, count > 1 ? 2 : 1), _range(builder, node));
+            }
+            else
+            {
+                scalar = _value(builder, _child(builder, node, 0));
+            }
+            for (uint32_t index = next; index < count && !_stopped(builder); index++)
+            {
+                uint32_t operand = _child(builder, node, index);
+                uint32_t written = syntax::operator_token(builder->tree, node, index);
+                token_kind_t token = _token(builder, written);
+                source::range_t range = _token_range(builder, written);
+                bool operand_vector = is_vector(builder->ir, _type(builder, operand));
+                if (vector.slot == 0 && !operand_vector)
+                {
+                    scalar = _binary_operation(builder, _arithmetic_opcode(token, component), scalar, _value(builder, operand), component, range);
+                    continue;
+                }
+                _place_t right = operand_vector ? _place(builder, operand) : _no_place(builder);
+                value_t right_scalar = operand_vector ? value_t{0} : _value(builder, operand);
+                _place_t destination = index + 1 == count && into.slot != 0 ? into : _temporary(builder, type);
+                _vector_step(builder, token, type, vector, scalar, right, right_scalar, destination, range);
+                vector = destination;
+            }
+            return vector;
+        }
+
+        // `-v` (R6): its negation into `into`, an `int` vector's trapping on a component's minimum.
+        static _place_t _vector_negation_into(_builder_t *builder, uint32_t node, _place_t into)
+        {
+            type_t type = _type(builder, node);
+            _place_t operand = _place(builder, _child(builder, node, 0));
+            _vector_operation(builder, same(vector_component(builder->ir, type), TYPE_INT32) ? opcode_t::ivector_negate : opcode_t::vector_negate, into, &operand, 1, nullptr, _range(builder, node));
+            return into;
+        }
+
+        // `min`, `max`, `clamp` and `abs` on vectors (15): each argument a vector, or a scalar made into one first
+        // (R23), into a temporary of the result's type.
+        static _place_t _vector_built_in(_builder_t *builder, uint32_t node, semantic::built_in_t built_in, uint32_t arguments)
+        {
+            type_t type = _type(builder, node);
+            bool integer = same(vector_component(builder->ir, type), TYPE_INT32);
+            source::range_t range = _range(builder, node);
+            uint32_t count = _count(builder, arguments);
+            _place_t sources[3] = {_no_place(builder), _no_place(builder), _no_place(builder)};
+            for (uint32_t index = 0; index < count && index < 3 && !_stopped(builder); index++)
+            {
+                sources[index] = _vector_operand(builder, _child(builder, arguments, index), type, _later_changes(builder, arguments, index + 1, count), range);
+            }
+            opcode_t opcode = opcode_t::vector_absolute;
+            switch (built_in)
+            {
+            case semantic::built_in_t::min:
+                opcode = integer ? opcode_t::ivector_minimum : opcode_t::vector_minimum;
+                break;
+            case semantic::built_in_t::max:
+                opcode = integer ? opcode_t::ivector_maximum : opcode_t::vector_maximum;
+                break;
+            case semantic::built_in_t::clamp:
+                opcode = integer ? opcode_t::ivector_clamp : opcode_t::vector_clamp;
+                break;
+            default:
+                opcode = integer ? opcode_t::ivector_absolute : opcode_t::vector_absolute;
+                break;
+            }
+            _place_t made = _temporary(builder, type);
+            _vector_operation(builder, opcode, made, sources, count, nullptr, range);
+            return made;
+        }
+
+        // A vector's literal (R3): every component zero, then each named one its value, by its letter.
+        static _place_t _vector_literal_into(_builder_t *builder, uint32_t node, type_t type, _place_t place)
+        {
+            _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, _range(builder, node), &place, 1);
+            for (uint32_t index = 1; index < _count(builder, node) && !_stopped(builder); index++)
+            {
+                uint32_t part = _child(builder, node, index);
+                core::string_view_t name = source::text(builder->registry, _token_range(builder, _node(builder, part).first_token + 1));
+                uint32_t lanes[4] = {};
+                bool mixed = false;
+                PYCO_SCRIPT_UNUSED(semantic::vector_letters(name, lanes, &mixed)); // one letter, the checker's
+                _store(builder, _field_of(builder, place, lanes[0]), _value(builder, _child(builder, part, 0)), _range(builder, part));
+            }
+            PYCO_SCRIPT_UNUSED(type);
+            return place;
+        }
+
         // Whether `value` holds, anywhere, an array of some element whose type is past CONSTANT_INLINE_BYTES (005/06
         // R36), memoised per value, so the model's shared values are each looked at once. An empty one is not wide
         // (AQ180 (a)): it holds no element's bytes, so it is a program array as any, and a default holding one stays
@@ -2979,6 +3375,10 @@ namespace pyco_script
         // value's (005/04-1: building from the slot alone stored past a payload's field when a value did not fold).
         PYCO_SCRIPT_NOINLINE static _place_t _literal_into(_builder_t *builder, uint32_t node, type_t type, _place_t place)
         {
+            if (is_vector(builder->ir, type))
+            {
+                return _vector_literal_into(builder, node, type, place); // 005/08 R3
+            }
             source::range_t range = _range(builder, node);
             _value_into(builder, _default_value(builder, type), place, range);
             for (uint32_t index = 1; index < _count(builder, node) && !_stopped(builder); index++)
@@ -3007,6 +3407,39 @@ namespace pyco_script
             return _literal_into(builder, node, type, _temporary(builder, type));
         }
 
+        // A vector selector's lanes (005/08 R5), each component's index from its letter, by the checker's one reading
+        // of them (semantic::vector_letters); its count.
+        static uint32_t _lanes(const _builder_t *builder, uint32_t selector, uint32_t lanes[4])
+        {
+            core::string_view_t name = source::text(builder->registry, _token_range(builder, _node(builder, selector).last_token));
+            bool mixed = false;
+            return semantic::vector_letters(name, lanes, &mixed);
+        }
+
+        // Whether a postfix's selector reads a field, a struct's or a vector's component (005/08 R2: `v.x` is a path as
+        // a field's), and its index.
+        static bool _field_step(const _builder_t *builder, uint32_t selector, uint32_t *index)
+        {
+            if (_kind(builder, selector) != node_kind_t::selector)
+            {
+                return false;
+            }
+            if (semantic::resolution_of(builder->model, builder->file, selector) == semantic::resolution_t::vector_component)
+            {
+                uint32_t lanes[4] = {};
+                bool one = _lanes(builder, selector, lanes) == 1;
+                *index = lanes[0];
+                return one;
+            }
+            semantic::symbol_t symbol = _symbol(builder, selector);
+            if (symbol._value == 0 || semantic::symbol(builder->model, symbol).kind != semantic::symbol_kind_t::field)
+            {
+                return false;
+            }
+            *index = semantic::field_index(builder->model, symbol);
+            return true;
+        }
+
         // The suffix the field reads ending at suffix `end` of a postfix start at: `end` when none ends there.
         static uint32_t _fields_from(const _builder_t *builder, uint32_t node, uint32_t end)
         {
@@ -3017,8 +3450,8 @@ namespace pyco_script
                 {
                     break; // a `?.` step, its own (005/04 R3)
                 }
-                semantic::symbol_t symbol = _symbol(builder, _child(builder, node, from - 1));
-                if (symbol._value == 0 || semantic::symbol(builder->model, symbol).kind != semantic::symbol_kind_t::field)
+                uint32_t field = 0;
+                if (!_field_step(builder, _child(builder, node, from - 1), &field))
                 {
                     break;
                 }
@@ -3043,7 +3476,9 @@ namespace pyco_script
             }
             for (uint32_t index = from; index < end && place.slot != 0; index++)
             {
-                place = _field_of(builder, place, semantic::field_index(builder->model, _symbol(builder, _child(builder, node, index))));
+                uint32_t field = 0;
+                PYCO_SCRIPT_UNUSED(_field_step(builder, _child(builder, node, index), &field)); // each one, by _fields_from
+                place = _field_of(builder, place, field);
             }
             return place;
         }
@@ -3192,6 +3627,8 @@ namespace pyco_script
             case semantic::type_kind_t::result:
             case semantic::type_kind_t::map: // its key, then its value (005/07)
                 return 2;
+            case semantic::type_kind_t::vector:
+                return semantic::vector_count(types, type); // its components (005/08 Q11)
             case semantic::type_kind_t::structure:
                 return semantic::symbol(model, {semantic::structure_symbol(types, type)}).field_count;
             case semantic::type_kind_t::enumeration:
@@ -3233,6 +3670,8 @@ namespace pyco_script
                 return {.kind = _text_item_kind_t::type, .of = semantic::fixed_element(types, type)._value, .expanded = false};
             case semantic::type_kind_t::span:
                 return {.kind = _text_item_kind_t::type, .of = semantic::span_element(types, type)._value, .expanded = false};
+            case semantic::type_kind_t::vector:
+                return {.kind = _text_item_kind_t::type, .of = semantic::vector_component(types, type)._value, .expanded = false};
             case semantic::type_kind_t::map:
                 return {.kind = _text_item_kind_t::type, .of = (at == 0 ? semantic::map_key(types, type) : semantic::map_value(types, type))._value, .expanded = false};
             case semantic::type_kind_t::result:
@@ -3343,6 +3782,25 @@ namespace pyco_script
                 case semantic::type_kind_t::result:
                     made.kind = text_kind_t::result;
                     break;
+                case semantic::type_kind_t::vector:
+                {
+                    // `vec3(1.0, 2.0, 3.0)` (10, 005/08 Q11): named as 15 writes it, its components its children.
+                    made.kind = text_kind_t::vector;
+                    core::string_builder_t written = {.bytes = {.allocator = builder->allocator}};
+                    bool appended = semantic::append_type_name(&written, types, type);
+                    made.name_first = ir->text_names.count;
+                    for (uint32_t at = 0; appended && at < written.bytes.count; at++)
+                    {
+                        _push(builder, &ir->text_names, written.bytes.data[at]);
+                    }
+                    made.name_length = ir->text_names.count - made.name_first;
+                    if (!appended)
+                    {
+                        _refused(builder);
+                    }
+                    core::destroy(&written.bytes);
+                    break;
+                }
                 case semantic::type_kind_t::array:
                 case semantic::type_kind_t::fixed:
                 case semantic::type_kind_t::map:
@@ -3600,6 +4058,18 @@ namespace pyco_script
 
         // Where a struct-typed expression's value is: a variable's own place, read in place, or a temporary that holds
         // it. A folded one is its constant, copied.
+        // A vector's operator chain or negation into `destination` (005/08 R6, R7), apart from `_place` and
+        // `_place_into`, whose frames every nesting level of an expression holds (builder_stack_at_the_nesting_limit).
+        PYCO_SCRIPT_NOINLINE static _place_t _vector_place_into(_builder_t *builder, uint32_t node, _place_t destination)
+        {
+            return _kind(builder, node) == node_kind_t::unary ? _vector_negation_into(builder, node, destination) : _vector_chain_into(builder, node, destination);
+        }
+
+        PYCO_SCRIPT_NOINLINE static _place_t _vector_place(_builder_t *builder, uint32_t node, type_t type)
+        {
+            return _vector_place_into(builder, node, _temporary(builder, type));
+        }
+
         static _place_t _place(_builder_t *builder, uint32_t node)
         {
             if (_stopped(builder) || builder->current == NO_BLOCK)
@@ -3638,7 +4108,14 @@ namespace pyco_script
                 return place;
             }
             case node_kind_t::sum:
+                if (is_vector(builder->ir, type))
+                {
+                    return _vector_place(builder, node, type); // 005/08 R6
+                }
                 return _joined_into(builder, node, _temporary(builder, type));
+            case node_kind_t::product: // a vector's, the only one a place has
+            case node_kind_t::unary:   // likewise
+                return _vector_place(builder, node, type);
             case node_kind_t::interpolated_string:
                 return _interpolated_into(builder, node, _temporary(builder, type));
             case node_kind_t::ternary:
@@ -3762,8 +4239,21 @@ namespace pyco_script
                 return;
             }
             case node_kind_t::sum:
+                if (is_vector(builder->ir, type))
+                {
+                    _vector_place_into(builder, node, destination); // 005/08 R6
+                    return;
+                }
                 _joined_into(builder, node, destination);
                 return;
+            case node_kind_t::product:
+            case node_kind_t::unary:
+                if (is_vector(builder->ir, type))
+                {
+                    _vector_place_into(builder, node, destination);
+                    return;
+                }
+                break;
             case node_kind_t::interpolated_string:
                 _interpolated_into(builder, node, destination);
                 return;
@@ -3914,6 +4404,16 @@ namespace pyco_script
         {
             uint32_t written = syntax::operator_token(builder->tree, node, 1);
             source::range_t range = _token_range(builder, written);
+            if (is_vector(builder->ir, type) && same(vector_component(builder->ir, type), TYPE_FLOAT32))
+            {
+                // A float vector's `==` by IEEE per component, and `!=` its `not` (005/08 R1); an int vector's is its
+                // bytes', `equal_structures`'.
+                _place_t compared[2] = {_kept_from(builder, _place(builder, _child(builder, node, 0)), type, _child(builder, node, 1), range), _no_place(builder)};
+                compared[1] = _place(builder, _child(builder, node, 1));
+                uint32_t made = _emit_places(builder, opcode_t::vector_equal, nullptr, 0, &TYPE_BOOL, 1, 0, range, compared, 2);
+                value_t equal = made == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, made).first_result};
+                return _token(builder, written) == token_kind_t::bang_equal ? _unary_operation(builder, opcode_t::logic_not, equal, TYPE_BOOL, range) : equal;
+            }
             _place_t left = _place(builder, _child(builder, node, 0));
             _place_t places[2] = {is_span(builder->ir, type) ? left : is_string(builder->ir, type) ? _kept_from(builder, left, type, _child(builder, node, 1), range) : _kept(builder, left, type, range), _no_place(builder)};
             places[1] = _place(builder, _child(builder, node, 1));
@@ -6114,12 +6614,12 @@ namespace pyco_script
                     *element = true;
                     break;
                 }
-                semantic::symbol_t field = _symbol(builder, suffix);
-                if (_kind(builder, suffix) != node_kind_t::selector || field._value == 0 || semantic::symbol(builder->model, field).kind != semantic::symbol_kind_t::field)
+                uint32_t field = 0;
+                if (!_field_step(builder, suffix, &field))
                 {
                     return _no_place(builder);
                 }
-                place = _field_of(builder, place, semantic::field_index(builder->model, field));
+                place = _field_of(builder, place, field);
             }
             return place;
         }
@@ -6625,6 +7125,28 @@ namespace pyco_script
             return {{0}, 1, places[0].slot, nullptr};
         }
 
+        // A vector's postfix forms (005/08 R3, R5, 15's built-ins), each apart from `_postfix_until`, whose frame every
+        // nesting level of an expression holds, so their places add nothing to it (builder_stack_at_the_nesting_limit).
+        PYCO_SCRIPT_NOINLINE static _values_t _vector_swizzle_values(_builder_t *builder, uint32_t node, uint32_t end)
+        {
+            return {{0}, 1, _swizzle_read(builder, node, end).slot, nullptr};
+        }
+
+        PYCO_SCRIPT_NOINLINE static _values_t _vector_made_values(_builder_t *builder, uint32_t node, uint32_t suffix)
+        {
+            // In a temporary, or a declaration's slot when it is given one.
+            type_t type = _suffix_type(builder, node, suffix);
+            _place_t made = builder->destination.slot != 0 ? builder->destination : _temporary(builder, type);
+            builder->destination = _no_place(builder);
+            _vector_made_into(builder, suffix, type, made);
+            return {{0}, 1, made.slot, nullptr};
+        }
+
+        PYCO_SCRIPT_NOINLINE static _values_t _vector_built_in_values(_builder_t *builder, uint32_t node, semantic::built_in_t built_in, uint32_t suffix)
+        {
+            return {{0}, 1, _vector_built_in(builder, node, built_in, suffix).slot, nullptr};
+        }
+
         PYCO_SCRIPT_NOINLINE static _values_t _postfix_until(_builder_t *builder, uint32_t node, uint32_t end)
         {
             uint32_t callee = _child(builder, node, 0);
@@ -6646,6 +7168,10 @@ namespace pyco_script
             if (_ends_in_step(builder, node, end))
             {
                 return _optional_steps(builder, node, end);
+            }
+            if (end > 1 && _kind(builder, last) == node_kind_t::selector && semantic::resolution_of(builder->model, builder->file, last) == semantic::resolution_t::vector_swizzle)
+            {
+                return _vector_swizzle_values(builder, node, end); // 005/08 R5
             }
             if (end > 2 && semantic::resolution_of(builder->model, builder->file, last) == semantic::resolution_t::case_value)
             {
@@ -6746,6 +7272,8 @@ namespace pyco_script
             uint32_t suffix = _child(builder, node, next);
             switch (semantic::resolution_of(builder->model, builder->file, suffix))
             {
+            case semantic::resolution_t::vector_make:
+                return _vector_made_values(builder, node, suffix); // a vector's constructor (005/08 R3)
             case semantic::resolution_t::conversion:
                 if (is_structure(_suffix_type(builder, node, suffix)))
                 {
@@ -6801,6 +7329,10 @@ namespace pyco_script
                     built_in == semantic::built_in_t::checked_convert)
                 {
                     return {{0}, 1, _checked(builder, node, built_in, suffix), nullptr};
+                }
+                if (is_vector(builder->ir, _suffix_type(builder, node, suffix)))
+                {
+                    return _vector_built_in_values(builder, node, built_in, suffix); // 005/08: 15's built-ins
                 }
                 return {_built_in(builder, node, built_in, suffix), 1, 0, nullptr};
             }
@@ -6948,8 +7480,8 @@ namespace pyco_script
                     element = true;
                     continue;
                 }
-                semantic::symbol_t field = _symbol(builder, suffix);
-                if (_kind(builder, suffix) != node_kind_t::selector || field._value == 0 || semantic::symbol(builder->model, field).kind != semantic::symbol_kind_t::field)
+                uint32_t field = 0;
+                if (!_field_step(builder, suffix, &field))
                 {
                     return false;
                 }
@@ -6969,7 +7501,9 @@ namespace pyco_script
                 uint32_t suffix = _child(builder, node, index);
                 if (_kind(builder, suffix) == node_kind_t::selector)
                 {
-                    place = _field_of(builder, place, semantic::field_index(builder->model, _symbol(builder, suffix)));
+                    uint32_t field = 0;
+                    PYCO_SCRIPT_UNUSED(_field_step(builder, suffix, &field)); // a written path's selectors are fields
+                    place = _field_of(builder, place, field);
                     continue;
                 }
                 type_t array = _place_type(builder, place);
@@ -7003,6 +7537,43 @@ namespace pyco_script
             return _through_element(builder, target, _count(builder, target)) ? _written_place(builder, target, _count(builder, target)) : _place(builder, target);
         }
 
+        // Whether a target is a swizzle (005/08 R5), `v.zx`: its last suffix a swizzle's selector.
+        static bool _swizzle_target(const _builder_t *builder, uint32_t target)
+        {
+            if (_kind(builder, target) != node_kind_t::postfix)
+            {
+                return false;
+            }
+            uint32_t last = _child(builder, target, _count(builder, target) - 1);
+            return _kind(builder, last) == node_kind_t::selector && semantic::resolution_of(builder->model, builder->file, last) == semantic::resolution_t::vector_swizzle;
+        }
+
+        // A swizzle target's vector, the place before its selector, as a target's is: through an element its written
+        // place, else its variable's or its fields'.
+        static _place_t _swizzle_base(_builder_t *builder, uint32_t target)
+        {
+            uint32_t end = _count(builder, target) - 1;
+            if (_through_element(builder, target, end))
+            {
+                return _written_place(builder, target, end);
+            }
+            if (end == 1)
+            {
+                return _place(builder, _child(builder, target, 0));
+            }
+            uint32_t from = _fields_from(builder, target, end);
+            return from < end ? _fields_place(builder, target, from, end) : _no_place(builder); // the checker's E1501 refuses any other
+        }
+
+        // A swizzle's write (R5): `source`, a vector of the lanes' count, written into the target's vector at them.
+        static void _swizzle_write(_builder_t *builder, uint32_t target, _place_t base, _place_t source, source::range_t range)
+        {
+            uint32_t lanes[4] = {};
+            uint32_t count = _lanes(builder, _child(builder, target, _count(builder, target) - 1), lanes);
+            _place_t places[2] = {base, source};
+            _emit_places(builder, opcode_t::swizzle_write, nullptr, 0, nullptr, 0, swizzle_immediate(lanes, count), range, places, 2);
+        }
+
         // An array's element as a target, `items[i]` (09, 005/06-1): its array's place, its index evaluated once, its
         // element's type; false for any other target. The array before the index is a variable's or a field's: a
         // write through an element path is 06-3's (R4), which the checker holds.
@@ -7015,7 +7586,9 @@ namespace pyco_script
             bool span;  // a span's (005/07 R23): a scalar by span_load and span_store, a record through its reference
         };
 
-        static bool _element_target(_builder_t *builder, uint32_t target, _element_target_t *found)
+        // With `indexes`, the path's index values evaluated already (`_deferred_path`), the last the element's own: an
+        // array reached through an element is bound for reading or for writing by `writable` (AQ282).
+        static bool _element_target(_builder_t *builder, uint32_t target, _element_target_t *found, const value_t *indexes = nullptr, bool writable = true)
         {
             uint32_t end = _kind(builder, target) == node_kind_t::postfix ? _count(builder, target) : 0;
             if (end < 2 || _kind(builder, _child(builder, target, end - 1)) != node_kind_t::bracket)
@@ -7031,9 +7604,60 @@ namespace pyco_script
             found->fixed = is_fixed(builder->ir, array);
             found->span = is_span(builder->ir, array);
             found->element = found->fixed ? fixed_element(builder->ir, array) : found->span ? span_element(builder->ir, array) : array_element(builder->ir, array);
-            found->array = _through_element(builder, target, end - 1) ? _written_place(builder, target, end - 1) : _prefix_place(builder, target, end - 1, array);
-            found->index = _value(builder, _child(builder, suffix, 0));
+            if (indexes == nullptr)
+            {
+                found->array = _through_element(builder, target, end - 1) ? _written_place(builder, target, end - 1) : _prefix_place(builder, target, end - 1, array);
+                found->index = _value(builder, _child(builder, suffix, 0));
+                return true;
+            }
+            uint32_t before = 0; // the element's own index follows the path's
+            for (uint32_t index = 1; index < end - 1; index++)
+            {
+                before += _kind(builder, _child(builder, target, index)) == node_kind_t::bracket ? 1 : 0;
+            }
+            found->array = _written_place(builder, target, end - 1, indexes, writable);
+            found->index = indexes[before];
             return true;
+        }
+
+        // A compound write's target through an element (04, AQ282): no element's reference bound for writing is held
+        // while the value is evaluated, which may read the same array or change it. The path's indexes, to suffix
+        // `end`, are evaluated once, in order, before the value, onto `deferred_indexes` from `first`; the current
+        // value is read through references bound for reading; the place written is bound for writing after the value,
+        // so each index's bounds are checked again there and an array the value shrank traps at the write.
+        struct _deferred_path_t
+        {
+            uint32_t target;
+            uint32_t end;
+            uint32_t first;
+        };
+
+        static _deferred_path_t _deferred_path(_builder_t *builder, uint32_t target, uint32_t end)
+        {
+            _deferred_path_t path = {.target = target, .end = end, .first = builder->deferred_indexes.count};
+            _path_indexes(builder, target, end, &builder->deferred_indexes);
+            return path;
+        }
+
+        // The deferred path's place, bound for reading, or for writing, which ends the path's use of its indexes.
+        static _place_t _deferred_place(_builder_t *builder, const _deferred_path_t &path, bool writable)
+        {
+            _place_t place = _written_place(builder, path.target, path.end, builder->deferred_indexes.data + path.first, writable);
+            builder->deferred_indexes.count = writable ? path.first : builder->deferred_indexes.count;
+            return place;
+        }
+
+        // Whether a compound write's target is an element of an array reached through another element,
+        // `bodies[0].items[1]`, whose element branch defers its path (AQ282).
+        static bool _element_through_element(_builder_t *builder, uint32_t target)
+        {
+            uint32_t end = _kind(builder, target) == node_kind_t::postfix ? _count(builder, target) : 0;
+            if (end < 3 || _kind(builder, _child(builder, target, end - 1)) != node_kind_t::bracket || !_through_element(builder, target, end - 1))
+            {
+                return false;
+            }
+            type_t array = _lowered(builder->model, builder->ir, semantic::type_of(builder->model, builder->file, _child(builder, target, end - 1)));
+            return is_array(builder->ir, array) || is_fixed(builder->ir, array) || is_span(builder->ir, array);
         }
 
         // A value stored into an array's element: a scalar's by array_store, a record's copied in from its place.
@@ -7166,6 +7790,11 @@ namespace pyco_script
             }
             case node_kind_t::postfix:
             {
+                if (_swizzle_target(builder, target))
+                {
+                    _swizzle_write(builder, target, _swizzle_base(builder, target), place, range);
+                    return;
+                }
                 _place_t field = _target_place(builder, target);
                 if (is_structure(_type(builder, target)))
                 {
@@ -7263,19 +7892,103 @@ namespace pyco_script
             _place_into(builder, _child(builder, expressions, 0), {.slot = slot, .first = builder->path.count, .count = 0});
         }
 
+        // `v op= w` and `v op= s` of a vector (005/08 R6): the target read before the value (04), kept from it, then
+        // the operation written into the target; a swizzle's target read where it is evaluated (R5), operated on in a
+        // temporary and written back at its lanes.
+        static void _vector_compound(_builder_t *builder, uint32_t node, uint32_t target, uint32_t written)
+        {
+            type_t type = _type(builder, target);
+            uint32_t value = _child(builder, node, 1);
+            source::range_t range = _token_range(builder, written);
+            bool swizzle = _swizzle_target(builder, target);
+            uint32_t end = swizzle ? _count(builder, target) - 1 : _count(builder, target);
+            if (_kind(builder, target) == node_kind_t::postfix && end > 1 && _through_element(builder, target, end))
+            {
+                // Through an element (AQ282): the vector, or its lanes, read into a temporary through references bound
+                // for reading, operated on there once the value is evaluated, and written back through ones bound for
+                // writing.
+                _deferred_path_t path = _deferred_path(builder, target, end);
+                _place_t read = _deferred_place(builder, path, false);
+                _place_t current = _temporary(builder, type);
+                if (swizzle)
+                {
+                    uint32_t lanes[4] = {};
+                    uint32_t count = _lanes(builder, _child(builder, target, end), lanes);
+                    _place_t places[2] = {current, read};
+                    _emit_places(builder, opcode_t::swizzle_read, nullptr, 0, nullptr, 0, swizzle_immediate(lanes, count), _range(builder, target), places, 2);
+                }
+                else
+                {
+                    _copy(builder, current, read, _range(builder, target));
+                }
+                bool vector = is_vector(builder->ir, _type(builder, value));
+                _place_t right = vector ? _place(builder, value) : _no_place(builder);
+                value_t scalar = vector ? value_t{0} : _value(builder, value);
+                _vector_step(builder, _token(builder, written), type, current, value_t{0}, right, scalar, current, range);
+                _place_t base = _deferred_place(builder, path, true);
+                if (swizzle)
+                {
+                    _swizzle_write(builder, target, base, current, range);
+                }
+                else
+                {
+                    _copy(builder, base, current, range);
+                }
+                return;
+            }
+            _place_t base = swizzle ? _swizzle_base(builder, target) : _target_place(builder, target);
+            _place_t current = base;
+            if (swizzle)
+            {
+                uint32_t lanes[4] = {};
+                uint32_t count = _lanes(builder, _child(builder, target, _count(builder, target) - 1), lanes);
+                current = _temporary(builder, type);
+                _place_t read[2] = {current, base};
+                _emit_places(builder, opcode_t::swizzle_read, nullptr, 0, nullptr, 0, swizzle_immediate(lanes, count), _range(builder, target), read, 2);
+            }
+            else
+            {
+                current = _kept_from(builder, base, type, value, _range(builder, target));
+            }
+            bool vector = is_vector(builder->ir, _type(builder, value));
+            _place_t right = vector ? _place(builder, value) : _no_place(builder);
+            value_t scalar = vector ? value_t{0} : _value(builder, value);
+            _place_t destination = swizzle ? current : base;
+            _vector_step(builder, _token(builder, written), type, current, value_t{0}, right, scalar, destination, range);
+            if (swizzle)
+            {
+                _swizzle_write(builder, target, base, current, range);
+            }
+        }
+
+        // A deferred element target's array bound again, for writing, after the value (AQ282); any other as it was.
+        static void _element_rebound(_builder_t *builder, uint32_t target, _element_target_t *element, bool deferred, const _deferred_path_t &path)
+        {
+            if (deferred)
+            {
+                PYCO_SCRIPT_UNUSED(_element_target(builder, target, element, builder->deferred_indexes.data + path.first, true));
+                builder->deferred_indexes.count = path.first;
+            }
+        }
+
         // `target op= value` (04): the target read, the value, the operation at the operator's token, then the write;
-        // a field's through its place (06), read once.
+        // a field's through its place (06), read once. Through an element, no reference bound for writing is held while
+        // the value is evaluated (AQ282).
         PYCO_SCRIPT_NOINLINE static void _compound_assignment(_builder_t *builder, uint32_t node)
         {
             uint32_t target = _child(builder, node, 0);
             uint32_t written = syntax::operator_token(builder->tree, node, 1);
             _element_target_t element = {};
-            if (_element_target(builder, target, &element))
+            // An array reached through an element, `bodies[0].items[1]`, read through references bound for reading and
+            // bound for writing only to store (AQ282).
+            bool deferred = _element_through_element(builder, target);
+            _deferred_path_t path = deferred ? _deferred_path(builder, target, _count(builder, target)) : _deferred_path_t{};
+            if (_element_target(builder, target, &element, deferred ? builder->deferred_indexes.data + path.first : nullptr, !deferred))
             {
                 // `items[i] op= value` (09, 005/06-1): the index once, the element read, then stored back; a string's
                 // copied out, appended to and copied in.
                 type_t type = element.element;
-                if (is_string(builder->ir, type))
+                if (is_string(builder->ir, type) || is_vector(builder->ir, type))
                 {
                     _place_t text = _temporary(builder, type);
                     _place_t loaded[2] = {text, element.array};
@@ -7292,14 +8005,47 @@ namespace pyco_script
                     {
                         _emit_places(builder, element.fixed ? opcode_t::fixed_load_record : opcode_t::array_load_record, &element.index, 1, nullptr, 0, 0, _range(builder, target), loaded, 2);
                     }
+                    if (is_vector(builder->ir, type))
+                    {
+                        // A vector element (005/08): copied out, operated on in place, stored back.
+                        uint32_t value = _child(builder, node, 1);
+                        bool vector = is_vector(builder->ir, _type(builder, value));
+                        _place_t right = vector ? _place(builder, value) : _no_place(builder);
+                        value_t scalar = vector ? value_t{0} : _value(builder, value);
+                        _vector_step(builder, _token(builder, written), type, text, value_t{0}, right, scalar, text, _token_range(builder, written));
+                        _element_rebound(builder, target, &element, deferred, path);
+                        _store_element(builder, element, value_t{0}, text, _range(builder, target));
+                        return;
+                    }
                     _place_t appended[2] = {text, _place(builder, _child(builder, node, 1))};
                     _emit_places(builder, opcode_t::string_append, nullptr, 0, nullptr, 0, 0, _token_range(builder, written), appended, 2);
+                    _element_rebound(builder, target, &element, deferred, path);
                     _store_element(builder, element, value_t{0}, text, _range(builder, target));
                     return;
                 }
                 value_t left = _load_element(builder, element, _range(builder, target));
                 value_t right = _value(builder, _child(builder, node, 1));
-                _store_element(builder, element, _binary_operation(builder, _arithmetic_opcode(_token(builder, written), type), left, right, type, _token_range(builder, written)), _no_place(builder), _range(builder, target));
+                value_t made = _binary_operation(builder, _arithmetic_opcode(_token(builder, written), type), left, right, type, _token_range(builder, written));
+                _element_rebound(builder, target, &element, deferred, path);
+                _store_element(builder, element, made, _no_place(builder), _range(builder, target));
+                return;
+            }
+            if (is_vector(builder->ir, _type(builder, target)))
+            {
+                _vector_compound(builder, node, target, written); // 005/08 R6
+                return;
+            }
+            if (is_string(builder->ir, _type(builder, target)) && _kind(builder, target) == node_kind_t::postfix && _through_element(builder, target, _count(builder, target)))
+            {
+                // A string field through an element (AQ282): copied out through references bound for reading, appended
+                // to, and copied in through ones bound for writing after the piece is evaluated.
+                type_t type = builder->ir->string_type;
+                _deferred_path_t field = _deferred_path(builder, target, _count(builder, target));
+                _place_t text = _temporary(builder, type);
+                _copy(builder, text, _deferred_place(builder, field, false), _range(builder, target));
+                _place_t appended[2] = {text, _place(builder, _child(builder, node, 1))};
+                _emit_places(builder, opcode_t::string_append, nullptr, 0, nullptr, 0, 0, _token_range(builder, written), appended, 2);
+                _copy(builder, _deferred_place(builder, field, true), text, _range(builder, target));
                 return;
             }
             if (is_string(builder->ir, _type(builder, target)))
@@ -7308,6 +8054,18 @@ namespace pyco_script
                 _place_t places[2] = {_target_place(builder, target), _no_place(builder)};
                 places[1] = _place(builder, _child(builder, node, 1));
                 _emit_places(builder, opcode_t::string_append, nullptr, 0, nullptr, 0, 0, _token_range(builder, written), places, 2);
+                return;
+            }
+            if (_kind(builder, target) == node_kind_t::postfix && _through_element(builder, target, _count(builder, target)))
+            {
+                // A scalar field through an element (AQ282): read through references bound for reading, the value
+                // evaluated, then stored through ones bound for writing.
+                type_t type = _type(builder, target);
+                _deferred_path_t field = _deferred_path(builder, target, _count(builder, target));
+                value_t left = _load(builder, _deferred_place(builder, field, false), type, _range(builder, target));
+                value_t right = _value(builder, _child(builder, node, 1));
+                value_t made = _binary_operation(builder, _arithmetic_opcode(_token(builder, written), type), left, right, type, _token_range(builder, written));
+                _store(builder, _deferred_place(builder, field, true), made, _range(builder, target));
                 return;
             }
             if (_kind(builder, target) == node_kind_t::postfix)

@@ -136,7 +136,7 @@ row("M47 set_module changing nothing (AJ1)", "pyco-script/src/source/source.cpp"
     "            PYCO_SCRIPT_UNUSED(registry);\n            PYCO_SCRIPT_UNUSED(file);\n            PYCO_SCRIPT_UNUSED(module);\n", suite_name="source")
 
 row("S1 vec3 left out of the universe", U,
-    """            {"vec3", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::vectors, SYMBOL_TYPE},\n""", "")
+    """            {"vec3", symbol_kind_t::built_in_type, TYPE_VEC3, built_in_t::none, feature_t::none, SYMBOL_TYPE},\n""", "")
 row("S2 a universe name's redefinition not reported", D,
     """            if (core::find(&checker->universe, name))
             {

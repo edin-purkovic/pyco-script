@@ -26,6 +26,7 @@ namespace pyco_script
             several,   // `ok(` each success value `)`
             array,     // `[` each element `]` (10, 005/06 R12)
             map,       // `[` each key `: ` its value `]`, a key and its value two children (10, 005/07)
+            vector,    // `vec3(` each component `)` (10, 15, 005/08)
         };
 
         struct _open_value_t
@@ -293,6 +294,10 @@ namespace pyco_script
                     }
                     return _write(writer, core::text("[")) && _push(writer, {.form = _open_form_t::map, .type = type, .value = value, .next = 0, .count = 2 * length, .first = 0});
                 }
+                case type_kind_t::vector:
+                    // `vec3(1.0, 2.0, 3.0)`, `ivec2(6, 8)`, each component as its scalar is written (10, 15).
+                    return append_type_name(writer->out, types, type) && _write(writer, core::text("(")) &&
+                           _push(writer, {.form = _open_form_t::vector, .type = type, .value = value, .next = 0, .count = vector_count(types, type), .first = 0});
                 case type_kind_t::result:
                 {
                     if (constant(model, member(model, value, 0)).bits != RESULT_OK)
@@ -365,6 +370,10 @@ namespace pyco_script
                     break;
                 case _open_form_t::map:
                     child = index % 2 == 0 ? map_key(&model->types, top.type) : map_value(&model->types, top.type);
+                    held = member(model, top.value, index);
+                    break;
+                case _open_form_t::vector:
+                    child = vector_component(&model->types, top.type);
                     held = member(model, top.value, index);
                     break;
                 }

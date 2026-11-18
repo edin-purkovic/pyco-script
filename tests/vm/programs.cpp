@@ -44,6 +44,13 @@ bool generate_text(test::context_t *context, const char *text, bool optimized, b
     if (!built->built || (optimized && !optimize_program(built)))
     {
         printf("not built%s: %.*s\n", optimized ? " and optimized" : "", static_cast<int>(built->violation.bytes.count), built->violation.bytes.data);
+        // Its diagnostics, so a program that does not compile says why.
+        core::string_builder_t shown = {.bytes = {.allocator = context->allocator}};
+        if (diagnostics::render_text(&built->diagnostics, &built->registry, &shown))
+        {
+            printf("%.*s", static_cast<int>(shown.bytes.count), shown.bytes.data);
+        }
+        core::destroy(&shown.bytes);
         return false;
     }
     diagnostics::list_t list = {.allocator = context->allocator};

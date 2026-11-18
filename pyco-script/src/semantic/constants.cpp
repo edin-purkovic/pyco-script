@@ -177,6 +177,90 @@ namespace pyco_script
             }
         }
 
+        // A dependency on the layout a value of a type needs, by its syntax (AQ271): the field type nodes (R34) of
+        // every struct and enum with payloads the type holds by value, through optionals, fixed arrays, results, the
+        // fields and payloads themselves, and the aliases and distinct types it names, each definition once a walk, so
+        // a length in one naming a constant this one needs is a cycle (E0210) and never a type resolved in error with
+        // nothing reported. An array, a map, a span and a function value hold their parts apart, a word each, so the
+        // walk stops at them. An explicit stack, its depth no type's (06 R46). A name of anything but a type adds
+        // nothing.
+        static void _depend_on_type_layout(_checker_t *checker, const _context_t &context, uint32_t type_node)
+        {
+            struct pending_t
+            {
+                _context_t at;
+                uint32_t node;
+            };
+            core::array_t<pending_t> pending = {.allocator = checker->allocator};
+            uint32_t symbols = static_cast<uint32_t>(checker->model->symbols.count);
+            if (checker->shape_marks.count < symbols && !core::resize(&checker->shape_marks, symbols))
+            {
+                _refused(checker);
+                return;
+            }
+            uint32_t walk = ++checker->shape_walks;
+            bool kept = core::push(&pending, pending_t{.at = context, .node = type_node});
+            while (kept && pending.count > 0)
+            {
+                pending_t top = pending.data[--pending.count];
+                syntax::node_kind_t kind = _kind(top.at, top.node);
+                if (kind == syntax::node_kind_t::optional_type)
+                {
+                    kept = core::push(&pending, pending_t{.at = top.at, .node = syntax::child(top.at.tree, top.node, 0)});
+                    continue;
+                }
+                if (kind == syntax::node_kind_t::fixed_array_type)
+                {
+                    kept = core::push(&pending, pending_t{.at = top.at, .node = syntax::child(top.at.tree, top.node, 1)});
+                    continue;
+                }
+                if (kind == syntax::node_kind_t::result_type || kind == syntax::node_kind_t::results)
+                {
+                    for (uint32_t index = 0; index < syntax::child_count(top.at.tree, top.node) && kept; index++)
+                    {
+                        kept = core::push(&pending, pending_t{.at = top.at, .node = syntax::child(top.at.tree, top.node, index)});
+                    }
+                    continue;
+                }
+                if (kind != syntax::node_kind_t::name && kind != syntax::node_kind_t::postfix)
+                {
+                    continue; // an array's, a map's, a span's or a function's parts are held apart
+                }
+                symbol_t named = _named_definition(checker, top.at, top.node);
+                if (named._value == 0 || checker->shape_marks.data[named._value] == walk || (_row(checker, named).flags & SYMBOL_ERRONEOUS))
+                {
+                    continue;
+                }
+                checker->shape_marks.data[named._value] = walk;
+                const symbol_row_t &row = _row(checker, named);
+                _context_t defined = _context(checker, row.file);
+                if (row.kind == symbol_kind_t::alias || row.kind == symbol_kind_t::distinct_type)
+                {
+                    _push_dependency(checker, {named._value | _TYPE_NODE});
+                    kept = core::push(&pending, pending_t{.at = defined, .node = _right_of(checker, row)});
+                    continue;
+                }
+                // A struct's fields, or an enum's every case's payload fields: each one's type node, and its type.
+                bool structure = row.kind == symbol_kind_t::structure;
+                uint32_t groups = structure ? 1 : (row.kind == symbol_kind_t::enumeration ? row.field_count : 0);
+                for (uint32_t group = 0; group < groups && kept; group++)
+                {
+                    const symbol_row_t &holder = structure ? row : _row(checker, {named._value + 1 + group});
+                    uint32_t first = structure ? named._value + 1 : holder.first_field;
+                    for (uint32_t field = first; field < first + holder.field_count && kept; field++)
+                    {
+                        _push_dependency(checker, {field | _TYPE_NODE});
+                        kept = core::push(&pending, pending_t{.at = defined, .node = _field_type_node(checker, defined, _row(checker, {field}).node)});
+                    }
+                }
+            }
+            if (!kept)
+            {
+                _refused(checker);
+            }
+            core::destroy(&pending);
+        }
+
         // The definition a type's name names, by a name or a qualified name; 0 for any other.
         static symbol_t _named_definition(_checker_t *checker, const _context_t &context, uint32_t type_node)
         {
@@ -282,6 +366,29 @@ namespace pyco_script
             }
         }
 
+        // A constant's expression makes a value of the type a postfix's operand names, a conversion's (`pair(...)`) or
+        // a case's (`wrap.empty`), and of each type argument its brackets give (`checked_convert[T](...)`,
+        // `shapes.first[T](...)`), so it depends on each one's layout as on a literal's type (AQ280). A name of
+        // anything but a type adds nothing, so an index's constant is passed over. A qualified operand's type is
+        // another module's, checked before this one (17: imports are acyclic), so its layout needs no constant of this
+        // one.
+        static void _depend_on_named_layouts(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            symbol_t module = {0};
+            if (!_is_qualified(checker, context, node, &module))
+            {
+                _depend_on_type_layout(checker, context, syntax::child(context.tree, node, 0));
+            }
+            for (uint32_t index = 1; index < syntax::child_count(context.tree, node); index++)
+            {
+                uint32_t suffix = syntax::child(context.tree, node, index);
+                for (uint32_t argument = 0; _kind(context, suffix) == syntax::node_kind_t::bracket && argument < syntax::child_count(context.tree, suffix); argument++)
+                {
+                    _depend_on_type_layout(checker, context, syntax::child(context.tree, suffix, argument));
+                }
+            }
+        }
+
         // The module-level constants `node`'s subtree names, appended to the checker's dependencies: by name, through
         // the file's imports, and by a qualified name into another module (17). The subtree is an expression, which the
         // parser bounds at NESTING_MAXIMUM_DEPTH levels, so this recursion is bounded too.
@@ -296,6 +403,10 @@ namespace pyco_script
             symbol_t module = {0};
             uint32_t after = 0;
             symbol_t named = kind == syntax::node_kind_t::postfix ? _named_case(checker, context, node, &after) : symbol_t{0};
+            if (kind == syntax::node_kind_t::postfix)
+            {
+                _depend_on_named_layouts(checker, context, node);
+            }
             if (named._value != 0)
             {
                 // A case by its name depends on its enum, every case of it, as anything that may compare or fold its
@@ -313,6 +424,14 @@ namespace pyco_script
             }
             if (kind == syntax::node_kind_t::struct_literal)
             {
+                // Its value's layout, and its default when its type is no struct named (`?holder{}`, `[2]holder{}`:
+                // AQ271, a cycle through them was missed); a struct named, its fields' defaults and types.
+                uint32_t type_node = syntax::child(context.tree, node, 0);
+                _depend_on_type_layout(checker, context, type_node);
+                if (_literal_structure(checker, context, type_node)._value == 0)
+                {
+                    _depend_on_type_default(checker, context, type_node);
+                }
                 _gather_literal(checker, context, node);
             }
             uint32_t count = syntax::child_count(context.tree, node);
@@ -513,6 +632,15 @@ namespace pyco_script
             {
                 return _typed_value(checker, enumeration_underlying(types, type), 0);
             }
+            if (is_vector(types, type))
+            {
+                // Every component zero, as its default (005/08 R4; AQ278: none was made, so `?vec2`'s `none` was an
+                // error operand with nothing reported).
+                type_t component = vector_component(types, type);
+                value_t zero = _typed_value(checker, component, 0);
+                const value_t members[4] = {zero, zero, zero, zero};
+                return zero._value == 0 ? value_t{0} : _structure_value(checker, type, {.data = members, .count = vector_count(types, type)});
+            }
             // An enum is no scalar to ask: one with payloads is a record, below (AQ120: is_scalar asserted on it).
             if (!is_enumeration(types, type) && is_scalar(types, type))
             {
@@ -688,6 +816,14 @@ namespace pyco_script
             if (is_scalar(&checker->model->types, type))
             {
                 return _typed_value(checker, type, 0);
+            }
+            if (is_vector(&checker->model->types, type))
+            {
+                // Every component zero (06 "Default values", 15; 005/08 R4).
+                type_t component = vector_component(&checker->model->types, type);
+                value_t zero = _typed_value(checker, component, 0);
+                const value_t members[4] = {zero, zero, zero, zero};
+                return zero._value == 0 ? value_t{0} : _structure_value(checker, type, {.data = members, .count = vector_count(&checker->model->types, type)});
             }
             if (!is_structure(&checker->model->types, type))
             {

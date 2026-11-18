@@ -206,6 +206,7 @@ namespace pyco_script
             map_measure, // one access to a map; its length, an int32
             map_call,    // a map's operation, its accesses, operands and results by its opcode: see operations.inc
             span_call,   // a span's operation (005/07 R23), its accesses, operands and results by its opcode, likewise
+            vector_call, // a vector's operation (005/08 R16), its accesses, operands and results by its opcode, likewise
         };
 
         // What an operation's value operands may be.
@@ -472,6 +473,8 @@ namespace pyco_script
             map,    // a map (005/07 R1): two fields, its key's type and its value's, and one leaf, its word, counted below
             span,   // a span (005/07 R11, R23): one field, its element's type, and two leaves, the elements' address and
                     // the length, neither counted: a view of storage another owns, a parameter's or a call's temporary
+            vector, // a vector of 15 (005/08 R2): its components' fields, 2 to 4 of `float` or `int`, laid out as C's array of
+                    // them, uncounted and plain where they are `int` (R1)
         };
 
         // A program's struct (005/01 R3): its definition's symbol, for its name and its module's (a payload's: its
@@ -718,6 +721,49 @@ namespace pyco_script
         // A fixed array's (005/06 R2): its structure's kind, and its one field's type; its length is the structure's.
         bool is_fixed(const program_t *program, type_t type);
         type_t fixed_element(const program_t *program, type_t type);
+        // A vector of 15 (005/08 R2): its component's type, float32 or int32, and its count, 2 to 4.
+        bool is_vector(const program_t *program, type_t type);
+        type_t vector_component(const program_t *program, type_t type);
+        uint32_t vector_count(const program_t *program, type_t type);
+        // A vector operation's shape (005/08 R16), which says its accesses and operands: the destination first, written
+        // whole, wherever it has one.
+        enum class vector_shape_t : uint32_t
+        {
+            binary,        // the destination and two vectors of its type
+            scalar,        // the destination and one vector of its type; one operand, a scalar of its component
+            unary,         // the destination and one vector of its type
+            clamp,         // the destination and three vectors of its type: the value, its low and high bounds
+            equal,         // two vectors of one float type; a bool
+            convert,       // the destination and one vector of its count and the other component
+            swizzle_read,  // the destination and the source, of one component; the immediate its lanes and count
+            swizzle_write, // the target, written at the immediate's lanes, and the source, of the lanes' count
+        };
+        vector_shape_t vector_shape(opcode_t opcode);
+        // Whether a vector operation's vectors are of `int`, which traps per component (Q4); a conversion's, its
+        // source's.
+        bool vector_operation_is_integer(opcode_t opcode);
+        // The routine's operation (core/vectors.h) a vector operation computes; `add` for the conversions and
+        // swizzles, which compute none.
+        core::vector_operation_t vector_operation(opcode_t opcode);
+        // A swizzle's immediate (R5): `count` lanes, each 0 to 3, two bits each from the low ones, the count above
+        // them.
+        constexpr uint32_t swizzle_immediate(const uint32_t *lanes, uint32_t count)
+        {
+            uint32_t immediate = count << 8;
+            for (uint32_t index = 0; index < count; index++)
+            {
+                immediate |= lanes[index] << (2 * index);
+            }
+            return immediate;
+        }
+        constexpr uint32_t swizzle_count(uint32_t immediate)
+        {
+            return immediate >> 8;
+        }
+        constexpr uint32_t swizzle_lane(uint32_t immediate, uint32_t index)
+        {
+            return (immediate >> (2 * index)) & 3;
+        }
         // Whether a type is a result, R9's enum record of `ok` and `failed` with its checker type (005/04 R5), and how
         // many success values its `ok` holds.
         bool is_result(const program_t *program, type_t type);

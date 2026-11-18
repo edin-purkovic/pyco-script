@@ -204,6 +204,13 @@ void the_table_traps_as_the_evaluator_does(test::context_t *context)
             // and `assert`'s, and the other terminators none; `trap` raises an enum's conversion's too, whose
             // check the IR makes of comparisons (005/03 R3, U2).
             uint32_t own = opcode == ir::opcode_t::trap ? ir::TRAP_CONVERSION_OUT_OF_RANGE : 0;
+            if (info.form == ir::form_t::vector_call)
+            {
+                // A vector's operation raises its components' traps by core's routine (005/08 R10): a float
+                // vector's none, an int vector's overflow and division by zero, a conversion's to int its range.
+                bool conversion = opcode == ir::opcode_t::vector_to_ivector;
+                own = conversion ? ir::TRAP_CONVERSION_OUT_OF_RANGE : ir::vector_operation_is_integer(opcode) ? ir::TRAP_INTEGER_OVERFLOW | ir::TRAP_DIVISION_BY_ZERO : 0;
+            }
             PYCO_SCRIPT_CHECK(context, (info.traps & EVALUATED_TRAPS & ~own) == 0);
             continue;
         }

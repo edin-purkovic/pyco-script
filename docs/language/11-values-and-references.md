@@ -167,7 +167,9 @@ provides, which is what a host's batches are built on ([20](20-the-host.md#batch
 - **A part of an array is a span too:** `total(numbers[1 ..< 3])` passes those elements where they stand, and
   `zero_first(&mutable numbers[2 ..< 4])` writes them. A part outside its array traps with `index_out_of_bounds`, as
   a slice does ([09](09-arrays-and-maps.md#indexing-and-slicing)). A fixed array and a span bind to a span parameter
-  the same way, whole or in part.
+  the same way, whole or in part. Only a part written as the whole argument is passed where it stands: in
+  parentheses it is a value, so `total((numbers[1 ..< 3]))` binds a copy of those elements, and a part of a span in
+  parentheses, `total((values[1 ..< 2]))`, is the escaping error (E1103) at the slice.
 - **A by-value loop over a span holds it against writes.** A by-value loop over an array walks a snapshot that costs
   O(1), since the storage is shared ([09](09-arrays-and-maps.md#iteration)); a span shares nothing, so inside
   `for value in values` and `for index, value in values` over a span, a write of the span is an error (E1101): an
@@ -237,6 +239,21 @@ first_half :: function(&values span[int]) int {
 main :: function() int {
     _ = halves_equal([1, 2])
     return first_half([1, 2])
+}
+```
+
+```pyco
+total :: function(&values span[int]) int {
+    return values.length()
+}
+
+second_part :: function(&values span[int]) int {
+    return total((values[1 ..< 2]))   # expect error E1103 at "values[1 ..< 2]"
+}
+
+main :: function() int {
+    numbers := [1, 2, 3]
+    return total((numbers[1 ..< 3])) + second_part(numbers)
 }
 ```
 

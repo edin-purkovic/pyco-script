@@ -416,6 +416,145 @@ namespace pyco_script
             return bytecode::_fields(F, P).second_is_c ? static_cast<uint8_t>(pc[1]) : static_cast<uint8_t>(word >> 24);
         }
 
+        // ---- vectors (plans/005-data 08 R19, R23) -------------------------------------------------------------------
+
+        // The routine's operation (core/vectors.h) a vector row computes.
+        static constexpr core::vector_operation_t _vector_operation(opcode_t row)
+        {
+            switch (row)
+            {
+            case opcode_t::vector_subtract:
+            case opcode_t::ivector_subtract:
+                return core::vector_operation_t::subtract;
+            case opcode_t::vector_multiply:
+            case opcode_t::ivector_multiply:
+                return core::vector_operation_t::multiply;
+            case opcode_t::vector_divide:
+            case opcode_t::ivector_divide:
+                return core::vector_operation_t::divide;
+            case opcode_t::ivector_remainder:
+                return core::vector_operation_t::remainder;
+            case opcode_t::vector_scale:
+            case opcode_t::ivector_scale:
+                return core::vector_operation_t::scale;
+            case opcode_t::vector_divide_scalar:
+            case opcode_t::ivector_divide_scalar:
+                return core::vector_operation_t::divide_scalar;
+            case opcode_t::vector_scalar_divide:
+            case opcode_t::ivector_scalar_divide:
+                return core::vector_operation_t::scalar_divide;
+            case opcode_t::ivector_remainder_scalar:
+                return core::vector_operation_t::remainder_scalar;
+            case opcode_t::ivector_scalar_remainder:
+                return core::vector_operation_t::scalar_remainder;
+            case opcode_t::vector_negate:
+            case opcode_t::ivector_negate:
+                return core::vector_operation_t::negate;
+            case opcode_t::vector_absolute:
+            case opcode_t::ivector_absolute:
+                return core::vector_operation_t::absolute;
+            case opcode_t::vector_minimum:
+            case opcode_t::ivector_minimum:
+                return core::vector_operation_t::minimum;
+            case opcode_t::vector_maximum:
+            case opcode_t::ivector_maximum:
+                return core::vector_operation_t::maximum;
+            default:
+                return core::vector_operation_t::add;
+            }
+        }
+
+        // A vector row of `N` components, by the routine's fixed form: each operand a register's address, a scalar
+        // form's `c` a value; an int vector's first trap in component order, nothing written then (R11, Q4).
+        template <opcode_t R, uint32_t N>
+        static inline core::scalar_trap_t _vector_fixed(uint64_t *registers, uint32_t word, uint32_t second)
+        {
+            constexpr core::vector_operation_t OPERATION = _vector_operation(R);
+            void *to = reinterpret_cast<void *>(registers[_a(word)]);
+            const void *left = reinterpret_cast<const void *>(registers[_b(word)]);
+            uint64_t c = registers[static_cast<uint8_t>(second)];
+            const void *right = reinterpret_cast<const void *>(c);
+            if constexpr (R == opcode_t::vector_add || R == opcode_t::vector_subtract || R == opcode_t::vector_multiply || R == opcode_t::vector_divide || R == opcode_t::vector_minimum || R == opcode_t::vector_maximum)
+            {
+                return core::vector_binary<float32_t, N, OPERATION>(left, right, to);
+            }
+            else if constexpr (R == opcode_t::ivector_add || R == opcode_t::ivector_subtract || R == opcode_t::ivector_multiply || R == opcode_t::ivector_divide || R == opcode_t::ivector_remainder ||
+                               R == opcode_t::ivector_minimum || R == opcode_t::ivector_maximum)
+            {
+                return core::vector_binary<int32_t, N, OPERATION>(left, right, to);
+            }
+            else if constexpr (R == opcode_t::vector_scale || R == opcode_t::vector_divide_scalar || R == opcode_t::vector_scalar_divide)
+            {
+                return core::vector_scalar<float32_t, N, OPERATION>(left, core::from_bits<float32_t>(c), to);
+            }
+            else if constexpr (R == opcode_t::ivector_scale || R == opcode_t::ivector_divide_scalar || R == opcode_t::ivector_scalar_divide || R == opcode_t::ivector_remainder_scalar ||
+                               R == opcode_t::ivector_scalar_remainder)
+            {
+                return core::vector_scalar<int32_t, N, OPERATION>(left, core::from_bits<int32_t>(c), to);
+            }
+            else if constexpr (R == opcode_t::vector_negate || R == opcode_t::vector_absolute)
+            {
+                return core::vector_unary<float32_t, N, OPERATION>(left, to);
+            }
+            else if constexpr (R == opcode_t::ivector_negate || R == opcode_t::ivector_absolute)
+            {
+                return core::vector_unary<int32_t, N, OPERATION>(left, to);
+            }
+            else if constexpr (R == opcode_t::vector_clamp)
+            {
+                core::vector_clamp<float32_t, N>(left, right, reinterpret_cast<const void *>(registers[static_cast<uint8_t>(second >> 16)]), to);
+                return core::scalar_trap_t::none;
+            }
+            else if constexpr (R == opcode_t::ivector_clamp)
+            {
+                core::vector_clamp<int32_t, N>(left, right, reinterpret_cast<const void *>(registers[static_cast<uint8_t>(second >> 16)]), to);
+                return core::scalar_trap_t::none;
+            }
+            else if constexpr (R == opcode_t::vector_equal)
+            {
+                registers[_a(word)] = core::vector_equal<float32_t, N>(left, right) ? 1 : 0;
+                return core::scalar_trap_t::none;
+            }
+            else if constexpr (R == opcode_t::vector_to_ivector)
+            {
+                return core::vector_convert<int32_t, float32_t, N>(left, to);
+            }
+            else
+            {
+                static_assert(R == opcode_t::ivector_to_vector, "a vector row");
+                return core::vector_convert<float32_t, int32_t, N>(left, to);
+            }
+        }
+
+        // A vector row: its count, the second word's second byte, switched on to the fixed form for it, so each
+        // length is straight-line code (R23); a swizzle moves its lanes, the third byte, their count the fourth.
+        template <opcode_t R>
+        static inline core::scalar_trap_t _vector_row(uint64_t *registers, uint32_t word, uint32_t second)
+        {
+            if constexpr (R == opcode_t::swizzle_read)
+            {
+                core::vector_swizzle_read(reinterpret_cast<const void *>(registers[_b(word)]), (second >> 16) & 0xFF, second >> 24, reinterpret_cast<void *>(registers[_a(word)]));
+                return core::scalar_trap_t::none;
+            }
+            else if constexpr (R == opcode_t::swizzle_write)
+            {
+                core::vector_swizzle_write(reinterpret_cast<void *>(registers[_a(word)]), (second >> 16) & 0xFF, second >> 24, reinterpret_cast<const void *>(registers[_b(word)]));
+                return core::scalar_trap_t::none;
+            }
+            else
+            {
+                switch ((second >> 8) & 0xFF)
+                {
+                case 2:
+                    return _vector_fixed<R, 2>(registers, word, second);
+                case 3:
+                    return _vector_fixed<R, 3>(registers, word, second);
+                default:
+                    return _vector_fixed<R, 4>(registers, word, second); // the verifier holds n to 2, 3 or 4
+                }
+            }
+        }
+
         // A jump's target: its offset counts words from the instruction's end (bytecode::target_of), and lands on an
         // instruction's first word of the same function (08 R1's 4).
         static inline const uint32_t *_target(const uint32_t *pc, uint32_t words, uint32_t offset)
@@ -1895,8 +2034,9 @@ namespace pyco_script
         // A span made into `to` from the source the row names: a dynamic array's elements where its storage holds
         // them, made its own first for a writable span (R5), which may run out of memory; a fixed array's in place; or
         // a span's own. Its length and its element's size beside its address, the VM's own (R28): a length is at most
-        // R1's bound, and an empty one has no address.
-        static bytecode::trap_t _make_span(const context_t *context, uint8_t *to, uint8_t *from, uint32_t record, bool writable)
+        // R1's bound, and an empty one has no address. False only when a writable span's array could not be made its
+        // own, the row's one trap (out_of_memory), which the handler raises out of line (AQ272).
+        static bool _make_span(const context_t *context, uint8_t *to, uint8_t *from, uint32_t record, bool writable)
         {
             bytecode::record_t source = bytecode::record(bytecode::program(context->program), record);
             bytecode::span_slot_t made = {};
@@ -1919,13 +2059,13 @@ namespace pyco_script
                     bytecode::array_header_t *header = writable ? _unique(context, from, element, length) : _array(_word_at(from));
                     if (header == nullptr)
                     {
-                        return bytecode::trap_t::out_of_memory;
+                        return false;
                     }
                     made.address = header->elements;
                 }
             }
             memcpy(to, &made, sizeof(made));
-            return bytecode::trap_t::none;
+            return true;
         }
 
         // A part of the span at `from` made into `to` (R28), its bounds as a string's slice reads them
@@ -4054,11 +4194,10 @@ namespace pyco_script
         _check<format_t::memory_copy, page_t::extended, type_class_t::none>(net, pc, registers);                   \
         if constexpr (row_opcode == opcode_t::span_make || row_opcode == opcode_t::span_make_mutable)              \
         {                                                                                                          \
-            trap = _make_span(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), reinterpret_cast<uint8_t *>(registers[_b(word)]), pc[1] >> 8, \
-                              row_opcode == opcode_t::span_make_mutable);                                          \
-            if (trap != bytecode::trap_t::none) [[unlikely]]                                                       \
+            if (!_make_span(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), reinterpret_cast<uint8_t *>(registers[_b(word)]), pc[1] >> 8, \
+                           row_opcode == opcode_t::span_make_mutable)) [[unlikely]]                                  \
             {                                                                                                      \
-                goto _trapped;                                                                                     \
+                goto _out_of_memory_trapped;                                                                       \
             }                                                                                                      \
             pc += _WORDS<format_t::memory_copy, page_t::extended>;                                                 \
             PYCO_SCRIPT_VM_NEXT();                                                                                 \
@@ -4171,6 +4310,19 @@ namespace pyco_script
         }                                                                                                                                            \
         pc += _WORDS<format_t::memory_case, page_t::extended>;                                                                                       \
         PYCO_SCRIPT_VM_NEXT();                                                                                                                       \
+    }
+// A vector's row (plans/005-data 08 R19, R23): the routine on the operands' memory, n's fixed form by a switch; an int
+// vector's trap raised as a scalar operation's, so the handler writes no `trap` of its own (AQ272's lesson).
+#define PYCO_SCRIPT_VM_BODY_vector(format, page, result, operands, evaluation, kind, other)                       \
+    {                                                                                                         \
+        _check<format_t::vector, page_t::extended, type_class_t::none>(net, pc, registers);                    \
+        scalar = _vector_row<row_opcode>(registers, word, pc[1]);                                             \
+        if (scalar != core::scalar_trap_t::none) [[unlikely]]                                                 \
+        {                                                                                                     \
+            goto _operation_trapped;                                                                          \
+        }                                                                                                     \
+        pc += _WORDS<format_t::vector, page_t::extended>;                                                     \
+        PYCO_SCRIPT_VM_NEXT();                                                                                \
     }
 // A field's reference: its reference plus the offset, which the verifier holds to begin a record field (005/01 R22a).
 #define PYCO_SCRIPT_VM_BODY_memory_field(format, page, result, operands, evaluation, kind, other)               \
@@ -4922,6 +5074,13 @@ namespace pyco_script
 
         _operation_trapped:
             trap = bytecode::trap_of(scalar);
+            goto _trapped;
+
+        // A writable span's make that could not make its array its own (R5). A label of its own, so the handler writes
+        // no `trap`: the shared edge kept a copy of pc in 245 of 465 release dispatches (AQ272, plans/005-data 08 R20),
+        // which the dispatch check now bounds.
+        _out_of_memory_trapped:
+            trap = bytecode::trap_t::out_of_memory;
             goto _trapped;
 
         // A step or a call past the budget, or interrupted: the trap consumes the interrupt, so one sent now is not

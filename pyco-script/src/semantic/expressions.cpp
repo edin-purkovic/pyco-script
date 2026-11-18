@@ -453,6 +453,34 @@ namespace pyco_script
             source::range_t range = _range(context, node);
             // A distinct type's operators are its representation's, giving it (16, 005/02 R4).
             type_t scalar = operand_representation(&checker->model->types, operand.type);
+            if (is_vector(&checker->model->types, scalar))
+            {
+                // A vector's unary `-`, component by component, an integer vector's smallest component trapping
+                // (005/08 R6); `!` and `~` have no row for it (E0302).
+                if (written != syntax::token_kind_t::minus)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0302, range);
+                    return ERROR_OPERAND;
+                }
+                if (operand.value._value == 0)
+                {
+                    return operand;
+                }
+                type_t component = vector_component(&checker->model->types, scalar);
+                uint32_t count = vector_count(&checker->model->types, scalar);
+                value_t members[4] = {};
+                for (uint32_t index = 0; index < count; index++)
+                {
+                    uint64_t bits = 0;
+                    if (_fold_negate(component, _constant(checker, member(checker->model, operand.value, index)).bits, &bits) != core::scalar_trap_t::none)
+                    {
+                        diagnostics::report(checker->diagnostics, code_t::e0308, range);
+                        return ERROR_OPERAND;
+                    }
+                    members[index] = _typed_value(checker, component, bits);
+                }
+                return {.type = operand.type, .value = _structure_value(checker, scalar, {.data = members, .count = count})};
+            }
             if (written == syntax::token_kind_t::bang)
             {
                 if (!same(scalar, TYPE_BOOL))
@@ -640,11 +668,98 @@ namespace pyco_script
             return value._value != 0 ? _operand_t{.type = left.operand.type, .value = value} : ERROR_OPERAND;
         }
 
+        // A vector's arithmetic (15, 005/08 R6 to R8), component by component: `+ - * /` between two vectors of one
+        // type, `%` too between integer vectors; `*`, `/` and an integer vector's `%` with a scalar of the component's
+        // type on either side, an untyped constant taking it. An operator with no row for the left operand's type is
+        // E0302 (`%` on a float vector, the bit operators); one whose rows take no such pair E0301 (`v + 1.0`, `vec3 +
+        // vec4`, `v * 2.0` with `v` an `ivec3`). Folded when both are constant, each component as its scalar's
+        // operation folds (E0308, E0309), and a constant integer divisor with a zero component E0306 in any expression
+        // (R15).
+        PYCO_SCRIPT_NOINLINE static _operand_t _vector_arithmetic(_checker_t *checker, const _context_t &context, _operator_t operation, _side_t left, _side_t right, source::range_t range)
+        {
+            const type_table_t *types = &checker->model->types;
+            if (same(left.operand.type, TYPE_ERROR) || same(right.operand.type, TYPE_ERROR))
+            {
+                return ERROR_OPERAND;
+            }
+            bool left_vector = is_vector(types, representation(types, left.operand.type));
+            bool right_vector = is_vector(types, representation(types, right.operand.type));
+            type_t written = left_vector ? left.operand.type : right.operand.type;
+            type_t vector = representation(types, written);
+            type_t component = vector_component(types, vector);
+            bool integer = same(component, TYPE_INT32);
+            bool bitwise = operation == _operator_t::bit_and || operation == _operator_t::bit_or || operation == _operator_t::bit_xor;
+            bool scaling = operation == _operator_t::multiply || operation == _operator_t::divide || operation == _operator_t::remainder;
+            if (bitwise || (operation == _operator_t::remainder && !integer && left_vector))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0302, range);
+                return ERROR_OPERAND;
+            }
+            _side_t *scalar = left_vector && right_vector ? nullptr : (left_vector ? &right : &left);
+            if (scalar && is_untyped(types, scalar->operand.type) && scaling)
+            {
+                // An untyped constant beside a vector takes the component's type (R8).
+                _adapted_t adapted = _adapt(checker, context, scalar->node, scalar->range, &scalar->operand, component);
+                if (adapted == _adapted_t::failed)
+                {
+                    return ERROR_OPERAND;
+                }
+            }
+            bool paired = scalar ? scaling && same(scalar->operand.type, component) && (operation != _operator_t::remainder || integer) : same(left.operand.type, right.operand.type);
+            if (!paired)
+            {
+                _different_types(checker, left, right, range);
+                return ERROR_OPERAND;
+            }
+            uint32_t count = vector_count(types, vector);
+            bool division = operation == _operator_t::divide || operation == _operator_t::remainder;
+            if (division && integer && right.operand.value._value != 0)
+            {
+                bool zero = false;
+                for (uint32_t index = 0; index < (right_vector ? count : 1); index++)
+                {
+                    zero = zero || _constant(checker, right_vector ? member(checker->model, right.operand.value, index) : right.operand.value).bits == 0;
+                }
+                if (zero)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0306, right.range);
+                    return ERROR_OPERAND;
+                }
+            }
+            if (left.operand.value._value == 0 || right.operand.value._value == 0)
+            {
+                return {.type = written, .value = {0}};
+            }
+            value_t members[4] = {};
+            for (uint32_t index = 0; index < count; index++)
+            {
+                uint64_t first = _constant(checker, left_vector ? member(checker->model, left.operand.value, index) : left.operand.value).bits;
+                uint64_t second = _constant(checker, right_vector ? member(checker->model, right.operand.value, index) : right.operand.value).bits;
+                uint64_t bits = 0;
+                if (_fold_binary(component, operation, first, second, &bits) != core::scalar_trap_t::none)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0308, range);
+                    return ERROR_OPERAND;
+                }
+                if (_is_finite(component, first) && _is_finite(component, second) && !_is_finite(component, bits))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0309, range);
+                    return ERROR_OPERAND;
+                }
+                members[index] = _typed_value(checker, component, bits);
+            }
+            return {.type = written, .value = _structure_value(checker, vector, {.data = members, .count = count})};
+        }
+
         PYCO_SCRIPT_NOINLINE static _operand_t _arithmetic(_checker_t *checker, const _context_t &context, _operator_t operation, _side_t left, _side_t right, source::range_t range)
         {
             if (is_string(&checker->model->types, left.operand.type) || is_string(&checker->model->types, right.operand.type))
             {
                 return _joined(checker, operation, left, right, range);
+            }
+            if (is_vector(&checker->model->types, representation(&checker->model->types, left.operand.type)) || is_vector(&checker->model->types, representation(&checker->model->types, right.operand.type)))
+            {
+                return _vector_arithmetic(checker, context, operation, left, right, range);
             }
             bool bitwise = operation == _operator_t::bit_and || operation == _operator_t::bit_or || operation == _operator_t::bit_xor;
             bool division = operation == _operator_t::divide || operation == _operator_t::remainder;
@@ -1121,6 +1236,15 @@ namespace pyco_script
                     }
                     continue;
                 }
+                if (is_vector(&model->types, constant.type))
+                {
+                    // Component by component, each as its scalar compares (11, 005/08 R1).
+                    for (uint32_t index = vector_count(&model->types, constant.type); index-- > 0 && kept;)
+                    {
+                        kept = core::push(&pending, pair_t{.left = member(model, left, index), .right = member(model, right, index), .counted = false});
+                    }
+                    continue;
+                }
                 if (!is_structure(&model->types, constant.type))
                 {
                     equal = _fold_comparison(constant.type, _operator_t::equal, constant.bits, model->constants.data[right._value].bits);
@@ -1289,8 +1413,10 @@ namespace pyco_script
             // distinct one's are its base's (16, R39: E0302 there was the checker's).
             type_t compared_base = representation(&checker->model->types, left.operand.type);
             // A map likewise, by its keys and their values in any order (11, 005/07 R9), and a span as an array (R11).
+            // A vector component by component, a float one as IEEE compares each (11, 005/08 R1), by `==` and `!=`
+            // alone (R6: `<` and its kin are E0302).
             if (is_array(&checker->model->types, compared_base) || is_fixed(&checker->model->types, compared_base) || is_map(&checker->model->types, compared_base) ||
-                is_span(&checker->model->types, compared_base))
+                is_span(&checker->model->types, compared_base) || is_vector(&checker->model->types, compared_base))
             {
                 if (!equality)
                 {
@@ -1721,6 +1847,7 @@ namespace pyco_script
                 }
                 else if (row.kind == symbol_kind_t::built_in_type || row.kind == symbol_kind_t::structure)
                 {
+                    _built_in_type_used(checker, context, row, range);
                     type = row.type;
                 }
                 else if (row.kind == symbol_kind_t::alias || row.kind == symbol_kind_t::distinct_type)
@@ -2029,6 +2156,92 @@ namespace pyco_script
             return adapted == _adapted_t::adapted ? field : symbol_t{0};
         }
 
+        // `vec3 { .y = 1.0 }` and `vec3{}` (15, 005/08 R3): each value a component named by one letter of `xyzw` or of
+        // `rgba`, of the component's type, the others zero; a name twice E0605, a swizzle's name or a component past
+        // the count E1503, the two sets in one literal E1502 at the later name, any other name E0604, a value without
+        // a name E0606. Constant when every value is.
+        PYCO_SCRIPT_NOINLINE static _operand_t _vector_literal(_checker_t *checker, const _context_t &context, uint32_t node, type_t type)
+        {
+            const type_table_t *types = &checker->model->types;
+            type_t vector = representation(types, type);
+            type_t component = vector_component(types, vector);
+            uint32_t components = vector_count(types, vector);
+            uint32_t count = syntax::child_count(context.tree, node);
+            value_t zero = _typed_value(checker, component, 0);
+            value_t members[4] = {zero, zero, zero, zero};
+            bool given[4] = {};
+            uint32_t set = 2; // the first name's set, 0 for `xyzw` and 1 for `rgba`
+            bool failed = false;
+            bool constant = zero._value != 0;
+            for (uint32_t index = 1; index < count; index++)
+            {
+                uint32_t part = syntax::child(context.tree, node, index);
+                syntax::node_kind_t kind = _kind(context, part);
+                const syntax::node_t &written = _node(context, part);
+                uint32_t value_node = syntax::child(context.tree, part, 0);
+                _operand_t value = _expression(checker, context, value_node, component);
+                if (kind != syntax::node_kind_t::field_value)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0606, _range(context, part));
+                    failed = true;
+                    continue;
+                }
+                source::range_t name = _token_range(context, written.first_token + 1);
+                core::string_view_t text = _text(checker, name);
+                uint32_t indices[4] = {};
+                bool mixed = false;
+                uint32_t letters = vector_letters(text, indices, &mixed);
+                bool lettered = letters != 0 || mixed || text.length > 4;
+                if (!lettered)
+                {
+                    _no_member(checker, context.file, type, text, name);
+                    failed = true;
+                    continue;
+                }
+                uint32_t this_set = text.data[0] == 'x' || text.data[0] == 'y' || text.data[0] == 'z' || text.data[0] == 'w' ? 0 : 1;
+                if (letters != 1 || indices[0] >= components)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e1503, name, text);
+                    failed = true;
+                    continue;
+                }
+                if (set != 2 && set != this_set)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e1502, name);
+                    failed = true;
+                    continue;
+                }
+                set = this_set;
+                if (given[indices[0]])
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0605, _span(_token_range(context, written.first_token), name), text);
+                    failed = true;
+                    continue;
+                }
+                given[indices[0]] = true;
+                if (same(value.type, TYPE_ERROR))
+                {
+                    failed = true;
+                    continue;
+                }
+                _adapted_t adapted = _adapt(checker, context, value_node, _range(context, value_node), &value, component);
+                if (adapted == _adapted_t::mismatch || (adapted == _adapted_t::adapted && !same(value.type, component)))
+                {
+                    diagnostics::report(checker->diagnostics, _mismatch_code(checker, value.type, component, code_t::e0316), _range(context, value_node));
+                    failed = true;
+                    continue;
+                }
+                failed = failed || adapted == _adapted_t::failed;
+                constant = constant && value.value._value != 0;
+                members[indices[0]] = value.value;
+            }
+            if (failed)
+            {
+                return ERROR_OPERAND;
+            }
+            return {.type = type, .value = constant ? _structure_value(checker, vector, {.data = members, .count = components}) : value_t{0}};
+        }
+
         // `point { .x = 1 }` and `point{}` (06): each value its field's, every field it leaves out at its default, and
         // constant when every value is. A literal of a struct in error, or with a value in error, is the error.
         PYCO_SCRIPT_NOINLINE static _operand_t _struct_literal(_checker_t *checker, const _context_t &context, uint32_t node)
@@ -2062,6 +2275,10 @@ namespace pyco_script
                 // AQ186: it reached no arm, an error unreported); with values it is a type with no fields, below.
                 value_t value = _default_value(checker, type);
                 return value._value != 0 ? _operand_t{.type = type, .value = value} : ERROR_OPERAND;
+            }
+            if (is_vector(&checker->model->types, base))
+            {
+                return _vector_literal(checker, context, node, type);
             }
             if (!is_structure(&checker->model->types, base))
             {

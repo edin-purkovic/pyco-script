@@ -661,6 +661,38 @@ namespace pyco_script
                 _record_of(disassembly, instruction);
                 return;
             case format_t::map_at:
+            case format_t::vector:
+            {
+                // `vector_add r1, r2, r3, n 3`, `vector_clamp r1, r2, r3, r4, n 3`, `swizzle_read r1, r2, lanes 2 1 0`
+                // (plans/005-data 08 R23): its registers by its row, then its count or its lanes.
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.b);
+                if (vector_c_of(instruction.opcode) != vector_c_t::none)
+                {
+                    _text(disassembly, core::text(", "));
+                    _register(disassembly, instruction.c);
+                }
+                if (instruction.opcode == opcode_t::vector_clamp || instruction.opcode == opcode_t::ivector_clamp)
+                {
+                    _text(disassembly, core::text(", "));
+                    _register(disassembly, vector_d_of(instruction));
+                }
+                if (instruction.opcode == opcode_t::swizzle_read || instruction.opcode == opcode_t::swizzle_write)
+                {
+                    _text(disassembly, core::text(", lanes"));
+                    for (uint32_t index = 0; index < swizzle_count_of(instruction) && index < 4; index++)
+                    {
+                        _text(disassembly, core::text(" "));
+                        _unsigned(disassembly, (swizzle_lanes_of(instruction) >> (2 * index)) & 3);
+                    }
+                    return;
+                }
+                _text(disassembly, core::text(", n "));
+                _unsigned(disassembly, vector_count_of(instruction));
+                return;
+            }
             case format_t::map_method:
             {
                 // `map_insert r1, r2, r3, record 4` (005/07): the registers its row uses, the map's record.
@@ -932,6 +964,11 @@ namespace pyco_script
                 {
                     // `record 7: span of int32` (005/07 R23).
                     _text(disassembly, core::text(" span of"));
+                }
+                else if (row.kind == record_kind_t::vector)
+                {
+                    // `record 2: vector of float32, float32, float32` (005/08 R2).
+                    _text(disassembly, core::text(" vector of"));
                 }
                 else if (row.kind == record_kind_t::fixed)
                 {

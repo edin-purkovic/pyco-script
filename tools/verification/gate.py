@@ -23,11 +23,20 @@
 #   work, so the fuzz takes one slot and leaves the other.
 # - **The pause file** `<gate>/pause`: while it is there no claim is made, so every tool stops at its next boundary (a
 #   row, a fuzz process, a preset, a development step) and nothing running is stopped (AQ109; never SIGSTOP).
+# - **The hold file** `<gate>/hold` (AQ268): while it is there the long runs' group, `long-fuzz`, makes no claim, so
+#   long_fuzzes.py and coverage_long_runs.sh stop at their next process's boundary while everything else claims as it
+#   would; a window for another session's quiet run waits for the long runs' processes alone.
+# - **Waiters in order** (AQ268): an acquire that waits registers in `<gate>/waiters` at its first wait, and a free slot
+#   goes to the earliest live waiter that the room, the pause, the hold and its group's limit admit; a later one, or a
+#   new one, waits behind it ("an earlier waiter goes first"). A waiter that has not polled for two minutes (a stopped
+#   process) or whose holder is gone is passed over and dropped. (005-07-3c: a free slot went to whichever waiter polled
+#   first, the table's worker before the auditor's probes.)
 # The gate's directory is PYCO_SCRIPT_GATE, else DIRECTORY below; PYCO_SCRIPT_GATE_TOTAL and PYCO_SCRIPT_GATE_ROOTS
 # (colon-separated, in ROOTS' place, so a run of ours elsewhere changes no count it expects) are for the self-test.
 # Usage: python3 -I tools/verification/gate.py acquire <what> <group> <limit> <holder pid> [<log>]: waits, each wait
 #   said to the log (or stderr), then prints the claim's path; `release <claim>`; `used`: the count and what makes it;
-#   `pause`, `unpause`; `self-test`: plants test binaries, builds, compiles and development runs, held and not, and
+#   `pause`, `unpause`, `hold`, `unhold`; `self-test`: plants test binaries, builds, compiles and development runs, held
+#   and not, and
 #   prints `gate self-test: passed` and exits 0, or names each failure and exits 1.
 import fcntl, json, os, re, signal, subprocess, sys, tempfile, time
 
@@ -188,6 +197,44 @@ def _record(readings, reading):
 def paused():
     return os.path.exists(os.path.join(_gate(), "pause"))
 
+def on_hold():
+    return os.path.exists(os.path.join(_gate(), "hold"))
+
+# Why a claim of `group` at `limit` can't be made now for the room, the pause and the hold alone, or None.
+def _refusal(group, limit, live, used, said):
+    in_group = sum(1 for claim in live if claim["group"] == group)
+    if paused():
+        return "the pause file is there"
+    if group == "long-fuzz" and on_hold():
+        return "the hold file is there: the long runs wait at their boundary"
+    if used + 1 > _total():
+        return f"{used} of pyco-script's {_total()} heavy runs in use: {'; '.join(said)}"
+    if in_group + 1 > limit:
+        return f"{in_group} of {group}'s {limit} in use"
+    return None
+
+# The waiters registered, in order, each a dict with its file's path; those whose holder is gone, or that have not
+# polled for two minutes of `now`, dropped.
+def _waiters(now):
+    folder = os.path.join(_gate(), "waiters")
+    os.makedirs(folder, exist_ok=True)
+    kept = []
+    for name in sorted(os.listdir(folder)):
+        path = os.path.join(folder, name)
+        try:
+            waiter = json.load(open(path))
+        except (OSError, ValueError):
+            continue
+        if _started(waiter["holder"]) != waiter["started"] or now - waiter["polled"] > 120:
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+            continue
+        waiter["path"] = path
+        kept.append(waiter)
+    return kept
+
 def _say_to(log):
     def say(line):
         text = time.strftime("%Y-%m-%d %H:%M:%S ") + line + "\n"
@@ -203,6 +250,18 @@ def _say_to(log):
 # `stop()` is true (a table worker whose rows are all taken). Each kind of wait is said when it begins and every five
 # minutes; the claim is said with what it was made beside.
 def acquire(what, group, limit, holder, say, stop=None, read=pressure, sleep=time.sleep, clock=time.time):
+    mine = [None]
+    try:
+        return _acquire(what, group, limit, holder, say, stop, read, sleep, clock, mine)
+    finally:
+        if mine[0] is not None:
+            with _locked():
+                try:
+                    os.remove(mine[0])
+                except FileNotFoundError:
+                    pass
+
+def _acquire(what, group, limit, holder, say, stop, read, sleep, clock, mine):
     told = ("", 0.0)
     started = _started(holder)
     if not started:
@@ -213,18 +272,20 @@ def acquire(what, group, limit, holder, say, stop=None, read=pressure, sleep=tim
         with _locked():
             live = _live()
             used, said = count(live)
-            in_group = sum(1 for claim in live if claim["group"] == group)
             level, swap = read()
             now = clock()
             readings = _readings()
             _record(readings, (now, level, swap))
             earlier = [reading for reading in readings if 60 <= now - reading[0] <= 900]
-            if paused():
-                reason = "the pause file is there"
-            elif used + 1 > _total():
-                reason = f"{used} of pyco-script's {_total()} heavy runs in use: {'; '.join(said)}"
-            elif in_group + 1 > limit:
-                reason = f"{in_group} of {group}'s {limit} in use"
+            refused = _refusal(group, limit, live, used, said)
+            # The earliest waiter the room admits goes first: one registered before this one, or any when this one is
+            # new (AQ268).
+            ahead = [waiter for waiter in _waiters(now) if waiter["path"] != mine[0] and (mine[0] is None or waiter["path"] < mine[0]) and
+                     _refusal(waiter["group"], waiter["limit"], live, used, said) is None]
+            if refused:
+                reason = refused
+            elif ahead:
+                reason = f"an earlier waiter goes first: {ahead[0]['what']}"
             elif level != "1":
                 reason = f"memory pressure level {level}"
             elif not earlier:
@@ -239,6 +300,14 @@ def acquire(what, group, limit, holder, say, stop=None, read=pressure, sleep=tim
                 os.replace(path + ".new", path)
                 say(f"gate: {what} claims its slot beside {used} of {_total()} ({'; '.join(said) or 'nothing'}); pressure level 1, swap {swap:.0f} MB")
                 return path
+            # Registered at its first wait, its poll's time kept, so the waiters behind it see it alive (AQ268).
+            if mine[0] is None:
+                folder = os.path.join(_gate(), "waiters")
+                os.makedirs(folder, exist_ok=True)
+                mine[0] = os.path.join(folder, f"{int(now * 1000):016d}-{holder}-{os.getpid()}.json")
+            with open(mine[0] + ".new", "w") as out:
+                json.dump({"what": what, "group": group, "limit": limit, "holder": holder, "started": started, "polled": now}, out)
+            os.replace(mine[0] + ".new", mine[0])
         kind = reason.split(",")[0].split(":")[0]
         if kind != told[0] or now - told[1] >= 300:
             say(f"gate: {what} waits: {reason}")
@@ -438,6 +507,34 @@ def self_test():
         if quick("a claim while paused", "dev", 2, holder.pid) is not None:
             failures.append("a claim must not be made while the pause file is there")
         os.remove(os.path.join(_gate(), "pause"))
+        # The hold file holds the long runs' group back and no other (AQ268).
+        open(os.path.join(_gate(), "hold"), "w").close()
+        if quick("a long fuzz process on hold", "long-fuzz", 1, holder.pid) is not None:
+            failures.append("a long-fuzz claim must not be made while the hold file is there")
+        beside = quick("a development run beside the hold", "dev", 2, holder.pid)
+        if beside is None:
+            failures.append(f"a development claim must be made while the hold file is there: {said[-3:]}")
+        else:
+            os.remove(beside)
+        os.remove(os.path.join(_gate(), "hold"))
+        # Waiters in order (AQ268): an earlier live waiter the room admits goes first; a stale one or one of a gone
+        # holder does not.
+        waiters = os.path.join(_gate(), "waiters")
+        os.makedirs(waiters, exist_ok=True)
+        early = os.path.join(waiters, f"{0:016d}-{holder.pid}-1.json")
+        json.dump({"what": "an earlier waiter", "group": "dev", "limit": 2, "holder": holder.pid, "started": _started(holder.pid), "polled": clock[0] + 1000}, open(early, "w"))
+        if quick("a later claim", "dev", 2, holder.pid, rounds=1) is not None:
+            failures.append("a claim must wait while an earlier waiter the room admits is waiting")
+        if not any("an earlier waiter goes first" in line for line in said[-3:]):
+            failures.append(f"the wait behind an earlier waiter must be said: {said[-3:]}")
+        json.dump({"what": "a stale waiter", "group": "dev", "limit": 2, "holder": holder.pid, "started": _started(holder.pid), "polled": clock[0] - 1000}, open(early, "w"))
+        stale = quick("a claim behind a stale waiter", "dev", 2, holder.pid)
+        if stale is None:
+            failures.append(f"a waiter that has not polled for two minutes must be passed over: {said[-3:]}")
+        else:
+            os.remove(stale)
+        if os.path.exists(early) or os.listdir(waiters):
+            failures.append(f"the stale waiter and every finished acquire's entry must be gone: {os.listdir(waiters)}")
         made = quick("a claim after the pause", "dev", 2, holder.pid)
         if made is None:
             failures.append(f"a claim must be made once the pause ends and the swap is flat: {said[-3:]}")
@@ -504,7 +601,17 @@ def main(arguments):
         except FileNotFoundError:
             pass
         return 0
-    sys.stderr.write("usage: gate.py acquire <what> <group> <limit> <holder pid> [<log>] | release <claim> | used | held <group> | pause | unpause | self-test\n")
+    if arguments == ["hold"]:
+        os.makedirs(_gate(), exist_ok=True)
+        open(os.path.join(_gate(), "hold"), "w").close()
+        return 0
+    if arguments == ["unhold"]:
+        try:
+            os.remove(os.path.join(_gate(), "hold"))
+        except FileNotFoundError:
+            pass
+        return 0
+    sys.stderr.write("usage: gate.py acquire <what> <group> <limit> <holder pid> [<log>] | release <claim> | used | held <group> | pause | unpause | hold | unhold | self-test\n")
     return 2
 
 if __name__ == "__main__":

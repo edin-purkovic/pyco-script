@@ -736,6 +736,143 @@ namespace pyco_script
             return !state->refused;
         }
 
+        // A vector's operation (plans/005-data 08 R19, R23): its row, of the same name, each vector an address from its
+        // access's feed (the destination first, but `vector_equal`'s bool, its result's register), a scalar form's
+        // value in `c`, clamp's high bounds in `d`, n the destination's count in the second word; a swizzle's lanes
+        // and their count in its third and fourth bytes instead.
+        static bytecode::opcode_t _vector_row(ir::opcode_t opcode)
+        {
+            switch (opcode)
+            {
+            case ir::opcode_t::vector_subtract:
+                return bytecode::opcode_t::vector_subtract;
+            case ir::opcode_t::vector_multiply:
+                return bytecode::opcode_t::vector_multiply;
+            case ir::opcode_t::vector_divide:
+                return bytecode::opcode_t::vector_divide;
+            case ir::opcode_t::vector_scale:
+                return bytecode::opcode_t::vector_scale;
+            case ir::opcode_t::vector_divide_scalar:
+                return bytecode::opcode_t::vector_divide_scalar;
+            case ir::opcode_t::vector_scalar_divide:
+                return bytecode::opcode_t::vector_scalar_divide;
+            case ir::opcode_t::vector_negate:
+                return bytecode::opcode_t::vector_negate;
+            case ir::opcode_t::vector_absolute:
+                return bytecode::opcode_t::vector_absolute;
+            case ir::opcode_t::vector_minimum:
+                return bytecode::opcode_t::vector_minimum;
+            case ir::opcode_t::vector_maximum:
+                return bytecode::opcode_t::vector_maximum;
+            case ir::opcode_t::vector_clamp:
+                return bytecode::opcode_t::vector_clamp;
+            case ir::opcode_t::vector_equal:
+                return bytecode::opcode_t::vector_equal;
+            case ir::opcode_t::ivector_add:
+                return bytecode::opcode_t::ivector_add;
+            case ir::opcode_t::ivector_subtract:
+                return bytecode::opcode_t::ivector_subtract;
+            case ir::opcode_t::ivector_multiply:
+                return bytecode::opcode_t::ivector_multiply;
+            case ir::opcode_t::ivector_divide:
+                return bytecode::opcode_t::ivector_divide;
+            case ir::opcode_t::ivector_remainder:
+                return bytecode::opcode_t::ivector_remainder;
+            case ir::opcode_t::ivector_scale:
+                return bytecode::opcode_t::ivector_scale;
+            case ir::opcode_t::ivector_divide_scalar:
+                return bytecode::opcode_t::ivector_divide_scalar;
+            case ir::opcode_t::ivector_scalar_divide:
+                return bytecode::opcode_t::ivector_scalar_divide;
+            case ir::opcode_t::ivector_remainder_scalar:
+                return bytecode::opcode_t::ivector_remainder_scalar;
+            case ir::opcode_t::ivector_scalar_remainder:
+                return bytecode::opcode_t::ivector_scalar_remainder;
+            case ir::opcode_t::ivector_negate:
+                return bytecode::opcode_t::ivector_negate;
+            case ir::opcode_t::ivector_absolute:
+                return bytecode::opcode_t::ivector_absolute;
+            case ir::opcode_t::ivector_minimum:
+                return bytecode::opcode_t::ivector_minimum;
+            case ir::opcode_t::ivector_maximum:
+                return bytecode::opcode_t::ivector_maximum;
+            case ir::opcode_t::ivector_clamp:
+                return bytecode::opcode_t::ivector_clamp;
+            case ir::opcode_t::vector_to_ivector:
+                return bytecode::opcode_t::vector_to_ivector;
+            case ir::opcode_t::ivector_to_vector:
+                return bytecode::opcode_t::ivector_to_vector;
+            case ir::opcode_t::swizzle_read:
+                return bytecode::opcode_t::swizzle_read;
+            case ir::opcode_t::swizzle_write:
+                return bytecode::opcode_t::swizzle_write;
+            default:
+                return bytecode::opcode_t::vector_add;
+            }
+        }
+
+        static bool _vector_operation(_function_state_t *state, const ir::instruction_t &row)
+        {
+            const ir::function_t *function = state->function;
+            ir::vector_shape_t shape = ir::vector_shape(row.opcode);
+            uint32_t feeds[4] = {_NONE, _NONE, _NONE, _NONE};
+            for (uint32_t access = 0; access < row.access_count && access < 4; access++)
+            {
+                feeds[access] = state->access_feeds.data[row.first_access + access];
+            }
+            uint32_t leaf = 0;
+            ir::type_t first = ir::access_type(state->ir, function, function->accesses.data[row.first_access], &leaf);
+            bytecode::instruction_t emitted = {.opcode = _vector_row(row.opcode), .a = 0, .b = 0, .c = 0, .d = 0, .word = 0};
+            uint32_t scalar = _NONE;
+            switch (shape)
+            {
+            case ir::vector_shape_t::equal:
+                emitted.a = _register(state, row.first_result);
+                emitted.b = _register(state, feeds[0]);
+                emitted.c = _register(state, feeds[1]);
+                break;
+            case ir::vector_shape_t::swizzle_read:
+            case ir::vector_shape_t::swizzle_write:
+                emitted.a = _register(state, feeds[0]);
+                emitted.b = _register(state, feeds[1]);
+                emitted.word = (row.immediate & 0xFF) << 16 | ir::swizzle_count(row.immediate) << 24;
+                break;
+            case ir::vector_shape_t::scalar:
+                scalar = _feed(state, row, 0);
+                emitted.a = _register(state, feeds[0]);
+                emitted.b = _register(state, feeds[1]);
+                emitted.c = _register(state, scalar);
+                break;
+            default:
+                emitted.a = _register(state, feeds[0]);
+                emitted.b = _register(state, feeds[1]);
+                emitted.c = feeds[2] == _NONE ? 0 : _register(state, feeds[2]);
+                emitted.word = feeds[3] == _NONE ? 0 : uint32_t{_register(state, feeds[3])} << 16;
+                break;
+            }
+            if (shape != ir::vector_shape_t::swizzle_read && shape != ir::vector_shape_t::swizzle_write)
+            {
+                emitted.word |= ir::vector_count(state->ir, first) << 8;
+            }
+            if (!_put(state, emitted, row.range))
+            {
+                return false;
+            }
+            for (uint32_t access = 0; access < row.access_count && access < 4; access++)
+            {
+                _read(state, _register(state, feeds[access]), feeds[access]);
+            }
+            if (scalar != _NONE)
+            {
+                _read(state, emitted.c, scalar);
+            }
+            if (shape == ir::vector_shape_t::equal)
+            {
+                _write(state, emitted.a, row.first_result);
+            }
+            return !state->refused;
+        }
+
         // A span's operation (005/07 R23, R28): its rows, every access a reference in a register. Made: `span_make` or
         // `span_slice`, a `_mutable` one for a writable span; a make's source's record in the second word above the
         // low byte, a slice's bounds' registers in the second word as `string_slice`'s, unsigned bounds flagged; its
@@ -1313,6 +1450,10 @@ namespace pyco_script
                 PYCO_SCRIPT_UNUSED(offset);
                 PYCO_SCRIPT_UNUSED(emitted);
                 return _span_operation(state, row);
+            case ir::form_t::vector_call:
+                PYCO_SCRIPT_UNUSED(offset);
+                PYCO_SCRIPT_UNUSED(emitted);
+                return _vector_operation(state, row);
             case ir::form_t::load:
             {
                 uint8_t type = static_cast<uint8_t>(type_of(function->values.data[row.first_result].type));

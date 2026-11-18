@@ -305,7 +305,7 @@ void text_forms_write_as_the_evaluator_writes_them(test::context_t *context)
         evaluator::destroy(&outcome);
         // The library's writer alone, each format's text at its limit and one short of it (R26).
         const bytecode::program_t *block = bytecode::program(&program);
-        PYCO_SCRIPT_CHECK(context, bytecode::text_format_count(block) == 6);
+        PYCO_SCRIPT_CHECK(context, bytecode::text_format_count(block) == 7);
         core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
         bool held = bytecode::append_text(&out, &program, 3, 255, 5) == bytecode::text_written_t::written && core::equal(core::view(&out), core::text("000ff"));
         held = held && bytecode::append_text(&out, &program, 3, 255, 9) == bytecode::text_written_t::too_long && out.bytes.count == 5;
@@ -1836,5 +1836,130 @@ void allowed_element_pairs_verify_and_run_alike(test::context_t *context)
             core::destroy(&body);
             core::destroy(&text);
         }
+    }
+}
+
+// AQ275 (aefc7c7's coverage run, blocks_3): a record copied out of an array into a destination that holds the array's
+// last count, so the destination's release would free the storage under the copy, as `tree = tree.children[0]` would
+// if codegen loaded into the variable itself rather than its temporary (R29's order, 06 R25). Records: 0 `[]node`, 1
+// `node { value int32, children []node }` (16 bytes, the children at 8), 2 `some`'s payload { node }, 3 `?node` (24
+// bytes, its presence at 16). Each function makes `tree` with one child of value 2, then copies that child over `tree`
+// itself, the array a field of the destination: `load` by `array_load_record`, `pop` by `array_pop_record`, `remove`
+// by `array_call`'s `remove_record`, and `last` by `array_call`'s `last` into a `?node` that holds the array, made
+// by `make_case` from a payload slot zeroed after, so the optional holds the array's last count; each returns the
+// child's value, 2. The VM holds the storage across the release (`_hold_storage`), and the evaluator does the same
+// (`_hold_array`); both run alike, and the evaluator's leak check finds nothing left.
+namespace
+{
+    using bytecode::instruction_t;
+    using bytecode::opcode_t;
+    using bytecode::slot_kind_t;
+    using bytecode::type_t;
+
+    constexpr uint8_t HELD_INT32 = static_cast<uint8_t>(type_t::int32);
+    // The array's element is the node, a later record, set once both are made (06 R25), its placeholder an int32.
+    const uint32_t HELD_ARRAY_ELEMENT[] = {HELD_INT32};
+    const uint32_t HELD_NODE_FIELDS[] = {HELD_INT32, bytecode::RECORD_BASE + 0};
+    const uint32_t HELD_PAYLOAD_FIELDS[] = {bytecode::RECORD_BASE + 1};
+    const uint32_t HELD_OPTIONAL_FIELDS[] = {bytecode::RECORD_BASE + 2};
+    const hand_record_t HELD_RECORDS[] = {{{HELD_ARRAY_ELEMENT, 1}, bytecode::record_kind_t::array, 0, bytecode::RECORD_BASE + 1},
+                                          {{HELD_NODE_FIELDS, 2}},
+                                          {{HELD_PAYLOAD_FIELDS, 1}},
+                                          {{HELD_OPTIONAL_FIELDS, 1}, bytecode::record_kind_t::optional}};
+    const hand_memory_t HELD_MEMORY = {.records = {HELD_RECORDS, 4}, .constants = {}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {}, .maps = {}};
+    const type_t HELD_RESULTS[] = {type_t::int32};
+    const bytecode::slot_t HELD_SLOTS[] = {{slot_kind_t::memory, 1, 0}, {slot_kind_t::memory, 1, 16}};
+    // `tree` at 0 with one child of value 2 pushed from the node at 16; r1 the children's address, r4 index 0.
+#define PYCO_SCRIPT_HELD_TREE                                                                                       \
+    {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},                                 \
+        {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 1u << 8},                             \
+        {.opcode = opcode_t::address_field, .a = 1, .b = 0, .c = 0, .d = 0, .word = 8},                          \
+        {.opcode = opcode_t::address_of, .a = 2, .b = 0, .c = 0, .d = 0, .word = 16},                            \
+        {.opcode = opcode_t::zero, .a = 2, .b = 0, .c = 0, .d = 0, .word = 1u << 8},                             \
+        {.opcode = opcode_t::load_immediate, .a = 3, .b = HELD_INT32, .c = 0, .d = 0, .word = 2},                \
+        {.opcode = opcode_t::store_through, .a = 3, .b = 2, .c = HELD_INT32, .d = 0, .word = 0},                 \
+        {.opcode = opcode_t::array_push_record, .a = 1, .b = 2, .c = 0, .d = 0, .word = 1u << 8},                \
+        {.opcode = opcode_t::load_immediate, .a = 4, .b = HELD_INT32, .c = 0, .d = 0, .word = 0}
+    const instruction_t HELD_LOAD[] = {
+        PYCO_SCRIPT_HELD_TREE,
+        {.opcode = opcode_t::array_load_record, .a = 0, .b = 1, .c = 4, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::load_through, .a = 5, .b = 0, .c = HELD_INT32, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 5, .b = 1, .c = 0, .d = 0, .word = 0},
+    };
+    const instruction_t HELD_POP[] = {
+        PYCO_SCRIPT_HELD_TREE,
+        {.opcode = opcode_t::array_pop_record, .a = 0, .b = 1, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::load_through, .a = 5, .b = 0, .c = HELD_INT32, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 5, .b = 1, .c = 0, .d = 0, .word = 0},
+    };
+    const instruction_t HELD_REMOVE[] = {
+        PYCO_SCRIPT_HELD_TREE,
+        {.opcode = opcode_t::array_call, .a = 0, .b = 1, .c = 0, .d = 0, .word = static_cast<uint32_t>(bytecode::array_method_t::remove_record) | 4u << 8},
+        {.opcode = opcode_t::load_through, .a = 5, .b = 0, .c = HELD_INT32, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 5, .b = 1, .c = 0, .d = 0, .word = 0},
+    };
+#undef PYCO_SCRIPT_HELD_TREE
+    // `last`'s: the `?node` at 0, the payload at 24 and the child at 40; r1 the children inside the optional's node.
+    const bytecode::slot_t HELD_LAST_SLOTS[] = {{slot_kind_t::memory, 3, 0}, {slot_kind_t::memory, 2, 24}, {slot_kind_t::memory, 1, 40}};
+    const instruction_t HELD_LAST[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 3u << 8},
+        {.opcode = opcode_t::address_of, .a = 2, .b = 0, .c = 0, .d = 0, .word = 24},
+        {.opcode = opcode_t::zero, .a = 2, .b = 0, .c = 0, .d = 0, .word = 2u << 8},
+        {.opcode = opcode_t::address_field, .a = 1, .b = 2, .c = 0, .d = 0, .word = 8},
+        {.opcode = opcode_t::address_of, .a = 3, .b = 0, .c = 0, .d = 0, .word = 40},
+        {.opcode = opcode_t::zero, .a = 3, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::load_immediate, .a = 4, .b = HELD_INT32, .c = 0, .d = 0, .word = 2},
+        {.opcode = opcode_t::store_through, .a = 4, .b = 3, .c = HELD_INT32, .d = 0, .word = 0},
+        {.opcode = opcode_t::array_push_record, .a = 1, .b = 3, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::make_case, .a = 0, .b = 2, .c = 0, .d = 0, .word = 2u << 8},
+        {.opcode = opcode_t::zero, .a = 2, .b = 0, .c = 0, .d = 0, .word = 2u << 8},
+        {.opcode = opcode_t::address_field, .a = 1, .b = 0, .c = 0, .d = 0, .word = 8},
+        {.opcode = opcode_t::array_call, .a = 0, .b = 1, .c = 0, .d = 0, .word = static_cast<uint32_t>(bytecode::array_method_t::last) | 3u << 8},
+        {.opcode = opcode_t::load_through, .a = 5, .b = 0, .c = HELD_INT32, .d = 0, .word = 0}, // the value, in place (04 R5)
+        {.opcode = opcode_t::return_values, .a = 5, .b = 1, .c = 0, .d = 0, .word = 0},
+    };
+} // namespace
+
+void a_record_copied_over_its_arrays_holder_runs_alike(test::context_t *context)
+{
+    struct held_t
+    {
+        const char *name;
+        core::view_t<const instruction_t> code;
+        core::view_t<const bytecode::slot_t> slots;
+        uint32_t memory_size;
+    };
+    const held_t HELD[] = {{"load", {HELD_LOAD, PYCO_SCRIPT_COUNT_OF(HELD_LOAD)}, {HELD_SLOTS, 2}, 32},
+                           {"pop", {HELD_POP, PYCO_SCRIPT_COUNT_OF(HELD_POP)}, {HELD_SLOTS, 2}, 32},
+                           {"remove", {HELD_REMOVE, PYCO_SCRIPT_COUNT_OF(HELD_REMOVE)}, {HELD_SLOTS, 2}, 32},
+                           {"last", {HELD_LAST, PYCO_SCRIPT_COUNT_OF(HELD_LAST)}, {HELD_LAST_SLOTS, 3}, 56}};
+    const evaluator::limits_t limits = {.recursion_limit = 16, .step_budget = 1000};
+    for (const held_t &held : HELD)
+    {
+        const hand_function_t function = {.name = held.name, .parameters = {}, .results = {HELD_RESULTS, 1}, .write_back_count = 0, .frame_size = 6, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+                                          .code = held.code, .name_range = {}, .modes = {}, .slots = held.slots, .memory_size = held.memory_size, .counted_first = 0, .counted_count = held.slots.count};
+        bytecode::verified_program_t program = {};
+        bool verified = verify_hand(context->allocator, &function, 1, false, &program, &HELD_MEMORY);
+        if (!verified)
+        {
+            printf("AQ275's %s program did not verify\n", held.name);
+        }
+        PYCO_SCRIPT_CHECK(context, verified);
+        if (!verified)
+        {
+            continue;
+        }
+        PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {}, limits, held.name));
+        evaluator::outcome_t outcome = {.allocator = context->allocator};
+        evaluator::ran_t ran = evaluator::run(bytecode::program(&program), 0, {}, limits, &outcome, evaluator::mode_t::trusting);
+        bool returned = ran == evaluator::ran_t::ran && outcome.trap == bytecode::trap_t::none && outcome.results.count == 1 && outcome.results.data[0] == 2;
+        if (!returned)
+        {
+            printf("AQ275's %s program: ran %u, trap %u, %u results\n", held.name, static_cast<uint32_t>(ran), static_cast<uint32_t>(outcome.trap), outcome.results.count);
+        }
+        PYCO_SCRIPT_CHECK(context, returned);
+        evaluator::destroy(&outcome);
+        bytecode::destroy(&program);
     }
 }

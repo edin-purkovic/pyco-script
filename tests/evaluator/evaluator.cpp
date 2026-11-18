@@ -424,9 +424,10 @@ namespace pyco_script
             case format_t::fixed_method:
             case format_t::map_at:
             case format_t::map_method:
+            case format_t::vector:
             {
-                // Each register a string's, an array's, a fixed array's or a map's row names, its slice's bounds among
-                // them (005/05, 06, 07).
+                // Each register a string's, an array's, a fixed array's, a map's or a vector's row names, its slice's
+                // bounds among them (005/05, 06, 07, 08).
                 bytecode::registers_t named = {};
                 bytecode::registers_of(instruction, &named);
                 bool inside = true;
@@ -495,7 +496,7 @@ namespace pyco_script
             return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
                    format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field ||
                    format == format_t::memory_case || format == format_t::element_at || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format) || format == format_t::map_at ||
-                   format == format_t::map_method;
+                   format == format_t::map_method || format == format_t::vector;
         }
 
         // Every register an instruction reads written on every path to it, so since its frame began, and its set within
@@ -1351,6 +1352,27 @@ namespace pyco_script
             machine->release_queue = word;
             // The outermost release's drain takes it.
             return machine->releasing || _drain_releases(machine);
+        }
+
+        // R29's order (06 R25), the VM's `_hold_storage`: the array whose element is copied out held, its count up,
+        // across the release of a slot that may hold its last count (`tree = tree.children[0]`, `.pop()`,
+        // `.remove(0)`, `.last()`), so its elements stand for the copy; then let go by `_release_array`, which frees it
+        // when that slot held it last. A program's array, never freed, is not counted. (aefc7c7's blocks_3: the oracle
+        // read a freed storage.)
+        static void _hold_array(_machine_t *machine, const uint8_t *slot)
+        {
+            uint64_t word = 0;
+            memcpy(&word, slot, sizeof(word));
+            _array_t *array = nullptr;
+            if (_array_of(machine, word, &array) && array != nullptr && array->count != _PROGRAMS)
+            {
+                array->count++;
+            }
+        }
+
+        static bool _let_go_array(_machine_t *machine, uint64_t word)
+        {
+            return _release_array(machine, word);
         }
 
         // The queued storages and maps, each one's elements, or keys and values, released as records, which may queue
@@ -3033,12 +3055,23 @@ namespace pyco_script
                     {
                         return false; // AQ204: the retain and the release
                     }
-                    if (!_count(machine, record, from, _counting_t::retain) || !_count(machine, record, slot, _counting_t::release))
+                    // R29's order: the element retained, the array held, the slot released, the copy, the array let
+                    // go, since the slot may have held it last.
+                    if (!_count(machine, record, from, _counting_t::retain))
                     {
                         return true;
                     }
-                    memcpy(slot, from, machine->layouts.data[record].size);
-                    *referred[0].written = 1;
+                    _hold_array(machine, referred[1].bytes);
+                    bool released = _count(machine, record, slot, _counting_t::release);
+                    if (released)
+                    {
+                        memcpy(slot, from, machine->layouts.data[record].size);
+                        *referred[0].written = 1;
+                    }
+                    if (!_let_go_array(machine, words[1]) || !released)
+                    {
+                        return true;
+                    }
                 }
                 return true;
             case format_t::array_put:
@@ -3147,14 +3180,18 @@ namespace pyco_script
                     PYCO_SCRIPT_UNUSED(_write(machine, registers, shadows, instruction, _field_bits(from, element)));
                     return true;
                 }
-                // Moved out: its counts with it.
+                // Moved out, its counts with it; the array held across the destination's release (R29's order).
                 uint32_t record = element - bytecode::RECORD_BASE;
-                if (!_count(machine, record, referred[1].bytes, _counting_t::release))
+                uint64_t held = 0;
+                memcpy(&held, slot, sizeof(held));
+                _hold_array(machine, slot);
+                bool released = _count(machine, record, referred[1].bytes, _counting_t::release);
+                if (released)
                 {
-                    return true;
+                    memcpy(referred[1].bytes, from, machine->layouts.data[record].size);
+                    *referred[1].written = 1;
                 }
-                memcpy(referred[1].bytes, from, machine->layouts.data[record].size);
-                *referred[1].written = 1;
+                PYCO_SCRIPT_UNUSED(_let_go_array(machine, held));
                 return true;
             }
             case format_t::array_slice:
@@ -4341,17 +4378,32 @@ namespace pyco_script
                 {
                     return false; // AQ204: the element's retain and the destination's release
                 }
-                if ((last != nullptr && record_element && !_count(machine, element_record, last, _counting_t::retain)) || !_count(machine, other.record, other.bytes, _counting_t::release))
+                if (last != nullptr && record_element && !_count(machine, element_record, last, _counting_t::retain))
                 {
                     return true;
                 }
-                memset(other.bytes, 0, static_cast<size_t>(_record_size(machine, other.record)));
-                if (last != nullptr)
+                // The array held across the destination's release (R29's order), a dynamic one's.
+                uint64_t held = 0;
+                if (!fixed)
                 {
-                    memcpy(other.bytes, last, static_cast<size_t>(stride));
-                    other.bytes[_presence_of(machine, other.record)] = 1;
+                    memcpy(&held, array_place.bytes, sizeof(held));
+                    _hold_array(machine, array_place.bytes);
                 }
-                *other.written = 1;
+                bool released = _count(machine, other.record, other.bytes, _counting_t::release);
+                if (released)
+                {
+                    memset(other.bytes, 0, static_cast<size_t>(_record_size(machine, other.record)));
+                    if (last != nullptr)
+                    {
+                        memcpy(other.bytes, last, static_cast<size_t>(stride));
+                        other.bytes[_presence_of(machine, other.record)] = 1;
+                    }
+                    *other.written = 1;
+                }
+                if (!fixed)
+                {
+                    PYCO_SCRIPT_UNUSED(_let_go_array(machine, held));
+                }
                 return true;
             }
             case _method_t::reversed:
@@ -4594,13 +4646,21 @@ namespace pyco_script
                 }
                 else
                 {
-                    // Moved out, its counts with it.
-                    if (!_count(machine, element_record, other.bytes, _counting_t::release))
+                    // Moved out, its counts with it; the array held across the destination's release and let go once
+                    // the rest is closed up (R29's order: `tree = tree.children.remove(0)`).
+                    uint64_t held = 0;
+                    memcpy(&held, array_place.bytes, sizeof(held));
+                    _hold_array(machine, array_place.bytes);
+                    bool released = _count(machine, element_record, other.bytes, _counting_t::release);
+                    if (released)
                     {
-                        return true;
+                        memcpy(other.bytes, from, static_cast<size_t>(stride));
+                        *other.written = 1;
+                        memmove(from, from + stride, static_cast<size_t>((length - index - 1) * stride));
+                        array->length = length - 1;
                     }
-                    memcpy(other.bytes, from, static_cast<size_t>(stride));
-                    *other.written = 1;
+                    PYCO_SCRIPT_UNUSED(_let_go_array(machine, held));
+                    return true;
                 }
                 memmove(from, from + stride, static_cast<size_t>((length - index - 1) * stride));
                 array->length = length - 1;
@@ -4623,6 +4683,203 @@ namespace pyco_script
             default: // reserve: its room made above
                 return true;
             }
+        }
+
+        // Whether a vector row's vectors are of `int` (plans/005-data 08 R23), each trapping per component.
+        static bool _vector_row_is_integer(opcode_t opcode)
+        {
+            switch (opcode)
+            {
+            case opcode_t::ivector_add:
+            case opcode_t::ivector_subtract:
+            case opcode_t::ivector_multiply:
+            case opcode_t::ivector_divide:
+            case opcode_t::ivector_remainder:
+            case opcode_t::ivector_scale:
+            case opcode_t::ivector_divide_scalar:
+            case opcode_t::ivector_scalar_divide:
+            case opcode_t::ivector_remainder_scalar:
+            case opcode_t::ivector_scalar_remainder:
+            case opcode_t::ivector_negate:
+            case opcode_t::ivector_absolute:
+            case opcode_t::ivector_minimum:
+            case opcode_t::ivector_maximum:
+            case opcode_t::ivector_clamp:
+                return true;
+            default:
+                return false;
+            }
+        }
+
+        // The routine's operation (core/vectors.h) a vector row computes (plans/005-data 08 R10).
+        static core::vector_operation_t _vector_operation_of(opcode_t opcode)
+        {
+            switch (opcode)
+            {
+            case opcode_t::vector_subtract:
+            case opcode_t::ivector_subtract:
+                return core::vector_operation_t::subtract;
+            case opcode_t::vector_multiply:
+            case opcode_t::ivector_multiply:
+                return core::vector_operation_t::multiply;
+            case opcode_t::vector_divide:
+            case opcode_t::ivector_divide:
+                return core::vector_operation_t::divide;
+            case opcode_t::ivector_remainder:
+                return core::vector_operation_t::remainder;
+            case opcode_t::vector_scale:
+            case opcode_t::ivector_scale:
+                return core::vector_operation_t::scale;
+            case opcode_t::vector_divide_scalar:
+            case opcode_t::ivector_divide_scalar:
+                return core::vector_operation_t::divide_scalar;
+            case opcode_t::vector_scalar_divide:
+            case opcode_t::ivector_scalar_divide:
+                return core::vector_operation_t::scalar_divide;
+            case opcode_t::ivector_remainder_scalar:
+                return core::vector_operation_t::remainder_scalar;
+            case opcode_t::ivector_scalar_remainder:
+                return core::vector_operation_t::scalar_remainder;
+            case opcode_t::vector_negate:
+            case opcode_t::ivector_negate:
+                return core::vector_operation_t::negate;
+            case opcode_t::vector_absolute:
+            case opcode_t::ivector_absolute:
+                return core::vector_operation_t::absolute;
+            case opcode_t::vector_minimum:
+            case opcode_t::ivector_minimum:
+                return core::vector_operation_t::minimum;
+            case opcode_t::vector_maximum:
+            case opcode_t::ivector_maximum:
+                return core::vector_operation_t::maximum;
+            case opcode_t::vector_clamp:
+            case opcode_t::ivector_clamp:
+                return core::vector_operation_t::clamp;
+            default:
+                return core::vector_operation_t::add;
+            }
+        }
+
+        // A vector's row (plans/005-data 08 R19, R23): each address resolved, the destination's a mutable reference and
+        // every source's a written slot, n the second word's, 2 to 4; the routine on the components' canonical bits
+        // (core::evaluate_vector, R10), so this oracle holds no formula of its own; an int vector's first trap in
+        // order, nothing written then (Q4). A swizzle moves its lanes by the routine's own swizzles. Each rule the
+        // verifier holds is assumed (`memory`, `types`), so a row that breaks one is the verifier's gap.
+        static bool _vector_row(_machine_t *machine, outcome_t *outcome, const _frame_t *frame, uint64_t *registers, uint8_t *shadows, const instruction_t &instruction, uint32_t at)
+        {
+            opcode_t opcode = instruction.opcode;
+            bool equal = opcode == opcode_t::vector_equal;
+            bool swizzle = opcode == opcode_t::swizzle_read || opcode == opcode_t::swizzle_write;
+            bool clamp = opcode == opcode_t::vector_clamp || opcode == opcode_t::ivector_clamp;
+            bytecode::vector_c_t c_kind = bytecode::vector_c_of(opcode);
+            uint32_t count = bytecode::vector_count_of(instruction);
+            if (!_assumed(machine, assumption_t::operands, swizzle || (count >= 2 && count <= 4)))
+            {
+                return true;
+            }
+            // The addresses: `a` (but `vector_equal`'s, a bool written), `b`, `c` when it is one, clamp's `d`.
+            uint8_t addresses[4] = {};
+            uint32_t address_count = 0;
+            if (!equal)
+            {
+                addresses[address_count++] = instruction.a;
+            }
+            addresses[address_count++] = instruction.b;
+            if (c_kind == bytecode::vector_c_t::address)
+            {
+                addresses[address_count++] = instruction.c;
+            }
+            if (clamp)
+            {
+                addresses[address_count++] = bytecode::vector_d_of(instruction);
+            }
+            _referred_t referred[4] = {};
+            for (uint32_t which = 0; which < address_count; which++)
+            {
+                bool destination = !equal && which == 0;
+                uint8_t shadow = shadows[addresses[which]];
+                bool held = (destination ? shadow == _MUTABLE : _is_reference(shadow)) && _resolve(machine, registers[addresses[which]], &referred[which]) && !referred[which].scalar_element &&
+                            (destination && opcode != opcode_t::swizzle_write ? true : *referred[which].written != 0);
+                if (!_assumed(machine, assumption_t::memory, held))
+                {
+                    return true;
+                }
+            }
+            if (swizzle)
+            {
+                uint32_t lanes = bytecode::swizzle_lanes_of(instruction);
+                uint32_t lanes_count = bytecode::swizzle_count_of(instruction);
+                if (opcode == opcode_t::swizzle_read)
+                {
+                    core::vector_swizzle_read(referred[1].bytes, lanes, lanes_count, referred[0].bytes);
+                }
+                else
+                {
+                    core::vector_swizzle_write(referred[0].bytes, lanes, lanes_count, referred[1].bytes);
+                }
+                if (!referred[0].field)
+                {
+                    *referred[0].written = 1;
+                }
+                return true;
+            }
+            bool integer = _vector_row_is_integer(opcode);
+            core::scalar_kind_t kind = integer ? core::scalar_kind_t::int32 : core::scalar_kind_t::float32;
+            // Each vector's components as canonical bits: a 4-byte component read, an int's sign-extended.
+            uint64_t components[4][4] = {};
+            for (uint32_t which = equal ? 0 : 1; which < address_count; which++)
+            {
+                bool from_int = integer || opcode == opcode_t::ivector_to_vector;
+                for (uint32_t index = 0; index < count; index++)
+                {
+                    uint32_t bits = 0;
+                    memcpy(&bits, referred[which].bytes + 4 * index, 4);
+                    components[which][index] = from_int ? static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(bits))) : bits;
+                }
+            }
+            uint64_t made[4] = {};
+            core::scalar_trap_t trap = core::scalar_trap_t::none;
+            if (equal)
+            {
+                PYCO_SCRIPT_UNUSED(core::evaluate_vector(core::vector_operation_t::equal, kind, components[0], components[1], nullptr, count, made));
+                PYCO_SCRIPT_UNUSED(_write(machine, registers, shadows, instruction, made[0]));
+                return true;
+            }
+            if (opcode == opcode_t::vector_to_ivector || opcode == opcode_t::ivector_to_vector)
+            {
+                bool to_int = opcode == opcode_t::vector_to_ivector;
+                trap = core::evaluate_vector_convert(to_int ? core::scalar_kind_t::int32 : core::scalar_kind_t::float32, to_int ? core::scalar_kind_t::float32 : core::scalar_kind_t::int32, components[1], count, made);
+                kind = to_int ? core::scalar_kind_t::int32 : core::scalar_kind_t::float32;
+            }
+            else if (c_kind == bytecode::vector_c_t::scalar)
+            {
+                uint8_t shadow = shadows[instruction.c];
+                if (!_assumed(machine, assumption_t::types, _is_set(shadow) && bytecode::set_within(_set_of(shadow), integer ? bytecode::type_t::int32 : bytecode::type_t::float32)))
+                {
+                    return true;
+                }
+                uint64_t scalar = registers[instruction.c];
+                trap = core::evaluate_vector(_vector_operation_of(opcode), kind, components[1], &scalar, nullptr, count, made);
+            }
+            else
+            {
+                trap = core::evaluate_vector(_vector_operation_of(opcode), kind, components[1], components[2], clamp ? components[3] : nullptr, count, made);
+            }
+            if (trap != core::scalar_trap_t::none)
+            {
+                _trapped(machine, outcome, bytecode::trap_of(trap), frame->function, at, false);
+                return true;
+            }
+            for (uint32_t index = 0; index < count; index++)
+            {
+                uint32_t bits = static_cast<uint32_t>(made[index]);
+                memcpy(referred[0].bytes + 4 * index, &bits, 4);
+            }
+            if (!referred[0].field)
+            {
+                *referred[0].written = 1;
+            }
+            return true;
         }
 
         // A span's row (R23, R27, R28): a make or a slice into one of the frame's span slots, whole, through a mutable
@@ -5137,8 +5394,8 @@ namespace pyco_script
         // A container of a value's text form left open while its children are written (06 R46: a type that holds an
         // array of itself nests as deep as its data, so the writer keeps its open containers on a stack of its own
         // and never recurses): a fixed array's elements in place, an array's through its word, or a record's fields,
-        // by name for a structure's and positionally for a payload's. Once its children are written come its closer
-        // and the `)`s of what wrapped it, its distinct types and an optional's `some(`.
+        // by name for a structure's and positionally for a payload's or a vector's. Once its children are written come
+        // its closer and the `)`s of what wrapped it, its distinct types and an optional's `some(`.
         enum class _text_open_kind_t : uint8_t
         {
             fixed,
@@ -5269,6 +5526,9 @@ namespace pyco_script
                     break;
                 case bytecode::text_kind_t::span:
                     fits = fits && record.kind == bytecode::record_kind_t::span && form.child_count == 1;
+                    break;
+                case bytecode::text_kind_t::vector:
+                    fits = fits && record.kind == bytecode::record_kind_t::vector && record.fields.count == form.child_count;
                     break;
                 default:
                     fits = false;
@@ -5465,6 +5725,11 @@ namespace pyco_script
                         return false;
                     }
                     record = payload_record;
+                }
+                else if (form.kind == bytecode::text_kind_t::vector)
+                {
+                    // `vec3(1.0, 2.0, 3.0)`: its components positionally (005/08 Q11).
+                    written = _text_write_name(writer, form.name_first, form.name_length) && _text_write(writer, core::text("("));
                 }
                 else if (form.kind == bytecode::text_kind_t::structure)
                 {
@@ -6870,6 +7135,9 @@ namespace pyco_script
                 case format_t::map_method:
                     ran = _map_row(&machine, outcome, frame, registers, shadows, instruction, at) ? ran : ran_t::refused;
                     break;
+                case format_t::vector:
+                    ran = _vector_row(&machine, outcome, frame, registers, shadows, instruction, at) ? ran : ran_t::refused;
+                    break;
                 case format_t::extended:
                     PYCO_SCRIPT_UNUSED(_assumed(&machine, assumption_t::decoding, false)); // decoding gives the row, never `extended`
                     break;
@@ -6968,6 +7236,7 @@ namespace pyco_script
             }
             switch (bytecode::opcode_info(opcode).format)
             {
+            case format_t::vector: // at most sixteen components (005/08)
             case format_t::abc:
             case format_t::abc_count:
             case format_t::abcd:

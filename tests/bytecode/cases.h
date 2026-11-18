@@ -39,6 +39,9 @@ struct hand_record_t
     pyco_script::core::view_t<const uint32_t> fields;
     pyco_script::bytecode::record_kind_t kind = pyco_script::bytecode::record_kind_t::structure; // an enum's for its cases' payloads (005/03 C6), an optional's for its payload (005/04 R5)
     uint32_t length = 0; // a fixed array's, its one field its element (005/06 R2)
+    // An array's element set once every record is made (06 R25, bytecode::set_array_element): RECORD_BASE plus any
+    // record's index, a later one included, so a hand-built type holds an array of itself; 0 for none.
+    uint32_t element_later = 0;
 };
 
 struct hand_constant_t
@@ -136,6 +139,11 @@ extern const hand_function_t FIXED_FUNCTIONS[1];
 // map 0 ["ab": 3, "c": 5] in constant 0, and `main`, which runs every map row and returns (5, 2, true, 2, 0, 3, 7, 0).
 extern const hand_memory_t MAP_MEMORY;
 extern const hand_function_t MAP_FUNCTIONS[1];
+// The vector program of programs.cpp (005/08 R23): record 0 `vec3` and record 1 a struct of no fields; three `vec3`
+// slots zeroed (r0 to r2 their addresses), r4 the empty struct's slot's address, r3 an int32, `vector_add` over the
+// three at word 16, and `main` returns the sum's x, 0.0.
+extern const hand_memory_t VECTOR_MEMORY;
+extern const hand_function_t VECTOR_FUNCTIONS[1];
 extern const hand_memory_t FIXED_COUNTED_MEMORY;
 extern const hand_function_t FIXED_COUNTED_FUNCTIONS[1];
 // A fixed array's place pinned, of programs.cpp (005/06 R43): two `[2]bin` slots, `bin` {items []point, n int32}, a

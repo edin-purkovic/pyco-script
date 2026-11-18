@@ -20,28 +20,6 @@ namespace pyco_script
             return hash;
         }
 
-        bool add_built_in_types(type_table_t *table)
-        {
-            PYCO_SCRIPT_ASSERT(table->rows.count == 0, "the built-ins come first, at their fixed handles");
-            table->rows.allocator = table->allocator;
-            table->operands.allocator = table->allocator;
-            table->_by_hash.allocator = table->allocator;
-            table->_same_hash.allocator = table->allocator;
-            table->names.allocator = table->allocator;
-            if (!core::reserve(&table->rows, BUILT_IN_TYPE_COUNT) || !core::reserve(&table->_same_hash, BUILT_IN_TYPE_COUNT))
-            {
-                return false;
-            }
-            for (uint32_t kind = 0; kind < BUILT_IN_TYPE_COUNT; kind++)
-            {
-                if (!core::push(&table->rows, {.kind = static_cast<type_kind_t>(kind), .first = 0, .count = 0}) || !core::push(&table->_same_hash, 0u))
-                {
-                    return false; // reserved above, so never
-                }
-            }
-            return true;
-        }
-
         // The row of `kind` with these operands: the one already there, or a new one.
         // The type of `kind` and `operands` interned already, or 0.
         static uint32_t _found(const type_table_t *table, type_kind_t kind, core::view_t<const uint32_t> operands)
@@ -244,6 +222,92 @@ namespace pyco_script
             const type_row_t &row = core::at(&table->rows, type._value);
             PYCO_SCRIPT_ASSERT(index < row.count, "an operand of the type");
             return core::at(&table->operands, row.first + index);
+        }
+
+        bool add_built_in_types(type_table_t *table)
+        {
+            PYCO_SCRIPT_ASSERT(table->rows.count == 0, "the built-ins come first, at their fixed handles");
+            table->rows.allocator = table->allocator;
+            table->operands.allocator = table->allocator;
+            table->_by_hash.allocator = table->allocator;
+            table->_same_hash.allocator = table->allocator;
+            table->names.allocator = table->allocator;
+            if (!core::reserve(&table->rows, BUILT_IN_TYPE_COUNT) || !core::reserve(&table->_same_hash, BUILT_IN_TYPE_COUNT))
+            {
+                return false;
+            }
+            for (uint32_t kind = 0; kind < BUILT_IN_TYPE_COUNT; kind++)
+            {
+                if (!core::push(&table->rows, {.kind = static_cast<type_kind_t>(kind), .first = 0, .count = 0}) || !core::push(&table->_same_hash, 0u))
+                {
+                    return false; // reserved above, so never
+                }
+            }
+            // The vectors at their fixed handles (005/08 R2), interned so a vector is found by its operands like any
+            // type.
+            for (uint32_t index = 0; index < 6; index++)
+            {
+                const uint32_t operands[] = {index < 3 ? TYPE_FLOAT32._value : TYPE_INT32._value, 2 + index % 3};
+                type_t vector = {};
+                if (!_intern(table, type_kind_t::vector, {.data = operands, .count = 2}, &vector))
+                {
+                    return false;
+                }
+                PYCO_SCRIPT_ASSERT(vector._value == TYPE_VEC2._value + index, "the vectors at their fixed handles");
+            }
+            return true;
+        }
+
+        type_t vector_of(type_t component, uint32_t count)
+        {
+            PYCO_SCRIPT_ASSERT(count >= 2 && count <= 4 && (component._value == TYPE_FLOAT32._value || component._value == TYPE_INT32._value), "a vector's shape");
+            return {(component._value == TYPE_FLOAT32._value ? TYPE_VEC2._value : TYPE_IVEC2._value) + count - 2};
+        }
+
+        uint32_t vector_letters(core::string_view_t name, uint32_t indices[4], bool *mixed)
+        {
+            static const char POSITIONS[] = "xyzw";
+            static const char COLORS[] = "rgba";
+            *mixed = false;
+            uint32_t set = 2; // neither yet
+            for (uint32_t at = 0; at < name.length; at++)
+            {
+                uint32_t found = 4;
+                uint32_t found_set = 2;
+                for (uint32_t index = 0; index < 4; index++)
+                {
+                    found_set = name.data[at] == POSITIONS[index] ? 0 : (name.data[at] == COLORS[index] ? 1 : found_set);
+                    found = found_set != 2 && found == 4 ? index : found;
+                }
+                if (found == 4)
+                {
+                    return 0;
+                }
+                *mixed = *mixed || (set != 2 && set != found_set);
+                set = found_set;
+                if (at < 4)
+                {
+                    indices[at] = found;
+                }
+            }
+            return *mixed || name.length > 4 ? 0 : name.length;
+        }
+
+        bool is_vector(const type_table_t *table, type_t type)
+        {
+            return type._value >= BUILT_IN_TYPE_COUNT && kind_of(table, type) == type_kind_t::vector;
+        }
+
+        type_t vector_component(const type_table_t *table, type_t vector)
+        {
+            PYCO_SCRIPT_ASSERT(is_vector(table, vector), "a vector");
+            return {_operand(table, vector, 0)};
+        }
+
+        uint32_t vector_count(const type_table_t *table, type_t vector)
+        {
+            PYCO_SCRIPT_ASSERT(is_vector(table, vector), "a vector");
+            return _operand(table, vector, 1);
         }
 
         uint32_t structure_symbol(const type_table_t *table, type_t structure)
@@ -520,6 +584,7 @@ namespace pyco_script
             case type_kind_t::fixed:
             case type_kind_t::map:
             case type_kind_t::span:
+            case type_kind_t::vector:
                 return 0;
             }
             return 0;
@@ -573,6 +638,7 @@ namespace pyco_script
             case type_kind_t::fixed:
             case type_kind_t::map:
             case type_kind_t::span:
+            case type_kind_t::vector:
                 return {};
             }
             return {};
@@ -627,6 +693,11 @@ namespace pyco_script
             if (kind == type_kind_t::span)
             {
                 return core::append(out, core::text("span[")) && append_type_name(out, table, span_element(table, type)) && core::append(out, core::text("]"));
+            }
+            if (kind == type_kind_t::vector)
+            {
+                // `vec3`, `ivec2` (15).
+                return core::append(out, core::text(vector_component(table, type)._value == TYPE_INT32._value ? "ivec" : "vec")) && core::append_unsigned(out, vector_count(table, type));
             }
             if (kind == type_kind_t::fixed)
             {

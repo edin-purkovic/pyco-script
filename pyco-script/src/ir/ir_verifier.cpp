@@ -675,6 +675,88 @@ namespace pyco_script
             return true;
         }
 
+        // A vector's operation (005/08 R16): its accesses, operand and result by its shape (ir.h's
+        // vector_shape_t). Each vector a vector structure's, one of `float` for a `vector_` operation and of `int` for
+        // an `ivector_` one; the destination's and the sources' one type, but a conversion's, which keeps the count and
+        // changes the component, and a swizzle's, whose lanes lie in its source (a read) or its target (a write, each
+        // lane once) and whose other vector has their count. A scalar operand is of the component's type;
+        // `vector_equal` gives a bool. A destination is written whole, or a swizzle's target in it, so neither enters
+        // an optional, which only its whole writes write.
+        static bool _check_vector_call(_verifier_t *verifier, uint32_t instruction)
+        {
+            const function_t *function = verifier->function;
+            const program_t *program = verifier->program;
+            const instruction_t &row = function->instructions.data[instruction];
+            const value_t *operands = function->operands.data + row.first_operand;
+            vector_shape_t shape = vector_shape(row.opcode);
+            uint32_t accesses_wanted = shape == vector_shape_t::binary ? 3 : shape == vector_shape_t::clamp ? 4 : 2;
+            uint32_t operands_wanted = shape == vector_shape_t::scalar ? 1 : 0;
+            uint32_t results_wanted = shape == vector_shape_t::equal ? 1 : 0;
+            if (row.access_count != accesses_wanted || row.operand_count != operands_wanted || row.result_count != results_wanted)
+            {
+                return _fail(verifier, row.block, instruction, "a vector's operation has another number of operands, results or accesses than its opcode");
+            }
+            type_t first = _access_type(verifier, row, 0);
+            type_t second = _access_type(verifier, row, 1);
+            if (!is_vector(program, first) || !is_vector(program, second))
+            {
+                return _fail(verifier, row.block, instruction, "a vector's operation reaches a place that is no vector");
+            }
+            type_t component = shape == vector_shape_t::convert ? vector_component(program, second) : vector_component(program, first);
+            // A swizzle is of either component, its two vectors alike (AQ277); every other row's is its opcode's.
+            bool swizzle = shape == vector_shape_t::swizzle_read || shape == vector_shape_t::swizzle_write;
+            bool held = swizzle ? same(component, TYPE_INT32) || same(component, TYPE_FLOAT32) : same(component, vector_operation_is_integer(row.opcode) ? TYPE_INT32 : TYPE_FLOAT32);
+            switch (shape)
+            {
+            case vector_shape_t::binary:
+            case vector_shape_t::clamp:
+                for (uint32_t access = 1; access < row.access_count; access++)
+                {
+                    held = held && same(_access_type(verifier, row, access), first);
+                }
+                break;
+            case vector_shape_t::scalar:
+                held = held && same(second, first) && same(_type(function, operands[0]), component);
+                break;
+            case vector_shape_t::unary:
+                held = held && same(second, first);
+                break;
+            case vector_shape_t::equal:
+                held = held && same(second, first) && same(function->values.data[row.first_result].type, TYPE_BOOL);
+                break;
+            case vector_shape_t::convert:
+                held = held && vector_count(program, first) == vector_count(program, second) && !same(vector_component(program, first), component);
+                break;
+            case vector_shape_t::swizzle_read:
+            case vector_shape_t::swizzle_write:
+            {
+                bool read = shape == vector_shape_t::swizzle_read;
+                type_t lanes_of = read ? second : first;
+                type_t made = read ? first : second;
+                uint32_t count = swizzle_count(row.immediate);
+                uint32_t seen = 0;
+                held = held && same(vector_component(program, second), component) && count >= 2 && count <= 4 && vector_count(program, made) == count &&
+                       (row.immediate & ~((1u << (2 * count)) - 1) & 0xFFu) == 0 && (row.immediate >> 8) == count;
+                for (uint32_t index = 0; index < count && held; index++)
+                {
+                    uint32_t lane = swizzle_lane(row.immediate, index);
+                    held = lane < vector_count(program, lanes_of) && (read || (seen & (1u << lane)) == 0);
+                    seen |= 1u << lane;
+                }
+                break;
+            }
+            }
+            if (!held)
+            {
+                return _fail(verifier, row.block, instruction, "a vector's operation's vectors, scalar, result or lanes are not of the types its opcode holds");
+            }
+            if (shape != vector_shape_t::equal && _enters_optional(verifier, row, 0))
+            {
+                return _fail(verifier, row.block, instruction, "a vector's operation writes into an optional, which only its whole writes do");
+            }
+            return true;
+        }
+
         static const char _SOURCE_MEETS_ARRAY[] = "a record stored, pushed or inserted into an array or a map from a place that holds its word, or a word of a storage it lies in, so its storage would hold itself (06 R25, 07 R12)";
 
         // Whether a writing row's record source meets its array's chain of places (06 R25, AQ227): ir::meets_chain, the
@@ -1235,6 +1317,7 @@ namespace pyco_script
             case form_t::array_call:
             case form_t::map_call:
             case form_t::span_call:
+            case form_t::vector_call: // by its shape, which _check_vector_call holds
                 // By its method and element, which _check_array_call holds, or by its opcode, key and value, which
                 // _check_map_call holds, or by its opcode and element, which _check_span_call holds.
                 operand_count = row.operand_count;
@@ -1704,6 +1787,8 @@ namespace pyco_script
                 return _check_map_call(verifier, instruction);
             case form_t::span_call:
                 return _check_span_call(verifier, instruction);
+            case form_t::vector_call:
+                return _check_vector_call(verifier, instruction);
             case form_t::map_measure:
                 if (!is_map(verifier->program, _access_type(verifier, row, 0)) || !same(result, TYPE_INT32))
                 {
@@ -2112,7 +2197,8 @@ namespace pyco_script
                             (form == form_t::array_call &&
                              (held.opcode == opcode_t::array_last || held.opcode == opcode_t::array_index_of || held.opcode == opcode_t::array_reversed || (held.opcode == opcode_t::array_remove && held.access_count == 2))) ||
                             (form == form_t::map_call && _map_has_destination(held)) ||
-                            (form == form_t::span_call && (held.opcode == opcode_t::span_make || held.opcode == opcode_t::span_slice)))
+                            (form == form_t::span_call && (held.opcode == opcode_t::span_make || held.opcode == opcode_t::span_slice)) ||
+                            (form == form_t::vector_call && vector_shape(held.opcode) != vector_shape_t::equal && vector_shape(held.opcode) != vector_shape_t::swizzle_write))
                         {
                             first_whole = 0; // the destination; a copy's source, its second, is read
                         }
@@ -2206,6 +2292,9 @@ namespace pyco_script
             case form_t::fixed_record_load:
             case form_t::fixed_slice:
                 return index == 0 ? touch_t::writes : touch_t::copies; // each retains what it reads (AQ209)
+            case form_t::vector_call:
+                // Its destination, or a swizzle's target, written; its sources read, a vector counting nothing (R1).
+                return index == 0 && vector_shape(row.opcode) != vector_shape_t::equal ? touch_t::writes : touch_t::reads;
             case form_t::call:
             {
                 const signature_t &signature = program->functions.data[row.immediate].signature;

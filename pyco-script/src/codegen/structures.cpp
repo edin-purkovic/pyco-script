@@ -162,6 +162,7 @@ namespace pyco_script
                 bool fixed = row.kind == ir::structure_kind_t::fixed;
                 bool map = row.kind == ir::structure_kind_t::map;
                 bool span = row.kind == ir::structure_kind_t::span;
+                bool vector = row.kind == ir::structure_kind_t::vector;
                 // A map's record (005/07 R1): its key's and its value's type words, both made before it. A span's
                 // (R23): its element's type word, made before it.
                 bytecode::record_kind_t kind = enumeration ? bytecode::record_kind_t::enumeration
@@ -169,6 +170,7 @@ namespace pyco_script
                                                : string    ? bytecode::record_kind_t::string
                                                : map       ? bytecode::record_kind_t::map
                                                : span      ? bytecode::record_kind_t::span
+                                               : vector    ? bytecode::record_kind_t::vector
                                                            : bytecode::record_kind_t::structure;
                 // A fixed array's record (005/06 R2): its element's type word and its length.
                 bytecode::built_t built = fixed ? bytecode::add_fixed_record(state->builder, state->record_words.data[0], row.length, &added)

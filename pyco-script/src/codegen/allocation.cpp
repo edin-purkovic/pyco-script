@@ -294,7 +294,7 @@ namespace pyco_script
                    form == ir::form_t::array_record_load || form == ir::form_t::array_record_store || form == ir::form_t::array_record_push || form == ir::form_t::array_record_pop || form == ir::form_t::array_split ||
                    form == ir::form_t::fixed_load || form == ir::form_t::fixed_store || form == ir::form_t::fixed_record_load || form == ir::form_t::fixed_record_store || form == ir::form_t::fixed_fill ||
                    form == ir::form_t::fixed_record_fill || form == ir::form_t::fixed_slice || form == ir::form_t::array_call || form == ir::form_t::element_reference || form == ir::form_t::map_call ||
-                   form == ir::form_t::map_measure || form == ir::form_t::span_call;
+                   form == ir::form_t::map_measure || form == ir::form_t::span_call || form == ir::form_t::vector_call;
         }
 
         // Whether access `access` of `row` only reads its slot, through a reference that a program constant's
@@ -407,7 +407,8 @@ namespace pyco_script
         }
 
         // The temporaries read in place (R41), at the optimized level: each IR temporary whose first access in the
-        // layout is a whole `copy_constant` of a string or an array, whose every other access reads it in place
+        // layout is a whole `copy_constant` of a string, an array or a vector (005/08 R23: a scalar's splat in `min`,
+        // `max` and `clamp`, its components the constant's bytes), whose every other access reads it in place
         // (`_reads_in_place`), and whose every read the copy dominates. Nothing else writes it, so the constant's cell,
         // the word that copy leaves, is what each read finds: the slot takes no frame slot, its `copy_constant` is
         // dropped, and its reads take a `constant_address` load (`_plan_accesses`). False when an allocator refused.
@@ -448,7 +449,7 @@ namespace pyco_script
                         if (*writer == _NONE)
                         {
                             ir::type_t type = function->slots.data[taken.slot].type;
-                            bool copies = row.opcode == ir::opcode_t::copy_constant && taken.index_count == 0 && (ir::is_string(state->ir, type) || ir::is_array(state->ir, type));
+                            bool copies = row.opcode == ir::opcode_t::copy_constant && taken.index_count == 0 && (ir::is_string(state->ir, type) || ir::is_array(state->ir, type) || ir::is_vector(state->ir, type));
                             *writer = copies ? instruction : broken;
                             continue;
                         }
@@ -987,6 +988,7 @@ namespace pyco_script
                     case ir::form_t::map_call:
                     case ir::form_t::map_measure:
                     case ir::form_t::span_call:
+                    case ir::form_t::vector_call: // a scalar form's value (005/08)
                         // A string's offsets in registers, a constant loaded into one (005/05), and a text write's
                         // scalar value (R27).
                         for (uint32_t slot = 0; slot < row.operand_count; slot++)
@@ -1730,6 +1732,37 @@ namespace pyco_script
             case ir::opcode_t::map_keys:
             case ir::opcode_t::map_values:
             case ir::opcode_t::map_insert:
+            // A vector's operation writes its destination whole, its first access, and reads its sources (005/08 R11).
+            case ir::opcode_t::vector_add:
+            case ir::opcode_t::vector_subtract:
+            case ir::opcode_t::vector_multiply:
+            case ir::opcode_t::vector_divide:
+            case ir::opcode_t::vector_scale:
+            case ir::opcode_t::vector_divide_scalar:
+            case ir::opcode_t::vector_scalar_divide:
+            case ir::opcode_t::vector_negate:
+            case ir::opcode_t::vector_absolute:
+            case ir::opcode_t::vector_minimum:
+            case ir::opcode_t::vector_maximum:
+            case ir::opcode_t::vector_clamp:
+            case ir::opcode_t::ivector_add:
+            case ir::opcode_t::ivector_subtract:
+            case ir::opcode_t::ivector_multiply:
+            case ir::opcode_t::ivector_divide:
+            case ir::opcode_t::ivector_remainder:
+            case ir::opcode_t::ivector_scale:
+            case ir::opcode_t::ivector_divide_scalar:
+            case ir::opcode_t::ivector_scalar_divide:
+            case ir::opcode_t::ivector_remainder_scalar:
+            case ir::opcode_t::ivector_scalar_remainder:
+            case ir::opcode_t::ivector_negate:
+            case ir::opcode_t::ivector_absolute:
+            case ir::opcode_t::ivector_minimum:
+            case ir::opcode_t::ivector_maximum:
+            case ir::opcode_t::ivector_clamp:
+            case ir::opcode_t::vector_to_ivector:
+            case ir::opcode_t::ivector_to_vector:
+            case ir::opcode_t::swizzle_read:
                 return _slot_effect_t::writes_first;
             case ir::opcode_t::call:
             case ir::opcode_t::store:
@@ -1750,6 +1783,8 @@ namespace pyco_script
             // A reference loop's map made its own, and its scalar value stored at a position (005/07 R7).
             case ir::opcode_t::map_own:
             case ir::opcode_t::map_value_store:
+            // A swizzle's target written at its lanes alone, as a field's store (005/08 R5).
+            case ir::opcode_t::swizzle_write:
                 return _slot_effect_t::writes_all;
             case ir::opcode_t::zero:
                 return _slot_effect_t::zeroes;
@@ -1760,6 +1795,7 @@ namespace pyco_script
             case ir::opcode_t::span_length:
             case ir::opcode_t::span_load:
             case ir::opcode_t::span_store:
+            case ir::opcode_t::vector_equal: // its two vectors read, a bool its result
                 return _slot_effect_t::reads; // the span's slot read; a store writes the storage another slot owns
             case ir::opcode_t::move:
                 return _slot_effect_t::moves;

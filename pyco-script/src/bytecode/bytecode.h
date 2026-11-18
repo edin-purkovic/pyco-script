@@ -265,6 +265,12 @@ namespace pyco_script
                         // `map_key_at` and `map_value_at` a written, b a reference read, the map, c an int32 read; the
                         // second word's low byte the scalar type `map_key_at` or `map_value_at` writes, else 0
             map_method, // extended: a and b by its row, the second word's low byte `c`, the map's record above it
+            // A vector's operation (plans/005-data 08 R19, R23), each operand by its row: `a` and `b` and the second
+            // word's low byte `c` its destination's and its sources' addresses (`vector_equal`'s `a` a bool written,
+            // a scalar form's `c` a value of the component's type, `c` zero where the row takes none); n, its vectors'
+            // component count, in the next byte; then clamp's high bounds' address `d`, or a swizzle's lanes, two bits
+            // each, with their count in the fourth byte.
+            vector,
         };
 
         enum class page_t : uint8_t
@@ -520,6 +526,37 @@ namespace pyco_script
 
         constexpr uint32_t BUILT_IN_COUNT = 6;
 
+        // A vector row's operands (plans/005-data 08 R23): its vectors' component count n, the second word's second
+        // byte; clamp's high bounds' register `d`, the third; a swizzle's lanes, two bits each, in the third, and their
+        // count in the fourth. What `c` is, an address, a scalar or nothing, is the row's (vector_c_of).
+        constexpr uint32_t vector_count_of(const instruction_t &instruction)
+        {
+            return (instruction.word >> 8) & 0xFF;
+        }
+
+        constexpr uint8_t vector_d_of(const instruction_t &instruction)
+        {
+            return static_cast<uint8_t>(instruction.word >> 16);
+        }
+
+        constexpr uint32_t swizzle_lanes_of(const instruction_t &instruction)
+        {
+            return (instruction.word >> 16) & 0xFF;
+        }
+
+        constexpr uint32_t swizzle_count_of(const instruction_t &instruction)
+        {
+            return instruction.word >> 24;
+        }
+
+        enum class vector_c_t : uint8_t
+        {
+            none,    // `c` zero: a unary row, a conversion or a swizzle
+            address, // a vector's address: a binary row, clamp's low bounds, `vector_equal`'s right side
+            scalar,  // a value of the component's type: a scalar form's
+        };
+        vector_c_t vector_c_of(opcode_t opcode);
+
         constexpr built_in_t built_in_of(const instruction_t &instruction)
         {
             return static_cast<built_in_t>(instruction.word & 0xFF);
@@ -594,6 +631,8 @@ namespace pyco_script
                 return {.a = true, .b = true, .c = true, .words = 1, .second = 0, .second_is_c = false, .second_is_d = false};
             case format_t::abcd:
                 return {.a = true, .b = true, .c = true, .words = 2, .second = 0xFF, .second_is_c = false, .second_is_d = true};
+            case format_t::vector:
+                return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = true, .second_is_d = false};
             case format_t::ab:
             case format_t::return_values:
                 return {.a = true, .b = true, .c = false, .words = 1, .second = 0, .second_is_c = false, .second_is_d = false};
@@ -857,9 +896,13 @@ namespace pyco_script
             // record, never from the span's bytes. An index into it is compared in full, 64 bits; a span of length 0
             // may have any address, and no element of it is ever read.
             span,
+            // A vector of 15 (plans/005-data 08 R2): its fields its components, 2 to 4 of one type, float32 or int32,
+            // laid out as C's array of them; uncounted, and plain, compared by its bytes, where its components are
+            // int32 (R1). Its rows read and write it through its slot's address (R19, R23).
+            vector,
         };
 
-        constexpr uint32_t RECORD_KIND_COUNT = 8;
+        constexpr uint32_t RECORD_KIND_COUNT = 9;
 
         // A span's slot (R28), as the VM's rows write it and read it.
         struct span_slot_t

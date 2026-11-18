@@ -488,6 +488,9 @@ namespace pyco_script
         void _record_wrap(_checker_t *checker, const _context_t &context, uint32_t node, type_t value);
         // The first construct beyond M3's subset decides the status; checking goes on past every one (R5).
         void _unsupported(_checker_t *checker, feature_t feature, uint32_t file, source::range_t range);
+        // A built-in type's name used: `unsupported` by its feature while the type is checked but not yet built below
+        // the checker (the vectors until 005/08's rows, R13); nothing otherwise.
+        void _built_in_type_used(_checker_t *checker, const _context_t &context, const symbol_row_t &row, source::range_t range);
         // E0202 at a name nothing declares, once per name at the module level and once per name of a body (V3); in a
         // body, E0203 when the name is declared further down (bodies.cpp).
         void _undefined(_checker_t *checker, const _context_t &context, uint32_t name_node);

@@ -802,43 +802,53 @@ static bool _compile_refused_in_turn(test::context_t *context, const char *text,
     return clean;
 }
 
-void a_refusal_anywhere_in_the_checker_ends_clean(test::context_t *context)
+// AQ154, found by the generator's refused pass: `?.` on a constant known empty folds to `none` of the optional it
+// interns, and a refused interning was folded as if it were one (an assert on sanitize). The IR suite's sweep
+// refuses only below a checked model, and the fuzzes draw one refusal an input, so 05-2's checker paths are swept
+// here whole, each allocation of the compile refused in turn: a constant's `?.` known empty and known full, on a
+// string's methods and a struct's field, chained, beside an interpolation, the methods and the messages. Each
+// refusal ends `refused` (or with no compiler), and past the last the compile is whole; nothing leaked.
+//
+// The type table grows by doubling, so interning allocates only where it grows: a refusal reaches an interning
+// only when the table's growth falls on it. Each program with an interning is swept again after 0 to 63 struct
+// declarations, each a row, an operand and a hash entry, so the growth points move across each of its
+// internings: these programs hold under 64 types, so some count puts every interning on a doubling of each of the
+// table's arrays (AQ158), every allocation of every compile refused in turn.
+//
+// 06-1's checker paths (005/06's Verification) join them: an array literal of each element type, `[]T{}`, an
+// element and a slice, an element's store, `push` and `pop`, a by-value loop, `==`, `split`, and a constant's
+// element and slice folded. They end `unsupported` until 06-1's lowering, as the whole compile does.
+//
+// The sweep is split into five cases (plans/005-data 08 R22, AQ269): the messages' program, then each interning
+// program's filler counts, the even and the odd, so each part takes well under half its limit on every preset and the
+// sweep's allocations are the same in all (129,693 at 08-1, the five parts' printed counts summed).
+static const char _PATHS[] = "point :: struct { x int, name ?string }\nNOTHING :: ?string{}\nWORD :: ?string{} ?? \"ab c\"\nNONE :: ?point{}\n\n"
+                            "main :: function() int {\n    total := (NOTHING?.length() ?? 7) + (NOTHING?.find(\"a\") ?? 3) + (NOTHING?.trim()?.length() ?? 2)\n"
+                            "    total += (NONE?.x ?? 1) + (NONE?.name?.length() ?? 5)\n    full := ?string{}\n    full = WORD\n"
+                            "    total += (full?.find(\"c\") ?? 0) + (if NOTHING?.contains(\"a\") ?? false then 1 else 0)\n    return total\n}\n";
+static const char _MESSAGES[] = "problem :: enum { negative }\n\ncheck :: function(n int) int or problem {\n    if n < 0 {\n        fail problem.negative\n    }\n    return n\n}\n\n"
+                               "main :: function() int {\n    word := \" ab c \"\n    text := \"{word}:{2.5:.2}:{check(2)}\"\n    assert(text.length() > 0, \"made {text.length()} bytes\")\n"
+                               "    total := must(check(1), \"checked\") + (text.find(\"ab\") ?? -1)\n    return total + word.trim().length()\n}\n";
+static const char _ARRAYS[] = "PRIMES :: [2, 3, 5, 7]\nTHIRD :: PRIMES[2]\nMIDDLE :: PRIMES[1 ..< 3]\npoint :: struct { x int }\n\n"
+                             "main :: function() int {\n    items := [1, 2, 3]\n    names := [\"a\", \"b\"]\n    points := [point { .x = 1 }]\n    empty := []float{}\n"
+                             "    items[0] = 4\n    items.push(5)\n    last := items.pop()\n    total := items[1] + items[0 ..< 2].length() + last + THIRD + MIDDLE.length()\n"
+                             "    for index, name in names {\n        total += index + name.length()\n    }\n    parts := \"a,b\".split(\",\")\n"
+                             "    return total + (if items == [4, 2] then 1 else 0) + points.length() + empty.length() + parts.length()\n}\n";
+
+// `program` swept after each count of filler structs of `parity` (0 even, 1 odd) below 64, or once alone when `parity`
+// is 2; its allocations refused in turn, printed under `name`.
+static void _checker_swept(test::context_t *context, const char *program, uint32_t parity, const char *name)
 {
-    // AQ154, found by the generator's refused pass: `?.` on a constant known empty folds to `none` of the optional it
-    // interns, and a refused interning was folded as if it were one (an assert on sanitize). The IR suite's sweep
-    // refuses only below a checked model, and the fuzzes draw one refusal an input, so 05-2's checker paths are swept
-    // here whole, each allocation of the compile refused in turn: a constant's `?.` known empty and known full, on a
-    // string's methods and a struct's field, chained, beside an interpolation, the methods and the messages. Each
-    // refusal ends `refused` (or with no compiler), and past the last the compile is whole; nothing leaked.
-    //
-    // The type table grows by doubling, so interning allocates only where it grows: a refusal reaches an interning
-    // only when the table's growth falls on it. Each program with an interning is swept again after 0 to 63 struct
-    // declarations, each a row, an operand and a hash entry, so the growth points move across each of its
-    // internings: these programs hold under 64 types, so some count puts every interning on a doubling of each of the
-    // table's arrays (AQ158), every allocation of every compile refused in turn.
-    //
-    // 06-1's checker paths (005/06's Verification) join them: an array literal of each element type, `[]T{}`, an
-    // element and a slice, an element's store, `push` and `pop`, a by-value loop, `==`, `split`, and a constant's
-    // element and slice folded. They end `unsupported` until 06-1's lowering, as the whole compile does.
-    static const char PATHS[] = "point :: struct { x int, name ?string }\nNOTHING :: ?string{}\nWORD :: ?string{} ?? \"ab c\"\nNONE :: ?point{}\n\n"
-                                "main :: function() int {\n    total := (NOTHING?.length() ?? 7) + (NOTHING?.find(\"a\") ?? 3) + (NOTHING?.trim()?.length() ?? 2)\n"
-                                "    total += (NONE?.x ?? 1) + (NONE?.name?.length() ?? 5)\n    full := ?string{}\n    full = WORD\n"
-                                "    total += (full?.find(\"c\") ?? 0) + (if NOTHING?.contains(\"a\") ?? false then 1 else 0)\n    return total\n}\n";
-    static const char MESSAGES[] = "problem :: enum { negative }\n\ncheck :: function(n int) int or problem {\n    if n < 0 {\n        fail problem.negative\n    }\n    return n\n}\n\n"
-                                   "main :: function() int {\n    word := \" ab c \"\n    text := \"{word}:{2.5:.2}:{check(2)}\"\n    assert(text.length() > 0, \"made {text.length()} bytes\")\n"
-                                   "    total := must(check(1), \"checked\") + (text.find(\"ab\") ?? -1)\n    return total + word.trim().length()\n}\n";
-    static const char ARRAYS[] = "PRIMES :: [2, 3, 5, 7]\nTHIRD :: PRIMES[2]\nMIDDLE :: PRIMES[1 ..< 3]\npoint :: struct { x int }\n\n"
-                                 "main :: function() int {\n    items := [1, 2, 3]\n    names := [\"a\", \"b\"]\n    points := [point { .x = 1 }]\n    empty := []float{}\n"
-                                 "    items[0] = 4\n    items.push(5)\n    last := items.pop()\n    total := items[1] + items[0 ..< 2].length() + last + THIRD + MIDDLE.length()\n"
-                                 "    for index, name in names {\n        total += index + name.length()\n    }\n    parts := \"a,b\".split(\",\")\n"
-                                 "    return total + (if items == [4, 2] then 1 else 0) + points.length() + empty.length() + parts.length()\n}\n";
     uint64_t swept = 0;
-    bool clean = _compile_refused_in_turn(context, MESSAGES, &swept);
-    static const char *const INTERNING[] = {PATHS, ARRAYS};
-    char text[sizeof(ARRAYS) + sizeof(PATHS) + 64 * 32] = {};
-    for (const char *program : INTERNING)
+    bool clean = true;
+    if (parity == 2)
     {
-        for (uint32_t fillers = 0; fillers < 64 && clean; fillers++)
+        clean = _compile_refused_in_turn(context, program, &swept);
+    }
+    else
+    {
+        char text[sizeof(_ARRAYS) + sizeof(_PATHS) + 64 * 32] = {};
+        for (uint32_t fillers = parity; fillers < 64 && clean; fillers += 2)
         {
             uint32_t length = 0;
             for (uint32_t filler = 0; filler < fillers; filler++)
@@ -850,6 +860,31 @@ void a_refusal_anywhere_in_the_checker_ends_clean(test::context_t *context)
         }
     }
     PYCO_SCRIPT_CHECK(context, clean);
-    PYCO_SCRIPT_CHECK(context, swept > 1000);
-    printf("the API's refusal sweep of the checker's paths: %llu allocations refused in turn\n", static_cast<unsigned long long>(swept));
+    PYCO_SCRIPT_CHECK(context, swept > 100);
+    printf("the API's refusal sweep of the checker's paths, %s: %llu allocations refused in turn\n", name, static_cast<unsigned long long>(swept));
+}
+
+void a_refusal_in_the_checkers_messages_ends_clean(test::context_t *context)
+{
+    _checker_swept(context, _MESSAGES, 2, "the messages");
+}
+
+void a_refusal_in_the_checkers_optional_paths_ends_clean_at_even_fillers(test::context_t *context)
+{
+    _checker_swept(context, _PATHS, 0, "the optional paths at even fillers");
+}
+
+void a_refusal_in_the_checkers_optional_paths_ends_clean_at_odd_fillers(test::context_t *context)
+{
+    _checker_swept(context, _PATHS, 1, "the optional paths at odd fillers");
+}
+
+void a_refusal_in_the_checkers_array_paths_ends_clean_at_even_fillers(test::context_t *context)
+{
+    _checker_swept(context, _ARRAYS, 0, "the array paths at even fillers");
+}
+
+void a_refusal_in_the_checkers_array_paths_ends_clean_at_odd_fillers(test::context_t *context)
+{
+    _checker_swept(context, _ARRAYS, 1, "the array paths at odd fillers");
 }

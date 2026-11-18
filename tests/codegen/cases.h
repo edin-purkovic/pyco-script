@@ -23,6 +23,10 @@ void literals_and_slices_cost_their_product(pyco_script::test::context_t *contex
 void methods_run_alike_on_bytecode(pyco_script::test::context_t *context);
 void distinct_types_run_alike_on_bytecode(pyco_script::test::context_t *context);
 void types_holding_arrays_of_themselves_run_alike(pyco_script::test::context_t *context);
+// vector_tests.cpp (plans/005-data 08)
+void vector_programs_run_alike(pyco_script::test::context_t *context);
+void a_constant_splat_costs_no_row(pyco_script::test::context_t *context);
+void compound_writes_through_an_element_run_alike(pyco_script::test::context_t *context);
 void deep_trees_run_alike(pyco_script::test::context_t *context);
 void text_forms_of_many_fields_of_one_type_run_alike(pyco_script::test::context_t *context);
 void sources_meeting_their_destination_by_any_road_run_alike(pyco_script::test::context_t *context);

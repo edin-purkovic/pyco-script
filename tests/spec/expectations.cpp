@@ -90,7 +90,7 @@ namespace pyco_script
         // 005/06-1, 09's E0903, E0907, E0910, E0911 and E0912 and 10's E1005; from 005/06-2, E0908 (R13); from
         // 005/06-2b, the fixed arrays' E0901, E0902 and E0913 (R2, R8, R34); from 005/06-3, the reference loops' E0909,
         // E0915 (AQ210) and E1101 (R4); from 005/07-1, the maps' E0904 to E0906; from 005/07-2, R20's E0916; from
-        // 005/07-3, the spans' E1102, E1103, E1405 and E1406 (R11).
+        // 005/07-3, the spans' E1102, E1103, E1405 and E1406 (R11); from 005/08-1, 15's E1501 to E1504 (R3, R5).
         static bool _checker_reports(code_t code)
         {
             if (_within(code, code_t::e0201, code_t::e0213) || _within(code, code_t::e0301, code_t::e0310) || _within(code, code_t::e0315, code_t::e0318) || _within(code, code_t::e0401, code_t::e0409) ||
@@ -192,6 +192,10 @@ namespace pyco_script
             case code_t::e0911:
             case code_t::e0912:
             case code_t::e1005:
+            case code_t::e1501:
+            case code_t::e1502:
+            case code_t::e1503:
+            case code_t::e1504:
                 return true;
             default:
                 return false;
@@ -906,6 +910,25 @@ namespace pyco_script
                     {
                         written = _append_declared(out, compiled, declared, elements.data[at], part) && _close(out, opened);
                     }
+                    continue;
+                }
+                if (row.kind == ir::structure_kind_t::vector)
+                {
+                    // A vector in 10's form, `vec3(1.0, 2.0, 3.0)` (005/08 Q11): its name as 15 writes it, then its
+                    // components' leaves in order, then what it ends passes over.
+                    written = top.next > 0 || (semantic::append_written_type(out, &compiled->model, &compiled->program, row.checker_type) && core::append_byte(out, '('));
+                    if (written && top.next == row.field_count)
+                    {
+                        uint32_t opened = top.opened;
+                        cursor->at += top.skipped;
+                        open.count--;
+                        written = core::append_byte(out, ')') && _close(out, opened);
+                        continue;
+                    }
+                    ir::type_t component = compiled->ir.fields.data[row.first_field + top.next];
+                    written = written && (top.next == 0 || core::append(out, core::text(", ")));
+                    top.next++;
+                    written = written && cursor->at < cursor->leaves.count && _append_scalar(out, cursor->leaves.data[cursor->at++], component);
                     continue;
                 }
                 if (row.kind == ir::structure_kind_t::fixed)

@@ -150,6 +150,24 @@ void arrays_run_as_values(test::context_t *context)
     destroy(&built);
 }
 
+void compound_writes_through_an_element_keep_04s_order(test::context_t *context)
+{
+    // AQ282, 04's order: a compound write through an element reads its target, evaluates the value, which may read or
+    // change the same array, and only then binds the element written, its bounds checked again there. Each form 08-1's
+    // audit found refused (a scalar, a string, a struct's field, an array field's element, a fixed array's; a vector,
+    // its component and its swizzle), and a value's call that grows the array or shrinks it under the target.
+    const _row_t ROWS[] = {
+        {"fields through an element, the value reading its array", "inner :: struct { value int }\n\nbody :: struct { count int, other int, name string, held inner, items []int }\n\nmain :: function() (int, int, string, int, int, int) {\n    bodies := [body { .count = 1, .other = 2, .name = \"a\", .held = inner { .value = 4 }, .items = [5, 6] }, body { .held = inner { .value = 10 } }]\n    bodies[0].count += bodies[0].other\n    bodies[1].count += bodies.length()\n    bodies[0].name += bodies[0].name\n    bodies[0].held.value += bodies[1].held.value\n    bodies[0].items[1] += bodies[0].items[0]\n    fixed := [2]body{}\n    fixed[1].count = 5\n    fixed[0].count += fixed[1].count\n    return bodies[0].count, bodies[1].count, bodies[0].name, bodies[0].held.value, bodies[0].items[1], fixed[0].count\n}\n", "returned 3, 2, \"aa\", 14, 11, 5"},
+        {"vectors, a component and a swizzle through an element", "particle :: struct { position vec3, velocity vec3 }\n\nholder :: struct { cells [2]ivec3 }\n\nmain :: function() (float, float, float, float, int, int) {\n    items := [particle { .position = vec3(1.0, 2.0, 3.0), .velocity = vec3(10.0, 20.0, 30.0) }, particle { .position = vec3(100.0, 200.0, 300.0) }]\n    items[0].position += items[0].velocity\n    items[1].position -= items[0].position\n    items[0].position.x += items[1].position.y\n    held := [holder{}, holder{}]\n    held[1].cells[0] = ivec3(1, 2, 3)\n    held[1].cells[1] = ivec3(4, 5, 6)\n    held[1].cells[0].yz += held[1].cells[1].xz\n    return items[0].position.x, items[0].position.z, items[1].position.x, items[1].position.z, held[1].cells[0].y, held[1].cells[0].z\n}\n", "returned 189.0, 33.0, 89.0, 267.0, 6, 9"},
+        {"the value's call growing the array", "body :: struct { count int }\n\ngrow :: function(&mutable items []body) int {\n    items.push(body { .count = 100 })\n    return 7\n}\n\nmain :: function() (int, int) {\n    bodies := [body { .count = 1 }]\n    bodies[0].count += grow(&mutable bodies)\n    return bodies[0].count, bodies.length()\n}\n", "returned 8, 2"},
+        {"the value's call shrinking the array, trapping at the write", "body :: struct { count int }\n\nshrink :: function(&mutable items []body) int {\n    _ = items.pop()\n    return 7\n}\n\nmain :: function() int {\n    bodies := [body { .count = 1 }]\n    bodies[0].count += shrink(&mutable bodies)\n    return bodies[0].count\n}\n", "trapped with index_out_of_bounds at 10:11"},
+    };
+    for (const _row_t &row : ROWS)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_as(context, row.text, row.expected, row.name));
+    }
+}
+
 void a_deep_tree_is_written_whole(test::context_t *context)
 {
     // AQ231: the suite's result writer walks an array as a frame of its stack, so a tree as deep as its data (06 R25)

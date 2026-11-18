@@ -705,9 +705,49 @@ namespace pyco_script
             return element && (base == syntax::node_kind_t::name || base == syntax::node_kind_t::receiver);
         }
 
+        // A swizzle in an assignment's target (15, 005/08 R5): its last suffix alone, the components it names each
+        // written once (E1501 at the swizzle for a name repeated); a swizzle before another suffix is a value, so the
+        // target is no variable (E0413). True when the target holds none, or one it may write.
+        static bool _swizzle_written(_checker_t *checker, const _context_t &context, uint32_t target)
+        {
+            uint32_t count = syntax::child_count(context.tree, target);
+            for (uint32_t index = 1; index < count; index++)
+            {
+                uint32_t suffix = syntax::child(context.tree, target, index);
+                if (core::at(&context.side->resolutions, suffix) != resolution_t::vector_swizzle)
+                {
+                    continue;
+                }
+                if (index + 1 < count)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0413, _range(context, target));
+                    return false;
+                }
+                source::range_t name = _token_range(context, _node(context, suffix).last_token);
+                uint32_t indices[4] = {};
+                bool mixed = false;
+                uint32_t letters = vector_letters(_text(checker, name), indices, &mixed);
+                bool repeated = false;
+                for (uint32_t first = 0; first < letters; first++)
+                {
+                    for (uint32_t second = first + 1; second < letters; second++)
+                    {
+                        repeated = repeated || indices[first] == indices[second];
+                    }
+                }
+                if (repeated)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e1501, name);
+                    return false;
+                }
+            }
+            return true;
+        }
+
         // A field of a variable, or of a field of one, to any depth (06 "Fields"): its type, read as an expression,
         // when its variable can be written, which is then written, never used (S4); the variable's own error
-        // otherwise, as `_named_target` gives it: E0204 for a constant's, E0507 and E0512 for a parameter's.
+        // otherwise, as `_named_target` gives it: E0204 for a constant's, E0507 and E0512 for a parameter's. A
+        // vector's swizzle in it as `_swizzle_written` allows (005/08 R5).
         PYCO_SCRIPT_NOINLINE static type_t _field_target(_checker_t *checker, const _context_t &context, uint32_t target)
         {
             uint32_t name = syntax::child(context.tree, target, 0);
@@ -742,6 +782,10 @@ namespace pyco_script
             row.uses = uses;
             row.writes++;
             _wrote_in_place(checker, symbol);
+            if (!same(operand.type, TYPE_ERROR) && !_swizzle_written(checker, context, target))
+            {
+                return TYPE_ERROR;
+            }
             return _written_type(checker, context, target, operand.type);
         }
 

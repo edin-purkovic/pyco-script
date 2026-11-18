@@ -161,10 +161,10 @@ Where a conversion must not trap, one of these says what to do instead. Each tak
 | `bit_cast[T](x)` | Between two scalar types of one size (`float32`, `int32`, `uint32`; `float64`, `int64`, `uint64`; `int8`, `uint8`; `int16`, `uint16`) | The same bits read as `T`; a NaN gives the canonical quiet NaN's bits, so NaN bits stay unobservable |
 
 A deliberate conversion between types it does not cover is an error (E0310), and a `bit_cast` between types of different
-sizes, or of a type that is not a scalar, is an error (E0318). An untyped constant given to `bit_cast` takes its default
-type first, so `bit_cast[uint32](1.0)` reads a `float`'s bits. An untyped float constant given to `saturating_convert`
-or `checked_convert` follows `T(x)`'s rule: a literal and its negation keep their exact value, and anything else is a
-`float` first. The vector forms of these functions are not in this version.
+sizes, or of a type that is not a scalar (an enum's is E0310), is an error (E0318). An untyped constant given to
+`bit_cast` takes its default type first, so `bit_cast[uint32](1.0)` reads a `float`'s bits. An untyped float constant
+given to `saturating_convert` or `checked_convert` follows `T(x)`'s rule: a literal and its negation keep their exact
+value, and anything else is a `float` first. The vector forms of these functions are not in this version.
 
 ```pyco
 main :: function() (int, int, float, int, uint8) {

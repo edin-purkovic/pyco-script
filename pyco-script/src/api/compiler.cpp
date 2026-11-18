@@ -164,6 +164,13 @@ namespace pyco_script
         {
             compiled = compiled_t::faulted;
         }
+        else if (compiler->model.status == semantic::status_t::faulted)
+        {
+            // The checker's own fault (AQ271): no error reported, its model holding the error type, so nothing was
+            // built.
+            compiler->fault.bytes.count = 0;
+            compiled = core::append(&compiler->fault, core::text("the checker left an error unreported: a type in error with no diagnostic (V3)")) ? compiled_t::faulted : compiled_t::refused;
+        }
         else if (compiler->model.status == semantic::status_t::unsupported)
         {
             compiler->unsupported = semantic::feature_name(compiler->model.feature);

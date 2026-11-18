@@ -10,6 +10,7 @@
 using namespace pyco_script;
 using bytecode::instruction_t;
 using bytecode::opcode_t;
+using bytecode::slot_kind_t;
 using bytecode::type_t;
 
 static instruction_t _op(opcode_t opcode, uint8_t a, uint8_t b, uint8_t c)
@@ -557,6 +558,239 @@ void a_refusal_anywhere_in_the_vm_ends_clean(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, clean);
     printf("the VM's refusal sweep: %llu allocations refused in turn\n", static_cast<unsigned long long>(refused - 1));
     bytecode::destroy(&program);
+}
+
+// AQ273 (plans/005-data 08): every row the table gives TRAP_OUT_OF_MEMORY is refused at its own row. The sweep above
+// runs `count`, which allocates through no row, and the fuzzes refuse one allocation an input, so a writable span's
+// make of a shared array (`span_make_mutable`) was refused by none since 07-3c. This program reaches each such row
+// with an operand that makes it allocate (a shared array, string or map written, made its own, or grown), every
+// allocation of its run refused in turn; each refusal ends out_of_memory with nothing leaked, the row at each trap
+// recorded, and any row of the table's out_of_memory set never seen there fails, so the next allocating row is swept
+// as soon as the table names it.
+static const char ALLOCATING[] = "point :: struct { x int, name string }\n"
+    "\n"
+    "grow :: function(&mutable values span[int]) {\n"
+    "    for &mutable value in values {\n"
+    "        value += 1\n"
+    "    }\n"
+    "}\n"
+    "\n"
+    "main :: function() int {\n"
+    "    numbers := [1, 2, 3]\n"
+    "    names := [\"b\", \"a\"]\n"
+    "    points := [point { .x = 1, .name = \"p\" }]\n"
+    "    ages := [\"a\": 1, \"b\": 2]\n"
+    "    word := \"ab\" + names[0]\n"
+    "    word += \"c\"\n"
+    "    part := word[1 ..< 3]\n"
+    "    trimmed := \" x \".trim()\n"
+    "    said := \"{word}:{numbers[0]}\"\n"
+    "    stored := numbers\n"
+    "    stored[0] = 9\n"
+    "    pushed := numbers\n"
+    "    pushed.push(4)\n"
+    "    popped := numbers\n"
+    "    total := popped.pop()\n"
+    "    sliced := numbers[0 ..< 2]\n"
+    "    records := points\n"
+    "    records[0] = point { .x = 2, .name = \"q\" }\n"
+    "    grown := points\n"
+    "    grown.push(point { .x = 3, .name = \"r\" })\n"
+    "    shrunk := points\n"
+    "    taken := shrunk.pop()\n"
+    "    pieces := \"a,b\".split(\",\")\n"
+    "    removed := numbers\n"
+    "    total += removed.remove(0)\n"
+    "    inserted := numbers\n"
+    "    inserted.insert(0, 7)\n"
+    "    placed := points\n"
+    "    placed.insert(0, point { .x = 4, .name = \"s\" })\n"
+    "    room := numbers\n"
+    "    room.reserve(10)\n"
+    "    record_room := points\n"
+    "    record_room.reserve(10)\n"
+    "    fixed := [3]int{}\n"
+    "    fixed[0] = 3\n"
+    "    fixed[1] = 1\n"
+    "    fixed.sort()\n"
+    "    fixed_part := fixed[0 ..< 2]\n"
+    "    added := ages\n"
+    "    added[\"c\"] = 3\n"
+    "    dropped := ages\n"
+    "    total += dropped.remove(\"a\") ?? 0\n"
+    "    keys := ages.keys()\n"
+    "    values := ages.values()\n"
+    "    looped := ages\n"
+    "    for &mutable count in looped {\n"
+    "        count += 1\n"
+    "    }\n"
+    "    owners := [\"a\": point { .x = 5, .name = \"t\" }]\n"
+    "    moved := owners\n"
+    "    if &mutable owner := moved[\"a\"] {\n"
+    "        owner.x += 1\n"
+    "    }\n"
+    "    marked := points\n"
+    "    for &mutable marking in marked {\n"
+    "        marking.x += 1\n"
+    "    }\n"
+    "    walked := numbers\n"
+    "    for &mutable value in walked {\n"
+    "        value += 1\n"
+    "    }\n"
+    "    held := ages\n"
+    "    if &mutable value := held[\"b\"] {\n"
+    "        value += 1\n"
+    "    }\n"
+    "    spanned := numbers\n"
+    "    grow(&mutable spanned)\n"
+    "    return total + part.length() + trimmed.length() + said.length() + stored[0] + pushed.length() + sliced.length() + records[0].x + grown.length() + taken.x + pieces.length() + inserted[0] + placed[0].x + room.length() + record_room.length() + fixed_part.length() + added.length() + keys.length() + values.length() + (looped[\"a\"] ?? 0) + (moved[\"a\"]?.x ?? 0) + walked[0] + marked[0].x + (held[\"b\"] ?? 0) + spanned[0]\n"
+    "}\n"
+    "";
+
+// Each allocation of `function`'s run refused in turn: each refusal ends out_of_memory with nothing leaked, its row
+// marked in `seen`, and past the last the run ends as it does unrefused. False, printed, when one did not; `swept`
+// counts the refusals.
+static bool _rows_refused(test::context_t *context, const bytecode::verified_program_t *program, uint32_t function, bool *seen, uint64_t *swept)
+{
+    const vm::options_t options = {.allocator = context->allocator, .recursion_limit = 64, .step_budget = 0, .register_capacity = 1, .relocate_at_every_call = true};
+    uint64_t whole = 0;
+    {
+        vm::context_t machine = {};
+        if (!vm::create(options, &machine) || vm::run(&machine, program, function, {}, &whole) != vm::ran_t::returned)
+        {
+            printf("the allocating rows' program %u did not run whole\n", function);
+            vm::destroy(&machine);
+            return false;
+        }
+        vm::destroy(&machine);
+    }
+    const bytecode::program_t *code = bytecode::program(program);
+    bool clean = true;
+    for (uint64_t refused = 1; refused < 100000 && clean; refused++)
+    {
+        core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = refused};
+        vm::context_t machine = {};
+        vm::options_t refusing = options;
+        refusing.allocator = core::allocator_of(&tracking);
+        bool created = vm::create(refusing, &machine);
+        uint64_t result = 0;
+        vm::ran_t ran = created ? vm::run(&machine, program, function, {}, &result) : vm::ran_t::trapped;
+        bool reached = tracking.fail_at <= core::allocation_count(&tracking);
+        tracking.fail_at = 0;
+        if (reached)
+        {
+            clean = !created || (ran == vm::ran_t::trapped && machine.trap == bytecode::trap_t::out_of_memory);
+            bytecode::function_t trapping = created && clean ? bytecode::function(code, machine.trap_function) : bytecode::function_t{};
+            bytecode::instruction_t instruction = {};
+            uint32_t words = 0;
+            if (created && clean && bytecode::decode(trapping.code.data, trapping.code.count, machine.trap_offset, &instruction, &words))
+            {
+                seen[static_cast<uint32_t>(instruction.opcode)] = true;
+            }
+        }
+        else
+        {
+            clean = created && ran == vm::ran_t::returned && result == whole;
+        }
+        if (!clean)
+        {
+            printf("refusing allocation %llu of the allocating rows' program %u: created %u, ran %u, trap %u\n", static_cast<unsigned long long>(refused), function, created, static_cast<uint32_t>(ran), static_cast<uint32_t>(machine.trap));
+        }
+        vm::destroy(&machine);
+        clean = clean && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
+        core::destroy(&tracking);
+        *swept += 1;
+        if (!reached)
+        {
+            break;
+        }
+    }
+    return clean;
+}
+
+// The two map rows codegen reaches only on a map `map_own` has made its own (005/07 R8), each by hand on a shared one:
+// records 0 a string, 1 { int32 }, 2 [string: record 1], 3 [string: int32]; map 0 ["ab": {3}, "c": {5}] of record 2 in
+// constant 0 and map 1 ["ab": 3, "c": 5] of record 3 in constant 1, one set of bytes (a one-field value is laid out as
+// its int32). `store` copies map 1 into s0 and stores 9 at position 0 with `map_value_store`, whose value is a
+// scalar; `element` copies map 0 and takes position 0's value by `map_value_element_mutable`, writing 9.
+namespace
+{
+    const uint32_t SHARED_MAP_FIELDS[] = {bytecode::RECORD_BASE + 0, bytecode::RECORD_BASE + 1};
+    const uint32_t SHARED_VALUE_FIELDS[] = {static_cast<uint32_t>(type_t::int32)};
+    const uint32_t SHARED_SCALAR_FIELDS[] = {bytecode::RECORD_BASE + 0, static_cast<uint32_t>(type_t::int32)};
+    const hand_record_t SHARED_RECORDS[] = {{{nullptr, 0}, bytecode::record_kind_t::string}, {{SHARED_VALUE_FIELDS, 1}}, {{SHARED_MAP_FIELDS, 2}, bytecode::record_kind_t::map},
+                                            {{SHARED_SCALAR_FIELDS, 2}, bytecode::record_kind_t::map}};
+    const core::string_view_t SHARED_TEXTS[] = {core::text("ab"), core::text("c")};
+    const uint8_t SHARED_MAP_BYTES[] = {1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 5, 0, 0, 0};
+    const hand_map_t SHARED_MAPS[] = {{2, 2, {SHARED_MAP_BYTES, 24}, 0}, {3, 2, {SHARED_MAP_BYTES, 24}, 0}};
+    const uint8_t SHARED_MAP_WORD[] = {1, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t SHARED_SCALAR_WORD[] = {2, 0, 0, 0, 0, 0, 0, 0};
+    const hand_constant_t SHARED_CONSTANTS[] = {{2, {SHARED_MAP_WORD, 8}}, {3, {SHARED_SCALAR_WORD, 8}}};
+    const hand_memory_t SHARED_MEMORY = {.records = {SHARED_RECORDS, 4}, .constants = {SHARED_CONSTANTS, 2}, .strings = {SHARED_TEXTS, 2}, .text_forms = {}, .text_formats = {}, .arrays = {}, .maps = {SHARED_MAPS, 2}};
+    const bytecode::slot_t SHARED_SLOTS[] = {{slot_kind_t::memory, 2, 0}};
+    const bytecode::slot_t SCALAR_SLOTS[] = {{slot_kind_t::memory, 3, 0}};
+    const instruction_t SHARED_STORE[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::copy_constant, .a = 0, .b = 0, .c = 0, .d = 0, .word = 1},
+        {.opcode = opcode_t::load_immediate, .a = 1, .b = static_cast<uint8_t>(type_t::int32), .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_immediate, .a = 2, .b = static_cast<uint8_t>(type_t::int32), .c = 0, .d = 0, .word = 9},
+        {.opcode = opcode_t::map_value_store, .a = 0, .b = 1, .c = 2, .d = 0, .word = 3u << 8},
+        {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+    };
+    const instruction_t SHARED_ELEMENT[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::copy_constant, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_immediate, .a = 1, .b = static_cast<uint8_t>(type_t::int32), .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::map_value_element_mutable, .a = 2, .b = 0, .c = 1, .d = 0, .word = 2u << 8}, // the map's record (codegen's)
+        {.opcode = opcode_t::load_immediate, .a = 3, .b = static_cast<uint8_t>(type_t::int32), .c = 0, .d = 0, .word = 9},
+        {.opcode = opcode_t::store_through, .a = 3, .b = 2, .c = static_cast<uint8_t>(type_t::int32), .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+    };
+    const hand_function_t SHARED_FUNCTIONS[2] = {
+        {.name = "store", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 3, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+         .code = {SHARED_STORE, PYCO_SCRIPT_COUNT_OF(SHARED_STORE)}, .name_range = {}, .modes = {}, .slots = {SCALAR_SLOTS, 1}, .memory_size = 8, .counted_first = 0, .counted_count = 1},
+        {.name = "element", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 4, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+         .code = {SHARED_ELEMENT, PYCO_SCRIPT_COUNT_OF(SHARED_ELEMENT)}, .name_range = {}, .modes = {}, .slots = {SHARED_SLOTS, 1}, .memory_size = 8, .counted_first = 0, .counted_count = 1},
+    };
+} // namespace
+
+void every_allocating_row_is_refused_at_its_row(test::context_t *context)
+{
+    built_program_t built = {};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, generate_text(context, ALLOCATING, false, false, &built, &program));
+    uint32_t entry = function_named(&program, "main");
+    PYCO_SCRIPT_REQUIRE(context, entry != UINT32_MAX);
+    bytecode::verified_program_t shared = {};
+    PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, SHARED_FUNCTIONS, 2, false, &shared, &SHARED_MEMORY));
+    constexpr uint32_t OPCODES = PYCO_SCRIPT_COUNT_OF(bytecode::_PAGES);
+    bool seen[OPCODES] = {};
+    uint64_t swept = 0;
+    bool clean = _rows_refused(context, &program, entry, seen, &swept);
+    clean = _rows_refused(context, &shared, 0, seen, &swept) && clean;
+    clean = _rows_refused(context, &shared, 1, seen, &swept) && clean;
+    uint32_t rows = 0;
+    uint32_t missed = 0;
+    for (uint32_t index = 0; index < OPCODES; index++)
+    {
+        const bytecode::opcode_info_t &info = bytecode::opcode_info(static_cast<bytecode::opcode_t>(index));
+        if ((info.traps & bytecode::TRAP_OUT_OF_MEMORY) == 0)
+        {
+            continue;
+        }
+        rows++;
+        if (!seen[index])
+        {
+            missed++;
+            printf("an allocating row never refused at its row: %.*s\n", static_cast<int>(info.name.length), info.name.data);
+        }
+    }
+    PYCO_SCRIPT_CHECK(context, clean);
+    PYCO_SCRIPT_CHECK(context, missed == 0);
+    printf("the allocating rows' refusal sweep: %llu allocations refused in turn, %u of the table's %u allocating rows refused at their row\n", static_cast<unsigned long long>(swept), rows - missed, rows);
+    bytecode::destroy(&shared);
+    bytecode::destroy(&program);
+    destroy(&built);
 }
 
 void debug_builds_poison_a_new_frame(test::context_t *context)

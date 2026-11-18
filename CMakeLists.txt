@@ -88,6 +88,7 @@ pyco_script_add_module(core
     pyco-script/src/core/float_environment.cpp
     pyco-script/src/core/numbers.cpp
     pyco-script/src/core/scalars.cpp
+    pyco-script/src/core/vectors.cpp
     pyco-script/src/core/text.cpp
     pyco-script/src/core/tracking_allocator.cpp)
 # The tracking allocator, which the tests' allocations go through, finds a block by hashing its address, which the

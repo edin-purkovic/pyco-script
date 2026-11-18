@@ -14,7 +14,7 @@ namespace pyco_script
 
         // What an open value still writes: its children from `next` to `count`, separated by `, `, then its closing and
         // the `)` of each distinct type around it. A struct's children are its fields, `.name = ` before each; a
-        // payload's are its fields; an optional's `some(` holds its value alone.
+        // payload's are its fields, as a vector's are its components; an optional's `some(` holds its value alone.
         enum class _open_kind_t : uint8_t
         {
             structure,
@@ -254,6 +254,11 @@ namespace pyco_script
                     }
                     return _write(writer, core::text(" { ")) &&
                            _push(writer, {.kind = _open_kind_t::structure, .form = form_index, .record = form.operand, .base = base, .next = 0, .count = form.child_count, .closings = closings});
+                case text_kind_t::vector:
+                    // `vec3(1.0, 2.0, 3.0)`: its name, then its components in order, each by its scalar's form (10,
+                    // 005/08 Q11), as a payload's fields are written.
+                    return _write_name(writer, form.name_first, form.name_length) && _write(writer, core::text("(")) &&
+                           _push(writer, {.kind = _open_kind_t::payload, .form = form_index, .record = form.operand, .base = base, .next = 0, .count = form.child_count, .closings = closings});
                 case text_kind_t::cases:
                 case text_kind_t::result:
                 {

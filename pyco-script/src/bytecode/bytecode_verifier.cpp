@@ -418,6 +418,11 @@ namespace pyco_script
             return verifier->record_words[_RECORD_WORDS * record + 2] == static_cast<uint32_t>(record_kind_t::map);
         }
 
+        static bool _is_vector(const _verifier_t *verifier, uint32_t record)
+        {
+            return verifier->record_words[_RECORD_WORDS * record + 2] == static_cast<uint32_t>(record_kind_t::vector);
+        }
+
         // Whether a record's slot is a word no struct's field lies in (AQ262): an array's (06 R1, R4), a map's (07 R1)
         // or a span's (07 R23), each listing its element's or its key's and value's types as fields at 0 for its
         // layout alone, no place in the slot.
@@ -1235,6 +1240,17 @@ namespace pyco_script
                 {
                     return _rejected(verifier, rule_t::record_field, NO_FUNCTION, NO_OFFSET);
                 }
+                // A vector (005/08 R2): 2 to 4 components of one type, float32 or int32.
+                bool vector = _is_vector(verifier, record);
+                bool components = fields.count >= 2 && fields.count <= 4 && (fields.data[0] == static_cast<uint32_t>(type_t::float32) || fields.data[0] == static_cast<uint32_t>(type_t::int32));
+                for (uint32_t field = 1; field < fields.count && vector && components; field++)
+                {
+                    components = fields.data[field] == fields.data[0];
+                }
+                if (vector && !components)
+                {
+                    return _rejected(verifier, rule_t::record_field, NO_FUNCTION, NO_OFFSET);
+                }
                 bool array = _is_array(verifier, record);
                 verifier->counted.data[record] = _is_string(verifier, record) || array || map;
                 verifier->chain_marks.data[record] = 0;
@@ -1242,7 +1258,7 @@ namespace pyco_script
                 // string, or a struct or an enum whose fields and payloads are each such a scalar or record. A struct's
                 // and an enum's own say so as their fields are read; a payload is a struct, before its enum.
                 bool structure = verifier->record_words[_RECORD_WORDS * record + 2] == static_cast<uint32_t>(record_kind_t::structure);
-                verifier->hashable.data[record] = _is_string(verifier, record) || structure || (_is_enumeration(verifier, record) && fields.count > 0);
+                verifier->hashable.data[record] = _is_string(verifier, record) || structure || vector || (_is_enumeration(verifier, record) && fields.count > 0); // an int vector's alone, by its fields (005/08)
                 if (map && !(fields.data[0] < TYPE_COUNT ? !is_float(static_cast<type_t>(fields.data[0])) : fields.data[0] >= RECORD_BASE && fields.data[0] - RECORD_BASE < record && verifier->hashable.data[fields.data[0] - RECORD_BASE]))
                 {
                     return _rejected(verifier, rule_t::record_field, NO_FUNCTION, NO_OFFSET);
@@ -1422,7 +1438,8 @@ namespace pyco_script
         static bool _named(text_kind_t kind)
         {
             return kind == text_kind_t::structure || kind == text_kind_t::enumeration || kind == text_kind_t::cases || kind == text_kind_t::distinct || kind == text_kind_t::array || kind == text_kind_t::fixed ||
-                   kind == text_kind_t::map || kind == text_kind_t::span; // a span's, for its empty text, `[]int{}` (005/07 R26)
+                   kind == text_kind_t::map || kind == text_kind_t::span || // a span's, for its empty text, `[]int{}` (005/07 R26)
+                   kind == text_kind_t::vector;                             // `vec3(...)` (005/08 Q11)
         }
 
         // The next name in the names, at `*end` when it has one, and then valid UTF-8; empty and at 0 when it has none.
@@ -1475,6 +1492,8 @@ namespace pyco_script
                 return _record_of_kind(verifier, form.operand, record_kind_t::map);
             case text_kind_t::span:
                 return _record_of_kind(verifier, form.operand, record_kind_t::span);
+            case text_kind_t::vector:
+                return _record_of_kind(verifier, form.operand, record_kind_t::vector);
             }
             return false;
         }
@@ -1493,6 +1512,7 @@ namespace pyco_script
             case text_kind_t::structure:
             case text_kind_t::payload:
             case text_kind_t::cases:
+            case text_kind_t::vector: // a component's form each (005/08 Q11)
                 return form.child_count == verifier->record_words[_RECORD_WORDS * form.operand + 1];
             case text_kind_t::optional:
             case text_kind_t::array:
@@ -2211,13 +2231,16 @@ namespace pyco_script
             case format_t::constant_address:
             {
                 // A string's, an array's or a map's constant of one word and no node, the cell the verified program
-                // makes (R41, 07).
+                // makes (R41, 07); or a vector's of its components' bytes and no node, a splat read in place by a
+                // vector's row (005/08 R23), which holds it to no destination.
                 if (instruction.word >= verifier->memory_constant_count)
                 {
                     return _rejected(verifier, rule_t::record_index, index, at);
                 }
                 const uint32_t *entry = verifier->memory_constants + 5 * instruction.word;
-                if (!(_is_string(verifier, entry[0]) || _is_array(verifier, entry[0]) || _is_map(verifier, entry[0])) || entry[2] != sizeof(uint64_t) || entry[4] != 0)
+                bool cell = (_is_string(verifier, entry[0]) || _is_array(verifier, entry[0]) || _is_map(verifier, entry[0])) && entry[2] == sizeof(uint64_t);
+                bool vector = _is_vector(verifier, entry[0]) && entry[2] == sizeof(uint32_t) * _fields_of(verifier, entry[0]).count;
+                if (!(cell || vector) || entry[4] != 0)
                 {
                     return _rejected(verifier, rule_t::constant_cell, index, at);
                 }
@@ -2768,6 +2791,10 @@ namespace pyco_script
             if (format == format_t::fixed_method)
             {
                 return instruction.opcode == opcode_t::fixed_contains;
+            }
+            if (format == format_t::vector)
+            {
+                return instruction.opcode == opcode_t::vector_equal; // its bool; every other writes through `a` (005/08)
             }
             if (format == format_t::map_at || format == format_t::map_method)
             {
@@ -4443,6 +4470,105 @@ namespace pyco_script
 
         // An instruction's reads held to the states the dataflow reached (R17, R25): each read's unset rule first, in
         // its operands' order, then its type rules, a read's set within the type its row reads it as.
+        // A vector's row (plans/005-data 08 R12, R23): each address a reference, to a slot of a vector record, the
+        // destination's mutable and no program constant's; a row's vectors of its component (float32 for a `vector_`
+        // row, int32 for an `ivector_` one; a conversion's source the other) and its count n, 2 to 4; a swizzle's
+        // lanes inside its source (a read) or its target (a write, each once), its other vector of their count; a
+        // scalar form's `c` a value within the component's type; every bit the row does not read zero.
+        static bool _check_vector_reads(_verifier_t *verifier, uint32_t index, uint32_t at, const instruction_t &instruction, const _state_t *frame)
+        {
+            const _function_record_t &record = verifier->records[index];
+            opcode_t opcode = instruction.opcode;
+            bool equal = opcode == opcode_t::vector_equal;
+            bool clamp = opcode == opcode_t::vector_clamp || opcode == opcode_t::ivector_clamp;
+            bool swizzle = opcode == opcode_t::swizzle_read || opcode == opcode_t::swizzle_write;
+            vector_c_t c_kind = vector_c_of(opcode);
+            uint32_t count = vector_count_of(instruction);
+            bool integer = opcode == opcode_t::ivector_add || opcode == opcode_t::ivector_subtract || opcode == opcode_t::ivector_multiply || opcode == opcode_t::ivector_divide ||
+                           opcode == opcode_t::ivector_remainder || opcode == opcode_t::ivector_scale || opcode == opcode_t::ivector_divide_scalar || opcode == opcode_t::ivector_scalar_divide ||
+                           opcode == opcode_t::ivector_remainder_scalar || opcode == opcode_t::ivector_scalar_remainder || opcode == opcode_t::ivector_negate || opcode == opcode_t::ivector_absolute ||
+                           opcode == opcode_t::ivector_minimum || opcode == opcode_t::ivector_maximum || opcode == opcode_t::ivector_clamp || opcode == opcode_t::ivector_to_vector;
+            uint32_t component = static_cast<uint32_t>(integer ? type_t::int32 : type_t::float32);
+            // The encoding: `c` zero where the row takes none; the third byte clamp's `d` or a swizzle's lanes, the
+            // fourth a swizzle's count, each zero otherwise; n 2 to 4, a swizzle's zero.
+            uint32_t lanes_count = swizzle ? swizzle_count_of(instruction) : 0;
+            bool encoded = (c_kind != vector_c_t::none || instruction.c == 0) && (clamp || swizzle || vector_d_of(instruction) == 0) && (swizzle || swizzle_count_of(instruction) == 0) &&
+                           (swizzle ? count == 0 && lanes_count >= 2 && lanes_count <= 4 && (swizzle_lanes_of(instruction) >> (2 * lanes_count)) == 0 : count >= 2 && count <= 4);
+            if (!encoded)
+            {
+                return _rejected(verifier, rule_t::vector_row, index, at);
+            }
+            uint8_t addresses[4] = {};
+            uint32_t address_count = 0;
+            if (!equal)
+            {
+                addresses[address_count++] = instruction.a;
+            }
+            addresses[address_count++] = instruction.b;
+            if (c_kind == vector_c_t::address)
+            {
+                addresses[address_count++] = instruction.c;
+            }
+            if (clamp)
+            {
+                addresses[address_count++] = vector_d_of(instruction);
+            }
+            // Every address held to a reference of a vector's record first, so nothing below reads a record of an
+            // address not yet held (AQ276: a swizzle's other address's record was read while it was a scalar's state).
+            uint32_t held[4] = {};
+            for (uint32_t which = 0; which < address_count; which++)
+            {
+                _state_t state = frame[addresses[which]];
+                bool destination = !equal && which == 0;
+                if (!_is_reference(state) || (destination && (!_is_mutable(state) || _is_constant_target(verifier, record, state))))
+                {
+                    return _rejected(verifier, rule_t::reference_read, index, at);
+                }
+                held[which] = _target_record(verifier, record, state);
+                if (!_is_vector(verifier, held[which]))
+                {
+                    return _rejected(verifier, rule_t::reference_record, index, at);
+                }
+            }
+            // Then each vector's component, count and lanes, by the records held.
+            for (uint32_t which = 0; which < address_count; which++)
+            {
+                bool destination = !equal && which == 0;
+                core::view_t<const uint32_t> fields = _fields_of(verifier, held[which]);
+                bool other = (opcode == opcode_t::vector_to_ivector || opcode == opcode_t::ivector_to_vector) && destination;
+                uint32_t wanted = other ? static_cast<uint32_t>(integer ? type_t::float32 : type_t::int32) : component;
+                bool fits = swizzle || fields.data[0] == wanted;
+                if (swizzle)
+                {
+                    // The lanes' vector (a read's source, a write's target) holds every lane; the other has their
+                    // count; both one component.
+                    bool lanes_side = (opcode == opcode_t::swizzle_read) == (which == 1);
+                    uint32_t seen = 0;
+                    fits = fields.data[0] == _fields_of(verifier, held[1 - which]).data[0];
+                    for (uint32_t lane = 0; lane < lanes_count && fits; lane++)
+                    {
+                        uint32_t at_lane = (swizzle_lanes_of(instruction) >> (2 * lane)) & 3;
+                        fits = !lanes_side || (at_lane < fields.count && (opcode == opcode_t::swizzle_read || (seen & (1u << at_lane)) == 0));
+                        seen |= 1u << at_lane;
+                    }
+                    fits = fits && (lanes_side || fields.count == lanes_count);
+                }
+                else
+                {
+                    fits = fits && fields.count == count;
+                }
+                if (!fits)
+                {
+                    return _rejected(verifier, rule_t::reference_record, index, at);
+                }
+            }
+            if (c_kind == vector_c_t::scalar && (_is_reference(frame[instruction.c]) || !set_within(_set_of(frame[instruction.c]), static_cast<type_t>(component))))
+            {
+                return _rejected(verifier, rule_t::operand_type, index, at);
+            }
+            return true;
+        }
+
         static bool _check_reads(_verifier_t *verifier, uint32_t index, uint32_t at, const instruction_t &instruction, const _state_t *frame)
         {
             registers_t registers = {};
@@ -4554,6 +4680,10 @@ namespace pyco_script
                     }
                 }
                 return true;
+            }
+            if (info.format == format_t::vector)
+            {
+                return _check_vector_reads(verifier, index, at, instruction, frame);
             }
             if (_is_memory_row(info.format))
             {
@@ -4963,6 +5093,42 @@ namespace pyco_script
                             if (slot_value)
                             {
                                 reads[read_count++] = _state_slot(verifier, record, frame[third]);
+                            }
+                            break;
+                        }
+                        case format_t::vector:
+                        {
+                            // A vector's row (005/08 R12): each source's slot read, a swizzle's written target too (a
+                            // part of it written); the destination written whole, but a field's, whose slot is read.
+                            opcode_t opcode = instruction.opcode;
+                            bool equal = opcode == opcode_t::vector_equal;
+                            if (!equal)
+                            {
+                                bool whole = opcode != opcode_t::swizzle_write && !_is_field_target(record, frame[instruction.a]);
+                                if (whole)
+                                {
+                                    writes[write_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                                }
+                                else
+                                {
+                                    reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                                }
+                            }
+                            else
+                            {
+                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]); // the left
+                            }
+                            if (!equal)
+                            {
+                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                            }
+                            if (vector_c_of(opcode) == vector_c_t::address)
+                            {
+                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.c]);
+                            }
+                            if (opcode == opcode_t::vector_clamp || opcode == opcode_t::ivector_clamp)
+                            {
+                                reads[read_count++] = _state_slot(verifier, record, frame[vector_d_of(instruction)]);
                             }
                             break;
                         }

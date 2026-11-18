@@ -1,0 +1,106 @@
+// tests/codegen/vector_tests.cpp - vectors on bytecode (plans/005-data 08): the IR suite's vector programs
+// (tests/ir/vector_tests.cpp) generated and run three ways, the IR interpreter, the evaluator and the VM, at O0 and
+// optimized, every result and trap alike: each row of R23 as codegen emits it, verified by R12's rules.
+
+#include "cases.h"
+#include "programs.h"
+
+using namespace pyco_script;
+
+namespace
+{
+    struct _vector_program_t
+    {
+        const char *name;
+        const char *text;
+    };
+} // namespace
+
+void vector_programs_run_alike(test::context_t *context)
+{
+    static const _vector_program_t PROGRAMS[] = {
+        {"components and a splat", "main :: function() (float, float, float, int) {\n    v := vec3(1.0, 2.0, 3.0)\n    s := vec2(4.5)\n    i := ivec2(7)\n    return v.x + v.y, v.z, s.y, i.x + i.y\n}\n"},
+        {"a vector from smaller ones", "main :: function() (float, float) {\n    xy := vec2(1.0, 2.0)\n    v := vec4(xy, 3.0, xy.y)\n    return v.z, v.w\n}\n"},
+        {"a conversion each way", "main :: function() (int, float) {\n    v := vec2(2.75, -1.5)\n    i := ivec2(v)\n    back := vec2(ivec2(3, 4))\n    return i.x + i.y, back.y\n}\n"},
+        {"compound assignment", "main :: function() (float, int) {\n    v := vec2(1.0, 2.0)\n    v += vec2(1.0, 1.0)\n    v *= 3.0\n    i := ivec2(10, 20)\n    i -= ivec2(1, 2)\n    i /= 3\n    return v.x + v.y, i.x + i.y\n}\n"},
+        {"a component written", "main :: function() float {\n    v := vec3(1.0, 2.0, 3.0)\n    v.y = 5.0\n    v.z += 1.0\n    return v.x + v.y + v.z\n}\n"},
+        {"swizzles read and written", "main :: function() (float, float, float) {\n    v := vec4(1.0, 2.0, 3.0, 4.0)\n    w := v.wzy\n    v.xz = vec2(9.0, 8.0)\n    v.yw += vec2(10.0, 20.0)\n    return w.x + w.y * 10.0, v.x + v.z, v.y + v.w\n}\n"},
+        {"integer swizzles read and written (AQ277)", "main :: function() (int, int, int) {\n    cell := ivec3(-1, 2, 3)\n    back := cell.yx\n    cell.zy = ivec2(7, 8)\n    cell.xz += ivec2(10, 20)\n    wide := back.xyyx\n    return back.x * 10 + back.y, cell.x + cell.y + cell.z, wide.z * 100 + wide.w\n}\n"},
+        {"an optional of a vector (AQ278)", "spot :: struct { at ?vec2 }\n\nfind :: function(x float) ?vec2 {\n    if x > 0.0 {\n        return vec2(x, 1.0)\n    }\n    return none\n}\n\nmain :: function() (float, float, float, bool) {\n    a := find(2.0) ?? vec2(-1.0)\n    b := find(-1.0) ?? vec2(-1.0)\n    c := 0.0\n    if v := find(3.0) {\n        c = v.x\n    }\n    s := spot{}\n    return a.x + a.y, b.x, c, s.at == none\n}\n"},
+        {"no multiply and add fused (R17)", "fused :: function(a vec2, c vec2) vec2 {\n    return a * a - c\n}\n\nA :: vec2(1.000244140625, 2.0)\nC :: vec2(1.00048828125, 4.0)\nFOLDED :: A * A - C\n\nmain :: function() (float, float, float, float) {\n    r := fused(A, C)\n    return r.x, r.y, FOLDED.x, FOLDED.y\n}\n"},
+        {"unary minus and abs", "main :: function() (float, int) {\n    v := -vec2(1.5, -2.5)\n    a := abs(v)\n    i := abs(ivec2(-3, 4))\n    return a.x + a.y, i.x + i.y\n}\n"},
+        {"min, max and clamp", "main :: function() (float, float, int) {\n    v := vec3(-1.0, 0.5, 2.0)\n    c := clamp(v, 0.0, 1.0)\n    m := min(v, vec3(0.0, 0.0, 0.0))\n    i := max(ivec2(1, 5), 3)\n    return c.x + c.y + c.z, m.x, i.x + i.y\n}\n"},
+        {"a fixed array of vectors", "main :: function() float {\n    corners := [2]vec2{}\n    corners[1] = vec2(3.0, 4.0)\n    corners[1] += vec2(1.0, 1.0)\n    return corners[0].x + corners[1].x + corners[1].y\n}\n"},
+        {"a literal by name and the default", "main :: function() (float, float) {\n    v := vec3 { .y = 2.0 }\n    z := vec3{}\n    return v.x + v.y + v.z, z.z\n}\n"},
+        {"an integer trap in component order", "main :: function() int {\n    big := ivec2(1, 2147483647)\n    sum := big + ivec2(1, 1)\n    return sum.x\n}\n"},
+        {"the first of two components' traps (Q4)", "main :: function() int {\n    d := ivec2(0, -1)\n    q := ivec2(1, -2147483648) / d\n    return q.x\n}\n"},
+        {"a later argument's call changes an earlier one's variable (AQ281)", "bump :: function(&mutable value vec2) vec2 {\n    value = vec2(100.0, 100.0)\n    return vec2(8.0, 8.0)\n}\n\nnudge :: function(&mutable value float) float {\n    value = 100.0\n    return 8.0\n}\n\nlift :: function(&mutable value ivec3) ivec3 {\n    value = ivec3(100)\n    return ivec3(8)\n}\n\nmain :: function() (float, float, float, float, int) {\n    v := vec2(1.0, 5.0)\n    low := vec2(2.0, 2.0)\n    r := clamp(v, low, bump(&mutable v))\n    s := 1.0\n    t := clamp(s, 2.0, nudge(&mutable s))\n    w := vec2(1.0, 5.0)\n    m := max(w, bump(&mutable w))\n    i := ivec3(1, 5, 9)\n    j := clamp(i, 2, lift(&mutable i))\n    return r.x, r.y, t, m.y, j.x * 100 + j.y * 10 + j.z\n}\n"},
+        {"a vector its own swizzle's source (R11)", "main :: function() (float, float, int) {\n    v := vec3(1.0, 2.0, 3.0)\n    v = v.zyx\n    w := ivec2(5, 7)\n    w = w.yx\n    w.yx = w\n    return v.x, v.z, w.x * 10 + w.y\n}\n"},
+        {"division by zero in a component", "main :: function() int {\n    d := ivec2(4, 0)\n    q := ivec2(8, 8) / d\n    return q.x\n}\n"},
+        {"the operators",
+         "main :: function() (float, float, float, int) {\n    a := vec3(1.0, 2.0, 3.0)\n    b := vec3(4.0, 5.0, 6.0)\n    c := a + b * 2.0 - a / 2.0\n    d := 2.0 / a\n    i := ivec3(7, 8, 9) % 4\n    return c.x, c.z, d.x, i.x + i.y + i.z\n}\n"},
+        {"`==` by IEEE",
+         "main :: function() (bool, bool, bool, bool) {\n    zero := vec2(0.0, 1.0)\n    negative := vec2(-0.0, 1.0)\n    empty := 0.0\n    nan := vec2(empty / empty, 1.0)\n    return zero == negative, nan == nan, nan != nan, ivec2(1, 2) != ivec2(1, 3)\n}\n"},
+        {"a vector in a struct and an array",
+         "particle :: struct { position vec3, velocity vec3 }\n\nmain :: function() float {\n    items := [particle { .position = vec3(0.0, 0.0, 0.0), .velocity = vec3(1.0, 2.0, 3.0) }]\n    for &mutable p in items {\n        p.position += p.velocity * 2.0\n    }\n    items[0].position.y += 1.0\n    return items[0].position.x + items[0].position.y + items[0].position.z\n}\n"},
+    };
+    for (const _vector_program_t &program : PROGRAMS)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, program.text, program.name));
+    }
+}
+
+void compound_writes_through_an_element_run_alike(test::context_t *context)
+{
+    // AQ282: the IR suite's compound writes through an element, each run alike on the three engines.
+    const _vector_program_t PROGRAMS[] = {
+        {"fields through an element, the value reading its array", "inner :: struct { value int }\n\nbody :: struct { count int, other int, name string, held inner, items []int }\n\nmain :: function() (int, int, string, int, int, int) {\n    bodies := [body { .count = 1, .other = 2, .name = \"a\", .held = inner { .value = 4 }, .items = [5, 6] }, body { .held = inner { .value = 10 } }]\n    bodies[0].count += bodies[0].other\n    bodies[1].count += bodies.length()\n    bodies[0].name += bodies[0].name\n    bodies[0].held.value += bodies[1].held.value\n    bodies[0].items[1] += bodies[0].items[0]\n    fixed := [2]body{}\n    fixed[1].count = 5\n    fixed[0].count += fixed[1].count\n    return bodies[0].count, bodies[1].count, bodies[0].name, bodies[0].held.value, bodies[0].items[1], fixed[0].count\n}\n"},
+        {"vectors, a component and a swizzle through an element", "particle :: struct { position vec3, velocity vec3 }\n\nholder :: struct { cells [2]ivec3 }\n\nmain :: function() (float, float, float, float, int, int) {\n    items := [particle { .position = vec3(1.0, 2.0, 3.0), .velocity = vec3(10.0, 20.0, 30.0) }, particle { .position = vec3(100.0, 200.0, 300.0) }]\n    items[0].position += items[0].velocity\n    items[1].position -= items[0].position\n    items[0].position.x += items[1].position.y\n    held := [holder{}, holder{}]\n    held[1].cells[0] = ivec3(1, 2, 3)\n    held[1].cells[1] = ivec3(4, 5, 6)\n    held[1].cells[0].yz += held[1].cells[1].xz\n    return items[0].position.x, items[0].position.z, items[1].position.x, items[1].position.z, held[1].cells[0].y, held[1].cells[0].z\n}\n"},
+        {"the value's call growing the array", "body :: struct { count int }\n\ngrow :: function(&mutable items []body) int {\n    items.push(body { .count = 100 })\n    return 7\n}\n\nmain :: function() (int, int) {\n    bodies := [body { .count = 1 }]\n    bodies[0].count += grow(&mutable bodies)\n    return bodies[0].count, bodies.length()\n}\n"},
+        {"the value's call shrinking the array, trapping at the write", "body :: struct { count int }\n\nshrink :: function(&mutable items []body) int {\n    _ = items.pop()\n    return 7\n}\n\nmain :: function() int {\n    bodies := [body { .count = 1 }]\n    bodies[0].count += shrink(&mutable bodies)\n    return bodies[0].count\n}\n"},
+    };
+    for (const _vector_program_t &program : PROGRAMS)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, program.text, program.name));
+    }
+}
+
+void a_constant_splat_costs_no_row(test::context_t *context)
+{
+    // R23: a constant scalar standing for a vector in `min`, `max` and `clamp` is a program constant's address, so
+    // `clamp(color, 0.0, 1.0)` is its row and the two addresses, optimized: no zero and no component stores.
+    const char *const TEXT = "shade :: function(color vec3) vec3 {\n    return clamp(color, 0.0, 1.0)\n}\n\nmain :: function() (float, float, float) {\n"
+                             "    c := shade(vec3(2.0, -1.0, 0.5))\n    return c.x, c.y, c.z\n}\n";
+    // `shade`: the two bounds' addresses, read in place, and the clamp; `main`'s constant argument read in place too.
+    const char *const LISTING = R"text(record 0: vector of float32, float32, float32
+struct constant 0: record 0, 00 00 00 00 00 00 00 00 00 00 00 00
+struct constant 1: record 0, 00 00 80 3f 00 00 80 3f 00 00 80 3f
+struct constant 2: record 0, 00 00 00 40 00 00 80 bf 00 00 00 3f
+function 0 shade (address, address) -> (), frame 5, memory 12
+  slot 0: memory, record 0 at 0
+  slot 1: parameter 0, record 0
+  slot 2: result 0, record 0
+     0  address_of r2, [frame + 0]
+     2  constant_address r3, struct constant 0 in place
+     4  constant_address r4, struct constant 1 in place
+     6  vector_clamp r2, r0, r3, r4, n 3
+     8  address_of r2, [frame + 0]
+    10  copy r1, r2, record 0
+    12  return_values r0, 0
+function 1 main () -> (float32, float32, float32), frame 3, memory 24
+  slot 0: memory, record 0 at 0
+  slot 1: memory, record 0 at 12
+     0  address_of r0, [frame + 0]
+     2  constant_address r1, struct constant 2 in place
+     4  copy r0, r1, record 0
+     6  address_of r0, [frame + 0]
+     8  address_of r1, [frame + 12]
+    10  call 0 shade, r0, 2 in, 0 out
+    12  load_frame r0, float32 [frame + 12]
+    14  load_frame r1, float32 [frame + 16]
+    16  load_frame r2, float32 [frame + 20]
+    18  return_values r0, 3
+)text";
+    PYCO_SCRIPT_CHECK(context, disassembles_as(context, TEXT, true, LISTING, "clamp(color, 0.0, 1.0)"));
+    PYCO_SCRIPT_CHECK(context, runs_alike(context, TEXT, "clamp(color, 0.0, 1.0)"));
+}

@@ -106,7 +106,7 @@ what the fix does, and which kind it is.
 | E0315 | An unknown type name; for `byte` and `rune`, the note says how to define them | machine for the known spellings: `uint32` for `uint`, `float64` for `double`, `vec3` for `Vector3`, `quat` for `Quaternion`, and so on | [Type names](03-scalars-and-operators.md#type-names) |
 | E0316 | A value of one type where another is required: an assigned or returned value, or a map's key | | [Operand types](03-scalars-and-operators.md#operand-types) |
 | E0317 | A limit a scalar type does not have, such as `int.MAX` | machine for the known spellings: `MAXIMUM`, `MINIMUM` | [Limits](03-scalars-and-operators.md#limits) |
-| E0318 | A `bit_cast` between types of different sizes, or of a type that is not a scalar | | [Deliberate conversions](03-scalars-and-operators.md#deliberate-conversions) |
+| E0318 | A `bit_cast` between types of different sizes, or of a type that is not a scalar (an enum's is E0310) | | [Deliberate conversions](03-scalars-and-operators.md#deliberate-conversions) |
 
 ## 04 Statements
 

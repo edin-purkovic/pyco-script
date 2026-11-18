@@ -41,11 +41,22 @@ static void built_in_types_have_fixed_handles(test::context_t *context)
     // 03's rules ask come from the handle alone.
     semantic::type_table_t table = {.allocator = context->allocator};
     PYCO_SCRIPT_REQUIRE(context, semantic::add_built_in_types(&table));
-    PYCO_SCRIPT_CHECK_EQUAL(context, table.rows.count, semantic::BUILT_IN_TYPE_COUNT);
+    PYCO_SCRIPT_CHECK_EQUAL(context, table.rows.count, semantic::BUILT_IN_TYPE_COUNT + 6);
     for (uint32_t handle = 0; handle < semantic::BUILT_IN_TYPE_COUNT; handle++)
     {
         PYCO_SCRIPT_CHECK(context, static_cast<uint32_t>(semantic::kind_of(&table, {handle})) == handle);
     }
+    // The six vectors right after them, in 15's order, each found again by its component and count (005/08 R2).
+    static const char *const VECTORS[] = {"vec2", "vec3", "vec4", "ivec2", "ivec3", "ivec4"};
+    for (uint32_t index = 0; index < 6; index++)
+    {
+        semantic::type_t vector = {semantic::TYPE_VEC2._value + index};
+        semantic::type_t component = index < 3 ? semantic::TYPE_FLOAT32 : semantic::TYPE_INT32;
+        PYCO_SCRIPT_CHECK(context, semantic::is_vector(&table, vector) && semantic::same(semantic::vector_component(&table, vector), component));
+        PYCO_SCRIPT_CHECK(context, semantic::vector_count(&table, vector) == 2 + index % 3 && semantic::same(semantic::vector_of(component, 2 + index % 3), vector));
+        PYCO_SCRIPT_CHECK(context, _named(context, &table, vector, VECTORS[index]));
+    }
+    PYCO_SCRIPT_CHECK(context, !semantic::is_vector(&table, semantic::TYPE_FLOAT32) && !semantic::is_scalar(&table, semantic::TYPE_VEC3));
     PYCO_SCRIPT_CHECK(context, _named(context, &table, semantic::TYPE_INT32, "int") && _named(context, &table, semantic::TYPE_FLOAT32, "float"));
     PYCO_SCRIPT_CHECK(context, _named(context, &table, semantic::TYPE_FLOAT64, "float64") && _named(context, &table, semantic::TYPE_UNTYPED_INTEGER, "untyped integer"));
     PYCO_SCRIPT_CHECK(context, semantic::is_integer(&table, semantic::TYPE_UINT64) && !semantic::is_signed(&table, semantic::TYPE_UINT8) && semantic::is_signed(&table, semantic::TYPE_INT64));
@@ -102,7 +113,7 @@ static void composite_types_are_interned_once(test::context_t *context)
     PYCO_SCRIPT_REQUIRE(context, semantic::intern_signature(&table, {.data = parameters, .count = 2}, {.data = mutable_first, .count = 2}, semantic::TYPE_BOOL, &moded));
     PYCO_SCRIPT_REQUIRE(context, semantic::intern_signature(&table, {.data = parameters, .count = 2}, {.data = values, .count = 2}, semantic::TYPE_INT8, &returning));
     PYCO_SCRIPT_CHECK(context, semantic::same(first, again) && !semantic::same(first, moded) && !semantic::same(first, returning) && !semantic::same(moded, returning));
-    PYCO_SCRIPT_CHECK(context, first._value == semantic::BUILT_IN_TYPE_COUNT); // handles in first-use order
+    PYCO_SCRIPT_CHECK(context, first._value == semantic::TYPE_IVEC4._value + 1); // handles in first-use order, after the vectors'
     semantic::type_t none = {0};
     semantic::type_t pair = {0};
     semantic::type_t pair_again = {0};
@@ -291,6 +302,7 @@ static const test::case_t CASES[] = {
     {"arrays_are_fields_of_structs", arrays_are_fields_of_structs},
     {"types_may_hold_arrays_of_themselves", types_may_hold_arrays_of_themselves},
     {"fixed_arrays_are_checked", fixed_arrays_are_checked},
+    {"cycles_through_composed_types_are_e0210", cycles_through_composed_types_are_e0210},
     {"fixed_lengths_resolve_across_modules_and_chains", fixed_lengths_resolve_across_modules_and_chains},
     {"alias_roads_count_at_their_depth", alias_roads_count_at_their_depth},
     {"values_without_elements_are_e0914", values_without_elements_are_e0914},
@@ -306,6 +318,14 @@ static const test::case_t CASES[] = {
     {"a_part_of_a_span_is_an_argument_alone", a_part_of_a_span_is_an_argument_alone},
     {"span_loops_and_parts_hold_their_paths", span_loops_and_parts_hold_their_paths},
     {"map_constants_fold", map_constants_fold},
+    {"vectors_are_made_by_one_rule", vectors_are_made_by_one_rule},
+    {"vector_components_and_swizzles_are_read", vector_components_and_swizzles_are_read},
+    {"vector_operators_are_the_tables", vector_operators_are_the_tables},
+    {"vector_functions_and_keys", vector_functions_and_keys},
+    {"vector_components_and_swizzles_are_written", vector_components_and_swizzles_are_written},
+    {"vector_literals_defaults_and_constants", vector_literals_defaults_and_constants},
+    {"vector_optionals_compile_whole", vector_optionals_compile_whole},
+    {"a_bit_cast_of_no_scalar_is_e0318", a_bit_cast_of_no_scalar_is_e0318},
     {"conversions_cover_every_pair", conversions_cover_every_pair},
     {"strings_give_their_bytes_and_characters", strings_give_their_bytes_and_characters},
     {"joined_strings_stay_below_their_limit", joined_strings_stay_below_their_limit},

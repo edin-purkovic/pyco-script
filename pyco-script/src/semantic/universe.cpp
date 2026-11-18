@@ -16,7 +16,7 @@ namespace pyco_script
             symbol_kind_t kind;
             type_t type;         // a type's
             built_in_t built_in; // a function's
-            feature_t feature;   // an unsupported name's
+            feature_t feature;   // an unsupported name's, or a type's not yet built below the checker
             uint32_t flags;      // SYMBOL_TYPE for a type
         };
 
@@ -36,13 +36,13 @@ namespace pyco_script
             {"float32", symbol_kind_t::built_in_type, TYPE_FLOAT32, built_in_t::none, feature_t::none, SYMBOL_TYPE},
             {"float64", symbol_kind_t::built_in_type, TYPE_FLOAT64, built_in_t::none, feature_t::none, SYMBOL_TYPE},
             {"string", symbol_kind_t::built_in_type, TYPE_STRING, built_in_t::none, feature_t::none, SYMBOL_TYPE},
-            // Vector and matrix types (15).
-            {"vec2", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::vectors, SYMBOL_TYPE},
-            {"vec3", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::vectors, SYMBOL_TYPE},
-            {"vec4", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::vectors, SYMBOL_TYPE},
-            {"ivec2", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::vectors, SYMBOL_TYPE},
-            {"ivec3", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::vectors, SYMBOL_TYPE},
-            {"ivec4", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::vectors, SYMBOL_TYPE},
+            // Vector and matrix types (15). The vectors are 08-1's (005/08); `quat` and the matrices are 08-2's.
+            {"vec2", symbol_kind_t::built_in_type, TYPE_VEC2, built_in_t::none, feature_t::none, SYMBOL_TYPE},
+            {"vec3", symbol_kind_t::built_in_type, TYPE_VEC3, built_in_t::none, feature_t::none, SYMBOL_TYPE},
+            {"vec4", symbol_kind_t::built_in_type, TYPE_VEC4, built_in_t::none, feature_t::none, SYMBOL_TYPE},
+            {"ivec2", symbol_kind_t::built_in_type, TYPE_IVEC2, built_in_t::none, feature_t::none, SYMBOL_TYPE},
+            {"ivec3", symbol_kind_t::built_in_type, TYPE_IVEC3, built_in_t::none, feature_t::none, SYMBOL_TYPE},
+            {"ivec4", symbol_kind_t::built_in_type, TYPE_IVEC4, built_in_t::none, feature_t::none, SYMBOL_TYPE},
             {"quat", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::vectors, SYMBOL_TYPE},
             {"mat3", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::vectors, SYMBOL_TYPE},
             {"mat4", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::vectors, SYMBOL_TYPE},

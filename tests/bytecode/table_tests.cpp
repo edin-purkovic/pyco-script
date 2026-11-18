@@ -153,7 +153,12 @@ void the_table_traps_as_the_evaluator_does(test::context_t *context)
             bool reserves = info.format == format_t::array_reserve;
             uint32_t allowed = strings | (searches ? bytecode::TRAP_BUDGET_EXHAUSTED : 0u) | (reserves ? bytecode::TRAP_NEGATIVE_COUNT : 0u);
             bool string = (info.operands == bytecode::type_class_t::address || array) && (info.traps & ~allowed) == 0;
-            PYCO_SCRIPT_CHECK(context, control || string || info.traps == 0);
+            // A vector's row raises its components' traps by core's routine (005/08 R10): an int vector's overflow and
+            // division by zero, `vector_to_ivector`'s range, a float vector's none.
+            bool integer_vector = info.format == format_t::vector && opcode != bytecode::opcode_t::vector_to_ivector && (info.traps & ~(bytecode::TRAP_INTEGER_OVERFLOW | bytecode::TRAP_DIVISION_BY_ZERO)) == 0 &&
+                                  (info.traps == 0 || info.name.data[0] == 'i');
+            bool converted = opcode == bytecode::opcode_t::vector_to_ivector && info.traps == bytecode::TRAP_CONVERSION_OUT_OF_RANGE;
+            PYCO_SCRIPT_CHECK(context, control || string || integer_vector || converted || info.traps == 0);
             continue;
         }
         _trap_check_t check = {.random = random, .reported = 0, .foreign = false, .evaluations = 0};
@@ -264,7 +269,7 @@ void the_pages_hold_their_rows(test::context_t *context)
     // Each row has a code on its page, the next in the table's order, and the page gives the row back; `extended` is
     // primary, and every extended row is of a format the extended encoding has (R3): ab, abc, abc_count, a memory
     // row's (plans/005-data 01 R17, 03 R9), a string row's (05), an array's record row or split (06), a method's
-    // (06-2c), or a program constant's reference (06 R41).
+    // (06-2c), a program constant's reference (06 R41), or a vector's (005/08 R19).
     uint32_t counts[2] = {};
     bool held = true;
     for (uint32_t index = 0; index < bytecode::opcode_count(); index++)
@@ -283,7 +288,8 @@ void the_pages_hold_their_rows(test::context_t *context)
                         info.format == format_t::array_record_push || info.format == format_t::array_record_pop || info.format == format_t::array_split || info.format == format_t::fixed_record_at ||
                         info.format == format_t::fixed_record_put || info.format == format_t::fixed_fill || info.format == format_t::fixed_record_fill || info.format == format_t::array_call ||
                         info.format == format_t::array_insert || info.format == format_t::array_reserve || info.format == format_t::fixed_method ||
-                        info.format == format_t::constant_address || info.format == format_t::element_at || info.format == format_t::map_method);
+                        info.format == format_t::constant_address || info.format == format_t::element_at || info.format == format_t::map_method ||
+                        info.format == format_t::vector);
     }
     PYCO_SCRIPT_CHECK(context, held);
     PYCO_SCRIPT_CHECK(context, counts[0] == bytecode::page_count(bytecode::page_t::primary) && counts[1] == bytecode::page_count(bytecode::page_t::extended));

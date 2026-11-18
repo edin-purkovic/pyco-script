@@ -322,9 +322,168 @@ namespace pyco_script
             return {.type = target, .value = _typed_value(checker, target, bits)};
         }
 
+        // A vector constant's component `index`, a typed scalar value (its members are its components in order).
+        static value_t _vector_member(const _checker_t *checker, value_t vector, uint32_t index)
+        {
+            return core::at(&checker->model->members, static_cast<uint32_t>(_constant(checker, vector).bits) + index);
+        }
+
+        // E0506 at a constructor's argument that is neither a component nor a vector of the component's type.
+        static void _not_a_component(_checker_t *checker, type_t vector, type_t given, source::range_t argument)
+        {
+            const type_table_t *types = &checker->model->types;
+            diagnostics::report(checker->diagnostics, code_t::e0506, argument);
+            core::string_builder_t *note = _scratch(checker);
+            type_t component = vector_component(types, vector);
+            bool written = core::append(note, core::text("`")) && append_type_name(note, types, vector) && core::append(note, core::text("` takes `")) && append_type_name(note, types, component) &&
+                           core::append(note, core::text("` components and vectors of them, not `")) && append_type_name(note, types, given) && core::append(note, core::text("`"));
+            if (!written)
+            {
+                _refused(checker);
+            }
+            diagnostics::note(checker->diagnostics, core::view(note));
+        }
+
+        // A vector's constructor (15, 005/08 R3): one rule for every form. Its arguments are scalars of the component's
+        // type and vectors of it, their components counted in order, the sum the vector's count (E1504 at the call, its
+        // note the counts); one scalar alone is the splat; one vector of the same count and the other component type is
+        // converted component by component, as 03 converts a scalar, a constant's first trapping component giving the
+        // error. An untyped constant takes the component's type (03: E0304, E0305); any other argument is E0506. A
+        // constant when every argument is: its components, as a struct constant holds its fields, of the vector's type
+        // (a distinct type's value its representation's, as a case's payload is).
+        PYCO_SCRIPT_NOINLINE static _operand_t _vector_construction(_checker_t *checker, const _context_t &context, type_t target, uint32_t arguments, source::range_t call)
+        {
+            const type_table_t *types = &checker->model->types;
+            type_t vector = representation(types, target);
+            type_t component = vector_component(types, vector);
+            uint32_t wanted = vector_count(types, vector);
+            uint32_t count = syntax::child_count(context.tree, arguments);
+            _record_resolution(context, arguments, resolution_t::vector_make);
+            _operand_t only = {};
+            if (count == 1)
+            {
+                // The one argument that is a vector of the same count and the other component: a conversion.
+                uint32_t argument = syntax::child(context.tree, arguments, 0);
+                _operand_t operand = _argument(checker, context, argument, TYPE_NONE);
+                only = operand;
+                type_t held = representation(types, operand.type);
+                if (is_vector(types, held) && vector_count(types, held) == wanted && !same(vector_component(types, held), component))
+                {
+                    if (operand.value._value == 0)
+                    {
+                        return {.type = target, .value = {0}};
+                    }
+                    value_t members[4] = {};
+                    for (uint32_t index = 0; index < wanted; index++)
+                    {
+                        _operand_t converted = _convert(checker, component, {.type = vector_component(types, held), .value = _vector_member(checker, operand.value, index)}, _range(context, argument), call);
+                        if (same(converted.type, TYPE_ERROR))
+                        {
+                            return ERROR_OPERAND; // the first trapping component's error (R3)
+                        }
+                        members[index] = converted.value;
+                    }
+                    return {.type = target, .value = _structure_value(checker, vector, {.data = members, .count = wanted})};
+                }
+                if (same(operand.type, TYPE_ERROR))
+                {
+                    return ERROR_OPERAND;
+                }
+                if (!is_vector(types, held))
+                {
+                    // The splat: one scalar for every component.
+                    if (_adapt(checker, context, argument, _range(context, argument), &operand, component) == _adapted_t::failed)
+                    {
+                        return ERROR_OPERAND;
+                    }
+                    if (!same(operand.type, component))
+                    {
+                        _not_a_component(checker, vector, operand.type, _range(context, argument));
+                        return ERROR_OPERAND;
+                    }
+                    if (operand.value._value == 0)
+                    {
+                        return {.type = target, .value = {0}};
+                    }
+                    const value_t members[4] = {operand.value, operand.value, operand.value, operand.value};
+                    return {.type = target, .value = _structure_value(checker, vector, {.data = members, .count = wanted})};
+                }
+            }
+            uint32_t given = 0;
+            bool failed = false;
+            bool constant = true;
+            value_t members[4] = {};
+            for (uint32_t index = 0; index < count; index++)
+            {
+                uint32_t argument = syntax::child(context.tree, arguments, index);
+                source::range_t range = _range(context, argument);
+                _operand_t operand = count == 1 ? only : _argument(checker, context, argument, TYPE_NONE);
+                if (same(operand.type, TYPE_ERROR))
+                {
+                    failed = true;
+                    continue;
+                }
+                if (_adapt(checker, context, argument, range, &operand, component) == _adapted_t::failed)
+                {
+                    failed = true;
+                    continue;
+                }
+                type_t held = representation(types, operand.type);
+                if (same(operand.type, component))
+                {
+                    constant = constant && operand.value._value != 0;
+                    if (given < 4)
+                    {
+                        members[given] = operand.value;
+                    }
+                    given++;
+                }
+                else if (is_vector(types, held) && same(vector_component(types, held), component))
+                {
+                    uint32_t components = vector_count(types, held);
+                    constant = constant && operand.value._value != 0;
+                    for (uint32_t at = 0; at < components && constant; at++)
+                    {
+                        if (given + at < 4)
+                        {
+                            members[given + at] = _vector_member(checker, operand.value, at);
+                        }
+                    }
+                    given += components;
+                }
+                else
+                {
+                    _not_a_component(checker, vector, operand.type, range);
+                    failed = true;
+                }
+            }
+            if (failed)
+            {
+                return ERROR_OPERAND;
+            }
+            if (given != wanted)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e1504, call);
+                core::string_builder_t *note = _scratch(checker);
+                bool written = core::append(note, core::text("`")) && append_type_name(note, types, target) && core::append(note, core::text("` takes ")) && core::append_unsigned(note, wanted) &&
+                               core::append(note, core::text(" components, one value for all of them, or a vector of its length; ")) && core::append_unsigned(note, given) && core::append(note, core::text(given == 1 ? " is given" : " are given"));
+                if (!written)
+                {
+                    _refused(checker);
+                }
+                diagnostics::note(checker->diagnostics, core::view(note));
+                return ERROR_OPERAND;
+            }
+            return {.type = target, .value = constant ? _structure_value(checker, vector, {.data = members, .count = wanted}) : value_t{0}};
+        }
+
         // `T(x)`: exactly one argument (E0505), an untyped constant taking `T` directly (03).
         PYCO_SCRIPT_NOINLINE static _operand_t _conversion(_checker_t *checker, const _context_t &context, type_t target, uint32_t arguments, source::range_t call)
         {
+            if (is_vector(&checker->model->types, representation(&checker->model->types, target)))
+            {
+                return _vector_construction(checker, context, target, arguments, call);
+            }
             _record_resolution(context, arguments, resolution_t::conversion);
             uint32_t count = syntax::child_count(context.tree, arguments);
             if (count != 1)
@@ -487,6 +646,62 @@ namespace pyco_script
 
         constexpr uint32_t _MAXIMUM_ARITY = 3;
 
+        // `min`, `max`, `clamp` and `abs` of vectors (15, 005/08), component by component: every vector argument of one
+        // type, the result's; in the first three a scalar of the component's type, or an untyped constant taking it,
+        // stands for every component. Any other argument is E0506 at it. Folded when every argument is constant, each
+        // component as its scalar's function folds (`abs` of an integer component's smallest value E0308).
+        PYCO_SCRIPT_NOINLINE static _operand_t _vector_built_in_value(_checker_t *checker, const _context_t &context, built_in_t built_in, _operand_t *operands, const uint32_t *nodes, source::range_t call)
+        {
+            const type_table_t *types = &checker->model->types;
+            uint32_t arity = _arity(built_in);
+            type_t written = TYPE_NONE;
+            for (uint32_t index = 0; index < arity && same(written, TYPE_NONE); index++)
+            {
+                written = is_vector(types, representation(types, operands[index].type)) ? operands[index].type : written;
+            }
+            type_t vector = representation(types, written);
+            type_t component = vector_component(types, vector);
+            uint32_t count = vector_count(types, vector);
+            bool constant = true;
+            for (uint32_t index = 0; index < arity; index++)
+            {
+                _operand_t &operand = operands[index];
+                bool scalar = !is_vector(types, representation(types, operand.type));
+                if (scalar && _adapt(checker, context, nodes[index], _range(context, nodes[index]), &operand, component) == _adapted_t::failed)
+                {
+                    return ERROR_OPERAND;
+                }
+                if (scalar ? !same(operand.type, component) || built_in == built_in_t::abs : !same(operand.type, written))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0506, _range(context, nodes[index]));
+                    return ERROR_OPERAND;
+                }
+                constant = constant && operand.value._value != 0;
+            }
+            if (!constant)
+            {
+                return {.type = written, .value = {0}};
+            }
+            value_t members[4] = {};
+            for (uint32_t at = 0; at < count; at++)
+            {
+                uint64_t bits[_MAXIMUM_ARITY] = {};
+                for (uint32_t index = 0; index < arity; index++)
+                {
+                    bool scalar = !is_vector(types, representation(types, operands[index].type));
+                    bits[index] = _constant(checker, scalar ? operands[index].value : member(checker->model, operands[index].value, at)).bits;
+                }
+                uint64_t result = 0;
+                if (_fold_built_in(built_in, component, {.data = bits, .count = arity}, TYPE_NONE, &result) != core::scalar_trap_t::none)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0308, call);
+                    return ERROR_OPERAND;
+                }
+                members[at] = _typed_value(checker, component, result);
+            }
+            return {.type = written, .value = _structure_value(checker, vector, {.data = members, .count = count})};
+        }
+
         // A built-in scalar function (03 "Built-in functions"): checked like any call (E0505, E0506), values of "one
         // type" adapting untyped constants to the typed ones and, when all are untyped, taking the default of their
         // kind. The integer functions refuse floats (E0302) and two types (E0301).
@@ -496,6 +711,13 @@ namespace pyco_script
             uint32_t arity = _arity(built_in);
             bool one_type = built_in == built_in_t::min || built_in == built_in_t::max || built_in == built_in_t::clamp || built_in == built_in_t::abs;
             bool rotation = built_in == built_in_t::rotate_left || built_in == built_in_t::rotate_right;
+            for (uint32_t index = 0; index < arity && one_type; index++)
+            {
+                if (is_vector(&checker->model->types, representation(&checker->model->types, operands[index].type)))
+                {
+                    return _vector_built_in_value(checker, context, built_in, operands, nodes, call);
+                }
+            }
             // The values that share one type: every argument, or a rotation's value alone.
             uint32_t shared = rotation ? 1 : arity;
             // A distinct type's own operations (005/02 R4a): the values of one distinct type in and out, on its
@@ -724,6 +946,14 @@ namespace pyco_script
             }
             if (built_in == built_in_t::bit_cast)
             {
+                // A target or an operand that is no scalar is E0318, as its row and 03 say: a vector, a struct, a
+                // string, an array, a fixed array, a map, an optional or a result (AQ279: E0310 since 005/01); an
+                // enum's is E0310, above, and a scalar's that no size pairs, `bool`'s, E0310 below.
+                if (!is_scalar(&checker->model->types, target) || !(is_scalar(&checker->model->types, operand.type) || is_untyped(&checker->model->types, operand.type)))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0318, call);
+                    return ERROR_OPERAND;
+                }
                 // An untyped constant takes its default type first, so `bit_cast[uint32](1.0)` reads a float's bits.
                 type_t default_type = same(operand.type, TYPE_UNTYPED_FLOAT) ? TYPE_FLOAT32 : TYPE_INT32;
                 if (_adapt(checker, context, value_node, value_range, &operand, default_type) != _adapted_t::adapted)
@@ -910,6 +1140,21 @@ namespace pyco_script
             return true;
         }
 
+        // A checked selector's step in a path (11 "Exclusivity"): a field's index, or a vector's component's (005/08
+        // R2: `v.x` and `v.r` one step); UINT32_MAX for any other selector, a swizzle's among them, which is a value.
+        static uint32_t _selector_step(_checker_t *checker, const _context_t &context, uint32_t suffix)
+        {
+            if (core::at(&context.side->resolutions, suffix) == resolution_t::vector_component)
+            {
+                uint32_t indices[4] = {};
+                bool mixed = false;
+                PYCO_SCRIPT_UNUSED(vector_letters(_text(checker, _token_range(context, _node(context, suffix).last_token)), indices, &mixed));
+                return indices[0];
+            }
+            symbol_t field = core::at(&context.side->symbols, suffix);
+            return field._value != 0 && _row(checker, field).kind == symbol_kind_t::field ? field_index(checker->model, field) : UINT32_MAX;
+        }
+
         // The variable a path starts at (11 "Exclusivity"): a name, or a name and the field selectors after it,
         // `player.position.x`; 0 for any other argument, which is a value of its own and overlaps nothing.
         static symbol_t _path_variable(_checker_t *checker, const _context_t &context, uint32_t node, bool view = false)
@@ -979,9 +1224,8 @@ namespace pyco_script
                 // of one array always overlap), and a span's part of one an element's (07 R25: two parts of one array
                 // overlap whatever their bounds).
                 uint32_t suffix = syntax::child(context.tree, node, index);
-                symbol_t field = core::at(&context.side->symbols, suffix);
                 bool element = _kind(context, suffix) == syntax::node_kind_t::bracket || _kind(context, suffix) == syntax::node_kind_t::slice;
-                uint32_t step = element ? _ELEMENT_STEP : field._value != 0 ? field_index(checker->model, field) : UINT32_MAX;
+                uint32_t step = element ? _ELEMENT_STEP : _selector_step(checker, context, suffix);
                 if (!core::push(&checker->held_fields, step))
                 {
                     _refused(checker);
@@ -1000,8 +1244,7 @@ namespace pyco_script
             for (uint32_t index = 1; index < suffixes; index++)
             {
                 uint32_t suffix = syntax::child(context.tree, node, index);
-                symbol_t field = core::at(&context.side->symbols, suffix);
-                uint32_t step = _kind(context, suffix) == syntax::node_kind_t::bracket ? _ELEMENT_STEP : field._value != 0 ? field_index(checker->model, field) : UINT32_MAX;
+                uint32_t step = _kind(context, suffix) == syntax::node_kind_t::bracket ? _ELEMENT_STEP : _selector_step(checker, context, suffix);
                 if (!core::push(&checker->held_fields, step))
                 {
                     _refused(checker);
@@ -1131,6 +1374,16 @@ namespace pyco_script
                 checker->body.span_argument = is_span(&checker->model->types, type) ? inner : 0;
                 passed = _expression(checker, context, inner, TYPE_NONE).type;
                 checker->body.span_argument = span_argument;
+                // `&mutable v.xy` passes no place: a swizzle is a value (005/08 R5).
+                for (uint32_t at = 1; at < syntax::child_count(context.tree, inner) && !same(passed, TYPE_ERROR); at++)
+                {
+                    if (core::at(&context.side->resolutions, syntax::child(context.tree, inner, at)) == resolution_t::vector_swizzle)
+                    {
+                        diagnostics::report(checker->diagnostics, code_t::e0510, _range(context, inner));
+                        checker->body.writing_use = writing;
+                        return false;
+                    }
+                }
                 // `&mutable scores[key]` passes no place: the index reads a copy (005/07 R4).
                 if (!same(passed, TYPE_ERROR) && _map_index_suffix(checker, context, inner, syntax::child_count(context.tree, inner)) != 0)
                 {
@@ -1323,8 +1576,9 @@ namespace pyco_script
         }
 
         // The path a name or a postfix names (11 "Exclusivity"): its variable, a local, a parameter, a loop's or a
-        // pattern's binding or `this`, then each step after it, a field's index or _ELEMENT_STEP, into `steps`, up to
-        // the first suffix that is neither, its count in `*last` (the suffixes the path spans). 0 for no variable.
+        // pattern's binding or `this`, then each step after it, a field's or a vector component's index or
+        // _ELEMENT_STEP, into `steps`, up to the first suffix that is neither, its count in `*last` (the suffixes the
+        // path spans). 0 for no variable.
         symbol_t _use_path(_checker_t *checker, const _context_t &context, uint32_t node, core::array_t<uint32_t> *steps, uint32_t *last)
         {
             uint32_t base = _kind(context, node) == syntax::node_kind_t::postfix ? syntax::child(context.tree, node, 0) : node;
@@ -1346,8 +1600,7 @@ namespace pyco_script
                 }
                 else if (_kind(context, suffix) == syntax::node_kind_t::selector && syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, suffix).first_token)) == syntax::token_kind_t::dot)
                 {
-                    symbol_t field = core::at(&context.side->symbols, suffix);
-                    step = field._value != 0 && _row(checker, field).kind == symbol_kind_t::field ? field_index(checker->model, field) : UINT32_MAX;
+                    step = _selector_step(checker, context, suffix);
                 }
                 if (step == UINT32_MAX)
                 {
@@ -1660,10 +1913,85 @@ namespace pyco_script
             }
         }
 
+        // A vector's component or swizzle (15, 005/08 R5): one to four letters of `xyzw` or of `rgba`, one letter a
+        // component of the component's type, more a swizzle, a vector of their count, in any order and with repeats;
+        // constant when the vector is. A letter of the two sets mixed is E1502, a letter past the vector's count or a
+        // name of more than four E1503, and any other name E0604. The selector records which it is (R5: a component
+        // is a path, a field's step; a swizzle a value, or an assignment's target).
+        PYCO_SCRIPT_NOINLINE static _operand_t _vector_selector(_checker_t *checker, const _context_t &context, uint32_t suffix, _operand_t value)
+        {
+            const type_table_t *types = &checker->model->types;
+            uint32_t token = _node(context, suffix).last_token;
+            source::range_t range = _token_range(context, token);
+            core::string_view_t name = _text(checker, range);
+            type_t vector = representation(types, value.type);
+            uint32_t indices[4] = {};
+            bool mixed = false;
+            uint32_t letters = vector_letters(name, indices, &mixed);
+            bool lettered = letters != 0 || mixed || name.length > 4;
+            for (uint32_t at = 0; at < name.length && lettered && !mixed; at++)
+            {
+                uint32_t ignored[4] = {};
+                bool also = false;
+                lettered = vector_letters({.data = name.data + at, .length = 1}, ignored, &also) == 1; // each a letter of a set
+            }
+            if (!lettered)
+            {
+                _no_member(checker, context.file, value.type, name, range);
+                return ERROR_OPERAND;
+            }
+            if (mixed)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e1502, range);
+                return ERROR_OPERAND;
+            }
+            bool past = letters == 0; // more than four
+            for (uint32_t at = 0; at < letters; at++)
+            {
+                past = past || indices[at] >= vector_count(types, vector);
+            }
+            if (past)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e1503, range, name);
+                if (letters == 0)
+                {
+                    diagnostics::note(checker->diagnostics, core::text("a swizzle names two to four components"));
+                }
+                return ERROR_OPERAND;
+            }
+            type_t component = vector_component(types, vector);
+            if (letters == 1)
+            {
+                _record_resolution(context, suffix, resolution_t::vector_component);
+                value_t folded = value.value._value != 0 ? member(checker->model, value.value, indices[0]) : value_t{0};
+                _record(context, suffix, component, folded);
+                return {.type = component, .value = folded};
+            }
+            type_t swizzled = vector_of(component, letters);
+            _record_resolution(context, suffix, resolution_t::vector_swizzle);
+            value_t folded = {0};
+            if (value.value._value != 0)
+            {
+                value_t members[4] = {};
+                for (uint32_t at = 0; at < letters; at++)
+                {
+                    members[at] = member(checker->model, value.value, indices[at]);
+                }
+                folded = _structure_value(checker, swizzled, {.data = members, .count = letters});
+            }
+            _record(context, suffix, swizzled, folded);
+            return {.type = swizzled, .value = folded};
+        }
+
         // A field of a value (06 "Fields"): of a struct, by its name, and constant when the value is; E0604 for a name
-        // the type does not have, a scalar's every name. The field is recorded at the selector, which names it.
+        // the type does not have, a scalar's every name. The field is recorded at the selector, which names it. A
+        // vector's are its components and swizzles (005/08 R5).
         PYCO_SCRIPT_NOINLINE static _operand_t _field_read(_checker_t *checker, const _context_t &context, uint32_t suffix, _operand_t value)
         {
+            if (is_vector(&checker->model->types, representation(&checker->model->types, value.type)))
+            {
+                return _vector_selector(checker, context, suffix, value);
+            }
             uint32_t token = _node(context, suffix).last_token;
             core::name_t name = {core::at(&context.tree->tokens.tokens, token).payload};
             symbol_t found = _type_member(checker, value.type, name);
@@ -2894,6 +3222,7 @@ namespace pyco_script
                 }
                 _use(checker, symbol);
                 _record_symbol(context, callee_node, symbol);
+                _built_in_type_used(checker, context, _row(checker, symbol), _range(context, callee_node));
                 value = kind == symbol_kind_t::built_in_type ? _type_postfix(checker, context, node, _row(checker, symbol).type, callee, callee_node, &next)
                                                              : _function_postfix(checker, context, node, symbol, _row(checker, symbol).built_in, callee, callee_node, &next);
             }

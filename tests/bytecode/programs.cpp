@@ -35,6 +35,13 @@ bool build_unverified(const allocator_t *allocator, const hand_function_t *funct
         bytecode::built_t built = record.kind == bytecode::record_kind_t::fixed ? bytecode::add_fixed_record(&builder, record.fields.data[0], record.length, &at) : bytecode::add_record(&builder, record.kind, record.fields, &at);
         kept = built == bytecode::built_t::kept && at == index;
     }
+    for (uint32_t index = 0; memory && index < memory->records.count && kept; index++)
+    {
+        if (memory->records.data[index].element_later != 0)
+        {
+            bytecode::set_array_element(&builder, index, memory->records.data[index].element_later); // 06 R25
+        }
+    }
     for (uint32_t index = 0; memory && index < memory->strings.count && kept; index++)
     {
         uint32_t at = 0;
@@ -769,6 +776,43 @@ const hand_function_t MAP_FUNCTIONS[1] = {
      .code = {MAP_CODE, PYCO_SCRIPT_COUNT_OF(MAP_CODE)}, .name_range = {}, .modes = {}, .slots = {MAP_SLOTS, 5}, .memory_size = 40, .counted_first = 0, .counted_count = 4},
 };
 
+// ---- a vector program (005/08) --------------------------------------------------------------------------------------
+
+namespace
+{
+    using bytecode::instruction_t;
+    using bytecode::opcode_t;
+    using bytecode::slot_kind_t;
+    using bytecode::type_t;
+
+    const uint32_t VECTOR_VEC3[] = {static_cast<uint32_t>(type_t::float32), static_cast<uint32_t>(type_t::float32), static_cast<uint32_t>(type_t::float32)};
+    const hand_record_t VECTOR_RECORDS[] = {{{VECTOR_VEC3, 3}, bytecode::record_kind_t::vector}, {{nullptr, 0}}};
+    // A vec3 of 1.0s, a splat's program constant read in place (R23).
+    const uint8_t VECTOR_ONES[] = {0, 0, 0x80, 0x3f, 0, 0, 0x80, 0x3f, 0, 0, 0x80, 0x3f};
+    const hand_constant_t VECTOR_CONSTANTS[] = {{0, {VECTOR_ONES, 12}, {}}};
+    const type_t VECTOR_RESULTS[] = {type_t::float32};
+    const bytecode::slot_t VECTOR_SLOTS[] = {{slot_kind_t::memory, 0, 0}, {slot_kind_t::memory, 0, 16}, {slot_kind_t::memory, 0, 32}, {slot_kind_t::memory, 1, 44}};
+    const instruction_t VECTOR_CODE[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 16},
+        {.opcode = opcode_t::address_of, .a = 2, .b = 0, .c = 0, .d = 0, .word = 32},
+        {.opcode = opcode_t::address_of, .a = 4, .b = 0, .c = 0, .d = 0, .word = 44},
+        {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::zero, .a = 2, .b = 0, .c = 0, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::load_immediate, .a = 3, .b = static_cast<uint8_t>(type_t::int32), .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::vector_add, .a = 0, .b = 1, .c = 2, .d = 0, .word = 3u << 8},
+        {.opcode = opcode_t::load_through, .a = 3, .b = 0, .c = static_cast<uint8_t>(type_t::float32), .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 3, .b = 1, .c = 0, .d = 0, .word = 0},
+    };
+} // namespace
+
+const hand_memory_t VECTOR_MEMORY = {.records = {VECTOR_RECORDS, 2}, .constants = {VECTOR_CONSTANTS, 1}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {}, .maps = {}};
+const hand_function_t VECTOR_FUNCTIONS[1] = {
+    {.name = "main", .parameters = {}, .results = {VECTOR_RESULTS, 1}, .write_back_count = 0, .frame_size = 5, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {VECTOR_CODE, PYCO_SCRIPT_COUNT_OF(VECTOR_CODE)}, .name_range = {}, .modes = {}, .slots = {VECTOR_SLOTS, 4}, .memory_size = 45, .counted_first = 0, .counted_count = 0},
+};
+
 // ---- a fixed program (005/06-2b) ------------------------------------------------------------------------------------
 
 // s0 a `[4]int32` at 0, s1 a `point` at 16, s2 a `[3]point` at 24, s3 a `[]int32` at 48, counted. `main`: s0 zeroed, 7
@@ -1142,13 +1186,15 @@ namespace
     const uint32_t TEXT_SHAPE_FIELDS[] = {bytecode::RECORD_BASE + 2, bytecode::RECORD_BASE + 3};
     const uint32_t TEXT_INT_FIELDS[] = {TEXT_INT32};
     const uint32_t TEXT_OPTIONAL_FIELDS[] = {bytecode::RECORD_BASE + 5};
+    const uint32_t TEXT_VEC2_FIELDS[] = {static_cast<uint32_t>(type_t::float32), static_cast<uint32_t>(type_t::float32)};
     const hand_record_t TEXT_RECORDS[] = {{{nullptr, 0}, bytecode::record_kind_t::string},
                                           {{TEXT_POINT_FIELDS, 2}},
                                           {{TEXT_CIRCLE_FIELDS, 1}},
                                           {{nullptr, 0}},
                                           {{TEXT_SHAPE_FIELDS, 2}, bytecode::record_kind_t::enumeration},
                                           {{TEXT_INT_FIELDS, 1}},
-                                          {{TEXT_OPTIONAL_FIELDS, 1}, bytecode::record_kind_t::optional}};
+                                          {{TEXT_OPTIONAL_FIELDS, 1}, bytecode::record_kind_t::optional},
+                                          {{TEXT_VEC2_FIELDS, 2}, bytecode::record_kind_t::vector}};
     const core::string_view_t TEXT_STRINGS[] = {core::text("a\"b"), {.data = TEXT_EXPECTED, .length = sizeof(TEXT_EXPECTED) - 1}, core::text(" \tab c\n")};
     // String words: 0 for "", else the string's index plus 1 (rule 1, 06-2b).
     const uint8_t TEXT_POINT_BYTES[] = {7, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
@@ -1163,6 +1209,7 @@ namespace
     const bytecode::text_child_input_t TEXT_SHAPE_CHILDREN[] = {{core::text("circle"), 4, 0}, {core::text("dot"), 5, 0}};
     const bytecode::text_child_input_t TEXT_OPTIONAL_CHILDREN[] = {{{}, 0, 0}};
     const bytecode::text_child_input_t TEXT_LEVEL_CHILDREN[] = {{core::text("low"), 0, 0}, {core::text("high"), 0, 5}};
+    const bytecode::text_child_input_t TEXT_VEC2_CHILDREN[] = {{{}, 10, 0}, {{}, 10, 0}};
     const hand_text_form_t TEXT_FORMS[] = {
         {text_kind_t::scalar, {}, TEXT_INT32, {}},
         {text_kind_t::string, {}, 0, {}},
@@ -1174,6 +1221,8 @@ namespace
         {text_kind_t::optional, {}, 6, {TEXT_OPTIONAL_CHILDREN, 1}},
         {text_kind_t::enumeration, core::text("level"), TEXT_INT32, {TEXT_LEVEL_CHILDREN, 2}},
         {text_kind_t::distinct, core::text("meters"), 3, {}},
+        {text_kind_t::scalar, {}, static_cast<uint32_t>(type_t::float32), {}},
+        {text_kind_t::vector, core::text("vec2"), 7, {TEXT_VEC2_CHILDREN, 2}}, // 005/08 R14: its format takes no part
     };
     const hand_text_format_t TEXT_FORMATS[] = {
         {2, {}},
@@ -1182,6 +1231,7 @@ namespace
         {0, {.zero_pad = true, .has_width = true, .has_precision = false, .letter = core::specifier_letter_t::hexadecimal, .width = 5, .precision = 0, .padding_end = 0, .precision_end = 0}},
         {8, {}},
         {9, {}},
+        {11, {}},
     };
 
     const uint64_t TEXT_POOL[] = {0x4004000000000000ull}; // 2.5
@@ -1224,7 +1274,7 @@ namespace
     };
 } // namespace
 
-const hand_memory_t TEXT_MEMORY = {{TEXT_RECORDS, 7}, {TEXT_CONSTANTS, 5}, {TEXT_STRINGS, 3}, {TEXT_FORMS, 10}, {TEXT_FORMATS, 6}};
+const hand_memory_t TEXT_MEMORY = {{TEXT_RECORDS, 8}, {TEXT_CONSTANTS, 5}, {TEXT_STRINGS, 3}, {TEXT_FORMS, 12}, {TEXT_FORMATS, 7}};
 const hand_function_t TEXT_FUNCTIONS[1] = {
     {.name = "main", .parameters = {}, .results = {TEXT_RESULTS, 8}, .write_back_count = 0, .frame_size = 17, .constants = {TEXT_POOL, 1}, .table = {}, .table_low = 0, .table_default = 0,
      .code = {TEXT_CODE, PYCO_SCRIPT_COUNT_OF(TEXT_CODE)}, .name_range = {}, .modes = {}, .slots = {TEXT_SLOTS, 6}, .memory_size = 64, .counted_first = 0, .counted_count = 3},

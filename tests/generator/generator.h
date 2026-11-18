@@ -42,7 +42,11 @@
 // length, compound and `++`, or planted past it; walk them by value with their positions at a rate, pushing onto the
 // walked array itself; and pop an empty one where traps are planted. Its `int` and `bool` expressions read their
 // lengths, an element guarded by the length or planted past it, a `pop` guarded likewise, and their equality
-// (005/06-1).
+// (005/06-1). With FEATURE_VECTORS the root writes the vector family (005/08 Q14): a `vecN` function and an `ivecM`
+// one, N and M drawn from 2 to 4, each taking every operator and its scalar forms, `min`, `max`, `abs` and `clamp`,
+// swizzles read and written, and vectors in a struct in an array and in a map (an integer one's as keys), folded into
+// an `int` by their bits, and a `clamp` whose last argument's call changes its first's variable (AQ281); its
+// statements call both, an integer one's divisor kept from zero, or zero where traps are planted.
 //
 // Each production of an operation is one row of `productions()`, which a case holds to the IR's table
 // (ir::operation_info) and its conversions to 03's (ir::converts), so a new operation the generator lacks fails a case.
@@ -87,7 +91,8 @@ namespace pyco_script
         constexpr uint32_t FEATURE_STRINGS = 1u << 27;        // string locals, `+`, `+=`, slices, `length`, `byte` and `for` (005/05)
         constexpr uint32_t FEATURE_ARRAYS = 1u << 28;         // dynamic arrays by value, their rows and their `for` (005/06-1)
         constexpr uint32_t FEATURE_MAPS = 1u << 29;           // maps by value, their rows, `==`, text and `for` (005/07-1)
-        constexpr uint32_t FEATURE_ALL = (1u << 30) - 1;
+        constexpr uint32_t FEATURE_VECTORS = 1u << 30;        // the vector family, float and integer (005/08 Q14)
+        constexpr uint32_t FEATURE_ALL = (1u << 31) - 1;
 
         struct options_t
         {
@@ -296,7 +301,8 @@ namespace pyco_script
             wide_struct,          // a struct past CONSTANT_INLINE_BYTES declared, copied, a leaf written, compared (R36)
             wide_enum,            // an enum with a case past it given a small case after a large one, `==` by bytes (R36)
             wide_optional,        // an optional of the wide struct, full and empty (R36)
-            wide_array,           // an array of the wide struct: a literal, a `::` constant twice, a struct's default (R36)
+            wide_array,           // an array of the wide struct: a literal, a `::` constant twice, a struct's default (R36),
+                                  // and an element's field written by a value reading the array (AQ282)
             fixed_local,          // a `[4]int` written and read at run-time indexes, looped, measured, as text (06 R2)
             fixed_comparison,     // a listed `[4]int` from a function, copied, an element written, `==` (06 R2, R10)
             fixed_field,          // a struct holding `[F_N]f_T`, its length a constant declared after it (06 R34)
@@ -330,6 +336,15 @@ namespace pyco_script
                                   // payloads (AQ245)
             span_call,            // an array, a fixed array or a part of either passed to a `&` span (005/07 R23)
             span_write,           // a `&mutable` span written, whole or a part, a part of a span passed on (R23, R27)
+            lent_passed_over,     // a draw for a mutation that met a variable a call being written lends, and took
+                                  // another (E0511's rule kept, AQ270: GL1's draw)
+            hidden_passed_over,   // a draw that met a variable a reference holds, hidden, and took another (E1101's
+                                  // rule kept, AQ270: RX15's draw)
+            vector_call,          // the float vector family's function called with two vectors and a scalar (005/08 Q14)
+            integer_vector_call,  // the integer one's, its divisor kept from zero or, planted, zero (Q14, AQ277)
+            vectors_of_two,       // a call of the family whose float or integer vectors have 2 components (Q14: each type)
+            vectors_of_three,     // 3 components
+            vectors_of_four,      // 4 components
             count,
         };
 

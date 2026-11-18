@@ -12,11 +12,24 @@
 # register allocator's choice, which costs mandelbrot 13% and which no source line was found to move.
 # It reads the object's disassembly (llvm-objdump) and the `_PRIMARY` table's words, the handlers' offsets in
 # `_execute`, from a Mach-O arm64 object. Elsewhere it says it checked nothing and fails, so no platform passes
-# unchecked. Usage: python3 -I dispatch_check.py <vm.cpp.o> <opcodes.inc> [--self-test]
+# unchecked.
+# The object it reads must be the one its sources make now (08's R20 trial, AQ272): a copy that keeps a file's older
+# time (macOS `cp`, `rsync -a`) changes a source with no compile run, and the check would read the last build's object.
+# So every build that makes the object writes a stamp beside it (`--write-stamp`, tests/CMakeLists.txt): the object's
+# sha256 and that of each file its depfile names. The check reads none but a stamped object whose files are all as
+# stamped, and otherwise fails, naming the file.
+# `--copied-most=N` makes the third figure a rule where it is given (release, 08's R20): more than N dispatches through
+# a copy of pc fails, so a change that moves the allocator back (AQ272: 9 of 452 at dd85112, 245 of 465 at aefc7c7)
+# fails before a cut rather than a kernel after a commit.
+# Usage: python3 -I dispatch_check.py --stamp=<stamp> [--copied-most=N] <vm.cpp.o> <opcodes.inc>;
+# --write-stamp <vm.cpp.o> <stamp>; --self-test.
+import hashlib
+import os
 import re
 import struct
 import subprocess
 import sys
+import tempfile
 
 # The formats whose body is a `goto` into shared code (vm.cpp's PYCO_SCRIPT_VM_BODY_* of one line).
 EXEMPT_FORMATS = {"switch_table", "call", "return_values", "trap"}
@@ -170,6 +183,55 @@ def check(found, exempt):
     return problems
 
 
+
+def _sha(path):
+    with open(path, "rb") as opened:
+        return hashlib.sha256(opened.read()).hexdigest()
+
+
+def _dependencies(path):
+    """The files the object's depfile (`<object>.d`, the compiler's -MD) names, each absolute."""
+    text = open(path + ".d", encoding="utf-8").read().replace("\\\n", " ")
+    names = re.split(r"(?<!\\)\s+", text.split(":", 1)[1].strip())
+    return [name.replace("\\ ", " ") for name in names if name]
+
+
+def write_stamp(path, stamp):
+    """The object's sha256 and each dependency's, one `<sha256> <path>` a line, the object's first."""
+    lines = [f"{_sha(path)} {path}"] + [f"{_sha(name)} {name}" for name in _dependencies(path)]
+    with open(stamp, "w", encoding="utf-8") as out:
+        out.write("\n".join(lines) + "\n")
+
+
+def stale(path, stamp):
+    """Why the object is not the one its files make now, or None: no stamp, another object, or a file changed."""
+    if not os.path.exists(stamp):
+        return f"no stamp {stamp}: the object's build wrote none"
+    entries = [line.split(" ", 1) for line in open(stamp, encoding="utf-8").read().splitlines() if line]
+    if not entries or entries[0][1] != path or entries[0][0] != _sha(path):
+        return f"{path} is not the object the stamp's build made"
+    for digest, name in entries[1:]:
+        if not os.path.exists(name) or _sha(name) != digest:
+            return f"{name} changed since the object was built, with no compile run since (a copy that kept an older time?)"
+    return None
+
+
+def _stamp_test():
+    """A stamp taken, then: unchanged, held; a source changed with its time kept, refused; no stamp, refused."""
+    with tempfile.TemporaryDirectory() as directory:
+        source, header, path, stamp = (os.path.join(directory, name) for name in ("vm.cpp", "vm.h", "vm.cpp.o", "stamp"))
+        for name, text in ((source, "a"), (header, "b"), (path, "object")):
+            open(name, "w").write(text)
+        open(path + ".d", "w").write(f"vm.cpp.o: \\\n  {source} \\\n  {header}\n")
+        write_stamp(path, stamp)
+        held = stale(path, stamp) is None
+        kept = os.stat(header)
+        open(header, "w").write("c")
+        os.utime(header, ns=(kept.st_atime_ns, kept.st_mtime_ns))
+        held = held and stale(path, stamp) is not None and stale(path, stamp + "-none") is not None
+    return held
+
+
 def self_test():
     """Each rule on handlers given, so no object decides whether the check works: the good shape passes, and each shape
     a rule refuses fails by that rule alone."""
@@ -188,19 +250,32 @@ def self_test():
     }
     exempt = {"call"}
     held = not check(good, exempt)
+    if not _stamp_test():
+        print("dispatch_check: self-test: the stamp did not hold an unchanged object and refuse a changed file")
+        held = False
     for name, shape in shapes.items():
         found = check(shape, exempt)
         if len(found) != 1:
             print(f"dispatch_check: self-test: {name}: {len(found)} problems, not 1")
             held = False
-    print(f"dispatch_check: self-test {'passed' if held else 'FAILED'}: the good shape and {len(shapes)} refused")
+    print(f"dispatch_check: self-test {'passed' if held else 'FAILED'}: the good shape and {len(shapes)} refused, and the stamp")
     return held
 
 
 def main(arguments):
     if "--self-test" in arguments:
         return 0 if self_test() else 1
+    if arguments[:1] == ["--write-stamp"]:
+        write_stamp(arguments[1], arguments[2])
+        return 0
+    stamps = [argument[len("--stamp="):] for argument in arguments if argument.startswith("--stamp=")]
+    bounds = [int(argument[len("--copied-most="):]) for argument in arguments if argument.startswith("--copied-most=")]
+    arguments = [argument for argument in arguments if not argument.startswith(("--stamp=", "--copied-most="))]
     path, opcodes = arguments[0], arguments[1]
+    why = stale(path, stamps[0]) if stamps else "no --stamp given: the object's build is not known to have run"
+    if why:
+        print(f"dispatch_check: {why}; nothing was checked: FAILED")
+        return 1
     kind = _run(["file", path])
     if "Mach-O" not in kind or "arm64" not in kind:
         print(f"dispatch_check: {path} is no Mach-O arm64 object, so nothing was checked: FAILED")
@@ -211,11 +286,13 @@ def main(arguments):
     problems = check(found, exempt)
     checked = sum(1 for name in found if name and name not in exempt)
     loads, copied = copied_dispatches(path)
+    if bounds and copied > bounds[0]:
+        problems.append(f"{copied} of {loads} dispatches through a copy of pc, past the bound {bounds[0]} (08 R20)")
     for problem in problems:
         print(f"dispatch_check: {problem}")
     print(f"dispatch_check: {checked} primary rows' handlers, each its own dispatch, and the step row's "
           f"count in a register: {'held' if not problems else 'NOT HELD'}; {copied} of {loads} dispatches through a copy "
-          f"of pc (AQ195, not a rule)")
+          f"of pc (AQ195, {'at most ' + str(bounds[0]) + ', a rule' if bounds else 'not a rule'})")
     return 0 if not problems and self_test() else 1
 
 

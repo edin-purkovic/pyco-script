@@ -65,14 +65,18 @@ namespace pyco_script
         {
             type_t type = constant(model, value).type;
             return is_structure(&model->types, type) || (is_enumeration(&model->types, type) && has_payloads(&model->types, type)) || is_optional(&model->types, type) ||
-                   is_result(&model->types, type);
+                   is_result(&model->types, type) || is_vector(&model->types, type);
         }
 
         // A record value's members: a struct's fields, an enum's tag and then its case's payload fields, a result's
-        // tag and then its case's values, or an optional's value and then its presence.
+        // tag and then its case's values, an optional's value and then its presence, or a vector's components.
         static uint32_t _record_members(const model_t *model, value_t value)
         {
             type_t type = constant(model, value).type;
+            if (is_vector(&model->types, type))
+            {
+                return vector_count(&model->types, type); // its components (005/08 R2)
+            }
             if (is_structure(&model->types, type))
             {
                 return symbol(model, {structure_symbol(&model->types, type)}).field_count;
@@ -245,6 +249,12 @@ namespace pyco_script
                 return {};
             case resolution_t::conversion:
                 return core::text("conversion");
+            case resolution_t::vector_make:
+                return core::text("vector_make");
+            case resolution_t::vector_component:
+                return core::text("vector_component");
+            case resolution_t::vector_swizzle:
+                return core::text("vector_swizzle");
             case resolution_t::built_in_call:
                 return core::text("built_in_call");
             case resolution_t::type_argument:
@@ -437,6 +447,8 @@ namespace pyco_script
                 return core::append(out, core::text("status compiled\n"));
             case status_t::failed:
                 return core::append(out, core::text("status failed\n"));
+            case status_t::faulted:
+                return core::append(out, core::text("status faulted\n"));
             case status_t::unsupported:
             {
                 const syntax::tree_t *tree = core::at(&program->files, model->feature_file);

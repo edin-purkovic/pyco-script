@@ -104,14 +104,14 @@ pyco_script_add_suite(runner)
 # and one left empty; the case writes and removes its own files there.
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/listing/sub.block" "${CMAKE_CURRENT_BINARY_DIR}/listing_empty")
 target_compile_definitions(pyco-script-runner-tests PRIVATE "PYCO_SCRIPT_RUNNER_SCRATCH=\"${CMAKE_CURRENT_BINARY_DIR}\"")
-pyco_script_add_suite(core allocation_tests.cpp container_tests.cpp text_tests.cpp number_tests.cpp scalar_tests.cpp evaluate_tests.cpp dominator_tests.cpp)
+pyco_script_add_suite(core allocation_tests.cpp container_tests.cpp text_tests.cpp number_tests.cpp scalar_tests.cpp evaluate_tests.cpp vector_tests.cpp dominator_tests.cpp)
 pyco_script_add_suite(source)
 pyco_script_add_suite(diagnostics)
 pyco_script_add_suite(syntax parser_tests.cpp)
-pyco_script_add_suite(semantic checker_tests.cpp programs.cpp accounting.cpp conversion_tests.cpp module_tests.cpp body_tests.cpp scale_tests.cpp struct_tests.cpp method_tests.cpp type_definition_tests.cpp enum_tests.cpp optional_tests.cpp string_tests.cpp array_tests.cpp map_tests.cpp span_tests.cpp)
+pyco_script_add_suite(semantic checker_tests.cpp programs.cpp accounting.cpp conversion_tests.cpp module_tests.cpp body_tests.cpp scale_tests.cpp struct_tests.cpp method_tests.cpp type_definition_tests.cpp enum_tests.cpp optional_tests.cpp string_tests.cpp array_tests.cpp map_tests.cpp span_tests.cpp vector_tests.cpp)
 pyco_script_add_suite(bytecode programs.cpp pairs.cpp table_tests.cpp encoding_tests.cpp program_tests.cpp disassembler_tests.cpp evaluator_tests.cpp verifier_tests.cpp layout_tests.cpp span_tests.cpp LIBRARIES pyco-script-evaluator)
-pyco_script_add_suite(ir programs.cpp dump_tests.cpp structure_tests.cpp conversion_tests.cpp optional_tests.cpp string_tests.cpp array_tests.cpp map_tests.cpp interpreter_tests.cpp verifier_tests.cpp pass_tests.cpp table_tests.cpp capability_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp LIBRARIES pyco-script-interpreter)
-pyco_script_add_suite(codegen programs.cpp ../ir/programs.cpp ../bytecode/pairs.cpp differential_tests.cpp constant_tests.cpp golden_tests.cpp selection_tests.cpp check_tests.cpp allocation_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp LIBRARIES pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
+pyco_script_add_suite(ir programs.cpp dump_tests.cpp structure_tests.cpp conversion_tests.cpp optional_tests.cpp string_tests.cpp array_tests.cpp map_tests.cpp vector_tests.cpp interpreter_tests.cpp verifier_tests.cpp pass_tests.cpp table_tests.cpp capability_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp LIBRARIES pyco-script-interpreter)
+pyco_script_add_suite(codegen programs.cpp ../ir/programs.cpp ../bytecode/pairs.cpp differential_tests.cpp vector_tests.cpp constant_tests.cpp golden_tests.cpp selection_tests.cpp check_tests.cpp allocation_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp LIBRARIES pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
 # The VM's suite (plans/003 09) holds it to the evaluator on the bytecode suite's hand-built programs and the codegen
 # suite's generated ones, so it builds both suites' helpers.
 pyco_script_add_suite(vm programs.cpp row_tests.cpp memory_tests.cpp map_tests.cpp limit_tests.cpp stack_tests.cpp float_tests.cpp assert_tests.cpp ../bytecode/programs.cpp ../bytecode/pairs.cpp ../ir/programs.cpp LIBRARIES pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
@@ -186,9 +186,26 @@ target_compile_definitions(pyco-script-core-tests PRIVATE PYCO_SCRIPT_TEST_EXPEC
 # so it is the release and dev presets' entry; on an object it cannot read it fails, never passes unchecked.
 if(NOT PYCO_SCRIPT_VM_SWITCH_DISPATCH AND NOT MSVC AND CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo)$")
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    # The object's stamp, made each time the object is, so the check reads no object its files no longer make (08's
+    # R20 trial).
+    set(PYCO_SCRIPT_VM_STAMP "${CMAKE_CURRENT_BINARY_DIR}/pyco_script_vm_object.stamp")
+    add_custom_command(
+        OUTPUT "${PYCO_SCRIPT_VM_STAMP}"
+        COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/dispatch_check.py" --write-stamp
+            "$<TARGET_OBJECTS:pyco-script-vm>" "${PYCO_SCRIPT_VM_STAMP}"
+        DEPENDS pyco-script-vm "$<TARGET_OBJECTS:pyco-script-vm>" "${PROJECT_SOURCE_DIR}/tools/verification/dispatch_check.py"
+        COMMENT "Stamping the VM's object for the dispatch check"
+        VERBATIM)
+    add_custom_target(pyco-script-vm-stamp ALL DEPENDS "${PYCO_SCRIPT_VM_STAMP}")
+    # On release the dispatches through a copy of pc are bounded (08 R20, AQ272): 9 at dd85112 and at 08-1, 245 when a
+    # handler's edge moved the register allocator; 24 holds the first and refuses the second by a wide margin.
+    set(PYCO_SCRIPT_COPIED_MOST "")
+    if(CMAKE_BUILD_TYPE STREQUAL "Release")
+        set(PYCO_SCRIPT_COPIED_MOST "--copied-most=24")
+    endif()
     add_test(NAME pyco-script-dispatch-check
         COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/dispatch_check.py"
-            "$<TARGET_OBJECTS:pyco-script-vm>" "${PROJECT_SOURCE_DIR}/pyco-script/src/bytecode/opcodes.inc")
+            "--stamp=${PYCO_SCRIPT_VM_STAMP}" ${PYCO_SCRIPT_COPIED_MOST} "$<TARGET_OBJECTS:pyco-script-vm>" "${PROJECT_SOURCE_DIR}/pyco-script/src/bytecode/opcodes.inc")
 endif()
 
 # The runner's failure path, end to end: a deliberately failing case must end the real process with exit code 1 and

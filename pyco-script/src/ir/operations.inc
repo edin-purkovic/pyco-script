@@ -237,6 +237,50 @@ PYCO_SCRIPT_OPERATION(span_slice, "span_slice", span_call, none, TRAP_INDEX_OUT_
 PYCO_SCRIPT_OPERATION(span_length, "span_length", span_call, none, 0, none)
 PYCO_SCRIPT_OPERATION(span_load, "span_load", span_call, none, TRAP_INDEX_OUT_OF_BOUNDS, none)
 PYCO_SCRIPT_OPERATION(span_store, "span_store", span_call, none, TRAP_INDEX_OUT_OF_BOUNDS, none)
+// A vector (005/08 R2, R16, R23): a struct of 2 to 4 components of one type, `float` or `int`, each a field. One
+// operation a row of the bytecode's table, each through core/vectors.h: an access to the destination, written whole,
+// then the sources by the operation (each source read whole before the write, R11). A `float` vector's: two vectors
+// (add to divide, minimum, maximum), a vector and a scalar operand of its component (`scale` both `v * s` and `s * v`,
+// `divide_scalar` `v / s`, `scalar_divide` `s / v`), one vector (negate, absolute), three (clamp: the value, its low
+// bounds, its high bounds; a scalar bound a vector made of it first). `vector_equal` has no destination: its two
+// vectors and a bool, by IEEE per component (R1). An `int` vector's likewise, trapping per component in order (Q4),
+// with `%` in each of `/`'s shapes (R6); its equality is `compare`'s, its bytes (R1). `vector_to_ivector` and
+// `ivector_to_vector` convert each component (R3), the first that traps the trap, nothing written then. A swizzle
+// (R5): `swizzle_read` the destination, written whole, then the source, the immediate its lanes, two bits each from
+// the low ones, and their count above them; `swizzle_write` the target, written in it at those lanes, then the source
+// vector of the swizzle's length.
+PYCO_SCRIPT_OPERATION(vector_add, "vector_add", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(vector_subtract, "vector_subtract", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(vector_multiply, "vector_multiply", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(vector_divide, "vector_divide", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(vector_scale, "vector_scale", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(vector_divide_scalar, "vector_divide_scalar", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(vector_scalar_divide, "vector_scalar_divide", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(vector_negate, "vector_negate", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(vector_absolute, "vector_absolute", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(vector_minimum, "vector_minimum", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(vector_maximum, "vector_maximum", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(vector_clamp, "vector_clamp", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(vector_equal, "vector_equal", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(ivector_add, "ivector_add", vector_call, none, TRAP_INTEGER_OVERFLOW, none)
+PYCO_SCRIPT_OPERATION(ivector_subtract, "ivector_subtract", vector_call, none, TRAP_INTEGER_OVERFLOW, none)
+PYCO_SCRIPT_OPERATION(ivector_multiply, "ivector_multiply", vector_call, none, TRAP_INTEGER_OVERFLOW, none)
+PYCO_SCRIPT_OPERATION(ivector_divide, "ivector_divide", vector_call, none, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO, none)
+PYCO_SCRIPT_OPERATION(ivector_remainder, "ivector_remainder", vector_call, none, TRAP_DIVISION_BY_ZERO, none)
+PYCO_SCRIPT_OPERATION(ivector_scale, "ivector_scale", vector_call, none, TRAP_INTEGER_OVERFLOW, none)
+PYCO_SCRIPT_OPERATION(ivector_divide_scalar, "ivector_divide_scalar", vector_call, none, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO, none)
+PYCO_SCRIPT_OPERATION(ivector_scalar_divide, "ivector_scalar_divide", vector_call, none, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO, none)
+PYCO_SCRIPT_OPERATION(ivector_remainder_scalar, "ivector_remainder_scalar", vector_call, none, TRAP_DIVISION_BY_ZERO, none)
+PYCO_SCRIPT_OPERATION(ivector_scalar_remainder, "ivector_scalar_remainder", vector_call, none, TRAP_DIVISION_BY_ZERO, none)
+PYCO_SCRIPT_OPERATION(ivector_negate, "ivector_negate", vector_call, none, TRAP_INTEGER_OVERFLOW, none)
+PYCO_SCRIPT_OPERATION(ivector_absolute, "ivector_absolute", vector_call, none, TRAP_INTEGER_OVERFLOW, none)
+PYCO_SCRIPT_OPERATION(ivector_minimum, "ivector_minimum", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(ivector_maximum, "ivector_maximum", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(ivector_clamp, "ivector_clamp", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(vector_to_ivector, "vector_to_ivector", vector_call, none, TRAP_CONVERSION_OUT_OF_RANGE, none)
+PYCO_SCRIPT_OPERATION(ivector_to_vector, "ivector_to_vector", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(swizzle_read, "swizzle_read", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(swizzle_write, "swizzle_write", vector_call, none, 0, none)
 // A struct moved whole (R3): the destination gets the source's leaves, and the source is left zero, a string in it
 // "", so its counts move with it and none changes.
 PYCO_SCRIPT_OPERATION(move, "move", move, none, 0, none)

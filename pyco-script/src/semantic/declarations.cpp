@@ -292,6 +292,60 @@ namespace pyco_script
             }
         }
 
+        // Whether a model holds the error type anywhere (V3): a node's type, a declared symbol's type or flag, or a
+        // part of a signature or of several results. With no error reported, that is the checker's own fault (AQ271:
+        // a cycle through a composed type left a constant in error, and the builder was handed it), so the compilation
+        // ends `faulted` and nothing is built. The tests' oracle, errors_accounted_for, is the same walk kept apart.
+        static bool _error_held(const model_t *model)
+        {
+            for (uint32_t file = 0; file < model->files.count; file++)
+            {
+                const core::array_t<type_t> &types = model->files.data[file].types;
+                for (uint32_t node = 0; node < types.count; node++)
+                {
+                    if (same(types.data[node], TYPE_ERROR))
+                    {
+                        return true;
+                    }
+                }
+            }
+            for (uint32_t symbol = model->first_declared; symbol < model->symbols.count; symbol++)
+            {
+                const symbol_row_t &row = model->symbols.data[symbol];
+                if ((row.flags & SYMBOL_ERRONEOUS) || same(row.type, TYPE_ERROR))
+                {
+                    return true;
+                }
+            }
+            const type_table_t *table = &model->types;
+            for (uint32_t row = BUILT_IN_TYPE_COUNT; row < table->rows.count; row++)
+            {
+                type_t type = {row};
+                type_kind_t kind = kind_of(table, type);
+                uint32_t parts = kind == type_kind_t::signature ? parameter_count(table, type) : (kind == type_kind_t::results ? result_count(table, type) : 0);
+                if (kind == type_kind_t::signature && same(result_type(table, type), TYPE_ERROR))
+                {
+                    return true;
+                }
+                for (uint32_t index = 0; index < parts; index++)
+                {
+                    if (same(kind == type_kind_t::signature ? parameter_type(table, type, index) : result_at(table, type, index), TYPE_ERROR))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        void _built_in_type_used(_checker_t *checker, const _context_t &context, const symbol_row_t &row, source::range_t range)
+        {
+            if (row.kind == symbol_kind_t::built_in_type && row.feature != feature_t::none)
+            {
+                _unsupported(checker, row.feature, context.file, range);
+            }
+        }
+
         void _undefined(_checker_t *checker, const _context_t &context, uint32_t name_node)
         {
             if (context.body)
@@ -2063,6 +2117,8 @@ namespace pyco_script
             case type_kind_t::float32:
             case type_kind_t::float64:
                 return "a float is not hashable: NaN is unequal to itself and -0.0 equal to 0.0, so neither could be found again reliably";
+            case type_kind_t::vector: // an integer vector is hashable (09), so a vector here is a float one
+                return "a float vector is not hashable: NaN is unequal to itself and -0.0 equal to 0.0, so neither could be found again reliably";
             case type_kind_t::optional:
                 return "an optional is not hashable: `scores[key]` already gives `none` for a key that is absent";
             case type_kind_t::result:
@@ -2148,7 +2204,9 @@ namespace pyco_script
                 bool record = kind == type_kind_t::structure || (kind == type_kind_t::enumeration && has_payloads(types, type));
                 if (!record)
                 {
-                    bool hashable = kind == type_kind_t::error || kind == type_kind_t::boolean || kind == type_kind_t::string || kind == type_kind_t::enumeration || is_integer(types, type);
+                    // The integer vectors too, `ivec2` to `ivec4` (09, 005/08 R1: hashed by their components in order).
+                    bool hashable = kind == type_kind_t::error || kind == type_kind_t::boolean || kind == type_kind_t::string || kind == type_kind_t::enumeration || is_integer(types, type) ||
+                                    (kind == type_kind_t::vector && same(vector_component(types, type), TYPE_INT32));
                     found = hashable ? TYPE_NONE : type;
                     continue;
                 }
@@ -2615,6 +2673,14 @@ namespace pyco_script
                 // fell to the scalar arm).
                 return {.size = 8, .alignment = 8, .depth = 1};
             }
+            if (is_vector(types, held))
+            {
+                // Its components as a struct's fields, as the block lays its record out (005/08 R2; AQ278: it fell to
+                // the scalar arm, whose fallback lays it out in no bytes, as AQ166's array did).
+                bytecode::layout_t component = bytecode::scalar_layout(static_cast<bytecode::type_t>(vector_component(types, held)._value - TYPE_BOOL._value));
+                const bytecode::layout_t components[4] = {component, component, component, component};
+                return bytecode::lay_out({.data = components, .count = vector_count(types, held)}, nullptr);
+            }
             if (is_fixed(types, held))
             {
                 // Inline (005/06 R2), as bytecode lays it out; none while its element has none.
@@ -2721,13 +2787,13 @@ namespace pyco_script
         }
 
         // A type's shape followed to what it holds by value, on `stack` (K3), with no type interned and no length
-        // evaluated: each record it reaches into `reached`, and the most levels above anything else it holds, a
-        // scalar, a string, an enum without payloads, a dynamic array's word (06 R25: its element is elsewhere, never
-        // opened here), into `*leaf`. An alias's target and a distinct type's base are followed in their own files,
-        // again only by a road deeper than any the walk has followed it by (AQ189: once a walk, an alias reached at
-        // two depths counted at whichever came first), and never past E9918's depth, which such a road's levels
-        // already pass: so an alias cycle, E1601's, ends here, and a diamond of names costs each name at most that
-        // many roads. False when refused.
+        // evaluated: each record it reaches into `reached`, and the most levels above anything else it holds, a scalar,
+        // a string, an enum without payloads, a dynamic array's word (06 R25: its element is elsewhere, never opened
+        // here) or a vector's one level of components, into `*leaf`. An alias's target and a distinct type's base are
+        // followed in their own files, again only by a road deeper than any the walk has followed it by (AQ189: once a
+        // walk, an alias reached at two depths counted at whichever came first), and never past E9918's depth, which
+        // such a road's levels already pass: so an alias cycle, E1601's, ends here, and a diamond of names costs each
+        // name at most that many roads. False when refused.
         static bool _shape_reach(_checker_t *checker, uint32_t file, uint32_t node, core::array_t<_shape_item_t> *stack, core::array_t<_shape_reach_t> *reached, uint32_t *leaf)
         {
             checker->shape_walks++;
@@ -2790,6 +2856,14 @@ namespace pyco_script
                             checker->shape_road_added.data[road] = item.added;
                             kept = core::push(stack, _shape_item_t{.file = row->file, .node = _right_of(checker, *row), .added = item.added});
                         }
+                        continue;
+                    }
+                    if (row && row->kind == symbol_kind_t::built_in_type && is_vector(&checker->model->types, row->type))
+                    {
+                        // A vector's components as a struct's fields, one level, as `_type_layout` and the block lay
+                        // its record out (005/08 R2).
+                        uint32_t level = item.added + 1;
+                        *leaf = level > *leaf ? level : *leaf;
                         continue;
                     }
                     *leaf = item.added > *leaf ? item.added : *leaf;
@@ -4015,9 +4089,13 @@ namespace pyco_script
             {
                 model->status = status_t::unsupported;
             }
+            else if (diagnostics::has_errors(diagnostics))
+            {
+                model->status = status_t::failed;
+            }
             else
             {
-                model->status = diagnostics::has_errors(diagnostics) ? status_t::failed : status_t::compiled;
+                model->status = _error_held(model) ? status_t::faulted : status_t::compiled;
             }
             bool complete = !checker.refused;
             _finish(&checker);

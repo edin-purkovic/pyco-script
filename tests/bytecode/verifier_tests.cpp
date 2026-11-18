@@ -1814,6 +1814,14 @@ static void _precision_on_an_integer(bytecode::program_t *program)
     format.fields |= 2u << 16;
 }
 
+// Format 6, the vec2's, with a precision of 2 (005/08 R14: E1003 in the checker, a format no vector suits).
+static void _precision_on_a_vector(bytecode::program_t *program)
+{
+    bytecode::text_format_t &format = _section<bytecode::text_format_t>(program, bytecode::_section_t::text_formats)[6];
+    format.flags |= bytecode::TEXT_PRECISION;
+    format.fields |= 2u << 16;
+}
+
 // main's first `string_call` names built-in 6, past the table's six.
 static void _call_of_no_built_in(bytecode::program_t *program)
 {
@@ -1832,10 +1840,10 @@ static void _search_with_a_stray_bit(bytecode::program_t *program)
     _code(program, 0)[21] = static_cast<uint32_t>(bytecode::built_in_t::contains) | 2u << 8 | 1u << 16;
 }
 
-// main's first `string_call` names format 6, past the six.
+// main's first `string_call` names format 7, past the seven.
 static void _write_of_no_format(bytecode::program_t *program)
 {
-    _code(program, 0)[21] = static_cast<uint32_t>(bytecode::built_in_t::text) | 6u << 8;
+    _code(program, 0)[21] = static_cast<uint32_t>(bytecode::built_in_t::text) | 7u << 8;
 }
 
 // main's first `string_call` writes s3, a shape, by point's format.
@@ -1850,6 +1858,93 @@ static void _write_of_another_scalar(bytecode::program_t *program)
     _code(program, 0)[37] = static_cast<uint32_t>(bytecode::built_in_t::text) | 3u << 8;
 }
 
+// The bytecode suite's vector program (programs.cpp, VECTOR_MEMORY): `vector_add r0, r1, r2` at word 16, its second
+// word, c, n, clamp's `d` or a swizzle's lanes and their count, at 17 (005/08 R23); r3 an int32, r4 the address of a
+// struct of no fields.
+static void _vector_count_past_four(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[17], 1, 5);
+}
+
+static void _vector_count_of_one(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[17], 1, 1);
+}
+
+static void _vector_d_where_no_clamp(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[17], 2, 3);
+}
+
+static void _vector_lanes_counted_where_no_swizzle(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[17], 3, 2);
+}
+
+// The row made a swizzle of r0's lanes x, y and z with `b` the register given (AQ276: its other address's record was
+// read before that address was held to a reference).
+static void _vector_swizzle_of(bytecode::program_t *program, opcode_t opcode, uint32_t other)
+{
+    _set_byte(&_code(program, 0)[16], 3, _primary_code(opcode));
+    _set_byte(&_code(program, 0)[16], 2, other);
+    _code(program, 0)[17] = 0x24u << 16 | 3u << 24;
+}
+
+static void _vector_swizzle_read_of_an_int32(bytecode::program_t *program)
+{
+    _vector_swizzle_of(program, opcode_t::swizzle_read, 3);
+}
+
+static void _vector_swizzle_write_of_an_int32(bytecode::program_t *program)
+{
+    _vector_swizzle_of(program, opcode_t::swizzle_write, 3);
+}
+
+static void _vector_swizzle_read_of_no_fields(bytecode::program_t *program)
+{
+    _vector_swizzle_of(program, opcode_t::swizzle_read, 4);
+}
+
+static void _vector_swizzle_write_of_no_fields(bytecode::program_t *program)
+{
+    _vector_swizzle_of(program, opcode_t::swizzle_write, 4);
+}
+
+// Its twin: a swizzle of r0's lanes read into r1, accepted.
+static void _vector_swizzle_read_of_a_vector(bytecode::program_t *program)
+{
+    _vector_swizzle_of(program, opcode_t::swizzle_read, 1);
+}
+
+// s2's zeroing at 12 made a program constant's address in r2 (R23: a constant splat read in place), so the row reads it
+// as its `c`: accepted.
+static void _vector_cell_read(bytecode::program_t *program)
+{
+    uint32_t encoded[2] = {};
+    PYCO_SCRIPT_UNUSED(bytecode::encode({.opcode = opcode_t::constant_address, .a = 2, .b = 0, .c = 0, .d = 0, .word = 0}, encoded));
+    _code(program, 0)[12] = encoded[0];
+    _code(program, 0)[13] = encoded[1];
+}
+
+// And the row's destination made that address: a write into a program constant.
+static void _vector_cell_written(bytecode::program_t *program)
+{
+    _vector_cell_read(program);
+    _set_byte(&_code(program, 0)[16], 1, 2);
+}
+
+static const _rule_case_t VECTOR_CASES[] = {
+    {"a vector row's count past 4", bytecode::rule_t::vector_row, 0, 16, false, _vector_count_past_four},
+    {"a vector row's count of 1", bytecode::rule_t::vector_row, 0, 16, false, _vector_count_of_one},
+    {"a vector row's d where it is no clamp", bytecode::rule_t::vector_row, 0, 16, false, _vector_d_where_no_clamp},
+    {"a vector row's lanes counted where it is no swizzle", bytecode::rule_t::vector_row, 0, 16, false, _vector_lanes_counted_where_no_swizzle},
+    {"a swizzle read's other address an int32 (AQ276)", bytecode::rule_t::reference_read, 0, 16, false, _vector_swizzle_read_of_an_int32},
+    {"a swizzle write's other address an int32 (AQ276)", bytecode::rule_t::reference_read, 0, 16, false, _vector_swizzle_write_of_an_int32},
+    {"a swizzle read's other address a struct of no fields (AQ276)", bytecode::rule_t::reference_record, 0, 16, false, _vector_swizzle_read_of_no_fields},
+    {"a swizzle write's other address a struct of no fields (AQ276)", bytecode::rule_t::reference_record, 0, 16, false, _vector_swizzle_write_of_no_fields},
+    {"a vector row's destination a program constant's (R23)", bytecode::rule_t::reference_read, 0, 16, false, _vector_cell_written},
+};
+
 static const _rule_case_t TEXT_CASES[] = {
     {"a text form of no kind", bytecode::rule_t::text_form_kind, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _form_of_no_kind},
     {"a text form's name not UTF-8", bytecode::rule_t::text_form_name, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _form_name_not_utf8},
@@ -1857,6 +1952,7 @@ static const _rule_case_t TEXT_CASES[] = {
     {"a struct form missing a field", bytecode::rule_t::text_form_children, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _struct_form_missing_a_field},
     {"a field's form of another type", bytecode::rule_t::text_form_child, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _field_form_of_another_type},
     {"a precision on an integer's format", bytecode::rule_t::text_format, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _precision_on_an_integer},
+    {"a precision on a vector's format", bytecode::rule_t::text_format, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _precision_on_a_vector},
     {"a call of no built-in", bytecode::rule_t::built_in, 0, 20, false, _call_of_no_built_in},
     {"a trim with a stray bit", bytecode::rule_t::built_in, 0, 20, false, _trim_with_a_stray_bit},
     {"a search with a stray bit", bytecode::rule_t::built_in, 0, 20, false, _search_with_a_stray_bit},
@@ -2240,6 +2336,57 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, twin && named);
         bytecode::destroy(&program);
     }
+    // The vector base's, each breaking the encoding of its row alone (005/08 R23).
+    for (const _rule_case_t &rule_case : VECTOR_CASES)
+    {
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, VECTOR_FUNCTIONS, 1, rule_case.debug, &program, &VECTOR_MEMORY));
+        bytecode::rejection_t rejection = {};
+        bool twin = bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::accepted;
+        bytecode::program_t view = program;
+        rule_case.patch(&view);
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &view, &rejection);
+        bool named = verified == bytecode::verified_t::rejected && rejection.rule == rule_case.rule && rejection.function == rule_case.function && rejection.offset == rule_case.offset;
+        if (!twin || !named)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: twin %s, verified %u, %.*s at function %u, offset %u\n", rule_case.name, twin ? "accepted" : "not accepted", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, twin && named);
+        bytecode::destroy(&program);
+    }
+    {
+        // The swizzles' twin: the same row over two vectors, accepted.
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, VECTOR_FUNCTIONS, 1, false, &program, &VECTOR_MEMORY));
+        bytecode::program_t view = program;
+        _vector_swizzle_read_of_a_vector(&view);
+        bytecode::rejection_t rejection = {};
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &view, &rejection);
+        if (verified != bytecode::verified_t::accepted)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("a swizzle read of a vector: verified %u, %.*s at function %u, offset %u\n", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, verified == bytecode::verified_t::accepted);
+        bytecode::destroy(&program);
+    }
+    {
+        // The cell's twin: the program constant read as the row's `c`, accepted (R23).
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, VECTOR_FUNCTIONS, 1, false, &program, &VECTOR_MEMORY));
+        bytecode::program_t view = program;
+        _vector_cell_read(&view);
+        bytecode::rejection_t rejection = {};
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &view, &rejection);
+        if (verified != bytecode::verified_t::accepted)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("a vector row reading a program constant: verified %u, %.*s at function %u, offset %u\n", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, verified == bytecode::verified_t::accepted);
+        bytecode::destroy(&program);
+    }
     // R28: a trap's message accepted, then its trap one that carries none (trap_code), and its message an int32
     // register, no string slot's reference (reference_read), each at its `trap_message` row.
     {
@@ -2336,6 +2483,10 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
             found = found || static_cast<uint32_t>(rule_case.rule) == rule;
         }
         for (const _rule_case_t &rule_case : MAP_CASES)
+        {
+            found = found || static_cast<uint32_t>(rule_case.rule) == rule;
+        }
+        for (const _rule_case_t &rule_case : VECTOR_CASES)
         {
             found = found || static_cast<uint32_t>(rule_case.rule) == rule;
         }

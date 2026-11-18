@@ -26,6 +26,7 @@ static const test::case_t CASES[] = {
     {"strings_run_as_values", strings_run_as_values},
     {"string_methods_and_text_forms_run", string_methods_and_text_forms_run},
     {"arrays_run_as_values", arrays_run_as_values},
+    {"compound_writes_through_an_element_keep_04s_order", compound_writes_through_an_element_keep_04s_order},
     {"a_deep_tree_is_written_whole", a_deep_tree_is_written_whole},
     {"a_listed_fixed_constant_of_one_scalar_is_filled", a_listed_fixed_constant_of_one_scalar_is_filled},
     {"maps_run_as_values", maps_run_as_values},
@@ -82,6 +83,8 @@ static const test::case_t CASES[] = {
     {"functions_past_e9908_are_not_built", functions_past_e9908_are_not_built},
     {"builder_stack_at_the_nesting_limit", builder_stack_at_the_nesting_limit},
     {"a_function_builds_alone", a_function_builds_alone},
+    {"vectors_run_as_15_says", vectors_run_as_15_says},
+    {"a_vectors_text_takes_no_specifier", a_vectors_text_takes_no_specifier},
 };
 
 int main(int argument_count, char **arguments)

@@ -198,5 +198,5 @@ void every_operation_has_a_slot_effect(test::context_t *context)
         listed += held ? 1 : 0;
         PYCO_SCRIPT_CHECK(context, held);
     }
-    PYCO_SCRIPT_CHECK(context, listed == PYCO_SCRIPT_COUNT_OF(OPERATIONS) && listed == 132); // 113, 07-1's eleven map operations, 07-2's three (R7, R20) and 07-3's five span operations (R23)
+    PYCO_SCRIPT_CHECK(context, listed == PYCO_SCRIPT_COUNT_OF(OPERATIONS) && listed == 164); // 113, 07-1's eleven map operations, 07-2's three (R7, R20), 07-3's five span operations (R23) and 08-1's 32 vector operations (R16)
 }

@@ -18,6 +18,9 @@ function(pyco_script_configure_target target)
         CXX_EXTENSIONS OFF)
     if(MSVC)
         # Written from the reading of 002/01 and not yet built: no Windows machine has run them (verification.md).
+        # `/fp:precise` contracts a multiply and an add in some MSVC versions (VS2019 and earlier), so it is unproven
+        # as `-ffp-contract=off`'s counterpart: the IR and codegen suites' "no multiply and add fused" case (005/08
+        # R17) is its proof on the first Windows build, beside core's `float_arithmetic_is_not_contracted`.
         target_compile_options(${target} PRIVATE
             /W4 /WX /permissive- /Zc:__cplusplus /Zc:preprocessor /utf-8 /GR- /EHs-c- /fp:precise
             /w14062  # an enumerator a switch does not handle

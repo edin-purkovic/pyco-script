@@ -256,6 +256,7 @@ record 3:
 record 4: enum of record 2, record 3
 record 5: int32
 record 6: kind 2, record 5
+record 7: vector of float32, float32
 struct constant 0: record 1, 07 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00
 struct constant 1: record 4, 00 00 00 00 00 00 00 00 00 00 00 00 00 00 04 40
 struct constant 2: record 6, 05 00 00 00 01 00 00 00
@@ -274,12 +275,15 @@ text form 6: cases shape, record 4: circle form 4, dot form 5
 text form 7: optional, record 6: form 0
 text form 8: enum level, int32: low 0, high 5
 text form 9: distinct meters, form 3
+text form 10: scalar, float32
+text form 11: vector vec2, record 7: form 10, form 10
 format 0: form 2
 format 1: form 6
 format 2: form 7
 format 3: form 0 :05x
 format 4: form 8
 format 5: form 9
+format 6: form 11
 function 0 main () -> (bool, int32, bool, bool, bool, int32, uint8, int32), frame 17, memory 64, counted slots 0 to 2
   slot 0: memory, record 0 at 0
   slot 1: memory, record 1 at 8

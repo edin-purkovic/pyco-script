@@ -228,6 +228,14 @@ static instruction_t _sample(opcode_t opcode)
         instruction.c = 254;
         instruction.word = 0xABCDEF00;
         break;
+    // A vector's row (plans/005-data 08 R23): a and b, `c` the second word's low byte, then n, `d` or the lanes and
+    // their count above it.
+    case format_t::vector:
+        instruction.a = 1;
+        instruction.b = 2;
+        instruction.c = 254;
+        instruction.word = 0xABCDEF00;
+        break;
     // A map's primary rows (005/07): a, b and c in the first word, the map's record above the second word's low byte,
     // a scalar part's type in it.
     case format_t::map_at:
@@ -398,6 +406,8 @@ static _layout_t _layout(opcode_t opcode)
     case format_t::fixed_method:
     case format_t::map_method:
         return {true, true, false, 2, UINT32_MAX}; // the method or flags, or `c`, and what is above them (005/06-2c, 07)
+    case format_t::vector:
+        return {true, true, false, 2, UINT32_MAX}; // `c`, n, and `d` or a swizzle's lanes and count above it (005/08)
     case format_t::map_at:
         return {true, true, true, 2, UINT32_MAX}; // the map's record above a scalar part's type or 0 (005/07)
     }
@@ -599,9 +609,19 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         {{.opcode = opcode_t::map_values, .a = 1, .b = 2, .c = 0, .d = 0, .word = 5u << 8}, "12", "", -1},
         {{.opcode = opcode_t::map_key_at_record, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u | 5u << 8}, "123", "", -1},
         {{.opcode = opcode_t::map_value_at_record, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u | 5u << 8}, "123", "", -1},
+        // A vector's rows (005/08 R23), each kind by its row: `a` read, an address, or `vector_equal`'s bool written;
+        // b; c an address or a scalar form's value, or none; clamp's `d`. The count and a swizzle's lanes no register.
+        {{.opcode = opcode_t::vector_add, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8}, "123", "", -1},
+        {{.opcode = opcode_t::ivector_scale, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8}, "123", "", -1},
+        {{.opcode = opcode_t::vector_negate, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3u << 8}, "12", "", -1},
+        {{.opcode = opcode_t::vector_to_ivector, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3u << 8}, "12", "", -1},
+        {{.opcode = opcode_t::vector_equal, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8}, "23", "1", -1},
+        {{.opcode = opcode_t::ivector_clamp, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8 | 4u << 16}, "1234", "", -1},
+        {{.opcode = opcode_t::swizzle_read, .a = 1, .b = 2, .c = 0, .d = 0, .word = 0x1Bu << 16 | 3u << 24}, "12", "", -1},
+        {{.opcode = opcode_t::swizzle_write, .a = 1, .b = 2, .c = 0, .d = 0, .word = 0x1Bu << 16 | 3u << 24}, "12", "", -1},
     };
-    // A slot for each format, the last a map's method's (plans/005-data 07).
-    constexpr uint32_t FORMATS = static_cast<uint32_t>(format_t::map_method) + 1;
+    // A slot for each format, the last a vector's (005/08).
+    constexpr uint32_t FORMATS = static_cast<uint32_t>(format_t::vector) + 1;
     bytecode::registers_t registers = {};
     uint32_t reads[FORMATS] = {};
     uint32_t writes[FORMATS] = {};
@@ -619,10 +639,10 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
     {
         opcode_t opcode = static_cast<opcode_t>(index);
         format_t format = bytecode::opcode_info(opcode).format;
-        // A call's and a return's registers are by their counts, an `array_call`'s by its method and a fixed method's
-        // and a map's by its row: each held by its own rows above.
+        // A call's and a return's registers are by their counts, an `array_call`'s by its method and a fixed method's,
+        // a map's and a vector's by its row: each held by its own rows above.
         if (format == format_t::extended || format == format_t::call || format == format_t::return_values || format == format_t::array_call || format == format_t::fixed_method || format == format_t::map_at ||
-            format == format_t::map_method)
+            format == format_t::map_method || format == format_t::vector)
         {
             continue;
         }

@@ -79,6 +79,7 @@ void deep_records_compare_as_the_evaluator_compares_them(pyco_script::test::cont
 void frames_memory_crosses_chunks_and_comes_back(pyco_script::test::context_t *context);
 void narrow_fields_load_as_the_evaluator_loads_them(pyco_script::test::context_t *context);
 void plain_records_compare_every_byte(pyco_script::test::context_t *context);
+void a_record_copied_over_its_arrays_holder_runs_alike(pyco_script::test::context_t *context);
 void field_references_run_as_the_evaluator_runs_them(pyco_script::test::context_t *context);
 // Each engine's worst cost of a step, `--step-costs` (row_tests.cpp, limit_tests.cpp): the most nanoseconds of this
 // thread's processor time, and what took it.
@@ -108,6 +109,7 @@ void a_trap_keeps_its_call_stack(pyco_script::test::context_t *context);
 void the_stacks_grow_to_the_limit_and_no_further(pyco_script::test::context_t *context);
 void a_refused_frame_traps_out_of_memory(pyco_script::test::context_t *context);
 void a_refusal_anywhere_in_the_vm_ends_clean(pyco_script::test::context_t *context);
+void every_allocating_row_is_refused_at_its_row(pyco_script::test::context_t *context);
 void debug_builds_poison_a_new_frame(pyco_script::test::context_t *context);
 
 // stack_tests.cpp: the C++ stack a run takes, constant in the script's depth, and fib(30)'s time, printed.

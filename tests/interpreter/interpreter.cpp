@@ -2499,6 +2499,75 @@ namespace pyco_script
         // fixed array in place, or a span. Sliced: its source a span alone, its two 64-bit bounds compared in full,
         // the part outside the source `index_out_of_bounds`. Its length; a scalar element loaded or stored at an index
         // compared in full.
+        // A vector's operation (005/08 R16): each vector's leaves its components' canonical bits, every source read
+        // whole before the destination is written (R11), computed by core's one routine (core/vectors.h, R10), so this
+        // oracle holds no formula of its own; a trap the first component's in order (Q4), nothing written then.
+        static void _vector_operation(_machine_t *machine, _frame_t *frame, const ir::instruction_t &row, outcome_t *outcome)
+        {
+            const ir::program_t *program = machine->program;
+            const ir::function_t &function = program->functions.data[frame->function];
+            const ir::value_t *operands = function.operands.data + row.first_operand;
+            ir::vector_shape_t shape = ir::vector_shape(row.opcode);
+            ir::type_t first = _access_type(machine, *frame, row, 0);
+            uint32_t count = ir::vector_count(program, first);
+            uint64_t sources[3][4] = {};
+            for (uint32_t access = 1; access < row.access_count && access <= 3; access++)
+            {
+                memcpy(sources[access - 1], _leaf(machine, *frame, row, access), ir::vector_count(program, _access_type(machine, *frame, row, access)) * sizeof(uint64_t));
+            }
+            uint64_t made[4] = {};
+            core::scalar_trap_t trap = core::scalar_trap_t::none;
+            switch (shape)
+            {
+            case ir::vector_shape_t::equal:
+            {
+                uint64_t left[4] = {};
+                memcpy(left, _leaf(machine, *frame, row, 0), count * sizeof(uint64_t));
+                uint64_t equal = 0;
+                PYCO_SCRIPT_UNUSED(core::evaluate_vector(core::vector_operation_t::equal, ir::scalar_kind(ir::vector_component(program, first)), left, sources[0], nullptr, count, &equal));
+                machine->values.data[frame->base + row.first_result] = equal;
+                return;
+            }
+            case ir::vector_shape_t::convert:
+            {
+                ir::type_t source = _access_type(machine, *frame, row, 1);
+                trap = core::evaluate_vector_convert(ir::scalar_kind(ir::vector_component(program, first)), ir::scalar_kind(ir::vector_component(program, source)), sources[0], count, made);
+                break;
+            }
+            case ir::vector_shape_t::swizzle_read:
+                for (uint32_t index = 0; index < count; index++)
+                {
+                    made[index] = sources[0][ir::swizzle_lane(row.immediate, index)];
+                }
+                break;
+            case ir::vector_shape_t::swizzle_write:
+            {
+                // Only the lanes written; the target's others kept.
+                uint64_t *target = _leaf(machine, *frame, row, 0);
+                for (uint32_t index = 0; index < ir::swizzle_count(row.immediate); index++)
+                {
+                    target[ir::swizzle_lane(row.immediate, index)] = sources[0][index];
+                }
+                return;
+            }
+            case ir::vector_shape_t::scalar:
+            {
+                uint64_t scalar = _read(machine, *frame, operands[0]);
+                trap = core::evaluate_vector(ir::vector_operation(row.opcode), ir::scalar_kind(ir::vector_component(program, first)), sources[0], &scalar, nullptr, count, made);
+                break;
+            }
+            default:
+                trap = core::evaluate_vector(ir::vector_operation(row.opcode), ir::scalar_kind(ir::vector_component(program, first)), sources[0], sources[1], sources[2], count, made);
+                break;
+            }
+            if (trap != core::scalar_trap_t::none)
+            {
+                _trapped(outcome, ir::trap_of(trap), row.range, frame->function);
+                return;
+            }
+            memcpy(_leaf(machine, *frame, row, 0), made, count * sizeof(uint64_t));
+        }
+
         static bool _span_operation(_machine_t *machine, _frame_t *frame, const ir::instruction_t &row, outcome_t *outcome)
         {
             const ir::program_t *program = machine->program;
@@ -2921,6 +2990,12 @@ namespace pyco_script
                 }
                 case ir::text_kind_t::string:
                     return _text_string(writer, leaves[at], direct) && _text_close(writer, closings);
+                case ir::text_kind_t::vector:
+                {
+                    // `vec3(1.0, 2.0, 3.0)` (10, 005/08 Q11): its name, then its components in order.
+                    bool written = _text_name(writer, type->name_first, type->name_length) && _text_write(writer, core::text("("));
+                    return written && core::push(open, _text_open_t{.kind = _text_open_kind_t::positional, .type = type, .leaves = leaves, .at = at, .element = 0, .stride = 0, .next = 0, .count = type->child_count, .closings = closings});
+                }
                 case ir::text_kind_t::structure:
                 {
                     bool written = _text_name(writer, type->name_first, type->name_length) && _text_write(writer, type->child_count == 0 ? core::text(" {}") : core::text(" { "));
@@ -3312,6 +3387,7 @@ namespace pyco_script
             case ir::form_t::element_reference: // the bounds, then the array made its own, an allocation (06-3)
             case ir::form_t::map_measure:
             case ir::form_t::span_call: // a span made (its array made its own, an allocation), read or written (R23)
+            case ir::form_t::vector_call: // at most sixteen components (005/08)
                 return unpaid_t::constant;
             case ir::form_t::map_call:
                 return unpaid_t::map; // R13's classes, `_map_unpaid`'s
@@ -3793,6 +3869,9 @@ namespace pyco_script
                     break;
                 case ir::form_t::span_call:
                     ran = _span_operation(&machine, frame, row, outcome) ? ran : ran_t::refused;
+                    break;
+                case ir::form_t::vector_call:
+                    _vector_operation(&machine, frame, row, outcome);
                     break;
                 case ir::form_t::map_measure:
                     machine.values.data[frame->base + row.first_result] = _map_length(*_leaf(&machine, *frame, row, 0));

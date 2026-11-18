@@ -83,6 +83,7 @@ namespace pyco_script
             fixed,           // `[N]T` (09): its element's type, then its length, structural (005/06 R2)
             map,             // `[K: V]` (09): its key's type, then its value's, structural (005/07 R1)
             span,            // `span[T]` (11): its element's type, structural, a parameter's alone (005/07 R11)
+            vector,          // `vec2` to `ivec4` (15): its component's type (`float` or `int`), then its count (005/08 R2)
         };
 
         // The built-in types have fixed handles, in type_kind_t's order, so a handle's kind is its value for them.
@@ -103,6 +104,14 @@ namespace pyco_script
         constexpr type_t TYPE_UNTYPED_FLOAT = {14};
         constexpr type_t TYPE_STRING = {15};
         constexpr uint32_t BUILT_IN_TYPE_COUNT = 16;
+        // The vectors of 15 (005/08 R2): interned right after the built-ins, in this order, so each has a fixed handle
+        // the universe names; a vector's kind is `vector`, its operands its component and its count.
+        constexpr type_t TYPE_VEC2 = {16};
+        constexpr type_t TYPE_VEC3 = {17};
+        constexpr type_t TYPE_VEC4 = {18};
+        constexpr type_t TYPE_IVEC2 = {19};
+        constexpr type_t TYPE_IVEC3 = {20};
+        constexpr type_t TYPE_IVEC4 = {21};
 
         // How a parameter is passed (05 "Parameters"), part of its function's signature.
         enum class parameter_mode_t : uint32_t
@@ -172,6 +181,16 @@ namespace pyco_script
         bool is_result(const type_table_t *table, type_t type);
         constexpr uint64_t RESULT_OK = 0;     // a result's cases' tags, as an enum's positions (005/04 R5): `ok`
         constexpr uint64_t RESULT_FAILED = 1; // and `failed`
+        // A vector of `count` (2 to 4) components of `component` (`float` or `int`), one of the six at TYPE_VEC2 on
+        // (005/08 R2).
+        type_t vector_of(type_t component, uint32_t count);
+        bool is_vector(const type_table_t *table, type_t type);
+        type_t vector_component(const type_table_t *table, type_t vector); // `float` or `int`
+        // A selector's component letters (15): each letter's index, 0 to 3, in `indices`, and its count, both sets'
+        // letters alike; 0 when a letter is of neither set, more than four are written, or the sets are mixed (`mixed`
+        // then true). The checker reports which; the IR builder reads a resolved selector by it.
+        uint32_t vector_letters(core::string_view_t name, uint32_t indices[4], bool *mixed);
+        uint32_t vector_count(const type_table_t *table, type_t vector);   // 2 to 4
         // `[]T` of `element`, interned: one type however it is spelled (005/06 R1).
         [[nodiscard]] bool intern_array(type_table_t *table, type_t element, type_t *array);
         // `?value`, when the checker interned it (an array method's result, 005/06-2c); false otherwise.
@@ -366,6 +385,9 @@ namespace pyco_script
         {
             none = 0,
             conversion,    // the arguments of `T(x)`
+            vector_make,   // the arguments of a vector's constructor (15, 005/08 R3): its components, a splat, or a vector converted
+            vector_component, // the selector of a vector's component, `v.x` or `v.r`, a path as a field's (005/08 R2, R5)
+            vector_swizzle,   // the selector of a swizzle, `v.zyx`, a value read, or an assignment's target (R5)
             built_in_call, // the arguments of a call of a built-in function
             type_argument, // the bracket of a deliberate conversion, `saturating_convert[uint8]`
             limit,         // the selector of `T.MAXIMUM` and the other limits
@@ -434,6 +456,8 @@ namespace pyco_script
             compiled = 0,
             failed,      // errors
             unsupported, // `feature` names the earliest construct beyond M3's subset, at `feature_range`
+            faulted,     // no error reported, yet the model holds the error type: the checker broke V3, a bug (AQ271), so
+                         // nothing is built from it
         };
 
         // ---- the program --------------------------------------------------------------------------------------------

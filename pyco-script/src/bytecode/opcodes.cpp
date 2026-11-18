@@ -162,7 +162,7 @@ namespace pyco_script
                    format == format_t::trap_message || format == format_t::array_record_at || format == format_t::array_record_put || format == format_t::array_record_push ||
                    format == format_t::array_record_pop || format == format_t::array_split || format == format_t::fixed_record_at || format == format_t::fixed_record_put || format == format_t::fixed_fill || format == format_t::fixed_record_fill ||
                    format == format_t::array_call || format == format_t::fixed_method || format == format_t::array_insert || format == format_t::array_reserve ||
-                   format == format_t::constant_address || format == format_t::element_at || format == format_t::map_method;
+                   format == format_t::constant_address || format == format_t::element_at || format == format_t::map_method || format == format_t::vector;
         }
 
         static constexpr _pages_t _layout()
@@ -270,11 +270,39 @@ namespace pyco_script
             return 2;
         }
 
+        vector_c_t vector_c_of(opcode_t opcode)
+        {
+            switch (opcode)
+            {
+            case opcode_t::vector_scale:
+            case opcode_t::vector_divide_scalar:
+            case opcode_t::vector_scalar_divide:
+            case opcode_t::ivector_scale:
+            case opcode_t::ivector_divide_scalar:
+            case opcode_t::ivector_scalar_divide:
+            case opcode_t::ivector_remainder_scalar:
+            case opcode_t::ivector_scalar_remainder:
+                return vector_c_t::scalar;
+            case opcode_t::vector_negate:
+            case opcode_t::vector_absolute:
+            case opcode_t::ivector_negate:
+            case opcode_t::ivector_absolute:
+            case opcode_t::vector_to_ivector:
+            case opcode_t::ivector_to_vector:
+            case opcode_t::swizzle_read:
+            case opcode_t::swizzle_write:
+                return vector_c_t::none;
+            default:
+                return vector_c_t::address;
+            }
+        }
+
         retains_t retained_of(const instruction_t &instruction)
         {
             switch (opcode_info(instruction.opcode).format)
             {
             // Rows of registers, branches and the frame's own fields: no place's bytes copied.
+            case format_t::vector: // a vector's components, uncounted (plans/005-data 08 R1)
             case format_t::abc:
             case format_t::abc_count:
             case format_t::abcd:
@@ -500,6 +528,27 @@ namespace pyco_script
             registers->clobber = -1;
             switch (opcode_info(instruction.opcode).format)
             {
+            case format_t::vector:
+                // Its destination's address read, or `vector_equal`'s bool written; its sources' addresses, a scalar
+                // form's value and clamp's `d` read (plans/005-data 08 R23).
+                if (instruction.opcode == opcode_t::vector_equal)
+                {
+                    registers->writes[registers->write_count++] = instruction.a;
+                }
+                else
+                {
+                    registers->reads[registers->read_count++] = instruction.a;
+                }
+                registers->reads[registers->read_count++] = instruction.b;
+                if (vector_c_of(instruction.opcode) != vector_c_t::none)
+                {
+                    registers->reads[registers->read_count++] = instruction.c;
+                }
+                if (instruction.opcode == opcode_t::vector_clamp || instruction.opcode == opcode_t::ivector_clamp)
+                {
+                    registers->reads[registers->read_count++] = vector_d_of(instruction);
+                }
+                break;
             case format_t::abcd:
                 registers->writes[registers->write_count++] = instruction.a;
                 registers->reads[registers->read_count++] = instruction.b;

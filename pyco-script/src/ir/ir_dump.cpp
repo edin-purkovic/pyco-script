@@ -238,6 +238,7 @@ namespace pyco_script
             case form_t::array_call:
             case form_t::map_call:
             case form_t::span_call:
+            case form_t::vector_call: // a swizzle's lanes in its immediate (005/08 R5)
                 // Its accesses, then its operands, each by its method (005/06-2c) or its opcode (005/07).
                 written = written && _append(dump, " ") && _accesses(dump, row, 0) && (row.operand_count == 0 || (_append(dump, ", ") && _values(dump, operands, row.operand_count)));
                 break;

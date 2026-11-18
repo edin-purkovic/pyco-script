@@ -256,6 +256,11 @@ static const test::case_t CASES[] = {
     {"exact_integers_match_the_native_128_bit_type", exact_integers_match_the_native_128_bit_type},
     {"evaluate_runs_each_operation_on_bits", evaluate_runs_each_operation_on_bits},
     {"evaluate_reads_each_kind_as_its_c_type", evaluate_reads_each_kind_as_its_c_type},
+    {"vectors_compute_as_their_components_do", vectors_compute_as_their_components_do},
+    {"a_vector_traps_at_its_first_component_and_writes_nothing", a_vector_traps_at_its_first_component_and_writes_nothing},
+    {"a_vector_operation_reads_its_sources_before_it_writes", a_vector_operation_reads_its_sources_before_it_writes},
+    {"a_float_vectors_equality_is_ieee", a_float_vectors_equality_is_ieee},
+    {"vector_conversions_trap_in_order", vector_conversions_trap_in_order},
     {"dominators_hold_on_random_graphs", dominators_hold_on_random_graphs},
 };
 

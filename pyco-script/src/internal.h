@@ -284,4 +284,5 @@ namespace pyco_script
 #include "core/numbers.h"
 #include "core/scalars.h"
 #include "core/evaluate.h"
+#include "core/vectors.h"
 #include "core/dominators.h"

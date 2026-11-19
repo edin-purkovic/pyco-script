@@ -1495,3 +1495,34 @@ void map_reference_loops_run_alike(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
     }
 }
+
+void map_slots_read_out_keep_their_zeros_run_alike(test::context_t *context)
+{
+    // AQ291: a key or a value read out of a map's entry into a slot (`map_key_at`, `map_value_at`) writes the slot,
+    // so a later `zero` of an IR slot sharing its frame slot is kept at the optimized level a host gets (plain forms
+    // given): `m[""] = 0` after a loop over `m` inserts "", never the last key the loop left there. Each runs alike on
+    // the interpreter, the evaluator and the VM, and its optimized program keeps a `zero`.
+    struct program_row_t
+    {
+        const char *name;
+        const char *text;
+    };
+    static const program_row_t PROGRAMS[] = {
+        {"a key read out, then \"\" inserted",
+         "weight :: function() int {\n    return 4\n}\n\nmain :: function() (int, bool) {\n    v := weight()\n    m := [\"a\": v, \"bc\": 0]\n    for key, &value in m {\n        _ = key\n        _ = value\n    }\n"
+         "    if &mutable held := m[\"zz\"] {\n        held = held ^ 9\n    } else {\n        m[\"\"] = 0\n    }\n    return m.length(), m == m\n}\n"},
+        {"a value read out, then \"\" stored",
+         "word :: function() string {\n    return \"yz\"\n}\n\nmain :: function() (int, string) {\n    names := [1: \"x\", 2: word()]\n    seen := 0\n    for key, value in names {\n        seen += key + value.length()\n    }\n"
+         "    names[3] = \"\"\n    return seen, names[3] ?? \"none\"\n}\n"},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
+    {
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index].text, PROGRAMS[index].name));
+        uint32_t zeros = opcodes_in(context, PROGRAMS[index].text, true, bytecode::opcode_t::zero);
+        if (zeros == 0)
+        {
+            printf("%s: no zero kept, optimized\n", PROGRAMS[index].name);
+        }
+        PYCO_SCRIPT_CHECK(context, zeros > 0);
+    }
+}

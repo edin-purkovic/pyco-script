@@ -800,6 +800,10 @@ namespace pyco_script
         // pass in every build. On a violation it appends the first one's text to `message`, naming the function, the
         // block, the instruction and the rule. It needs no recursion. Refused when its scratch can't grow.
         [[nodiscard]] verified_t verify(const program_t *program, uint32_t function, core::string_builder_t *message);
+        // Whether `row`'s access `index` writes its slot whole (005/01 R18, the verifier's rule): a copy's, a
+        // zeroing's, a move's and an operation's destination, its first access, or a call's struct result, never a
+        // field, nor an element slot but at its binding. Codegen's table of slot effects is held to it (AQ291).
+        bool writes_slot_whole(const program_t *program, const function_t *function, const instruction_t &row, uint32_t index);
         // Whether the program's struct constants are held by their structure (005/06 R36): each node's references in
         // leaf order and apart, each inside it, a field of its type starting there, and an earlier node of that type
         // or zeros. Each constant once, after the build, so a constant copied n times is held once (AQ180 (c)); a

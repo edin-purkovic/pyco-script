@@ -1698,10 +1698,6 @@ namespace pyco_script
             case ir::opcode_t::map_contains:
             case ir::opcode_t::map_find:
             case ir::opcode_t::map_next:
-            // A key or a value read out of an entry writes its slot when it is a record, its first access; taken as
-            // read, so the slot is zeroed first if anything reads it before, which costs nothing it needs.
-            case ir::opcode_t::map_key_at:
-            case ir::opcode_t::map_value_at:
                 return _slot_effect_t::reads;
             case ir::opcode_t::copy:
             case ir::opcode_t::copy_constant:
@@ -1732,6 +1728,10 @@ namespace pyco_script
             case ir::opcode_t::map_keys:
             case ir::opcode_t::map_values:
             case ir::opcode_t::map_insert:
+            // A key or a value read out of an entry writes its slot when it is a record, its first access (AQ291: as
+            // `reads`, the slot kept a zero bit after it, and a later `zero` of an IR slot sharing it was dropped).
+            case ir::opcode_t::map_key_at:
+            case ir::opcode_t::map_value_at:
             // A vector's operation writes its destination whole, its first access, and reads its sources (005/08 R11).
             case ir::opcode_t::vector_add:
             case ir::opcode_t::vector_subtract:
@@ -1889,6 +1889,7 @@ namespace pyco_script
                             }
                             bool clears = false;
                             bool sets = _sets_slot(effect, access, taken, &clears);
+                            PYCO_SCRIPT_ASSERT(sets || clears || !ir::writes_slot_whole(state->ir, function, held, access), "a whole write of a slot a write or a zeroing in the table of slot effects (AQ291)");
                             uint64_t bit = 1ull << (frame % 64);
                             if (clears && effect == _slot_effect_t::zeroes)
                             {

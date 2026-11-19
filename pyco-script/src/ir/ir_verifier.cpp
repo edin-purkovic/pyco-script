@@ -2135,6 +2135,45 @@ namespace pyco_script
             return true;
         }
 
+        // The first access an instruction writes whole (R18), every one after it a call's struct result; its access
+        // count when it writes none whole. A copy's source, its second access, is read.
+        static uint32_t _first_whole(const program_t *program, const instruction_t &held)
+        {
+            form_t form = operation_info(held.opcode).form;
+            const type_t *types = program->types.data;
+            uint32_t first_whole = held.access_count;
+            if (form == form_t::copy || form == form_t::copy_constant || form == form_t::zero || form == form_t::make_case || form == form_t::unpack_case || form == form_t::join || form == form_t::slice || form == form_t::move ||
+                form == form_t::find || form == form_t::trim || form == form_t::array_slice || form == form_t::array_split || form == form_t::array_record_load || form == form_t::array_record_pop ||
+                form == form_t::fixed_record_load || form == form_t::fixed_slice || form == form_t::element_reference ||
+                (form == form_t::array_call &&
+                 (held.opcode == opcode_t::array_last || held.opcode == opcode_t::array_index_of || held.opcode == opcode_t::array_reversed || (held.opcode == opcode_t::array_remove && held.access_count == 2))) ||
+                (form == form_t::map_call && _map_has_destination(held)) ||
+                (form == form_t::span_call && (held.opcode == opcode_t::span_make || held.opcode == opcode_t::span_slice)) ||
+                (form == form_t::vector_call && vector_shape(held.opcode) != vector_shape_t::equal && vector_shape(held.opcode) != vector_shape_t::swizzle_write))
+            {
+                first_whole = 0; // the destination; a copy's source, its second, is read
+            }
+            if (form == form_t::call)
+            {
+                const signature_t &signature = program->functions.data[held.immediate].signature;
+                uint32_t parameters = 0;
+                for (uint32_t index = 0; index < signature.parameter_count; index++)
+                {
+                    parameters += is_structure(types[signature.first_type + index]) ? 1 : 0;
+                }
+                first_whole = parameters;
+            }
+            return first_whole;
+        }
+
+        bool writes_slot_whole(const program_t *program, const function_t *function, const instruction_t &row, uint32_t index)
+        {
+            form_t form = operation_info(row.opcode).form;
+            const access_t &access = function->accesses.data[row.first_access + index];
+            return index >= _first_whole(program, row) && (form == form_t::call || index == 0) && access.index_count == 0 &&
+                   (function->slots.data[access.slot].kind != slot_kind_t::element || form == form_t::element_reference);
+        }
+
         // A slot's writes (005/01 R18): a slot is read only where a whole write of it dominates the read, earlier in
         // its block or in a block that dominates its block, as the bytecode verifier holds it. An element slot's only
         // whole write is its binding: any other writes the element it is bound to, so it needs the binding first. A
@@ -2171,7 +2210,6 @@ namespace pyco_script
                 kept = kind != slot_kind_t::result || core::push(&results, slot);
             }
             verifier->refused = verifier->refused || !kept;
-            const type_t *types = verifier->program->types.data;
             uint32_t logged = 0;
             core::clear(&verifier->stack);
             kept = kept && core::push(&verifier->stack, 0u) && core::push(&verifier->stack, 0u);
@@ -2189,34 +2227,12 @@ namespace pyco_script
                     {
                         const instruction_t &held = function->instructions.data[instruction];
                         form_t form = operation_info(held.opcode).form;
-                        // The accesses read, from `reads`, and those written whole after them, from `whole`.
-                        uint32_t first_whole = held.access_count;
-                        if (form == form_t::copy || form == form_t::copy_constant || form == form_t::zero || form == form_t::make_case || form == form_t::unpack_case || form == form_t::join || form == form_t::slice || form == form_t::move ||
-                            form == form_t::find || form == form_t::trim || form == form_t::array_slice || form == form_t::array_split || form == form_t::array_record_load || form == form_t::array_record_pop ||
-                            form == form_t::fixed_record_load || form == form_t::fixed_slice || form == form_t::element_reference ||
-                            (form == form_t::array_call &&
-                             (held.opcode == opcode_t::array_last || held.opcode == opcode_t::array_index_of || held.opcode == opcode_t::array_reversed || (held.opcode == opcode_t::array_remove && held.access_count == 2))) ||
-                            (form == form_t::map_call && _map_has_destination(held)) ||
-                            (form == form_t::span_call && (held.opcode == opcode_t::span_make || held.opcode == opcode_t::span_slice)) ||
-                            (form == form_t::vector_call && vector_shape(held.opcode) != vector_shape_t::equal && vector_shape(held.opcode) != vector_shape_t::swizzle_write))
-                        {
-                            first_whole = 0; // the destination; a copy's source, its second, is read
-                        }
-                        if (form == form_t::call)
-                        {
-                            const signature_t &signature = verifier->program->functions.data[held.immediate].signature;
-                            uint32_t parameters = 0;
-                            for (uint32_t index = 0; index < signature.parameter_count; index++)
-                            {
-                                parameters += is_structure(types[signature.first_type + index]) ? 1 : 0;
-                            }
-                            first_whole = parameters;
-                        }
+                        // The accesses read, and those written whole after them (`_first_whole`).
+                        uint32_t first_whole = _first_whole(verifier->program, held);
                         for (uint32_t index = 0; index < held.access_count && kept; index++)
                         {
                             const access_t &access = function->accesses.data[held.first_access + index];
-                            bool whole = index >= first_whole && (form == form_t::call || index == 0) && access.index_count == 0 &&
-                                         (function->slots.data[access.slot].kind != slot_kind_t::element || form == form_t::element_reference);
+                            bool whole = writes_slot_whole(verifier->program, function, held, index);
                             if (!whole && written.data[access.slot] == UNWRITTEN)
                             {
                                 kept = _fail(verifier, block, instruction, "it reads, or writes a field of, a slot no whole write of it dominates");

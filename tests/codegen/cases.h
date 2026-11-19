@@ -43,6 +43,7 @@ void maps_run_alike_on_bytecode(pyco_script::test::context_t *context);
 void targets_with_bindings_run_alike(pyco_script::test::context_t *context);
 void a_type_holding_a_map_of_itself_runs_alike(pyco_script::test::context_t *context);
 void map_reference_loops_run_alike(pyco_script::test::context_t *context);
+void map_slots_read_out_keep_their_zeros_run_alike(pyco_script::test::context_t *context);
 void map_reference_bindings_run_alike(pyco_script::test::context_t *context);
 void maps_written_through_this_run_alike(pyco_script::test::context_t *context);
 void comparisons_charge_their_pairs(pyco_script::test::context_t *context);

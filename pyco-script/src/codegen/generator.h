@@ -174,7 +174,10 @@ namespace pyco_script
 
         // What an IR operation does to the memory slots its accesses name, for the entry's zeroing (plans/005-data 06
         // R41): a closed table with every operation listed, which a case holds to operations.inc; `unlisted`, an
-        // operation with no entry, is taken to write every slot it names.
+        // operation with no entry, is taken to write every slot it names. `_entry_zeros` drops a `zero` on its word,
+        // so an effect weaker than the operation's is a miscompile, never a cost (AQ291: a map's key read out as
+        // `reads` kept a slot's bit clear and dropped the zero of the slot sharing it); it asserts every whole write
+        // the IR's verifier counts (ir::writes_slot_whole) to be a write or a zeroing here.
         // - none: it names no slot; reads: it reads each; writes_first: it writes its first and reads the rest;
         // - writes_all: it may write each (a call's, a store's, an array's or a fixed array's change);
         // - zeroes: a whole slot's `zero` leaves it zero, a field's writes it; moves: it writes its first, and its

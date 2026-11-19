@@ -191,3 +191,14 @@ row("CL7 the VM reading the next constant's place (R41, AQ286)", 'pyco-script/sr
 row("CC1 a vector constant's place its zero cell again (AQ286)", VER,
     '                    places[index] = verified->_constant_bytes + entry[1];',
     '                    places[index] = reinterpret_cast<const uint8_t *>(&cells[index]);', suite_name='codegen', preset='sanitize')
+
+# ---- AQ291 (005-08-1e): a map's key or value read out into a slot writes it -----------------------------------------
+ALC = 'pyco-script/src/codegen/allocation.cpp'
+row("MK1 a map's key and value read out taken as read again, the zero after them dropped (AQ291)", ALC,
+    '            case ir::opcode_t::map_find:\n            case ir::opcode_t::map_next:\n                return _slot_effect_t::reads;',
+    '            case ir::opcode_t::map_find:\n            case ir::opcode_t::map_next:\n            case ir::opcode_t::map_key_at:\n            case ir::opcode_t::map_value_at:\n                return _slot_effect_t::reads;',
+    suite_name='codegen',
+    also=[(ALC, '            case ir::opcode_t::map_key_at:\n            case ir::opcode_t::map_value_at:\n            // A vector', '            // A vector')])
+row("IQ12 a field's copy taken for a whole write of its slot", 'pyco-script/src/ir/ir_verifier.cpp',
+    "return index >= _first_whole(program, row) && (form == form_t::call || index == 0) && access.index_count == 0 &&",
+    "return index >= _first_whole(program, row) && (form == form_t::call || index == 0) &&", suite_name="ir", rewritten=True)

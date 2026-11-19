@@ -50,6 +50,39 @@ void vector_programs_run_alike(test::context_t *context)
     }
 }
 
+void vector_constants_read_in_place_run_alike(test::context_t *context)
+{
+    // AQ286: a vector constant read in place, at the optimized level a host gets (its plain forms given), as a copy's
+    // source, each operand of a row, R23's splat, a map's key and an array method's argument; each program's one
+    // vector constant its last, so a read past its place meets no neighbour's bytes. Each reads it by
+    // `constant_address`, so the in-place read is what runs.
+    static const _vector_program_t PROGRAMS[] = {
+        {"a vec2 by value", "take :: function(v vec2) float {\n    return v.x + v.y * 10.0\n}\n\nmain :: function() float {\n    return take(vec2(1.5, 2.5))\n}\n"},
+        {"a vec3 by value", "take :: function(v vec3) float {\n    return v.x + v.y * 10.0 + v.z * 100.0\n}\n\nmain :: function() float {\n    return take(vec3(1.5, 2.5, 3.5))\n}\n"},
+        {"a vec4 by value", "take :: function(v vec4) float {\n    return v.x + v.y * 10.0 + v.z * 100.0 + v.w * 1000.0\n}\n\nmain :: function() float {\n    return take(vec4(1.5, 2.5, 3.5, 4.5))\n}\n"},
+        {"an ivec3 by value", "take :: function(v ivec3) int {\n    return v.x + v.y * 10 + v.z * 100\n}\n\nmain :: function() int {\n    return take(ivec3(1, 2, 3))\n}\n"},
+        {"a vec3 a row's second operand", "shift :: function(a vec3) vec3 {\n    return a + vec3(1.0, 2.0, 3.0)\n}\n\nmain :: function() (float, float, float) {\n    x := 0.5\n    r := shift(vec3(x, x, x))\n    return r.x, r.y, r.z\n}\n"},
+        {"a vec4 a row's first operand", "shift :: function(a vec4) vec4 {\n    return vec4(1.0, 2.0, 3.0, 4.0) - a\n}\n\nmain :: function() (float, float) {\n    x := 0.5\n    r := shift(vec4(x, x, x, x))\n    return r.x, r.w\n}\n"},
+        {"an ivec3 a row's either operand", "scale :: function(a ivec3) ivec3 {\n    return a * ivec3(2, 3, 4) + ivec3(2, 3, 4) % a\n}\n\nmain :: function() (int, int, int) {\n    x := 3\n    r := scale(ivec3(x, x, x))\n    return r.x, r.y, r.z\n}\n"},
+        {"a vec2 a clamp's bounds", "bound :: function(a vec2) vec2 {\n    return clamp(a, vec2(-1.0, -2.0), vec2(1.0, 2.0))\n}\n\nmain :: function() (float, float) {\n    x := 5.0\n    r := bound(vec2(x, -x))\n    return r.x, r.y\n}\n"},
+        {"a vec3 splat in min", "low :: function(a vec3) vec3 {\n    return min(a, 0.5)\n}\n\nmain :: function() (float, float, float) {\n    x := 0.25\n    r := low(vec3(x, 2.0 * x + 1.0, x))\n    return r.x, r.y, r.z\n}\n"},
+        {"a vec4 splat in max", "high :: function(a vec4) vec4 {\n    return max(a, 0.5)\n}\n\nmain :: function() (float, float) {\n    x := 0.25\n    r := high(vec4(x, 4.0 * x, x, x))\n    return r.x, r.y\n}\n"},
+        {"an ivec3 splat in clamp", "bound :: function(a ivec3) ivec3 {\n    return clamp(a, -1, 1)\n}\n\nmain :: function() (int, int, int) {\n    x := 5\n    r := bound(ivec3(x, -x, 0))\n    return r.x, r.y, r.z\n}\n"},
+        {"an ivec3 a map's key", "main :: function() (int, int) {\n    seen := [ivec3: int]{}\n    x := 4\n    seen[ivec3(x, 1, 2)] = 3\n    return seen[ivec3(4, 1, 2)] ?? 7, seen.length()\n}\n"},
+        {"a vec3 an array method's argument", "main :: function() (float, int) {\n    items := []vec3{}\n    items.push(vec3(1.5, 2.5, 3.5))\n    return items[0].y + items[0].z, items.length()\n}\n"},
+    };
+    for (const _vector_program_t &program : PROGRAMS)
+    {
+        uint32_t reads = opcodes_in(context, program.text, true, bytecode::opcode_t::constant_address);
+        if (reads == 0)
+        {
+            printf("%s: no constant read in place\n", program.name);
+        }
+        PYCO_SCRIPT_CHECK(context, reads > 0);
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, program.text, program.name));
+    }
+}
+
 void compound_writes_through_an_element_run_alike(test::context_t *context)
 {
     // AQ282: the IR suite's compound writes through an element, each run alike on the three engines.

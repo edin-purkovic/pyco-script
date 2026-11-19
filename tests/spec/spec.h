@@ -235,6 +235,10 @@ namespace pyco_script
             uint64_t map_seed; // the seed the VM's run hashes its maps' keys under (005/07 R21): 0, the judge's
             interpreter::outcome_t optimized;      // the optimized run's, which is `outcome` when nothing is `internal`
             bytecode::verified_program_t bytecode; // the entry's program's at O0, which the optimized one names alike (AQ10)
+            // Each function's form as built, copied before the passes, as the compiler keeps it, `plain_count` of them:
+            // the optimized program's bytecode is generated with them, the bytecode a host gets (AQ286).
+            core::array_t<ir::function_t> plain;
+            uint32_t plain_count;
             core::string_builder_t internal;       // why it could not run, or ran unlike itself: the verifier's first violation,
                                                    // a pass's, the IR's flaw, or how the optimized run differs
         };

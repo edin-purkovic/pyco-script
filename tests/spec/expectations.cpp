@@ -296,11 +296,11 @@ namespace pyco_script
         // to the same code (R7), and its entry run by the evaluator, ending as the IR interpreter's run on that IR did.
         // A difference, a limit met (no compiled example meets one), or codegen's own fault, is `internal`'s text. The
         // bytecode is `program`, which the caller destroys. False when an allocator refused.
-        static bool _run_bytecode(compiled_t *compiled, const interpreter::outcome_t *expected, const char *prefix, bytecode::verified_program_t *program)
+        static bool _run_bytecode(compiled_t *compiled, const interpreter::outcome_t *expected, const char *prefix, bytecode::verified_program_t *program, core::view_t<const ir::function_t> plain = {})
         {
             interpreter::limits_t limits = {.recursion_limit = RUNNER_RECURSION_LIMIT, .step_budget = RUNNER_STEP_BUDGET};
             core::string_builder_t difference = {.bytes = {.allocator = compiled->allocator}};
-            differential::compared_t compared = differential::run_alike(compiled->allocator, &compiled->ir, &compiled->registry, static_cast<uint32_t>(compiled->ir.entry), limits, expected, program, &difference);
+            differential::compared_t compared = differential::run_alike(compiled->allocator, &compiled->ir, &compiled->registry, static_cast<uint32_t>(compiled->ir.entry), limits, expected, program, &difference, nullptr, plain);
             bool kept = compared != differential::compared_t::refused;
             if (compared == differential::compared_t::different || compared == differential::compared_t::limited)
             {
@@ -332,8 +332,18 @@ namespace pyco_script
             {
                 return core::append(&compiled->internal, core::text("bytecode lacks a capability the program uses: ")) && core::append(&compiled->internal, ir::capability_name(built.lacking));
             }
+            // Each function copied first, as built, as the compiler does (AQ286).
+            if (!core::resize(&compiled->plain, compiled->ir.functions.count))
+            {
+                return false;
+            }
             for (uint32_t function = 0; function < compiled->ir.functions.count; function++)
             {
+                if (!ir::copy_function(&compiled->plain.data[function], &compiled->ir.functions.data[function], compiled->allocator))
+                {
+                    return false;
+                }
+                compiled->plain_count++;
                 ir::verified_t verified = ir::optimize(&compiled->ir, function, &compiled->internal);
                 if (verified != ir::verified_t::held)
                 {
@@ -374,7 +384,7 @@ namespace pyco_script
             }
             // AQ10: the optimized program's bytecode names its functions as O0's does.
             bytecode::verified_program_t program = {};
-            kept = _run_bytecode(compiled, &compiled->optimized, "the optimized program's bytecode: ", &program);
+            kept = _run_bytecode(compiled, &compiled->optimized, "the optimized program's bytecode: ", &program, {.data = compiled->plain.data, .count = compiled->plain_count});
             core::string_builder_t named = {.bytes = {.allocator = compiled->allocator}};
             if (kept && compiled->internal.bytes.count == 0 && !differential::named_alike(bytecode::program(&compiled->bytecode), bytecode::program(&program), &named))
             {
@@ -563,6 +573,8 @@ namespace pyco_script
             compiled->vm_has_message = false;
             compiled->optimized = {.allocator = allocator};
             compiled->bytecode = {};
+            compiled->plain = {.allocator = allocator};
+            compiled->plain_count = 0;
             compiled->internal = {.bytes = {.allocator = allocator}};
             const example_t &shown = specification->examples.data[example];
             _example_source_t files = {.specification = specification, .example = &shown};
@@ -1128,6 +1140,12 @@ namespace pyco_script
             core::destroy(&compiled->vm_elements);
             core::destroy(&compiled->vm_message);
             bytecode::destroy(&compiled->bytecode);
+            for (uint32_t function = 0; function < compiled->plain_count; function++)
+            {
+                ir::_destroy_body(&compiled->plain.data[function]);
+            }
+            core::destroy(&compiled->plain);
+            compiled->plain_count = 0;
             interpreter::destroy(&compiled->optimized);
             interpreter::destroy(&compiled->outcome);
             ir::destroy(&compiled->ir);

@@ -372,6 +372,12 @@ bool optimize_program(built_program_t *built)
     return built->built;
 }
 
+core::view_t<const ir::function_t> plain_forms(const built_program_t *built)
+{
+    bool whole = built->plain_count > 0 && built->plain_count == built->ir.functions.count;
+    return {.data = whole ? built->plain.data : nullptr, .count = whole ? built->plain_count : 0};
+}
+
 bool run_pass_on(built_program_t *built, ir::pass_t pass)
 {
     for (uint32_t function = 0; function < built->ir.functions.count && built->built; function++)

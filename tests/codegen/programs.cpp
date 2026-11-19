@@ -44,7 +44,7 @@ bool bytecode_runs_alike(test::context_t *context, built_program_t *built, const
     {
         PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the interpreter did not run it")));
     }
-    differential::compared_t compared = alike ? differential::run_alike(context->allocator, &built->ir, &built->registry, entry, limits, &expected, program, difference) : differential::compared_t::refused;
+    differential::compared_t compared = alike ? differential::run_alike(context->allocator, &built->ir, &built->registry, entry, limits, &expected, program, difference, nullptr, plain_forms(built)) : differential::compared_t::refused;
     if (alike && compared != differential::compared_t::alike)
     {
         PYCO_SCRIPT_UNUSED(core::append(difference, core::text(" (compared ")) && core::append_unsigned(difference, static_cast<uint32_t>(compared)) && core::append(difference, core::text(")")));

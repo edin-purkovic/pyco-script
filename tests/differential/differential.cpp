@@ -707,7 +707,8 @@ namespace pyco_script
             return one->size == other->size && memcmp(one->block, other->block, one->size) == 0;
         }
 
-        compared_t generates_alike(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, bytecode::verified_program_t *program, core::string_builder_t *difference)
+        compared_t generates_alike(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, bytecode::verified_program_t *program, core::string_builder_t *difference,
+                                   core::view_t<const ir::function_t> plain)
         {
             // Codegen's diagnostics are its limits', which `limited` says.
             diagnostics::list_t diagnostics = {.allocator = allocator};
@@ -717,11 +718,11 @@ namespace pyco_script
             const allocator_t *second_filling = filling(&second_fill);
             bytecode::verified_program_t first = {};
             bytecode::verified_program_t second = {};
-            bytecode::verified_program_t plain = {};
-            compared_t compared = _generated(codegen::generate(first_filling, ir, registry, &diagnostics, &first, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0}), difference);
+            bytecode::verified_program_t undebugged = {};
+            compared_t compared = _generated(codegen::generate(first_filling, ir, registry, &diagnostics, &first, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .unoptimized = plain}), difference);
             if (compared == compared_t::alike)
             {
-                compared = _generated(codegen::generate(second_filling, ir, registry, &diagnostics, &second, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0}), difference);
+                compared = _generated(codegen::generate(second_filling, ir, registry, &diagnostics, &second, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .unoptimized = plain}), difference);
             }
             if (compared == compared_t::alike && !_same_block(bytecode::program(&first), bytecode::program(&second)))
             {
@@ -731,7 +732,7 @@ namespace pyco_script
             // The caller's copy, on its own allocator, is the same bytes again.
             if (compared == compared_t::alike)
             {
-                compared = _generated(codegen::generate(allocator, ir, registry, &diagnostics, program, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0}), difference);
+                compared = _generated(codegen::generate(allocator, ir, registry, &diagnostics, program, difference, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .unoptimized = plain}), difference);
             }
             if (compared == compared_t::alike && !_same_block(bytecode::program(program), bytecode::program(&first)))
             {
@@ -740,12 +741,12 @@ namespace pyco_script
             }
             if (compared == compared_t::alike)
             {
-                compared = _generated(codegen::generate(allocator, ir, registry, &diagnostics, &plain, difference, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = 0}), difference);
+                compared = _generated(codegen::generate(allocator, ir, registry, &diagnostics, &undebugged, difference, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .unoptimized = plain}), difference);
             }
             for (uint32_t function = 0; compared == compared_t::alike && function < bytecode::function_count(bytecode::program(program)); function++)
             {
                 bytecode::function_t with = bytecode::function(bytecode::program(program), function);
-                bytecode::function_t without = bytecode::function(bytecode::program(&plain), function);
+                bytecode::function_t without = bytecode::function(bytecode::program(&undebugged), function);
                 if (with.code.count != without.code.count || memcmp(with.code.data, without.code.data, with.code.count * sizeof(uint32_t)) != 0 || with.frame_size != without.frame_size)
                 {
                     PYCO_SCRIPT_UNUSED(core::append(difference, core::text("debug info changes function ")) && core::append_unsigned(difference, function) && core::append(difference, core::text("'s code")));
@@ -759,15 +760,15 @@ namespace pyco_script
             }
             bytecode::destroy(&first);
             bytecode::destroy(&second);
-            bytecode::destroy(&plain);
+            bytecode::destroy(&undebugged);
             diagnostics::destroy(&diagnostics);
             return compared;
         }
 
         compared_t run_alike(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, uint32_t entry, const interpreter::limits_t &limits, const interpreter::outcome_t *expected,
-                             bytecode::verified_program_t *program, core::string_builder_t *difference, input_work_t *work)
+                             bytecode::verified_program_t *program, core::string_builder_t *difference, input_work_t *work, core::view_t<const ir::function_t> plain)
         {
-            compared_t compared = generates_alike(allocator, ir, registry, program, difference);
+            compared_t compared = generates_alike(allocator, ir, registry, program, difference, plain);
             if (compared == compared_t::alike)
             {
                 work_allocator_t evaluator_work = {.parent = allocator, .work = work == nullptr ? nullptr : &work->evaluator, .view = {}};

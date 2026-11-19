@@ -4,12 +4,26 @@
 # snapshots/<name>.sha256 and the diff snapshots/<name>.diff; the files deleted against HEAD (none expected) named, their
 # removal in the diff, since a tar holds no deletion; the tar unpacked into a fresh directory and checked against the
 # manifest; and the sources hash, each file of the hashed set in LC_ALL=C order, as the notes give it.
+# The dispatch check (AQ285, AQ286): when the cut changes a file the VM's object is built from (vm.cpp and every file
+# its compile reads, from the dependency file of build/dev's last build of it, else anything under pyco-script/; or the
+# build's CMake files), it builds that object with dev's and with release's flags in a copy of HEAD with the cut's files
+# over it, runs dispatch_check.py on each (release with its --copied-most bound) through ctest's entry, and writes both
+# figures at the top of snapshots/<name>.md, under its title, so a note never says the VM is unchanged without them.
+# A figure that does not hold is checked again on HEAD's own object: the cut is refused unless HEAD's does not hold
+# either and the cut's count of dispatches through a copy of pc is no greater, both figures then given and the note
+# saying so. A reading cut (`reading`) runs both checks and writes both figures, held or NOT HELD, and is never refused.
+# (005-08-1: a whole cut that left vm.cpp alone ran no check, and release's figure had been 275 of 557 against the
+# bound 24 since the reading cut; 005-08-1c: the fix of a defect on such a base, the auditor's ruling on AQ286.) Write
+# the note before the cut, since the figures go into it.
 # Usage: bash tools/verification/snapshot.sh <name, e.g. 004-00> <the HEAD it is cut against> <scratch directory>
-# The scratch directory holds the hash lists and the unpacked copy.
+#   [reading]
+# The scratch directory holds the hash lists, the unpacked copy and the dispatch check's copy and logs.
 set -u
 export LC_ALL=C
 NAME=$1
 HEAD_GIVEN=$2
+READING=${4:-}
+[ -z "$READING" ] || [ "$READING" = reading ] || { echo "the fourth argument is \`reading\` or nothing"; exit 1; }
 mkdir -p "$3" || exit 1
 D=$(cd "$3" && pwd)
 cd "$(dirname "$0")/../.." || exit 1
@@ -23,6 +37,95 @@ added=$(git ls-files --others --exclude-standard -- . ':(exclude)plans' ':(exclu
 files=$(printf '%s\n' $changed $added | sort)
 echo "$(echo "$changed" | grep -c .) changed, $(echo "$added" | grep -c .) new, $(echo "$deleted" | grep -c .) deleted"
 echo "deleted: $(echo $deleted)"
+# The dispatch check first, so a refused cut writes no snapshot.
+depfile=build/dev/CMakeFiles/pyco-script-vm.dir/pyco-script/src/vm/vm.cpp.o.d
+if [ -s "$depfile" ]; then
+    vm_reads=$(python3 -I - "$depfile" "$REPO" <<'PYTHON'
+import os, sys
+text = open(sys.argv[1]).read().replace('\\\n', ' ')
+repo = os.path.realpath(sys.argv[2])
+for word in text.split(':', 1)[1].split():
+    path = os.path.realpath(word)
+    if path.startswith(repo + os.sep):
+        print(os.path.relpath(path, repo))
+PYTHON
+)
+    vm_source="the dependency file of build/dev's VM object"
+else
+    vm_reads=$(printf '%s\n' $files $deleted | grep -E '^pyco-script/' || true)
+    vm_source="anything under pyco-script/, build/dev holding no dependency file of the VM's object"
+fi
+vm_inputs=$(printf '%s\n' $files $deleted | grep -E '^cmake/|^CMakeLists\.txt$|^CMakePresets\.json$|/CMakeLists\.txt$' || true)
+vm_inputs=$(printf '%s\n' $vm_inputs $(printf '%s\n' $files $deleted | grep -Fxf <(printf '%s\n' $vm_reads pyco-script/src/vm/vm.cpp) || true) | sort -u | grep . || true)
+# _dispatch <tree> <label> <logs prefix> <preset>: the VM's object of <tree> built with <preset>'s flags and checked;
+# prints "held|NOT HELD <count> <figure>".
+_dispatch() {
+    if ! (cd "$1" && cmake --preset $4 > "$3_configure_$4.log" 2>&1) ||
+        ! bash tools/verification/gated.sh "$D/gate_$NAME.log" "$NAME's $2 $4 VM object (dispatch check)" dev 1 cmake --build "$1/build/$4" -j 4 --target pyco-script-vm-stamp > "$3_build_$4.log" 2>&1; then
+        echo "unbuilt"
+        return
+    fi
+    (cd "$1/build/$4" && perl -e 'alarm 120; exec @ARGV' ctest -V -R '^pyco-script-dispatch-check$' > "$3_check_$4.log" 2>&1)
+    local figure count
+    figure=$(grep -oE '[0-9]+ of [0-9]+ dispatches through a copy of pc' "$3_check_$4.log" | head -1)
+    count=$(echo "$figure" | cut -d' ' -f1)
+    if grep -qE '100% tests passed, 0 tests failed out of 1' "$3_check_$4.log"; then
+        echo "held ${count:-?} $figure"
+    else
+        echo "NOT ${count:-?} $figure"
+    fi
+}
+if [ -n "$vm_inputs" ]; then
+    C=$D/dispatch_$NAME
+    rm -rf "${C:?}" && mkdir -p "$C/tree" || exit 1
+    git archive HEAD | tar -x -C "$C/tree" && COPYFILE_DISABLE=1 tar -cf - $files | tar -x -C "$C/tree" || { echo "the dispatch check's copy could not be made: the cut is refused"; exit 1; }
+    for path in $deleted; do rm -f "$C/tree/$path"; done
+    refused=no
+    below=no
+    figures=""
+    for preset in dev release; do
+        result=$(_dispatch "$C/tree" cut "$C/cut" $preset)
+        [ "$result" != unbuilt ] || { echo "dispatch check ($preset): the VM's object did not build ($C/cut_build_$preset.log): the cut is refused"; exit 1; }
+        figure=${result#* * }
+        if [ "${result%% *}" = held ]; then
+            line="$preset: held, $figure"
+        else
+            count=$(echo "$result" | cut -d' ' -f2)
+            if [ ! -d "$C/base" ]; then
+                mkdir -p "$C/base" && git archive HEAD | tar -x -C "$C/base" || { echo "HEAD's copy could not be made: the cut is refused"; exit 1; }
+            fi
+            base=$(_dispatch "$C/base" "HEAD's" "$C/base" $preset)
+            base_count=$(echo "$base" | cut -d' ' -f2)
+            base_figure=${base#* * }
+            if [ "${base%% *}" = NOT ] && [ "$count" -le "$base_count" ] 2>/dev/null; then
+                line="$preset: NOT HELD, $figure, no worse than HEAD's own, NOT HELD, $base_figure ($C/cut_check_$preset.log, $C/base_check_$preset.log)"
+                below=yes
+            else
+                line="$preset: NOT HELD, $figure; HEAD's: $base ($C/cut_check_$preset.log)"
+                refused=yes
+            fi
+        fi
+        echo "dispatch check, $line"
+        figures="$figures- $line
+"
+    done
+    if [ "$refused" = yes ] && [ "$READING" != reading ]; then
+        echo "the dispatch check does not hold, and HEAD's own figure does not excuse it: the cut is refused"
+        exit 1
+    fi
+    state=""
+    [ "$refused" = yes ] && state=", NOT HELD at a reading cut"
+    [ "$below" = yes ] && state="$state, a figure NOT HELD on HEAD as well, the cut's no worse (AQ286's rule)"
+    # The figures at the note's top, under its title (a note not yet written is begun with them).
+    section=$(printf '**The dispatch check** (snapshot.sh, AQ285, AQ286): the VM'"'"'s object built in a copy of %s with the cut'"'"'s files,\n%s of the files it is built from changed (by %s)%s:\n\n%s' "$head" "$(echo $vm_inputs | wc -w | tr -d ' ')" "$vm_source" "$state" "$figures")
+    if [ -s snapshots/$NAME.md ]; then
+        { head -n 1 snapshots/$NAME.md; printf '\n%s\n' "$section"; tail -n +2 snapshots/$NAME.md; } > snapshots/$NAME.md.tmp && mv snapshots/$NAME.md.tmp snapshots/$NAME.md
+    else
+        printf '# %s\n\n%s\n' "$NAME" "$section" > snapshots/$NAME.md
+    fi
+else
+    echo "dispatch check: no file the VM's object is built from changed (by $vm_source)"
+fi
 shasum -a 256 $files > $D/tree_$NAME.sha
 find pyco-script tests cmake benchmarks docs/language CMakeLists.txt CMakePresets.json -type f ! -name .DS_Store | sort | xargs shasum -a 256 > $D/sources_$NAME.sha
 echo "sources: $(wc -l < $D/sources_$NAME.sha | tr -d ' ') files, together $(shasum -a 256 $D/sources_$NAME.sha | cut -d' ' -f1)"

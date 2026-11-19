@@ -3962,7 +3962,8 @@ static void _print_census(const core::array_t<_corpus_block_t> *blocks)
 }
 
 // The corpus: each example that compiles, its bytecode at O0 as the spec's run made it, and at the optimized level,
-// generated again from the IR the run optimized in place. False when an allocator refused.
+// generated again from the IR the run optimized in place, with its plain forms, as a host gets it (AQ286). False when
+// an allocator refused.
 static bool _gather(test::context_t *context, const spec::specification_t *specification, core::array_t<_corpus_block_t> *blocks)
 {
     bool kept = true;
@@ -3977,7 +3978,8 @@ static bool _gather(test::context_t *context, const spec::specification_t *speci
             diagnostics::list_t list = {.allocator = context->allocator};
             core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
             bytecode::verified_program_t optimized = {};
-            if (kept && codegen::generate(context->allocator, &compiled.ir, &compiled.registry, &list, &optimized, &message, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0}) == codegen::generated_t::generated)
+            if (kept && codegen::generate(context->allocator, &compiled.ir, &compiled.registry, &list, &optimized, &message,
+                                                 {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .unoptimized = {.data = compiled.plain.data, .count = compiled.plain_count == compiled.ir.functions.count ? compiled.plain_count : 0}}) == codegen::generated_t::generated)
             {
                 kept = core::push(blocks, _corpus_block_t{.example = example, .optimized = true, .program = optimized});
                 optimized = {};

@@ -1652,10 +1652,14 @@ namespace pyco_script
             // `_array_bytes` bytes; `_array_headers` each array's, or null for an empty one, whose word is 0.
             uint8_t *_arrays;
             array_header_t **_array_headers;
-            // Each struct constant's cell (plans/005-data 06 R41): for a string's or an array's constant, the word a
-            // `copy_constant` of it leaves in a slot, its program string's or array's address, or 0; for any other, 0.
-            // `constant_address` gives a cell's address, a read-only reference the verifier lets no row write.
+            // Each struct constant's cell (plans/005-data 06 R41): for a string's, an array's or a map's constant, the
+            // word a `copy_constant` of it leaves in a slot, its program string's, array's or map's address, or 0; for
+            // any other, 0.
             uint64_t *_constant_cells;
+            // Each struct constant's place, what `constant_address` gives, a read-only reference the verifier lets no
+            // row write (AQ286): a string's, an array's or a map's cell; a vector's own bytes in the block (005/08
+            // R23); null for any other, which the verifier lets no `constant_address` name.
+            const uint8_t **_constant_places;
             // The block's struct constants and strings as the run reads them, inline (06 R27): each constant's record,
             // offset and size, three words, and their bytes; each string's offset in `_strings`.
             const uint32_t *_constant_entries;
@@ -1716,11 +1720,19 @@ namespace pyco_script
             return {.record = entry[0], .bytes = {.data = verified->_constant_bytes + entry[1], .count = entry[2]}, .references = {.data = verified->_constant_references + 3 * entry[3], .count = 3 * entry[4]}};
         }
 
-        // A struct constant's cell (R41), the address `constant_address` puts in its register.
+        // A struct constant's cell (R41): a string's, an array's or a map's word, as a slot of its record holds it.
         inline const uint64_t *constant_cell(const verified_program_t *verified, uint32_t index)
         {
             PYCO_SCRIPT_ASSERT(index < verified->_constant_count, "a struct constant of the program");
             return verified->_constant_cells + index;
+        }
+
+        // A struct constant's place (AQ286), the address `constant_address` puts in its register: its cell, or a
+        // vector's own bytes.
+        inline const uint8_t *constant_place(const verified_program_t *verified, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < verified->_constant_count, "a struct constant of the program");
+            return verified->_constant_places[index];
         }
 
         inline const string_header_t *string(const verified_program_t *verified, uint32_t index)

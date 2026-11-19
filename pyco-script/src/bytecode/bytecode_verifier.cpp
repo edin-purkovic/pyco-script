@@ -2231,15 +2231,17 @@ namespace pyco_script
             case format_t::constant_address:
             {
                 // A string's, an array's or a map's constant of one word and no node, the cell the verified program
-                // makes (R41, 07); or a vector's of its components' bytes and no node, a splat read in place by a
-                // vector's row (005/08 R23), which holds it to no destination.
+                // makes (R41, 07); or a vector's of its record's size and no node, at its record's alignment, its own
+                // bytes, the place the verified program gives it (005/08 R23, AQ286), read in place by a vector's row
+                // or a copy. Every other constant has no place, so none is named here.
                 if (instruction.word >= verifier->memory_constant_count)
                 {
                     return _rejected(verifier, rule_t::record_index, index, at);
                 }
                 const uint32_t *entry = verifier->memory_constants + 5 * instruction.word;
                 bool cell = (_is_string(verifier, entry[0]) || _is_array(verifier, entry[0]) || _is_map(verifier, entry[0])) && entry[2] == sizeof(uint64_t);
-                bool vector = _is_vector(verifier, entry[0]) && entry[2] == sizeof(uint32_t) * _fields_of(verifier, entry[0]).count;
+                layout_t layout = verifier->layouts.data[entry[0]];
+                bool vector = _is_vector(verifier, entry[0]) && entry[2] == layout.size && entry[1] % layout.alignment == 0;
                 if (!(cell || vector) || entry[4] != 0)
                 {
                     return _rejected(verifier, rule_t::constant_cell, index, at);
@@ -6896,8 +6898,11 @@ namespace pyco_script
 
         // Each struct constant's cell (plans/005-data 06 R41, 07), after the arrays and the maps, whose words a cell
         // may hold: a string's, an array's or a map's constant, one word with no node reference, copied and translated
-        // as `copy_constant` leaves it in a slot (`_translate_words`); every other constant's cell 0, which no
-        // `constant_address` names (the verifier).
+        // as `copy_constant` leaves it in a slot (`_translate_words`); every other constant's cell 0. And each
+        // constant's place, what `constant_address` gives (AQ286): such a constant's cell; a vector's own bytes in the
+        // block, its components with no node, which no word of it needs translating (005/08 R23), at a multiple of 8
+        // from the block's start, which the allocator aligns to 8 (`_check_memory_records`), so at its record's
+        // alignment; and null for every other, which the verifier lets no `constant_address` name.
         static bool _make_cells(verified_program_t *verified)
         {
             uint32_t count = verified->_constant_count;
@@ -6906,20 +6911,30 @@ namespace pyco_script
                 return true;
             }
             uint64_t *cells = static_cast<uint64_t *>(core::allocate(verified->_allocator, sizeof(uint64_t) * count, alignof(uint64_t)));
-            if (cells == nullptr)
+            const uint8_t **places = static_cast<const uint8_t **>(core::allocate(verified->_allocator, sizeof(const uint8_t *) * count, alignof(const uint8_t *)));
+            if (cells == nullptr || places == nullptr)
             {
+                core::free(verified->_allocator, cells, sizeof(uint64_t) * count, alignof(uint64_t));
+                core::free(verified->_allocator, places, sizeof(const uint8_t *) * count, alignof(const uint8_t *));
                 return false;
             }
             verified->_constant_cells = cells;
+            verified->_constant_places = places;
             for (uint32_t index = 0; index < count; index++)
             {
                 const uint32_t *entry = verified->_constant_entries + 5 * index;
                 counting_t counting = verified->_counting[entry[0]];
                 cells[index] = 0;
+                places[index] = nullptr;
                 if ((counting == counting_t::string || counting == counting_t::array || counting == counting_t::map) && entry[2] == sizeof(uint64_t) && entry[4] == 0)
                 {
                     memcpy(&cells[index], verified->_constant_bytes + entry[1], sizeof(uint64_t));
                     _translate_words(verified, entry[0], reinterpret_cast<uint8_t *>(&cells[index]));
+                    places[index] = reinterpret_cast<const uint8_t *>(&cells[index]);
+                }
+                else if (record(&verified->_program, entry[0]).kind == record_kind_t::vector && entry[2] == verified->_layouts[entry[0]].size && entry[4] == 0)
+                {
+                    places[index] = verified->_constant_bytes + entry[1];
                 }
             }
             return true;
@@ -7071,6 +7086,7 @@ namespace pyco_script
                          ._arrays = nullptr,
                          ._array_headers = nullptr,
                          ._constant_cells = nullptr,
+                         ._constant_places = nullptr,
                          ._array_bytes = 0,
                          ._array_count = 0,
                          ._maps = nullptr,
@@ -7161,6 +7177,7 @@ namespace pyco_script
             if (verified->_constant_cells)
             {
                 core::free(verified->_allocator, verified->_constant_cells, sizeof(uint64_t) * verified->_constant_count, alignof(uint64_t));
+                core::free(verified->_allocator, verified->_constant_places, sizeof(const uint8_t *) * verified->_constant_count, alignof(const uint8_t *));
             }
             if (verified->_layouts)
             {

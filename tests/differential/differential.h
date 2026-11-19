@@ -86,8 +86,11 @@ namespace pyco_script
         // Generates `ir` into bytecode with debug info twice, on allocators that set every fresh byte to complementary
         // fills, so a byte either leaves unwritten differs, the two blocks the same bytes (R8); then on `allocator`,
         // the same bytes again, into `program`, which the caller destroys; and once without debug info, every
-        // function's code the same words (R7). Anything but alike leaves `program` empty.
-        compared_t generates_alike(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, bytecode::verified_program_t *program, core::string_builder_t *difference);
+        // function's code the same words (R7). Anything but alike leaves `program` empty. An optimized program's
+        // `plain` forms, each function as built, are given as the compiler gives them, so the bytecode is the one a
+        // host gets, its constants read in place and its entry zeroing dropped (AQ286); none at O0.
+        compared_t generates_alike(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, bytecode::verified_program_t *program, core::string_builder_t *difference,
+                                   core::view_t<const ir::function_t> plain = {});
 
         // Whether a VM run, which `ran` and `context`'s report and `results` give, ended as an evaluator's run of the
         // same entry did: the same trap in the same function at the same offset and range, or the same results, after
@@ -202,7 +205,7 @@ namespace pyco_script
         // With `work`, an input's (AQ200), the evaluator's run takes its evaluator side and the VM's its VM side; one
         // its side refused is `work_capped`.
         compared_t run_alike(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, uint32_t entry, const interpreter::limits_t &limits, const interpreter::outcome_t *expected,
-                             bytecode::verified_program_t *program, core::string_builder_t *difference, input_work_t *work = nullptr);
+                             bytecode::verified_program_t *program, core::string_builder_t *difference, input_work_t *work = nullptr, core::view_t<const ir::function_t> plain = {});
 
         // Whether one program's bytecode at O0 and optimized names its functions alike (plans/003 08 AQ10): the same
         // functions by the same names, and each name found by `find` in both or in neither, at one index, since

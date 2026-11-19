@@ -26,6 +26,7 @@ void types_holding_arrays_of_themselves_run_alike(pyco_script::test::context_t *
 // vector_tests.cpp (plans/005-data 08)
 void vector_programs_run_alike(pyco_script::test::context_t *context);
 void a_constant_splat_costs_no_row(pyco_script::test::context_t *context);
+void vector_constants_read_in_place_run_alike(pyco_script::test::context_t *context);
 void compound_writes_through_an_element_run_alike(pyco_script::test::context_t *context);
 void deep_trees_run_alike(pyco_script::test::context_t *context);
 void text_forms_of_many_fields_of_one_type_run_alike(pyco_script::test::context_t *context);

@@ -4251,7 +4251,7 @@ namespace pyco_script
 #define PYCO_SCRIPT_VM_BODY_constant_address(format, page, result, operands, evaluation, kind, other)                \
     {                                                                                                                \
         _check<format_t::constant_address, page_t::extended, type_class_t::none>(net, pc, registers);                \
-        registers[_a(word)] = reinterpret_cast<uint64_t>(bytecode::constant_cell(context->program, pc[1]));          \
+        registers[_a(word)] = reinterpret_cast<uint64_t>(bytecode::constant_place(context->program, pc[1]));         \
         pc += _WORDS<format_t::constant_address, page_t::extended>;                                                  \
         PYCO_SCRIPT_VM_NEXT();                                                                                       \
     }

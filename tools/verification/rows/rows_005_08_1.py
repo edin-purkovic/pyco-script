@@ -182,3 +182,12 @@ row("CE3 an element's compound write through another element bound for writing b
 row("CE4 a vector's compound write through an element bound for writing before its value (AQ282)", BLD,
     'if (_kind(builder, target) == node_kind_t::postfix && end > 1 && _through_element(builder, target, end))',
     'if (_kind(builder, target) == node_kind_t::postfix && end > 1 && _through_element(builder, target, 0))', suite_name='ir')
+
+# ---- AQ286 (005-08-1c): a vector constant read in place -----------------------------------------------------------
+VER = 'pyco-script/src/bytecode/bytecode_verifier.cpp'
+row("CL7 the VM reading the next constant's place (R41, AQ286)", 'pyco-script/src/vm/vm.cpp',
+    'bytecode::constant_place(context->program, pc[1]));         \\', 'bytecode::constant_place(context->program, pc[1] + 1));     \\',
+    suite_name='vm', rewritten=True)
+row("CC1 a vector constant's place its zero cell again (AQ286)", VER,
+    '                    places[index] = verified->_constant_bytes + entry[1];',
+    '                    places[index] = reinterpret_cast<const uint8_t *>(&cells[index]);', suite_name='codegen', preset='sanitize')

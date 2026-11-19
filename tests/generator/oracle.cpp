@@ -52,7 +52,7 @@ static bool _pressure_limited(const allocator_t *allocator, const generator::pro
     diagnostics::list_t list = {.allocator = allocator};
     bytecode::verified_program_t generated = {};
     core::string_builder_t message = {.bytes = {.allocator = allocator}};
-    codegen::generated_t outcome = codegen::generate(allocator, &built->ir, &built->registry, &list, &generated, &message, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0});
+    codegen::generated_t outcome = codegen::generate(allocator, &built->ir, &built->registry, &list, &generated, &message, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0, .unoptimized = plain_forms(built)});
     bool limited = outcome == codegen::generated_t::limited && diagnostics::finish(&list, &built->registry) && diagnostics::count(&list) > 0;
     for (uint32_t index = 0; limited && index < diagnostics::count(&list); index++)
     {
@@ -233,7 +233,7 @@ static bool _level(const allocator_t *allocator, const generator::program_t *pro
     }
     bytecode::verified_program_t generated = {};
     core::string_builder_t difference = {.bytes = {.allocator = allocator}};
-    differential::compared_t compared = differential::run_alike(allocator, &built->ir, &built->registry, entry, LIMITS, expected, &generated, &difference, &report->work);
+    differential::compared_t compared = differential::run_alike(allocator, &built->ir, &built->registry, entry, LIMITS, expected, &generated, &difference, &report->work, plain_forms(built));
     report->runs += 3;
     bool going = false;
     if (compared == differential::compared_t::limited)

@@ -387,7 +387,7 @@ static uint32_t _runs_unpaid = 0;      // the runs the input's unpaid work passe
 static uint32_t _runs_unpaid_interpreter = 0; // of them the interpreter's, whose side runs first (AQ204's calibration)
 
 static bool _bytecode_alike(test::context_t *context, const source::registry_t *registry, const ir::program_t *built, bool runs, const interpreter::outcome_t *expected, const interpreter::limits_t &limits, const char *stage,
-                            differential::input_work_t *work, bytecode::verified_program_t *program, const char **what)
+                            differential::input_work_t *work, bytecode::verified_program_t *program, const char **what, core::view_t<const ir::function_t> plain = {})
 {
     for (uint32_t function = 0; function < built->functions.count; function++)
     {
@@ -400,13 +400,13 @@ static bool _bytecode_alike(test::context_t *context, const source::registry_t *
     differential::compared_t compared = differential::compared_t::alike;
     if (runs)
     {
-        compared = differential::run_alike(context->allocator, built, registry, static_cast<uint32_t>(built->entry), limits, expected, program, &out, work);
+        compared = differential::run_alike(context->allocator, built, registry, static_cast<uint32_t>(built->entry), limits, expected, program, &out, work, plain);
         _runs_work_capped += compared == differential::compared_t::work_capped ? 1 : 0;
         _runs_unpaid += compared == differential::compared_t::unpaid ? 1 : 0;
     }
     else
     {
-        compared = differential::generates_alike(context->allocator, built, registry, program, &out);
+        compared = differential::generates_alike(context->allocator, built, registry, program, &out, plain);
     }
     bool sound = compared != differential::compared_t::different;
     if (!sound)
@@ -532,12 +532,24 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
     bytecode::verified_program_t built_bytecode = {};
     bytecode::verified_program_t optimized_bytecode = {};
     sound = sound && _bytecode_alike(context, registry, built, runs, &unoptimized, limits, "built", &work, &built_bytecode, what);
-    // R11: each pass, the verifier after it, then the optimized program run under the same budget, alike (V5).
+    // R11: each pass, the verifier after it, then the optimized program run under the same budget, alike (V5). Each
+    // function is copied first, as built, and the optimized bytecode generated with the copies, as the compiler gives
+    // them, so it is the bytecode a host gets (AQ286).
     core::clear(&out.bytes);
     bool optimizing = sound;
-    for (uint32_t function = 0; function < built->functions.count && sound; function++)
+    core::array_t<ir::function_t> plain = {.allocator = context->allocator};
+    uint32_t plain_count = 0;
+    bool copied = !sound || core::resize(&plain, built->functions.count);
+    for (uint32_t function = 0; function < built->functions.count && sound && copied; function++)
     {
-        sound = !built->functions.data[function].built || ir::optimize(built, function, &out) == ir::verified_t::held;
+        copied = ir::copy_function(&plain.data[function], &built->functions.data[function], context->allocator);
+        plain_count += copied ? 1 : 0;
+        sound = !copied || !built->functions.data[function].built || ir::optimize(built, function, &out) == ir::verified_t::held;
+    }
+    if (!copied)
+    {
+        sound = false;
+        *what = "built IR whose plain forms could not be copied";
     }
     if (optimizing && !sound)
     {
@@ -573,7 +585,8 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
         sound = false;
         *what = "optimized IR that ran unlike the built IR";
     }
-    sound = sound && _bytecode_alike(context, registry, built, runs, &optimized, limits, "optimized", &work, &optimized_bytecode, what);
+    core::view_t<const ir::function_t> plain_forms = {.data = plain.data, .count = plain_count == built->functions.count ? plain_count : 0};
+    sound = sound && _bytecode_alike(context, registry, built, runs, &optimized, limits, "optimized", &work, &optimized_bytecode, what, plain_forms);
     core::clear(&out.bytes);
     // A program not generated at both levels (a function left unbuilt, a limit met, a refusal) has no two to compare.
     if (sound && bytecode::program(&built_bytecode)->block != nullptr && bytecode::program(&optimized_bytecode)->block != nullptr && !differential::named_alike(bytecode::program(&built_bytecode), bytecode::program(&optimized_bytecode), &out))
@@ -584,6 +597,11 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
     }
     bytecode::destroy(&optimized_bytecode);
     bytecode::destroy(&built_bytecode);
+    for (uint32_t function = 0; function < plain_count; function++)
+    {
+        ir::_destroy_body(&plain.data[function]);
+    }
+    core::destroy(&plain);
     interpreter::destroy(&optimized);
     interpreter::destroy(&unoptimized);
     PYCO_SCRIPT_UNUSED(program);
@@ -649,13 +667,19 @@ static bool _compile_seeded(const spec::specification_t *specification, const sp
             printf("example #%.*s: the IR verifier refused function %u as built: %.*s\n", static_cast<int>(example->anchor.length), example->anchor.data, function, static_cast<int>(message.bytes.count), message.bytes.data);
         }
     }
-    const codegen::options_t options = {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = seed};
+    // The optimized level as the compiler generates it, each function's plain form copied before its passes (AQ286).
+    core::array_t<ir::function_t> plain = {.allocator = allocator};
+    uint32_t plain_count = 0;
     for (uint32_t level = 0; level < 2 && generating && kept; level++)
     {
+        kept = level == 0 || core::resize(&plain, built.functions.count);
         for (uint32_t function = 0; level == 1 && function < built.functions.count && kept; function++)
         {
-            kept = !built.functions.data[function].built || ir::optimize(&built, function, &message) == ir::verified_t::held;
+            kept = ir::copy_function(&plain.data[function], &built.functions.data[function], allocator);
+            plain_count += kept ? 1 : 0;
+            kept = kept && (!built.functions.data[function].built || ir::optimize(&built, function, &message) == ir::verified_t::held);
         }
+        const codegen::options_t options = {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = seed, .unoptimized = {.data = plain.data, .count = level == 1 && plain_count == built.functions.count ? plain_count : 0}};
         bytecode::verified_program_t generated = {};
         codegen::generated_t outcome = codegen::generate(allocator, &built, &registry, level == 0 ? &list : &again, &generated, &message, options);
         kept = kept && outcome != codegen::generated_t::refused && _bytes_of(&generated, level == 0 ? &out->built : &out->optimized);
@@ -663,6 +687,11 @@ static bool _compile_seeded(const spec::specification_t *specification, const sp
     }
     kept = kept && diagnostics::finish(&list, &registry) && diagnostics::render_text(&list, &registry, &out->text) && diagnostics::render_json(&list, &registry, &out->json);
     core::destroy(&message.bytes);
+    for (uint32_t function = 0; function < plain_count; function++)
+    {
+        ir::_destroy_body(&plain.data[function]);
+    }
+    core::destroy(&plain);
     ir::destroy(&built);
     semantic::destroy(&model);
     semantic::destroy(&program);

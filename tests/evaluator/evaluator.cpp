@@ -1038,8 +1038,12 @@ namespace pyco_script
                 {
                     return false;
                 }
-                uint32_t record = bytecode::memory_constant(machine->program, index).record;
-                *referred = {.bytes = reinterpret_cast<uint8_t *>(machine->cells.data + index), .record = record, .written = &machine->cell_written, .field = false};
+                // A vector's place is its own bytes in the program, read in place (005/08 R23, AQ286); a string's,
+                // an array's or a map's is the machine's cell. Neither is written: the reference is read-only.
+                bytecode::memory_constant_t constant = bytecode::memory_constant(machine->program, index);
+                bool vector = bytecode::record(machine->program, constant.record).kind == bytecode::record_kind_t::vector;
+                uint8_t *bytes = vector ? const_cast<uint8_t *>(constant.bytes.data) : reinterpret_cast<uint8_t *>(machine->cells.data + index);
+                *referred = {.bytes = bytes, .record = constant.record, .written = &machine->cell_written, .field = false};
                 return true;
             }
             if (serial == 0)
@@ -6775,7 +6779,9 @@ namespace pyco_script
                 {
                     // A program constant read in place (plans/005-data 06 R41, 07): a string's, an array's or a map's
                     // constant of one word and no node, its cell the word a `copy_constant` of it leaves (`_count`'s
-                    // translate), the machine's own; a read-only reference to it, which no write takes.
+                    // translate), the machine's own; or a vector's of its record's size and no node, at its record's
+                    // alignment, its place its own bytes (005/08 R23, AQ286); a read-only reference to it, which no
+                    // write takes.
                     if (!_assumed(&machine, assumption_t::operands, instruction.word < bytecode::memory_constant_count(program)))
                     {
                         break;
@@ -6783,7 +6789,10 @@ namespace pyco_script
                     bytecode::memory_constant_t constant = bytecode::memory_constant(program, instruction.word);
                     bytecode::record_kind_t kind = bytecode::record(program, constant.record).kind;
                     bool cell = (kind == bytecode::record_kind_t::string || kind == bytecode::record_kind_t::array || kind == bytecode::record_kind_t::map) && constant.bytes.count == sizeof(uint64_t) && constant.references.count == 0;
-                    if (!_assumed(&machine, assumption_t::operands, cell))
+                    uint64_t alignment = machine.layouts.data[constant.record].alignment;
+                    bool vector = kind == bytecode::record_kind_t::vector && constant.bytes.count == _record_size(&machine, constant.record) && constant.references.count == 0 &&
+                                  reinterpret_cast<uintptr_t>(constant.bytes.data) % alignment == 0;
+                    if (!_assumed(&machine, assumption_t::operands, cell || vector))
                     {
                         break;
                     }
@@ -6793,8 +6802,11 @@ namespace pyco_script
                         break;
                     }
                     uint8_t *bytes = reinterpret_cast<uint8_t *>(machine.cells.data + instruction.word);
-                    memcpy(bytes, constant.bytes.data, sizeof(uint64_t));
-                    if (!_count(&machine, constant.record, bytes, _counting_t::translate))
+                    if (cell)
+                    {
+                        memcpy(bytes, constant.bytes.data, sizeof(uint64_t));
+                    }
+                    if (cell && !_count(&machine, constant.record, bytes, _counting_t::translate))
                     {
                         break;
                     }

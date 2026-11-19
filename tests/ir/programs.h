@@ -59,6 +59,9 @@ bool run_text(pyco_script::test::context_t *context, const built_program_t *buil
 // Optimizes every built function, each copied first as it was built (`plain`), as the compiler does. False when a pass
 // failed or an allocator refused.
 bool optimize_program(built_program_t *built);
+// The plain forms an optimized program is generated with, as the compiler gives them (AQ286): every function's, or
+// none at O0.
+pyco_script::core::view_t<const pyco_script::ir::function_t> plain_forms(const built_program_t *built);
 // One pass on every built function, then the verifier.
 bool run_pass_on(built_program_t *built, pyco_script::ir::pass_t pass);
 // Whether `main` runs alike at O0 and optimized (V5, R10): run, then optimized in place, then run again, the two

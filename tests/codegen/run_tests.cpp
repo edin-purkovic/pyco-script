@@ -24,6 +24,7 @@ static const test::case_t CASES[] = {
     {"types_holding_arrays_of_themselves_run_alike", types_holding_arrays_of_themselves_run_alike},
     {"vector_programs_run_alike", vector_programs_run_alike},
     {"a_constant_splat_costs_no_row", a_constant_splat_costs_no_row},
+    {"vector_constants_read_in_place_run_alike", vector_constants_read_in_place_run_alike},
     {"compound_writes_through_an_element_run_alike", compound_writes_through_an_element_run_alike},
     {"deep_trees_run_alike", deep_trees_run_alike},
     {"text_forms_of_many_fields_of_one_type_run_alike", text_forms_of_many_fields_of_one_type_run_alike},

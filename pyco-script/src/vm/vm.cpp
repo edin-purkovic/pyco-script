@@ -4311,18 +4311,27 @@ namespace pyco_script
         pc += _WORDS<format_t::memory_case, page_t::extended>;                                                                                       \
         PYCO_SCRIPT_VM_NEXT();                                                                                                                       \
     }
-// A vector's row (plans/005-data 08 R19, R23): the routine on the operands' memory, n's fixed form by a switch; an int
-// vector's trap raised as a scalar operation's, so the handler writes no `trap` of its own (AQ272's lesson).
+// A vector's row (plans/005-data 08 R19, R23): the float arithmetic rows run in place, the routine on the operands'
+// memory, n's fixed form by a switch (any one group of the rows alone in `_execute` keeps the dispatch's pc in its
+// register); every other runs out of `_execute`, with every vector row after it, by `_vector_rows` (AQ285, the
+// auditor's hybrid: 11 of 488 release dispatches through a copy of pc, against 275 of 557 with every row inline).
 #define PYCO_SCRIPT_VM_BODY_vector(format, page, result, operands, evaluation, kind, other)                       \
     {                                                                                                         \
-        _check<format_t::vector, page_t::extended, type_class_t::none>(net, pc, registers);                    \
-        scalar = _vector_row<row_opcode>(registers, word, pc[1]);                                             \
-        if (scalar != core::scalar_trap_t::none) [[unlikely]]                                                 \
+        if constexpr (_vector_in_place(row_opcode))                                                           \
         {                                                                                                     \
-            goto _operation_trapped;                                                                          \
+            _check<format_t::vector, page_t::extended, type_class_t::none>(net, pc, registers);                \
+            scalar = _vector_row<row_opcode>(registers, word, pc[1]);                                         \
+            if (scalar != core::scalar_trap_t::none) [[unlikely]]                                             \
+            {                                                                                                 \
+                goto _operation_trapped;                                                                      \
+            }                                                                                                 \
+            pc += _WORDS<format_t::vector, page_t::extended>;                                                 \
+            PYCO_SCRIPT_VM_NEXT();                                                                            \
         }                                                                                                     \
-        pc += _WORDS<format_t::vector, page_t::extended>;                                                     \
-        PYCO_SCRIPT_VM_NEXT();                                                                                \
+        else                                                                                                  \
+        {                                                                                                     \
+            goto _vector_entry;                                                                               \
+        }                                                                                                     \
     }
 // A field's reference: its reference plus the offset, which the verifier holds to begin a record field (005/01 R22a).
 #define PYCO_SCRIPT_VM_BODY_memory_field(format, page, result, operands, evaluation, kind, other)               \
@@ -4886,6 +4895,92 @@ namespace pyco_script
             return {trap, counted};
         }
 
+        // The float vector rows run in `_execute` (AQ285's hybrid): their arithmetic, which never traps (R11).
+        static constexpr bool _vector_in_place(opcode_t row)
+        {
+            return row == opcode_t::vector_add || row == opcode_t::vector_subtract || row == opcode_t::vector_multiply || row == opcode_t::vector_divide || row == opcode_t::vector_scale ||
+                   row == opcode_t::vector_divide_scalar || row == opcode_t::vector_scalar_divide || row == opcode_t::vector_negate || row == opcode_t::vector_absolute ||
+                   row == opcode_t::vector_minimum || row == opcode_t::vector_maximum;
+        }
+
+        // The vector rows out of `_execute` (AQ285, the user's decision of 2026-11-19): the handler of each row that
+        // `_vector_in_place` does not keep enters here, which runs that row and each vector row after it, the float
+        // arithmetic rows included, by the routine on the operands' memory (R19, R23), and returns at the first row
+        // that is no vector's, or at a row's trap with `pc` on that row. A vector row counts no step and an int
+        // vector's trap is raised as a scalar operation's, so nothing a program sees moves. With every row's routine
+        // inline, `_execute`'s allocator kept a copy of pc in 275 of 557 release dispatches; any one group of them
+        // alone kept it in 9.
+        struct _vector_ran_t
+        {
+            const uint32_t *pc;
+            core::scalar_trap_t trap;
+        };
+
+        // One row of `_vector_rows`: false for a row that is no vector's, which ends the run; the format a template
+        // argument, so another row's discarded branch names no vector routine.
+        template <opcode_t R, format_t F>
+        static inline bool _vector_case(const _net_t &net, uint64_t *registers, const uint32_t *pc, uint32_t word, core::scalar_trap_t *trap)
+        {
+            if constexpr (F == format_t::vector)
+            {
+                _check<format_t::vector, page_t::extended, type_class_t::none>(net, pc, registers);
+                *trap = _vector_row<R>(registers, word, pc[1]);
+                return true;
+            }
+            else
+            {
+                PYCO_SCRIPT_UNUSED(net);
+                PYCO_SCRIPT_UNUSED(registers);
+                PYCO_SCRIPT_UNUSED(pc);
+                PYCO_SCRIPT_UNUSED(word);
+                PYCO_SCRIPT_UNUSED(trap);
+                return false;
+            }
+        }
+
+#define PYCO_SCRIPT_VM_VECTOR_CASE_primary(name, format)
+#define PYCO_SCRIPT_VM_VECTOR_CASE_extended(name, format)                                               \
+    case bytecode::code_of(opcode_t::name):                                                             \
+        if (!_vector_case<opcode_t::name, format_t::format>(net, registers, pc, word, &trap))            \
+        {                                                                                               \
+            return {.pc = pc, .trap = core::scalar_trap_t::none};                                       \
+        }                                                                                               \
+        if (!first)                                                                                     \
+        {                                                                                               \
+            PYCO_SCRIPT_VM_COUNT(name)                                                                  \
+        }                                                                                               \
+        break;
+        PYCO_SCRIPT_NOINLINE static _vector_ran_t _vector_rows(const _net_t &net, uint64_t *registers, const uint32_t *pc)
+        {
+            constexpr uint32_t EXTENDED = bytecode::code_of(opcode_t::extended);
+            // The row its handler counted (coverage alone) is the first; each after it is counted here.
+            [[maybe_unused]] bool first = true;
+            for (;; first = false)
+            {
+                uint32_t word = *pc;
+                if ((word & 0xFF) != EXTENDED)
+                {
+                    return {.pc = pc, .trap = core::scalar_trap_t::none};
+                }
+                core::scalar_trap_t trap = core::scalar_trap_t::none;
+                switch (word >> 24)
+                {
+#define PYCO_SCRIPT_OPCODE(name, format, page, ...) PYCO_SCRIPT_VM_VECTOR_CASE_##page(name, format)
+#include "../bytecode/opcodes.inc"
+#undef PYCO_SCRIPT_OPCODE
+                default:
+                    return {.pc = pc, .trap = core::scalar_trap_t::none};
+                }
+                if (trap != core::scalar_trap_t::none) [[unlikely]]
+                {
+                    return {.pc = pc, .trap = trap};
+                }
+                pc += _WORDS<format_t::vector, page_t::extended>;
+            }
+        }
+#undef PYCO_SCRIPT_VM_VECTOR_CASE_primary
+#undef PYCO_SCRIPT_VM_VECTOR_CASE_extended
+
         // The run of the entry frame the context's first record holds, its registers set, to its return or a trap.
         static ran_t _execute(context_t *context, const bytecode::program_t *program, uint64_t *results)
         {
@@ -5070,6 +5165,19 @@ namespace pyco_script
             trap = static_cast<bytecode::trap_t>(_a(word));
             PYCO_SCRIPT_ASSERT((bytecode::opcode_info(opcode_t::trap).traps & bytecode::trap_bit(trap)) != 0, "a trap of the trap row's (08 R1's 10)");
             goto _trapped;
+        }
+
+        // The vector rows (AQ285): run out of line from the first, `pc` past the last, or on the one that trapped.
+        _vector_entry:
+        {
+            _vector_ran_t ran = _vector_rows(net, registers, pc);
+            pc = ran.pc;
+            if (ran.trap != core::scalar_trap_t::none) [[unlikely]]
+            {
+                scalar = ran.trap;
+                goto _operation_trapped;
+            }
+            PYCO_SCRIPT_VM_NEXT();
         }
 
         _operation_trapped:

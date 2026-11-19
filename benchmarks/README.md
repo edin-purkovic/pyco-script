@@ -100,6 +100,7 @@ The note of a stage that measures sets the three side by side.
 | `[1000]int` summed by `for` | `fixed_for(n int) int` | 120000 | 20, 19980 | 10, 9990 |
 | a nested default at the inline bytes, `constants/` | `copied_under(n int) int` | 700000 | 20, 210 | 10, 55 |
 | a nested default past them | `copied_over(n int) int` | 200000 | 20, 210 | 10, 55 |
+| 10,000 particles moved, `vec3` | `particles(steps int) uint32` | 2000 | 4, 941628277 | 2, 2892580877 |
 
 - **Full sizes:** each is the least at which the plain C++ reference takes 10 ms or more and Pyco Script optimized 1 s
   or less, on `release` at 11-1 (Apple M4 Pro). The auditor's preview sizes were the start, and five were raised: tak
@@ -115,6 +116,12 @@ The note of a stage that measures sets the three side by side.
   round, `s8` (1,024 bytes, at CONSTANT_INLINE_BYTES, one node) and `s10` (4,096 bytes, two references to `s9`'s
   node). Sized by the rule above in 06-2a's window, alone on `release`: at 8,000,000 the C++ references took 126.5 ms
   and 489.4 ms (15.8 and 61.2 ns a copy), so 700,000 and 200,000.
+- **The particles** (plans/005-data 08, Q6's kernel), `particles/particles.pyco`: `position += velocity * dt` over
+  10,000 structs of two `vec3`s, `steps` times, then FNV-1a over every position's components' bits, so the result
+  holds each float to C++'s bits. Every constant is a binary fraction, so no literal rounds. Sized by the rule above
+  from Q6's C++ figure, 2.84 ms for 500 steps (`snapshots/005-08-1-plan.md`), so 2,000; alone on `release` in
+  005-08-1d's windows the C++ reference took 10.24 to 10.38 ms at 2,000. Its ctest results are the implementor's run
+  of the references at 08-1d.
 - **The ctest sizes' results** are the auditor's run of the references, and the runner checks them against the
   references at every run.
 - **The second size** gives another result, so a reference folded on a constant input is found as a result, not by
@@ -137,8 +144,9 @@ What the compiler did with each, read from `otool -tV` of the `release` objects 
   Pyco Script's calls. The checked reference keeps both calls.
 - **tak:** keeps its calls of itself.
 - **The loops** (loops, primes, collatz, hash, mandelbrot, fib_iterative): none is vectorized, since no reference has
-  a vector instruction. Whether a loop was closed into a formula is what 11-2's growth guard measures; it isn't read
-  from the disassembly here.
+  a vector instruction. The particles' C++ may be, as a host's vector code would be; each lane rounds as the scalar
+  code does, so its bits are the same. Whether a loop was closed into a formula is what 11-2's growth guard
+  measures; it isn't read from the disassembly here.
 
 ## The self-test
 

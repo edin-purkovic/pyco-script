@@ -101,7 +101,12 @@ if [ -n "$vm_inputs" ]; then
                 line="$preset: NOT HELD, $figure, no worse than HEAD's own, NOT HELD, $base_figure ($C/cut_check_$preset.log, $C/base_check_$preset.log)"
                 below=yes
             else
-                line="$preset: NOT HELD, $figure; HEAD's: $base ($C/cut_check_$preset.log)"
+                case "${base%% *}" in
+                    held) head_said="HEAD's own held, $base_figure" ;;
+                    NOT) head_said="HEAD's own NOT HELD, $base_figure, fewer than the cut's" ;;
+                    *) head_said="HEAD's own VM object did not build ($C/base_build_$preset.log)" ;;
+                esac
+                line="$preset: NOT HELD, $figure; $head_said ($C/cut_check_$preset.log)"
                 refused=yes
             fi
         fi

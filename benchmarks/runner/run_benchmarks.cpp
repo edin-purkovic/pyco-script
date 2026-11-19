@@ -99,6 +99,10 @@ namespace
         // R36's kernels, sized by README's rule in 06-2a's window (C++ 15.8 and 61.2 ns a copy); n(n+1)/2 mod 65536.
         {"copied_under", "copied_under", {_ONE_INT, 1, _INT32_RESULT, 1}, {700000}, {87500}, {20}, {10}, 210, 55, benchmarks::copied_under, benchmarks::copied_under_checked, nullptr, "constants/constants.pyco"},
         {"copied_over", "copied_over", {_ONE_INT, 1, _INT32_RESULT, 1}, {200000}, {25000}, {20}, {10}, 210, 55, benchmarks::copied_over, benchmarks::copied_over_checked, nullptr, "constants/constants.pyco"},
+        // Q6's kernel on 08-1's rows (plans/005-data 08): 10,000 particles, the full size by README's rule from Q6's
+        // C++ figure (2.84 ms for 500 steps, snapshots/005-08-1-plan.md), so 2,000 steps; its results from the C++
+        // references.
+        {"particles", "particles", {_ONE_INT, 1, _UINT32_RESULT, 1}, {2000}, {250}, {4}, {2}, 941628277, 2892580877u, benchmarks::particles, benchmarks::particles_checked, nullptr},
     };
 
     bool _benchmarking = false; // --benchmark: the full sizes, timed
@@ -753,6 +757,11 @@ void copied_over_is_benchmarked(test::context_t *context)
     _run_benchmark(context, _BENCHMARKS[21]);
 }
 
+void particles_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[22]);
+}
+
 void against_compares_every_benchmark_it_measured(test::context_t *context);
 
 static const test::case_t CASES[] = {
@@ -778,6 +787,7 @@ static const test::case_t CASES[] = {
     {"fixed_for_is_benchmarked", fixed_for_is_benchmarked, false},
     {"copied_under_is_benchmarked", copied_under_is_benchmarked, false},
     {"copied_over_is_benchmarked", copied_over_is_benchmarked, false},
+    {"particles_is_benchmarked", particles_is_benchmarked, false},
     {"the_boundary_is_timed", the_boundary_is_timed, false},
     {"the_runner_reports_a_wrong_benchmark", the_runner_reports_a_wrong_benchmark, false},
     {"against_compares_every_benchmark_it_measured", against_compares_every_benchmark_it_measured, false},

@@ -1,0 +1,28 @@
+# Vectors (plans/005-data 08, Q6's kernel): the particle update, `position += velocity * dt`, over 10,000 structs of two
+# `vec3`s, n steps, then FNV-1a over every position's components' bits, so each float is held to C++'s bits. Every
+# constant is a binary fraction, so no literal rounds. The C++ references are in particles.cpp.
+
+particle :: struct { position vec3, velocity vec3 }
+
+export particles :: function(steps int) uint32 {
+    items := []particle{}
+    for index in 0 ..< 10000 {
+        position := vec3(float(index) * 0.5, float(index % 7), float(index) * -0.25)
+        velocity := vec3(float(index % 13) * 0.125 - 0.75, 1.0, float(index % 5) * 0.0625)
+        items.push(particle { .position = position, .velocity = velocity })
+    }
+    dt := float(0.015625)
+    for _ in 0 ..< steps {
+        for index in 0 ..< items.length() {
+            items[index].position += items[index].velocity * dt
+        }
+    }
+    h := uint32(2166136261)
+    for index in 0 ..< items.length() {
+        position := items[index].position
+        h = wrapping_mul(h ^ bit_cast[uint32](position.x), uint32(16777619))
+        h = wrapping_mul(h ^ bit_cast[uint32](position.y), uint32(16777619))
+        h = wrapping_mul(h ^ bit_cast[uint32](position.z), uint32(16777619))
+    }
+    return h
+}

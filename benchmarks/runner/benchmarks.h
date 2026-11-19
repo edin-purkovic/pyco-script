@@ -201,6 +201,9 @@ namespace benchmarks
     bool copied_under_checked(const int32_t *arguments, uint64_t *result);
     uint64_t copied_over(const int32_t *arguments);
     bool copied_over_checked(const int32_t *arguments, uint64_t *result);
+    // Vectors (particles/particles.cpp, 08, Q6's kernel): 10,000 particles moved n steps, their positions' bits hashed.
+    uint64_t particles(const int32_t *arguments);
+    bool particles_checked(const int32_t *arguments, uint64_t *result);
 
     // The self-test's references (runner/fixtures.cpp): one that gives its input, and one folded on a constant.
     uint64_t identity(const int32_t *arguments);

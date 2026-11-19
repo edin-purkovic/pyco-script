@@ -3,7 +3,9 @@
 // compiling, generated programs run alike on every engine at both levels on a ladder of limits, with their census and
 // their folded twins, the pressure function's E9909, the reducer, and the corpus of past failures. Each case's table
 // row is here; the cases themselves are in the files cases.h names. `--planted-slow-input=K` runs the fuzz on input K
-// alone, made to spin past the hang bound (cases.h), for the bound's ctest entry.
+// alone, made to spin past the hang bound (cases.h), for the bound's ctest entry;
+// `--production-needs=N` measures every_production_compiles's needs over N seeds (AQ292); `--work-ratios` makes
+// generated_programs_run_alike give AQ293's measure.
 
 #include "cases.h"
 
@@ -29,6 +31,8 @@ static const test::case_t CASES[] = {
     {"a_corpus_file_holds_every_file_of_its_program", a_corpus_file_holds_every_file_of_its_program},
     {"the_oracle_reports_each_fault", the_oracle_reports_each_fault},
     {"a_refused_message_copy_ends_as_its_trap", a_refused_message_copy_ends_as_its_trap},
+    {"a_hosted_run_is_held_to_the_oracle", a_hosted_run_is_held_to_the_oracle},
+    {"a_rare_production_is_drawn_for", a_rare_production_is_drawn_for},
 };
 
 int main(int argument_count, char **arguments)
@@ -45,6 +49,15 @@ int main(int argument_count, char **arguments)
             snprintf(input, sizeof(input), "--input=%u", planted_slow_input);
             passed[count++] = "generated_programs_run_alike";
             passed[count++] = input;
+        }
+        else if (index > 0 && strcmp(arguments[index], "--work-ratios") == 0)
+        {
+            work_ratios_measure = true;
+        }
+        else if (index > 0 && strncmp(arguments[index], "--production-needs=", strlen("--production-needs=")) == 0)
+        {
+            production_needs_seeds = static_cast<uint32_t>(strtoul(arguments[index] + strlen("--production-needs="), nullptr, 10));
+            passed[count++] = "every_production_compiles";
         }
         else
         {

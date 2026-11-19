@@ -970,6 +970,16 @@ namespace pyco_script
                     // `record 2: vector of float32, float32, float32` (005/08 R2).
                     _text(disassembly, core::text(" vector of"));
                 }
+                else if (row.kind == record_kind_t::quaternion)
+                {
+                    // `record 3: quaternion of float32, float32, float32, float32` (08-2).
+                    _text(disassembly, core::text(" quaternion of"));
+                }
+                else if (row.kind == record_kind_t::matrix)
+                {
+                    // `record 4: matrix of record 2, record 2, record 2` (08-2): its columns.
+                    _text(disassembly, core::text(" matrix of"));
+                }
                 else if (row.kind == record_kind_t::fixed)
                 {
                     // `record 4: fixed 16 of int32` (005/06 R2).

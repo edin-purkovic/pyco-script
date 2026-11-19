@@ -1063,6 +1063,14 @@ namespace pyco_script
             _side_t left = {.operand = {.type = type, .value = {0}}, .node = 0, .range = _range(context, target)};
             _side_t right = {.operand = operand, .node = value, .range = _range(context, value)};
             _operand_t result = _binary(checker, context, operation, left, right, _range(context, node));
+            if (!same(result.type, TYPE_ERROR) && !same(result.type, type))
+            {
+                // A compound assignment follows only a row whose result is its left operand's type (005/08 R6, AQ289):
+                // `m *= v` gives a `vec3` and `q *= v` a `vec3`, so no row takes the pair here, E0301 (R7).
+                _different_types(checker, left, right, _range(context, node));
+                _record(context, node, TYPE_ERROR, {0});
+                return;
+            }
             _record(context, node, same(result.type, TYPE_ERROR) ? TYPE_ERROR : type, {0});
         }
 

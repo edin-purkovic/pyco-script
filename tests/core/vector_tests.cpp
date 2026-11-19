@@ -39,6 +39,15 @@ static uint64_t _component(test::random_t *random, kind_t kind)
     return test::below(random, 3) == 0 ? EDGES[test::below(random, PYCO_SCRIPT_COUNT_OF(EDGES))] : static_cast<uint32_t>(test::next(random));
 }
 
+// Whether `bits` are a float32's NaN. 03: NaN bits are never observable, every operation that exposes them giving the
+// canonical NaN, so a component's NaN is alike with any NaN (AQ299: on release the 9- and 16-component forms are
+// vectorized with add and multiply commuted, so two NaN operands give the second's payload where the scalar gives
+// the first's).
+static bool _nan(kind_t kind, uint64_t bits)
+{
+    return kind == kind_t::float32 && (bits & 0x7F800000u) == 0x7F800000u && (bits & 0x007FFFFFu) != 0;
+}
+
 static bool _scalar_form(vector_operation_t operation)
 {
     return operation == vector_operation_t::scale || operation == vector_operation_t::divide_scalar || operation == vector_operation_t::scalar_divide || operation == vector_operation_t::remainder_scalar ||
@@ -141,7 +150,8 @@ void vectors_compute_as_their_components_do(test::context_t *context)
             }
             for (uint32_t index = 0; held && operation != vector_operation_t::equal && index < count; index++)
             {
-                held = result[index] == (trap == scalar_trap_t::none ? expected[index] : _UNTOUCHED);
+                uint64_t wanted = trap == scalar_trap_t::none ? expected[index] : _UNTOUCHED;
+                held = result[index] == wanted || (trap == scalar_trap_t::none && _nan(kind, result[index]) && _nan(kind, wanted));
             }
             if (!held)
             {

@@ -295,9 +295,12 @@ namespace pyco_script
                     return _write(writer, core::text("[")) && _push(writer, {.form = _open_form_t::map, .type = type, .value = value, .next = 0, .count = 2 * length, .first = 0});
                 }
                 case type_kind_t::vector:
-                    // `vec3(1.0, 2.0, 3.0)`, `ivec2(6, 8)`, each component as its scalar is written (10, 15).
+                case type_kind_t::quaternion:
+                case type_kind_t::matrix:
+                    // `vec3(1.0, 2.0, 3.0)`, `ivec2(6, 8)`, `quat(0.0, 0.0, 0.0, 1.0)`, each component as its scalar is
+                    // written; a matrix by its columns, `mat3(vec3(1.0, 0.0, 0.0), ...)` (10, 15).
                     return append_type_name(writer->out, types, type) && _write(writer, core::text("(")) &&
-                           _push(writer, {.form = _open_form_t::vector, .type = type, .value = value, .next = 0, .count = vector_count(types, type), .first = 0});
+                           _push(writer, {.form = _open_form_t::vector, .type = type, .value = value, .next = 0, .count = math_members(types, type), .first = 0});
                 case type_kind_t::result:
                 {
                     if (constant(model, member(model, value, 0)).bits != RESULT_OK)
@@ -373,7 +376,7 @@ namespace pyco_script
                     held = member(model, top.value, index);
                     break;
                 case _open_form_t::vector:
-                    child = vector_component(&model->types, top.type);
+                    child = is_matrix(&model->types, top.type) ? matrix_column(&model->types, top.type) : is_quaternion(&model->types, top.type) ? TYPE_FLOAT32 : vector_component(&model->types, top.type);
                     held = member(model, top.value, index);
                     break;
                 }

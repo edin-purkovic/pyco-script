@@ -65,7 +65,7 @@ namespace pyco_script
         {
             type_t type = constant(model, value).type;
             return is_structure(&model->types, type) || (is_enumeration(&model->types, type) && has_payloads(&model->types, type)) || is_optional(&model->types, type) ||
-                   is_result(&model->types, type) || is_vector(&model->types, type);
+                   is_result(&model->types, type) || is_math_type(&model->types, type);
         }
 
         // A record value's members: a struct's fields, an enum's tag and then its case's payload fields, a result's
@@ -73,9 +73,9 @@ namespace pyco_script
         static uint32_t _record_members(const model_t *model, value_t value)
         {
             type_t type = constant(model, value).type;
-            if (is_vector(&model->types, type))
+            if (is_math_type(&model->types, type))
             {
-                return vector_count(&model->types, type); // its components (005/08 R2)
+                return math_members(&model->types, type); // its components, or a matrix's columns (005/08 R2)
             }
             if (is_structure(&model->types, type))
             {

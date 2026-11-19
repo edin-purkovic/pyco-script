@@ -526,6 +526,48 @@ namespace pyco_script
             }
         }
 
+        // A matrix's component-wise row of 9 or 16 components (08-2), out of line: the fixed forms of a matrix are long
+        // straight-line code, which inlined into a vector row's handler moved the release build's register allocation
+        // and sent 280 of 574 dispatches through a copy of pc (R20's bound 24, AQ272's lesson).
+        template <opcode_t R>
+        PYCO_SCRIPT_NOINLINE static core::scalar_trap_t _vector_wide(uint64_t *registers, uint32_t word, uint32_t second)
+        {
+            return ((second >> 8) & 0xFF) == 9 ? _vector_fixed<R, 9>(registers, word, second) : _vector_fixed<R, 16>(registers, word, second);
+        }
+
+        // 15's products and the resize (08-2, R23), out of line likewise, each by the routine's one formula: `a` the
+        // destination, `b` the first source, `c` the second; n the matrix's columns, a resize's its destination's.
+        template <opcode_t R>
+        PYCO_SCRIPT_NOINLINE static core::scalar_trap_t _vector_product(uint64_t *registers, uint32_t word, uint32_t second)
+        {
+            void *to = reinterpret_cast<void *>(registers[_a(word)]);
+            const void *first = reinterpret_cast<const void *>(registers[_b(word)]);
+            const void *other = reinterpret_cast<const void *>(registers[static_cast<uint8_t>(second)]);
+            bool three = ((second >> 8) & 0xFF) == 3;
+            if constexpr (R == opcode_t::quaternion_multiply)
+            {
+                core::quaternion_multiply(first, other, to);
+            }
+            else if constexpr (R == opcode_t::quaternion_rotate)
+            {
+                core::quaternion_rotate(first, other, to);
+            }
+            else if constexpr (R == opcode_t::matrix_vector)
+            {
+                three ? core::matrix_vector<3>(first, other, to) : core::matrix_vector<4>(first, other, to);
+            }
+            else if constexpr (R == opcode_t::matrix_multiply)
+            {
+                three ? core::matrix_multiply<3>(first, other, to) : core::matrix_multiply<4>(first, other, to);
+            }
+            else
+            {
+                static_assert(R == opcode_t::matrix_resize, "a product or the resize");
+                three ? core::matrix_resize<3, 4>(first, to) : core::matrix_resize<4, 3>(first, to);
+            }
+            return core::scalar_trap_t::none;
+        }
+
         // A vector row: its count, the second word's second byte, switched on to the fixed form for it, so each
         // length is straight-line code (R23); a swizzle moves its lanes, the third byte, their count the fourth.
         template <opcode_t R>
@@ -541,17 +583,49 @@ namespace pyco_script
                 core::vector_swizzle_write(reinterpret_cast<void *>(registers[_a(word)]), (second >> 16) & 0xFF, second >> 24, reinterpret_cast<const void *>(registers[_b(word)]));
                 return core::scalar_trap_t::none;
             }
+            else if constexpr (R == opcode_t::quaternion_multiply || R == opcode_t::quaternion_rotate || R == opcode_t::matrix_vector || R == opcode_t::matrix_multiply || R == opcode_t::matrix_resize)
+            {
+                return _vector_product<R>(registers, word, second);
+            }
             else
             {
-                switch ((second >> 8) & 0xFF)
+                // A `quat`'s and a matrix's component-wise rows over 4, 9 or 16 components (08-2): 9 and 16 out of
+                // line, made only for the rows they take, so no handler's own code grows.
+                constexpr bool COMPOSITE = R == opcode_t::vector_add || R == opcode_t::vector_subtract || R == opcode_t::vector_scale || R == opcode_t::vector_divide_scalar ||
+                                           R == opcode_t::vector_negate || R == opcode_t::vector_equal;
+                uint32_t count = (second >> 8) & 0xFF;
+                if constexpr (COMPOSITE)
+                {
+                    if (count > 4) [[unlikely]]
+                    {
+                        return _vector_wide<R>(registers, word, second);
+                    }
+                }
+                switch (count)
                 {
                 case 2:
                     return _vector_fixed<R, 2>(registers, word, second);
                 case 3:
                     return _vector_fixed<R, 3>(registers, word, second);
                 default:
-                    return _vector_fixed<R, 4>(registers, word, second); // the verifier holds n to 2, 3 or 4
+                    return _vector_fixed<R, 4>(registers, word, second); // the verifier holds n to 2, 3 or 4, or 9 and 16 above
                 }
+            }
+        }
+
+        // An in-place float row of 2, 3 or 4 components (AQ301): its handler's whole routine, no call in it, so the
+        // handler is leaf code as 1d's was; 9 and 16 go out of line by `_vector_entry` before it.
+        template <opcode_t R>
+        static inline core::scalar_trap_t _vector_row_narrow(uint64_t *registers, uint32_t word, uint32_t second)
+        {
+            switch ((second >> 8) & 0xFF)
+            {
+            case 2:
+                return _vector_fixed<R, 2>(registers, word, second);
+            case 3:
+                return _vector_fixed<R, 3>(registers, word, second);
+            default:
+                return _vector_fixed<R, 4>(registers, word, second); // the handler sent 9 and 16 out of line
             }
         }
 
@@ -1298,13 +1372,25 @@ namespace pyco_script
                 }
                 _count_entry_t &top = walk[depth - 1];
                 bytecode::record_t row = bytecode::record(program, top.type);
-                if (row.kind == bytecode::record_kind_t::string)
+                // Every kind named, no default (AQ295): a kind added is a compile error here.
+                switch (row.kind)
                 {
+                case bytecode::record_kind_t::string:
                     _count_text(context, top.at, counting);
                     depth--;
                     continue;
-                }
-                if (row.kind == bytecode::record_kind_t::array)
+                case bytecode::record_kind_t::span:
+                    // Counted nowhere (07 R23), so never walked.
+                    PYCO_SCRIPT_ASSERT(false, "no span counted (verify's rule)");
+                    depth--;
+                    continue;
+                case bytecode::record_kind_t::structure:
+                case bytecode::record_kind_t::vector:
+                case bytecode::record_kind_t::quaternion:
+                case bytecode::record_kind_t::matrix:
+                case bytecode::record_kind_t::fixed:
+                    break; // its fields, below
+                case bytecode::record_kind_t::array:
                 {
                     // A storage released to 0 with counted elements, queued; `_count_array` has freed any other.
                     bytecode::array_header_t *released = _count_array(context, top.at, counting);
@@ -1316,7 +1402,7 @@ namespace pyco_script
                     depth--;
                     continue;
                 }
-                if (row.kind == bytecode::record_kind_t::map)
+                case bytecode::record_kind_t::map:
                 {
                     // A block released to 0 with counted entries, queued through its seed word; `_count_map` has freed
                     // any other.
@@ -1329,20 +1415,19 @@ namespace pyco_script
                     depth--;
                     continue;
                 }
-                if (row.kind == bytecode::record_kind_t::optional)
-                {
+                case bytecode::record_kind_t::optional:
                     // An empty optional's value is zero (04 R5), its words the empty ones, which every counting leaves
                     // alone (rule 1, 06-2b: AQ152's skip no longer needed), so it is walked as a full one.
                     top = {.at = top.at, .type = row.fields.data[0] - bytecode::RECORD_BASE, .next = 0};
                     continue;
-                }
-                if (row.kind == bytecode::record_kind_t::enumeration)
+                case bytecode::record_kind_t::enumeration:
                 {
                     uint32_t tag = 0;
                     memcpy(&tag, top.at, sizeof(tag));
                     PYCO_SCRIPT_ASSERT(tag < row.fields.count, "an enum's tag one of its cases");
                     top = {.at = top.at + bytecode::field_offset(verified, top.type, tag), .type = row.fields.data[tag] - bytecode::RECORD_BASE, .next = 0};
                     continue;
+                }
                 }
                 // A fixed array's elements are its fields, each at its multiple of the element's size (005/06 R2); it
                 // is counted only when its element is.
@@ -2051,6 +2136,7 @@ namespace pyco_script
             }
             else
             {
+                PYCO_SCRIPT_ASSERT(source.kind == bytecode::record_kind_t::array, "a span's source an array, a fixed array or a span (verify's rule, AQ295)");
                 uint32_t element = source.fields.data[0];
                 uint32_t length = _array_length(_word_at(from));
                 made = {.address = nullptr, .length = length, .size = static_cast<uint32_t>(_stride(context->program, element))};
@@ -2602,6 +2688,8 @@ namespace pyco_script
                     top = {.left = top.left + offset, .right = top.right + offset, .type = fields.data[tags[0]] - bytecode::RECORD_BASE, .next = 0};
                     continue;
                 }
+                // The rest are the fields shape's, named by record_shape (AQ295), never a kind fallen through.
+                PYCO_SCRIPT_ASSERT(bytecode::record_shape(row.kind) == bytecode::record_shape_t::fields, "a struct's, a vector's, a quat's or a matrix's fields");
                 uint32_t field = top.next++;
                 uint32_t type = fields.data[field];
                 uint64_t at = bytecode::field_offset(verified, top.type, field);
@@ -4320,7 +4408,11 @@ namespace pyco_script
         if constexpr (_vector_in_place(row_opcode))                                                           \
         {                                                                                                     \
             _check<format_t::vector, page_t::extended, type_class_t::none>(net, pc, registers);                \
-            scalar = _vector_row<row_opcode>(registers, word, pc[1]);                                         \
+            if (((pc[1] >> 8) & 0xFF) > 4) [[unlikely]]                                                       \
+            {                                                                                                 \
+                goto _vector_entry; /* a matrix's 9 or 16, out of line, so the handler stays a leaf (AQ301) */\
+            }                                                                                                 \
+            scalar = _vector_row_narrow<row_opcode>(registers, word, pc[1]);                                  \
             if (scalar != core::scalar_trap_t::none) [[unlikely]]                                             \
             {                                                                                                 \
                 goto _operation_trapped;                                                                      \
@@ -4906,15 +4998,13 @@ namespace pyco_script
         // The vector rows out of `_execute` (AQ285, the user's decision of 2026-11-19): the handler of each row that
         // `_vector_in_place` does not keep enters here, which runs that row and each vector row after it, the float
         // arithmetic rows included, by the routine on the operands' memory (R19, R23), and returns at the first row
-        // that is no vector's, or at a row's trap with `pc` on that row. A vector row counts no step and an int
-        // vector's trap is raised as a scalar operation's, so nothing a program sees moves. With every row's routine
-        // inline, `_execute`'s allocator kept a copy of pc in 275 of 557 release dispatches; any one group of them
-        // alone kept it in 9.
-        struct _vector_ran_t
-        {
-            const uint32_t *pc;
-            core::scalar_trap_t trap;
-        };
+        // that is no vector's, or at a row's trap with `pc` on that row, the trap left in `context->trap` (none
+        // through a run until it traps). A vector row counts no step and an int vector's trap is raised as a scalar
+        // operation's, so nothing a program sees moves. With every row's routine inline, `_execute`'s allocator kept a
+        // copy of pc in 275 of 557 release dispatches; any one group of them alone kept it in 9. It returns pc alone
+        // (AQ301): returning the trap beside it, two values in registers, cost `_execute` a callee-saved register, and
+        // the call and return handlers kept the frame record on the stack (release [sp] 6 and 4, dd85112's 4 and 1),
+        // the calls kernels 20 to 40% slower. tools/verification/handler_check.py holds the handlers' figures.
 
         // One row of `_vector_rows`: false for a row that is no vector's, which ends the run; the format a template
         // argument, so another row's discarded branch names no vector routine.
@@ -4943,14 +5033,14 @@ namespace pyco_script
     case bytecode::code_of(opcode_t::name):                                                             \
         if (!_vector_case<opcode_t::name, format_t::format>(net, registers, pc, word, &trap))            \
         {                                                                                               \
-            return {.pc = pc, .trap = core::scalar_trap_t::none};                                       \
+            return pc;                                                                                  \
         }                                                                                               \
         if (!first)                                                                                     \
         {                                                                                               \
             PYCO_SCRIPT_VM_COUNT(name)                                                                  \
         }                                                                                               \
         break;
-        PYCO_SCRIPT_NOINLINE static _vector_ran_t _vector_rows(const _net_t &net, uint64_t *registers, const uint32_t *pc)
+        PYCO_SCRIPT_NOINLINE static const uint32_t *_vector_rows(context_t *context, const _net_t &net, uint64_t *registers, const uint32_t *pc)
         {
             constexpr uint32_t EXTENDED = bytecode::code_of(opcode_t::extended);
             // The row its handler counted (coverage alone) is the first; each after it is counted here.
@@ -4960,7 +5050,7 @@ namespace pyco_script
                 uint32_t word = *pc;
                 if ((word & 0xFF) != EXTENDED)
                 {
-                    return {.pc = pc, .trap = core::scalar_trap_t::none};
+                    return pc;
                 }
                 core::scalar_trap_t trap = core::scalar_trap_t::none;
                 switch (word >> 24)
@@ -4969,11 +5059,12 @@ namespace pyco_script
 #include "../bytecode/opcodes.inc"
 #undef PYCO_SCRIPT_OPCODE
                 default:
-                    return {.pc = pc, .trap = core::scalar_trap_t::none};
+                    return pc;
                 }
                 if (trap != core::scalar_trap_t::none) [[unlikely]]
                 {
-                    return {.pc = pc, .trap = trap};
+                    context->trap = bytecode::trap_of(trap);
+                    return pc;
                 }
                 pc += _WORDS<format_t::vector, page_t::extended>;
             }
@@ -5167,15 +5258,15 @@ namespace pyco_script
             goto _trapped;
         }
 
-        // The vector rows (AQ285): run out of line from the first, `pc` past the last, or on the one that trapped.
+        // The vector rows (AQ285): run out of line from the first, `pc` past the last, or on the one that trapped, its
+        // trap in the context (AQ301).
         _vector_entry:
         {
-            _vector_ran_t ran = _vector_rows(net, registers, pc);
-            pc = ran.pc;
-            if (ran.trap != core::scalar_trap_t::none) [[unlikely]]
+            pc = _vector_rows(context, net, registers, pc);
+            if (context->trap != bytecode::trap_t::none) [[unlikely]]
             {
-                scalar = ran.trap;
-                goto _operation_trapped;
+                trap = context->trap;
+                goto _trapped;
             }
             PYCO_SCRIPT_VM_NEXT();
         }

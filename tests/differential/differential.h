@@ -50,6 +50,11 @@ namespace pyco_script
             bool calls;
             ir::type_t results[HOSTED_RESULTS_MOST];
             uint32_t result_count;
+            // When `judged`, the whole run's outcome is the oracle's O0 run's (AQ287): its trap, `none` when it
+            // returned, and then its results' canonical bits, a NaN alike with any NaN of its type.
+            bool judged;
+            ir::trap_t trap;
+            uint64_t result_bits[HOSTED_RESULTS_MOST];
         };
 
         // How a refused run ended.
@@ -66,7 +71,7 @@ namespace pyco_script
         // to count the run's allocations, then again with one of them refused, `draw` choosing the compile, the
         // context's making or the call, then an allocation of it: true when the refused run ended as the API says a
         // refusal ends (no compiler, the compile refused, no context, or a trap with out_of_memory) and nothing leaked
-        // either time.
+        // either time, and the whole run, when `input` is judged, ended as the oracle's O0 run did (AQ287).
         bool refuses_cleanly(const allocator_t *allocator, const hosted_input_t *input, uint64_t draw, refusal_report_t *report);
 
         // An allocator over `parent` that sets every byte it hands out fresh, a block's and a grown block's new tail:
@@ -130,12 +135,21 @@ namespace pyco_script
         // fuzz tallies apart from the live cap's and passes over; a later run that allocates nothing still runs and
         // compares. The count is a function of the input alone, so a replay meets the bound at the same allocation.
         // The interpreter's side is 9 times the bound, as its RUN_BYTES_MOST is (AQ198), so it never ends a run the
-        // others would not, and the VM cut while the evaluator's side made under a quarter of the bound is a
-        // difference, as CAPPED_PEAK_LEAST is for the live cap. Its size, the calibration's (cases.h's comment on it):
-        // the largest power of two at which each target's worst shape, every side at its bound, costs at most half
-        // that target's hang bound.
+        // others would not. A VM run its side cuts is judged against the evaluator's run of the same rung, never the
+        // sides' sums (AQ293: the VM runs twice for each evaluator run, and copies a map at its table's capacity, so
+        // its side made 5.9 times the evaluator's over an input that leaked nothing): a difference only when that run
+        // made more than WORK_RUN_TIMES times what the evaluator's run made, each mode alone. Its size, the
+        // calibration's (cases.h's comment on it): the largest power of two at which each target's worst shape, every
+        // side at its bound, costs at most half that target's hang bound.
         constexpr uint64_t WORK_BYTES_MOST = uint64_t{1} << 28;
         constexpr uint64_t WORK_INTERPRETER_TIMES = 9;
+        // AQ293: a power of two, no less than twice the most a VM run made over its evaluator's run, in the oracle's
+        // sweep and in every known input together, among runs whose evaluator's made at least WORK_RATIO_FLOOR, so a
+        // tiny run's ratio does not set it. The sweep (`--work-ratios`, 100,000 inputs on release from seed
+        // 6066712523831049671, 005-08-2): 75,814 such runs, least 0.000, median 0.113, most 4.279 (input 68760);
+        // AQ293's own input 2.96. Twice 4.279 is 8.56, so 16.
+        constexpr uint64_t WORK_RUN_TIMES = 16;
+        constexpr uint64_t WORK_RATIO_FLOOR = uint64_t{64} << 10;
         // AQ201: what one fuzz input's rows may walk or move that no step and no counted allocation pays for, each
         // oracle's count (evaluator::unpaid_of, interpreter::unpaid_of), the interpreter's side 9 times it as for the
         // live cap and AQ200's. A run past it ends `unpaid`, passed over and tallied apart; the VM is not counted, run
@@ -158,7 +172,11 @@ namespace pyco_script
             work_t interpreter;
             work_t evaluator_unpaid;
             work_t interpreter_unpaid;
+            double vm_ratio_most; // the most a VM run made over its evaluator's run, past WORK_RATIO_FLOOR (AQ293)
         };
+
+        // AQ293's measure: when set, every VM run's ratio past WORK_RATIO_FLOOR is pushed to it.
+        void set_work_ratios(core::array_t<float> *ratios);
 
         input_work_t input_work();
 
@@ -194,10 +212,11 @@ namespace pyco_script
         // nothing; a run the cap ends is `capped`, unless `expected_peak`, the evaluator's run's peak live bytes,
         // stayed below CAPPED_PEAK_LEAST, a difference. A VM context refused is `refused`.
         // With `work`, an input's (AQ200), the runs' trackers make their allocations through its VM side: a run it
-        // refuses is `work_capped`, unless its evaluator side made under a quarter of the VM side's limit, a
-        // difference.
+        // refuses is `work_capped`, unless that run made more than WORK_RUN_TIMES times `expected_made`, what the
+        // evaluator's run of it made on its side (AQ293), a difference; and a run it does not refuse is a difference
+        // past that too, where `expected_made` is at least WORK_RATIO_FLOOR (AQ296).
         compared_t vm_alike(const allocator_t *allocator, const bytecode::verified_program_t *program, uint32_t entry, core::view_t<const uint64_t> arguments, const evaluator::limits_t &limits, const evaluator::outcome_t *expected,
-                            size_t expected_peak, core::string_builder_t *difference, input_work_t *work = nullptr);
+                            size_t expected_peak, core::string_builder_t *difference, input_work_t *work = nullptr, uint64_t expected_made = 0);
 
         // generates_alike(), into `program`, then `entry` run on the program by the evaluator, trusting it since it is
         // verified, under the cap (run_evaluator), and held to `expected`, the IR interpreter's run on the same IR

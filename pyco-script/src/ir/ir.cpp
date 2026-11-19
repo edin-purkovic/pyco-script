@@ -449,6 +449,35 @@ namespace pyco_script
             return structure(program, type).field_count;
         }
 
+        bool is_quaternion(const program_t *program, type_t type)
+        {
+            return is_structure(type) && type._value - TYPE_COUNT < program->structures.count && structure(program, type).kind == structure_kind_t::quaternion;
+        }
+
+        bool is_matrix(const program_t *program, type_t type)
+        {
+            return is_structure(type) && type._value - TYPE_COUNT < program->structures.count && structure(program, type).kind == structure_kind_t::matrix;
+        }
+
+        uint32_t matrix_count(const program_t *program, type_t type)
+        {
+            PYCO_SCRIPT_ASSERT(is_matrix(program, type), "a matrix's structure");
+            return structure(program, type).field_count;
+        }
+
+        uint32_t math_components(const program_t *program, type_t type)
+        {
+            if (is_vector(program, type))
+            {
+                return vector_count(program, type);
+            }
+            if (is_quaternion(program, type))
+            {
+                return 4;
+            }
+            return is_matrix(program, type) ? matrix_count(program, type) * matrix_count(program, type) : 0;
+        }
+
         vector_shape_t vector_shape(opcode_t opcode)
         {
             switch (opcode)
@@ -479,8 +508,33 @@ namespace pyco_script
                 return vector_shape_t::swizzle_read;
             case opcode_t::swizzle_write:
                 return vector_shape_t::swizzle_write;
+            case opcode_t::quaternion_multiply:
+            case opcode_t::quaternion_rotate:
+            case opcode_t::matrix_vector:
+            case opcode_t::matrix_multiply:
+                return vector_shape_t::product;
+            case opcode_t::matrix_resize:
+                return vector_shape_t::resize;
             default:
                 return vector_shape_t::binary;
+            }
+        }
+
+        core::product_t vector_product(const program_t *program, opcode_t opcode, type_t first)
+        {
+            bool four = is_matrix(program, first) && matrix_count(program, first) == 4;
+            switch (opcode)
+            {
+            case opcode_t::quaternion_rotate:
+                return core::product_t::quaternion_rotate;
+            case opcode_t::matrix_vector:
+                return four ? core::product_t::matrix4_vector : core::product_t::matrix3_vector;
+            case opcode_t::matrix_multiply:
+                return four ? core::product_t::matrix4_multiply : core::product_t::matrix3_multiply;
+            case opcode_t::matrix_resize:
+                return four ? core::product_t::matrix3_from_matrix4 : core::product_t::matrix4_from_matrix3; // by the source's size
+            default:
+                return core::product_t::quaternion_multiply;
             }
         }
 

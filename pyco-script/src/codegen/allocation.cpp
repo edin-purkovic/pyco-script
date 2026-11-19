@@ -1763,6 +1763,12 @@ namespace pyco_script
             case ir::opcode_t::vector_to_ivector:
             case ir::opcode_t::ivector_to_vector:
             case ir::opcode_t::swizzle_read:
+            // 15's products and the resize (08-2): the destination written whole, the sources read whole first.
+            case ir::opcode_t::quaternion_multiply:
+            case ir::opcode_t::quaternion_rotate:
+            case ir::opcode_t::matrix_vector:
+            case ir::opcode_t::matrix_multiply:
+            case ir::opcode_t::matrix_resize:
                 return _slot_effect_t::writes_first;
             case ir::opcode_t::call:
             case ir::opcode_t::store:

@@ -1933,6 +1933,49 @@ static void _vector_cell_written(bytecode::program_t *program)
     _set_byte(&_code(program, 0)[16], 1, 2);
 }
 
+// 08-2's rules. The row's count 9, a matrix's component-wise count, over its vec3s: their records' components are 3.
+static void _vector_count_of_nine(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[17], 1, 9);
+}
+
+// The row made `vector_multiply`, which no matrix takes, of count 9: its encoding's.
+static void _vector_count_of_nine_where_no_matrix(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[16], 3, _primary_code(opcode_t::vector_multiply));
+    _set_byte(&_code(program, 0)[17], 1, 9);
+}
+
+// The row made a quaternion's product of count 3, whose count its opcode fixes at 4.
+static void _product_of_count_three(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[16], 3, _primary_code(opcode_t::quaternion_multiply));
+}
+
+// The same of count 4 over the row's vec3s: its records are no `quat`s.
+static void _product_of_vectors(bytecode::program_t *program)
+{
+    _product_of_count_three(program);
+    _set_byte(&_code(program, 0)[17], 1, 4);
+}
+
+// The row made a matrix's resize, which takes no `c`, its `c` kept.
+static void _resize_with_a_c(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[16], 3, _primary_code(opcode_t::matrix_resize));
+}
+
+// The vec3's record made a `quat` of three float32s, and a matrix of three float32s, not columns.
+static void _quaternion_of_three(bytecode::program_t *program)
+{
+    _record_words(program)[bytecode::_RECORD_WORDS * 0 + 2] = static_cast<uint32_t>(bytecode::record_kind_t::quaternion);
+}
+
+static void _matrix_of_scalars(bytecode::program_t *program)
+{
+    _record_words(program)[bytecode::_RECORD_WORDS * 0 + 2] = static_cast<uint32_t>(bytecode::record_kind_t::matrix);
+}
+
 static const _rule_case_t VECTOR_CASES[] = {
     {"a vector row's count past 4", bytecode::rule_t::vector_row, 0, 16, false, _vector_count_past_four},
     {"a vector row's count of 1", bytecode::rule_t::vector_row, 0, 16, false, _vector_count_of_one},
@@ -1943,6 +1986,13 @@ static const _rule_case_t VECTOR_CASES[] = {
     {"a swizzle read's other address a struct of no fields (AQ276)", bytecode::rule_t::reference_record, 0, 16, false, _vector_swizzle_read_of_no_fields},
     {"a swizzle write's other address a struct of no fields (AQ276)", bytecode::rule_t::reference_record, 0, 16, false, _vector_swizzle_write_of_no_fields},
     {"a vector row's destination a program constant's (R23)", bytecode::rule_t::reference_read, 0, 16, false, _vector_cell_written},
+    {"a vector row's count 9 over vec3s (08-2)", bytecode::rule_t::reference_record, 0, 16, false, _vector_count_of_nine},
+    {"a count of 9 on a row no matrix takes (08-2)", bytecode::rule_t::vector_row, 0, 16, false, _vector_count_of_nine_where_no_matrix},
+    {"a quaternion's product of count 3 (08-2)", bytecode::rule_t::vector_row, 0, 16, false, _product_of_count_three},
+    {"a quaternion's product over vec3s (08-2)", bytecode::rule_t::reference_record, 0, 16, false, _product_of_vectors},
+    {"a matrix's resize with a c (08-2)", bytecode::rule_t::vector_row, 0, 16, false, _resize_with_a_c},
+    {"a quat record of three components (08-2)", bytecode::rule_t::record_field, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _quaternion_of_three},
+    {"a matrix record of scalars (08-2)", bytecode::rule_t::record_field, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _matrix_of_scalars},
 };
 
 static const _rule_case_t TEXT_CASES[] = {
@@ -5941,6 +5991,64 @@ void an_elements_holder_is_written(test::context_t *context)
                 printf("%.*s over %s %s: verified %u, %.*s at offset %u, not %s at %u\n", static_cast<int>(opcode.length), opcode.data, row.local ? "a local" : "the result", zeroed == 1 ? "zeroed first" : "unwritten",
                        static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.offset, zeroed == 1 ? "accepted" : "slot_unwritten", at);
                 PYCO_SCRIPT_UNUSED(disassembles_as(context, &program, "", "the holder's program"));
+            }
+            PYCO_SCRIPT_CHECK(context, held);
+            bytecode::destroy(&program);
+        }
+    }
+}
+
+void a_payload_is_a_structure_record(test::context_t *context)
+{
+    // AQ295: an enum's case's payload and an optional's are each a structure record, named by the one kind they may
+    // be. Each of a vector, a `quat`, a matrix and a string as an enum's and as an optional's payload is `record_case`
+    // (the list of what a payload may not be had no `vector`, `quaternion` or `matrix`); a span's is `record_field`
+    // first, where no record holds a span (07 R23); a struct's is accepted. Each record before the one that lists it.
+    constexpr uint32_t R = bytecode::RECORD_BASE;
+    static const uint32_t FLOATS[] = {static_cast<uint32_t>(type_t::float32), static_cast<uint32_t>(type_t::float32), static_cast<uint32_t>(type_t::float32), static_cast<uint32_t>(type_t::float32)};
+    static const uint32_t COLUMNS[] = {R + 0, R + 0, R + 0};
+    static const uint32_t INT[] = {static_cast<uint32_t>(type_t::int32)};
+    struct payload_t
+    {
+        const char *name;
+        uint32_t record; // among the records below
+        bytecode::rule_t rule;
+        bool accepted;
+    };
+    const payload_t PAYLOADS[] = {
+        {"a vector", 0, bytecode::rule_t::record_case, false},
+        {"a quat", 1, bytecode::rule_t::record_case, false},
+        {"a matrix", 2, bytecode::rule_t::record_case, false},
+        {"a span", 3, bytecode::rule_t::record_field, false},
+        {"a string", 4, bytecode::rule_t::record_case, false},
+        {"a struct", 5, bytecode::rule_t::record_case, true},
+    };
+    for (const payload_t &payload : PAYLOADS)
+    {
+        for (uint32_t optional = 0; optional < 2; optional++)
+        {
+            const uint32_t listed[] = {R + payload.record};
+            const hand_record_t records[] = {
+                {{FLOATS, 3}, bytecode::record_kind_t::vector},
+                {{FLOATS, 4}, bytecode::record_kind_t::quaternion},
+                {{COLUMNS, 3}, bytecode::record_kind_t::matrix},
+                {{INT, 1}, bytecode::record_kind_t::span},
+                {{nullptr, 0}, bytecode::record_kind_t::string},
+                {{INT, 1}, bytecode::record_kind_t::structure},
+                {{listed, 1}, optional == 1 ? bytecode::record_kind_t::optional : bytecode::record_kind_t::enumeration},
+            };
+            const hand_memory_t memory = {{records, PYCO_SCRIPT_COUNT_OF(records)}, {}};
+            const bytecode::instruction_t nothing[] = {{.opcode = bytecode::opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}};
+            const hand_function_t lone = {.name = "lone", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 0, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {nothing, 1}, .name_range = {}, .modes = {}, .slots = {}, .memory_size = 0};
+            bytecode::program_t program = {};
+            PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, &lone, 1, false, &program, &memory));
+            bytecode::rejection_t rejection = {};
+            bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
+            bool held = payload.accepted ? verified == bytecode::verified_t::accepted : verified == bytecode::verified_t::rejected && rejection.rule == payload.rule;
+            if (!held)
+            {
+                core::string_view_t name = bytecode::rule_name(rejection.rule);
+                printf("%s as an %s's payload: verified %u, %.*s\n", payload.name, optional == 1 ? "optional" : "enum", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data);
             }
             PYCO_SCRIPT_CHECK(context, held);
             bytecode::destroy(&program);

@@ -46,7 +46,13 @@
 // one, N and M drawn from 2 to 4, each taking every operator and its scalar forms, `min`, `max`, `abs` and `clamp`,
 // swizzles read and written, and vectors in a struct in an array and in a map (an integer one's as keys), folded into
 // an `int` by their bits, and a `clamp` whose last argument's call changes its first's variable (AQ281); its
-// statements call both, an integer one's divisor kept from zero, or zero where traps are planted.
+// statements call both, an integer one's divisor kept from zero, or zero where traps are planted. The `vecN` function
+// calls the family's quaternions and matrices (08-2), `matK` with K 4 where N is 4 and 3 otherwise, with no draw of
+// their own: every operator of 15 on a `quat` and a `matK`, both products, a resize there and back, a swizzle read of
+// a `quat` and one written whole and compound (AQ288), a column written by a product of itself (Q7), a distinct
+// `quat` times a scalar (R9), defaults, and both in a struct in an array and a `quat` in a map. Each function also
+// reads a construction through a selector before it is held (AQ294): a conversion, a built-in's result and its
+// swizzle, and a distinct vector's.
 //
 // Each production of an operation is one row of `productions()`, which a case holds to the IR's table
 // (ir::operation_info) and its conversions to 03's (ir::converts), so a new operation the generator lacks fails a case.
@@ -345,6 +351,9 @@ namespace pyco_script
             vectors_of_two,       // a call of the family whose float or integer vectors have 2 components (Q14: each type)
             vectors_of_three,     // 3 components
             vectors_of_four,      // 4 components
+            quaternion_call,      // the family's quaternions and matrices, from the float function (005/08-2)
+            matrices_of_three,    // a call of it whose matrices are `mat3`
+            matrices_of_four,     // `mat4`
             count,
         };
 

@@ -19,7 +19,7 @@
 // section's word and a memory row's operand, drawn from the blocks with records, and a field reference's offset or a
 // call's window over one, drawn from the blocks with an address_field (plans/005-data 01 R20, R22a). With vectors, a
 // vector row's destination moved onto a source, its count, its component, and a swizzle's other address made a
-// register a scalar load wrote (005/08 R11, R12, AQ276).
+// register a scalar load wrote (005/08 R11, R12, AQ276); and a `quat`'s or a matrix's row made another's (08-2).
 
 #include "cases.h"
 
@@ -83,12 +83,13 @@ enum class _mutation_t : uint32_t
     map,             // a map's: its length, two keys made equal, a row's record, its word, its cell, a value its reference (07 Q18)
     span,            // a span's: its make undone, doubled or left, its slot read, a writable one made read, its record, its element (07 R27)
     vector,          // a vector row's: its destination moved onto a source, its count, its component, a swizzle's other (08 R11, R12)
+    record_kind,     // a record's kind word made another kind, a case's payload's half the time (AQ295)
     count,
 };
 
 static const char *const _MUTATION_NAMES[] = {"a bit", "a byte", "a word", "a register", "an opcode of its format", "an opcode byte", "a target", "a second word", "a record's field", "a section's extent", "a table's word", "a table directory's entry", "a debug entry", "a table's switch", "a load's type", "a trap's code", "a parameter's mode", "a read moved into a call's clobber", "two independent instructions swapped", "a register renamed", "the block cut short", "the block misaligned", "a call duplicated", "a memory section's word", "a memory row's operand", "a field reference's offset or window", "an enum's tag, union, case or case list", "an optional's presence, value, store, payload or write", "a string's word, bytes, move or slot", "a text form's, a format's or a text write's", "an array's length, type, record, word or value", "an element reference's place, mode, record or index",
                                              "a map's length, keys, record, word, cell or value", "a span's make, slot, mode, record or element",
-                                             "a vector row's operands, count or component"};
+                                             "a vector row's operands, count or component", "a record's kind made another"};
 static_assert(PYCO_SCRIPT_COUNT_OF(_MUTATION_NAMES) == static_cast<uint32_t>(_mutation_t::count), "a name for each mutation");
 
 // The heap, whose blocks are exactly as large as asked for, as ASan sees them.
@@ -167,7 +168,7 @@ constexpr uint32_t _ARRAY_KINDS = 7;
 constexpr uint32_t _ELEMENT_KINDS = 20;
 constexpr uint32_t _MAP_KINDS = 10;
 constexpr uint32_t _SPAN_KINDS = 9;
-constexpr uint32_t _VECTOR_KINDS = 4;
+constexpr uint32_t _VECTOR_KINDS = 5;
 
 // The block's 32-bit word at byte `offset`, read and written through memcpy, as the block's alignment may not hold.
 static uint32_t _word_at(const uint8_t *block, uint32_t offset)
@@ -1531,10 +1532,15 @@ static bool _vector_twin(bytecode::opcode_t opcode, bytecode::opcode_t *twin)
 // 0. its destination moved onto one of its sources, or a source onto its destination (R11's overlap): every engine
 //    reads a row's sources whole before it writes, so a mutant the verifier accepts runs alike on the VM and the
 //    evaluator;
-// 1. its count made another of 2 to 4: a vector of another size, or past its slot's end, `reference_record` there;
+// 1. its count made another of 2 to 4: a vector of another size, or past its slot's end, `reference_record` there (a
+//    product's or a resize's left, whose count its opcode fixes, 08-2);
 // 2. its float row made the integer one, or the integer the float: a slot of another record, `reference_record` there;
 // 3. a swizzle's other address made the register a scalar row wrote last before it, in its straight run with no call:
-//    `reference_read` there (AQ276: its record was read before it was held to a reference).
+//    `reference_read` there (AQ276: its record was read before it was held to a reference);
+// 4. a `quat`'s or a matrix's row made another's (08-2): a matrix product's or resize's count 3 made 4 or 4 made 3, a
+//    quaternion's product the matrix's of 4 (`quaternion_multiply` made `matrix_multiply`, `quaternion_rotate` made
+//    `matrix_vector`), or a component-wise row's count 9 made 16 or 16 made 9: records of another kind or size,
+//    `reference_record` there.
 // False when the block has nothing of the kind drawn.
 static bool _mutate_vector(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change)
 {
@@ -1582,13 +1588,33 @@ static bool _mutate_vector(const bytecode::program_t *program, uint8_t *block, t
             {
                 uint32_t count = bytecode::vector_count_of(row);
                 uint32_t other = 2 + (count - 2 + 1 + test::below(random, 2)) % 3;
-                matches = !swizzle && count >= 2 && count <= 4;
+                // Not a product's or a resize's, whose count its opcode fixes, so another is its encoding's (08-2).
+                bool product = row.opcode == bytecode::opcode_t::quaternion_multiply || row.opcode == bytecode::opcode_t::quaternion_rotate || row.opcode == bytecode::opcode_t::matrix_vector ||
+                               row.opcode == bytecode::opcode_t::matrix_multiply || row.opcode == bytecode::opcode_t::matrix_resize;
+                matches = !swizzle && !product && count >= 2 && count <= 4;
                 made.word = (row.word & ~0xFF00u) | other << 8;
                 break;
             }
             case 2:
                 matches = _vector_twin(row.opcode, &made.opcode);
                 break;
+            case 4:
+            {
+                uint32_t count = bytecode::vector_count_of(row);
+                bool matrix_product = row.opcode == bytecode::opcode_t::matrix_vector || row.opcode == bytecode::opcode_t::matrix_multiply || row.opcode == bytecode::opcode_t::matrix_resize;
+                if (row.opcode == bytecode::opcode_t::quaternion_multiply || row.opcode == bytecode::opcode_t::quaternion_rotate)
+                {
+                    made.opcode = row.opcode == bytecode::opcode_t::quaternion_multiply ? bytecode::opcode_t::matrix_multiply : bytecode::opcode_t::matrix_vector;
+                    matches = true;
+                }
+                else if ((matrix_product && (count == 3 || count == 4)) || count == 9 || count == 16)
+                {
+                    uint32_t other = count == 3 ? 4 : count == 4 ? 3 : count == 9 ? 16 : 9;
+                    made.word = (row.word & ~0xFF00u) | other << 8;
+                    matches = true;
+                }
+                break;
+            }
             default:
             {
                 // The nearest scalar load back in the swizzle's straight run whose register nothing between writes.
@@ -3231,6 +3257,83 @@ static bool _has_bare_call(const bytecode::program_t *program)
     return false;
 }
 
+// Whether a record's fields meet a vector's rule: 2 to 4 of one type, float32 or int32.
+static bool _vector_fields(const bytecode::record_t &row)
+{
+    bool same = row.fields.count >= 2 && row.fields.count <= 4;
+    for (uint32_t field = 1; field < row.fields.count && same; field++)
+    {
+        same = row.fields.data[field] == row.fields.data[0];
+    }
+    return same && (row.fields.data[0] == static_cast<uint32_t>(bytecode::type_t::float32) || row.fields.data[0] == static_cast<uint32_t>(bytecode::type_t::int32));
+}
+
+// Whether a case's payload of the block, an enum's or an optional's field, has fields a vector's rule takes (AQ295).
+static bool _has_fitting_payload(const bytecode::program_t *program)
+{
+    for (uint32_t index = 0; index < bytecode::record_count(program); index++)
+    {
+        bytecode::record_t row = bytecode::record(program, index);
+        for (uint32_t field = 0; field < row.fields.count && (row.kind == bytecode::record_kind_t::enumeration || row.kind == bytecode::record_kind_t::optional); field++)
+        {
+            if (row.fields.data[field] >= bytecode::RECORD_BASE && _vector_fields(bytecode::record(program, row.fields.data[field] - bytecode::RECORD_BASE)))
+            {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// AQ295: a record's kind word made another of the kinds, each other kind alike: half the time a case's payload's (an
+// enum's or an optional's field), else any record's. The verifier's rules decide; an accepted mutant runs alike, so a
+// kind a rule takes by exclusion is found where it breaks an oracle's assumption (a one bit flip found AQ295 at
+// iteration 151,792). False when the block has no record.
+static bool _mutate_record_kind(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change)
+{
+    uint32_t count = bytecode::record_count(program);
+    if (count == 0)
+    {
+        return false;
+    }
+    uint32_t chosen = test::below(random, count);
+    bool payload = test::below(random, 2) == 0;
+    if (payload)
+    {
+        // A payload, the reservoir's choice among every enum's and optional's fields.
+        uint32_t seen = 0;
+        for (uint32_t index = 0; index < count; index++)
+        {
+            bytecode::record_t row = bytecode::record(program, index);
+            if (row.kind != bytecode::record_kind_t::enumeration && row.kind != bytecode::record_kind_t::optional)
+            {
+                continue;
+            }
+            for (uint32_t field = 0; field < row.fields.count; field++)
+            {
+                if (row.fields.data[field] >= bytecode::RECORD_BASE && test::below(random, ++seen) == 0)
+                {
+                    chosen = row.fields.data[field] - bytecode::RECORD_BASE;
+                }
+            }
+        }
+    }
+    const bytecode::_header_t *header = reinterpret_cast<const bytecode::_header_t *>(program->block);
+    uint32_t at = header->sections[static_cast<uint32_t>(bytecode::_section_t::records)].offset + 4 * (bytecode::_RECORD_WORDS * chosen + 2);
+    uint32_t kind = _word_at(block, at);
+    uint32_t other = (kind + 1 + test::below(random, bytecode::RECORD_KIND_COUNT - 1)) % bytecode::RECORD_KIND_COUNT;
+    // A payload's kind, half the time, one whose field rule its fields meet, so the mutant passes the record's own rule
+    // and meets the payload's: a vector's for 2 to 4 fields of one type, float32 or int32, a `quat`'s for 4 float32s.
+    bytecode::record_t row = bytecode::record(program, chosen);
+    if (payload && _vector_fields(row) && test::below(random, 2) == 0)
+    {
+        bool four_floats = row.fields.count == 4 && row.fields.data[0] == static_cast<uint32_t>(bytecode::type_t::float32);
+        other = static_cast<uint32_t>(four_floats && test::below(random, 2) == 0 ? bytecode::record_kind_t::quaternion : bytecode::record_kind_t::vector);
+    }
+    _set_word(block, at, other, change);
+    return true;
+}
+
 static void _mutate(const bytecode::verified_program_t *verified, uint8_t *block, test::random_t *random, _change_t *change)
 {
     const bytecode::program_t *program = bytecode::program(verified);
@@ -3487,6 +3590,12 @@ static void _mutate(const bytecode::verified_program_t *verified, uint8_t *block
         change->expects = false;
         change->rejects = false;
         change->expects_here = false;
+        break;
+    case _mutation_t::record_kind:
+        if (_mutate_record_kind(program, block, random, change))
+        {
+            return;
+        }
         break;
     case _mutation_t::vector:
         if (_mutate_vector(bytecode::program(verified), block, random, change))
@@ -4211,7 +4320,9 @@ static const char *_run_accepted(const allocator_t *allocator, const bytecode::v
         const evaluator::limits_t limits = {.recursion_limit = 16, .step_budget = step_budget};
         // AQ201: the evaluator's run counts its rows' unpaid work on the input's count; the VM, run only after it.
         const evaluator::limits_t counted = {.recursion_limit = 16, .step_budget = step_budget, .unpaid = &work.evaluator_unpaid.made, .unpaid_limit = work.evaluator_unpaid.limit};
+        uint64_t evaluator_before = work.evaluator.made;
         evaluator::ran_t ran = differential::run_evaluator(&evaluated, mutant, function, {arguments, running.parameters.count}, counted, &outcome, evaluator::mode_t::trusting);
+        uint64_t evaluator_made = work.evaluator.made - evaluator_before; // the run's own, for AQ293's judgement
         tally->runs++;
         if (ran == evaluator::ran_t::refused && core::past_limit(&evaluated) > 0)
         {
@@ -4240,7 +4351,7 @@ static const char *_run_accepted(const allocator_t *allocator, const bytecode::v
             tally->api_reads += _read_as_the_api_does(mutant, &outcome);
             tally->traps_read += outcome.trap != bytecode::trap_t::none ? 1 : 0;
             _budget_runs += outcome.trap == bytecode::trap_t::budget_exhausted ? 1 : 0;
-            differential::compared_t compared = differential::vm_alike(allocator, verified_program, function, {arguments, running.parameters.count}, limits, &outcome, core::peak_bytes(&evaluated), difference, &work);
+            differential::compared_t compared = differential::vm_alike(allocator, verified_program, function, {arguments, running.parameters.count}, limits, &outcome, core::peak_bytes(&evaluated), difference, &work, evaluator_made);
             tally->vm_runs++;
             if (compared == differential::compared_t::capped)
             {
@@ -4474,6 +4585,9 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     // address_field, which a field reference's mutation is drawn from (R22a).
     core::array_t<uint32_t> structured = {.allocator = context->allocator};
     core::array_t<uint32_t> fielded = {.allocator = context->allocator};
+    // And the blocks with a case's payload whose fields a vector's rule takes (AQ295), which a record kind's mutation
+    // is drawn from, so a payload made a vector is reached in a run of the debug suite.
+    core::array_t<uint32_t> kinded = {.allocator = context->allocator};
     // And the blocks with an enum's record, which an enum's mutation is drawn from (005/03 C10).
     core::array_t<uint32_t> enumerated = {.allocator = context->allocator};
     // And those with an optional's record, which an optional's mutation is drawn from (005/04 R10).
@@ -4648,6 +4762,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
             }
             PYCO_SCRIPT_REQUIRE(context, !made || core::push(&vectored_by[kind], index));
         }
+        PYCO_SCRIPT_REQUIRE(context, !_has_fitting_payload(shown) || core::push(&kinded, index));
         // AQ123: each enum and optional kind's blocks, those where a probe makes it, four tries each, since a kind's
         // own draw may pass over its candidates; a kind is then drawn first and its block from these, so every run
         // makes each kind, where a draw of the block first left one unmade one run in five.
@@ -4756,6 +4871,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
                                                : mutation == _mutation_t::map             ? &mapped_by[kind_drawn]
                                                : mutation == _mutation_t::span            ? &spanned_by[kind_drawn]
                                                : mutation == _mutation_t::vector          ? &vectored_by[kind_drawn]
+                                               : mutation == _mutation_t::record_kind     ? &kinded
                                                : mutation == _mutation_t::swapped       ? &entried
                                                : memory                                 ? &structured
                                                                                         : nullptr;
@@ -4930,8 +5046,8 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     {
         PYCO_SCRIPT_CHECK(context, span_kinds[kind] > 0);
     }
-    printf("pyco-script-spec-tests: the bytecode fuzz's vector mutations (005/08 R11, R12): a destination moved onto a source %u, a count %u, a component %u, a swizzle's other a scalar (AQ276) %u\n",
-           vector_kinds[0], vector_kinds[1], vector_kinds[2], vector_kinds[3]);
+    printf("pyco-script-spec-tests: the bytecode fuzz's vector mutations (005/08 R11, R12): a destination moved onto a source %u, a count %u, a component %u, a swizzle's other a scalar (AQ276) %u, a quat's or a matrix's row made another's (08-2) %u\n",
+           vector_kinds[0], vector_kinds[1], vector_kinds[2], vector_kinds[3], vector_kinds[4]);
     for (uint32_t kind = 0; kind < _VECTOR_KINDS && count >= 2000; kind++)
     {
         PYCO_SCRIPT_CHECK(context, vector_kinds[kind] > 0);
@@ -4969,6 +5085,8 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, sound && written);
     // The memory mutations made, each having found a word or an operand to change (plans/005-data 01 R20).
     PYCO_SCRIPT_CHECK(context, applied[static_cast<uint32_t>(_mutation_t::memory_section)] > 0 && applied[static_cast<uint32_t>(_mutation_t::memory_operand)] > 0);
+    // AQ295: a record's kind made another, held above none in a run of any size worth a census.
+    PYCO_SCRIPT_CHECK(context, count < 2000 || applied[static_cast<uint32_t>(_mutation_t::record_kind)] > 0);
     core::destroy(&line.bytes);
     core::destroy(&spread.bytes);
     core::destroy(&rejected);
@@ -5017,6 +5135,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     core::destroy(&entried);
     core::destroy(&trapping);
     core::destroy(&structured);
+    core::destroy(&kinded);
     for (uint32_t index = 0; index < blocks.count; index++)
     {
         bytecode::destroy(&blocks.data[index].program);

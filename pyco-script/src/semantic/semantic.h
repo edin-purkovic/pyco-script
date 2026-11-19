@@ -84,6 +84,8 @@ namespace pyco_script
             map,             // `[K: V]` (09): its key's type, then its value's, structural (005/07 R1)
             span,            // `span[T]` (11): its element's type, structural, a parameter's alone (005/07 R11)
             vector,          // `vec2` to `ivec4` (15): its component's type (`float` or `int`), then its count (005/08 R2)
+            quaternion,      // `quat` (15): four `float` components, `x y z w`, no operands (005/08 R2)
+            matrix,          // `mat3`, `mat4` (15): its count of columns, each a `vec` of that count (005/08 R2)
         };
 
         // The built-in types have fixed handles, in type_kind_t's order, so a handle's kind is its value for them.
@@ -112,6 +114,10 @@ namespace pyco_script
         constexpr type_t TYPE_IVEC2 = {19};
         constexpr type_t TYPE_IVEC3 = {20};
         constexpr type_t TYPE_IVEC4 = {21};
+        // `quat`, `mat3` and `mat4` (15, 005/08-2), interned right after the vectors at fixed handles too.
+        constexpr type_t TYPE_QUAT = {22};
+        constexpr type_t TYPE_MAT3 = {23};
+        constexpr type_t TYPE_MAT4 = {24};
 
         // How a parameter is passed (05 "Parameters"), part of its function's signature.
         enum class parameter_mode_t : uint32_t
@@ -190,7 +196,21 @@ namespace pyco_script
         // letters alike; 0 when a letter is of neither set, more than four are written, or the sets are mixed (`mixed`
         // then true). The checker reports which; the IR builder reads a resolved selector by it.
         uint32_t vector_letters(core::string_view_t name, uint32_t indices[4], bool *mixed);
+        // A resolved component's index (a field's step, 005/08 R2): a vector's or a `quat`'s one letter, or a
+        // matrix's column `c0` to `c3`; false for any other name.
+        bool component_index(core::string_view_t name, uint32_t *index);
         uint32_t vector_count(const type_table_t *table, type_t vector);   // 2 to 4
+        bool is_quaternion(const type_table_t *table, type_t type);
+        bool is_matrix(const type_table_t *table, type_t type);
+        uint32_t matrix_count(const type_table_t *table, type_t matrix); // its columns, 3 or 4, each that many components
+        type_t matrix_column(const type_table_t *table, type_t matrix);  // `vec3` or `vec4`
+        // Whether `type` is one of 15's (a vector, `quat`, a matrix), and its scalar components: their type in
+        // `component`, and their count (a matrix's every column's, in order), which a component-wise operation takes.
+        bool is_math_type(const type_table_t *table, type_t type);
+        uint32_t math_components(const type_table_t *table, type_t type, type_t *component);
+        // A value of 15's types' members, as the model holds it: a vector's components, a `quat`'s four, a matrix's
+        // columns (each a `vec` value).
+        uint32_t math_members(const type_table_t *table, type_t type);
         // `[]T` of `element`, interned: one type however it is spelled (005/06 R1).
         [[nodiscard]] bool intern_array(type_table_t *table, type_t element, type_t *array);
         // `?value`, when the checker interned it (an array method's result, 005/06-2c); false otherwise.

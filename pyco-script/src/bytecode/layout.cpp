@@ -149,51 +149,44 @@ namespace pyco_script
             for (uint32_t index = 0; index < count; index++)
             {
                 record_t row = record(program, index);
-                if (row.kind == record_kind_t::string)
+                // Every kind named, no default (AQ295): a kind added is a compile error here, never a struct's layout.
+                switch (row.kind)
                 {
+                case record_kind_t::string:
                     layouts[index] = {.size = 8, .alignment = 8, .depth = 1};
-                    continue;
-                }
-                if (row.kind == record_kind_t::array)
-                {
+                    break;
+                case record_kind_t::array:
                     // A word that points at its header, one level deep whatever its element (plans/005-data 06 R1,
                     // R25, E9918): the element may be a later record, a type that holds an array of itself.
                     layouts[index] = {.size = 8, .alignment = 8, .depth = 1};
                     offsets[at++] = 0;
-                    continue;
-                }
-                if (row.kind == record_kind_t::map)
-                {
+                    break;
+                case record_kind_t::map:
                     // A word that points at its block, one level deep (plans/005-data 07 R1); its key's and its value's
                     // fields at 0, which no access reaches.
                     layouts[index] = {.size = 8, .alignment = 8, .depth = 1};
                     offsets[at++] = 0;
                     offsets[at++] = 0;
-                    continue;
-                }
-                if (row.kind == record_kind_t::span)
-                {
+                    break;
+                case record_kind_t::span:
                     // Two words, its first element's address, then its length and its element's size (07 R23, R28);
                     // its element's field at 0, which no access reaches.
                     layouts[index] = {.size = 16, .alignment = 8, .depth = 1};
                     offsets[at++] = 0;
-                    continue;
-                }
-                if (row.kind == record_kind_t::fixed)
+                    break;
+                case record_kind_t::fixed:
                 {
                     // Its elements in place from 0, by the element's layout alone (005/06 R2).
                     uint32_t element = row.fields.data[0];
                     layouts[index] = lay_out_fixed(element < TYPE_COUNT ? scalar_layout(static_cast<type_t>(element)) : layouts[element - RECORD_BASE], row.length);
                     offsets[at++] = 0;
-                    continue;
+                    break;
                 }
-                if (row.kind == record_kind_t::optional)
-                {
+                case record_kind_t::optional:
                     layouts[index] = lay_out_optional(layouts[row.fields.data[0] - RECORD_BASE], nullptr);
                     offsets[at++] = 0;
-                    continue;
-                }
-                if (row.kind == record_kind_t::enumeration)
+                    break;
+                case record_kind_t::enumeration:
                 {
                     layout_t joined = {.size = 0, .alignment = 1, .depth = 0};
                     for (uint32_t field = 0; field < row.fields.count; field++)
@@ -206,15 +199,24 @@ namespace pyco_script
                     {
                         offsets[at++] = offset;
                     }
-                    continue;
+                    break;
                 }
-                _placing_t placing = {.size = 0, .alignment = 1, .depth = 0};
-                for (uint32_t field = 0; field < row.fields.count; field++)
+                case record_kind_t::structure:
+                case record_kind_t::vector:
+                case record_kind_t::quaternion:
+                case record_kind_t::matrix:
                 {
-                    uint32_t type = row.fields.data[field];
-                    offsets[at++] = _place(&placing, type < TYPE_COUNT ? scalar_layout(static_cast<type_t>(type)) : layouts[type - RECORD_BASE]);
+                    // Its fields in order, each at its alignment.
+                    _placing_t placing = {.size = 0, .alignment = 1, .depth = 0};
+                    for (uint32_t field = 0; field < row.fields.count; field++)
+                    {
+                        uint32_t type = row.fields.data[field];
+                        offsets[at++] = _place(&placing, type < TYPE_COUNT ? scalar_layout(static_cast<type_t>(type)) : layouts[type - RECORD_BASE]);
+                    }
+                    layouts[index] = _finish(placing, row.fields.count);
+                    break;
                 }
-                layouts[index] = _finish(placing, row.fields.count);
+                }
             }
         }
     } // namespace bytecode

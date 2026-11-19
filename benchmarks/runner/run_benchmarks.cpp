@@ -103,6 +103,11 @@ namespace
         // C++ figure (2.84 ms for 500 steps, snapshots/005-08-1-plan.md), so 2,000 steps; its results from the C++
         // references.
         {"particles", "particles", {_ONE_INT, 1, _UINT32_RESULT, 1}, {2000}, {250}, {4}, {2}, 941628277, 2892580877u, benchmarks::particles, benchmarks::particles_checked, nullptr},
+        // Q6's matrix kernels on 08-2's rows: `m * v` over 1,000 points and `m * r` over 100 frames, the full sizes by
+        // README's rule from Q6's C++ figures (3.39 ms for a million `m * v` and 1.17 ms for 250,000 `m * r`,
+        // snapshots/005-08-1-plan.md), so 3,000 and 21,000 rounds; their results from the C++ references.
+        {"transforms", "transforms", {_ONE_INT, 1, _UINT32_RESULT, 1}, {3000}, {375}, {4}, {2}, 2157707845u, 3449553477u, benchmarks::transforms, benchmarks::transforms_checked, nullptr, "matrices/matrices.pyco"},
+        {"compositions", "compositions", {_ONE_INT, 1, _UINT32_RESULT, 1}, {21000}, {2625}, {4}, {2}, 129708389, 1681600869, benchmarks::compositions, benchmarks::compositions_checked, nullptr, "matrices/matrices.pyco"},
     };
 
     bool _benchmarking = false; // --benchmark: the full sizes, timed
@@ -762,6 +767,16 @@ void particles_is_benchmarked(test::context_t *context)
     _run_benchmark(context, _BENCHMARKS[22]);
 }
 
+void transforms_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[23]);
+}
+
+void compositions_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[24]);
+}
+
 void against_compares_every_benchmark_it_measured(test::context_t *context);
 
 static const test::case_t CASES[] = {
@@ -788,6 +803,8 @@ static const test::case_t CASES[] = {
     {"copied_under_is_benchmarked", copied_under_is_benchmarked, false},
     {"copied_over_is_benchmarked", copied_over_is_benchmarked, false},
     {"particles_is_benchmarked", particles_is_benchmarked, false},
+    {"transforms_is_benchmarked", transforms_is_benchmarked, false},
+    {"compositions_is_benchmarked", compositions_is_benchmarked, false},
     {"the_boundary_is_timed", the_boundary_is_timed, false},
     {"the_runner_reports_a_wrong_benchmark", the_runner_reports_a_wrong_benchmark, false},
     {"against_compares_every_benchmark_it_measured", against_compares_every_benchmark_it_measured, false},

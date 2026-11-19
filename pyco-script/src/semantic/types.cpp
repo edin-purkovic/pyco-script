@@ -255,6 +255,23 @@ namespace pyco_script
                 }
                 PYCO_SCRIPT_ASSERT(vector._value == TYPE_VEC2._value + index, "the vectors at their fixed handles");
             }
+            // `quat`, `mat3` and `mat4` after them (005/08-2).
+            type_t quaternion = {};
+            if (!_intern(table, type_kind_t::quaternion, {.data = nullptr, .count = 0}, &quaternion))
+            {
+                return false;
+            }
+            PYCO_SCRIPT_ASSERT(quaternion._value == TYPE_QUAT._value, "`quat` at its fixed handle");
+            for (uint32_t count = 3; count <= 4; count++)
+            {
+                const uint32_t operands[] = {count};
+                type_t matrix = {};
+                if (!_intern(table, type_kind_t::matrix, {.data = operands, .count = 1}, &matrix))
+                {
+                    return false;
+                }
+                PYCO_SCRIPT_ASSERT(matrix._value == TYPE_MAT3._value + count - 3, "the matrices at their fixed handles");
+            }
             return true;
         }
 
@@ -293,6 +310,20 @@ namespace pyco_script
             return *mixed || name.length > 4 ? 0 : name.length;
         }
 
+        bool component_index(core::string_view_t name, uint32_t *index)
+        {
+            if (name.length == 2 && name.data[0] == 'c' && name.data[1] >= '0' && name.data[1] <= '3')
+            {
+                *index = static_cast<uint32_t>(name.data[1] - '0');
+                return true;
+            }
+            uint32_t indices[4] = {};
+            bool mixed = false;
+            bool one = vector_letters(name, indices, &mixed) == 1;
+            *index = indices[0];
+            return one;
+        }
+
         bool is_vector(const type_table_t *table, type_t type)
         {
             return type._value >= BUILT_IN_TYPE_COUNT && kind_of(table, type) == type_kind_t::vector;
@@ -308,6 +339,57 @@ namespace pyco_script
         {
             PYCO_SCRIPT_ASSERT(is_vector(table, vector), "a vector");
             return _operand(table, vector, 1);
+        }
+
+        bool is_quaternion(const type_table_t *table, type_t type)
+        {
+            return type._value >= BUILT_IN_TYPE_COUNT && kind_of(table, type) == type_kind_t::quaternion;
+        }
+
+        bool is_matrix(const type_table_t *table, type_t type)
+        {
+            return type._value >= BUILT_IN_TYPE_COUNT && kind_of(table, type) == type_kind_t::matrix;
+        }
+
+        uint32_t matrix_count(const type_table_t *table, type_t matrix)
+        {
+            PYCO_SCRIPT_ASSERT(is_matrix(table, matrix), "a matrix");
+            return _operand(table, matrix, 0);
+        }
+
+        type_t matrix_column(const type_table_t *table, type_t matrix)
+        {
+            return vector_of(TYPE_FLOAT32, matrix_count(table, matrix));
+        }
+
+        bool is_math_type(const type_table_t *table, type_t type)
+        {
+            return is_vector(table, type) || is_quaternion(table, type) || is_matrix(table, type);
+        }
+
+        uint32_t math_members(const type_table_t *table, type_t type)
+        {
+            return is_matrix(table, type) ? matrix_count(table, type) : is_quaternion(table, type) ? 4 : vector_count(table, type);
+        }
+
+        uint32_t math_components(const type_table_t *table, type_t type, type_t *component)
+        {
+            if (is_vector(table, type))
+            {
+                *component = vector_component(table, type);
+                return vector_count(table, type);
+            }
+            *component = TYPE_FLOAT32;
+            if (is_quaternion(table, type))
+            {
+                return 4;
+            }
+            if (is_matrix(table, type))
+            {
+                return matrix_count(table, type) * matrix_count(table, type);
+            }
+            *component = TYPE_NONE;
+            return 0;
         }
 
         uint32_t structure_symbol(const type_table_t *table, type_t structure)
@@ -585,6 +667,8 @@ namespace pyco_script
             case type_kind_t::map:
             case type_kind_t::span:
             case type_kind_t::vector:
+            case type_kind_t::quaternion:
+            case type_kind_t::matrix:
                 return 0;
             }
             return 0;
@@ -639,6 +723,8 @@ namespace pyco_script
             case type_kind_t::map:
             case type_kind_t::span:
             case type_kind_t::vector:
+            case type_kind_t::quaternion:
+            case type_kind_t::matrix:
                 return {};
             }
             return {};
@@ -698,6 +784,14 @@ namespace pyco_script
             {
                 // `vec3`, `ivec2` (15).
                 return core::append(out, core::text(vector_component(table, type)._value == TYPE_INT32._value ? "ivec" : "vec")) && core::append_unsigned(out, vector_count(table, type));
+            }
+            if (kind == type_kind_t::quaternion)
+            {
+                return core::append(out, core::text("quat"));
+            }
+            if (kind == type_kind_t::matrix)
+            {
+                return core::append(out, core::text("mat")) && core::append_unsigned(out, matrix_count(table, type));
             }
             if (kind == type_kind_t::fixed)
             {

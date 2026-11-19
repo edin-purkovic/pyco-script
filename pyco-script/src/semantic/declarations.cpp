@@ -2119,6 +2119,9 @@ namespace pyco_script
                 return "a float is not hashable: NaN is unequal to itself and -0.0 equal to 0.0, so neither could be found again reliably";
             case type_kind_t::vector: // an integer vector is hashable (09), so a vector here is a float one
                 return "a float vector is not hashable: NaN is unequal to itself and -0.0 equal to 0.0, so neither could be found again reliably";
+            case type_kind_t::quaternion:
+            case type_kind_t::matrix:
+                return "a quaternion or a matrix is not hashable: its components are floats, NaN unequal to itself and -0.0 equal to 0.0, so none could be found again reliably";
             case type_kind_t::optional:
                 return "an optional is not hashable: `scores[key]` already gives `none` for a key that is absent";
             case type_kind_t::result:
@@ -2681,6 +2684,20 @@ namespace pyco_script
                 const bytecode::layout_t components[4] = {component, component, component, component};
                 return bytecode::lay_out({.data = components, .count = vector_count(types, held)}, nullptr);
             }
+            if (is_quaternion(types, held) || is_matrix(types, held))
+            {
+                // A `quat`'s four `float`s as a vector's components; a matrix's columns, each a `vec` of its count
+                // laid out as above, so it is a level deeper (005/08-2, R2).
+                bytecode::layout_t component = bytecode::scalar_layout(static_cast<bytecode::type_t>(TYPE_FLOAT32._value - TYPE_BOOL._value));
+                const bytecode::layout_t components[4] = {component, component, component, component};
+                bytecode::layout_t column = bytecode::lay_out({.data = components, .count = is_matrix(types, held) ? matrix_count(types, held) : 4}, nullptr);
+                if (is_quaternion(types, held))
+                {
+                    return column;
+                }
+                const bytecode::layout_t columns[4] = {column, column, column, column};
+                return bytecode::lay_out({.data = columns, .count = matrix_count(types, held)}, nullptr);
+            }
             if (is_fixed(types, held))
             {
                 // Inline (005/06 R2), as bytecode lays it out; none while its element has none.
@@ -2858,11 +2875,11 @@ namespace pyco_script
                         }
                         continue;
                     }
-                    if (row && row->kind == symbol_kind_t::built_in_type && is_vector(&checker->model->types, row->type))
+                    if (row && row->kind == symbol_kind_t::built_in_type && is_math_type(&checker->model->types, row->type))
                     {
-                        // A vector's components as a struct's fields, one level, as `_type_layout` and the block lay
-                        // its record out (005/08 R2).
-                        uint32_t level = item.added + 1;
+                        // A vector's or a `quat`'s components as a struct's fields, one level, and a matrix's columns
+                        // two, as `_type_layout` and the block lay their records out (005/08 R2).
+                        uint32_t level = item.added + (is_matrix(&checker->model->types, row->type) ? 2 : 1);
                         *leaf = level > *leaf ? level : *leaf;
                         continue;
                     }

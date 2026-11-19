@@ -413,6 +413,16 @@ namespace pyco_script
             return verifier->record_words[_RECORD_WORDS * record + 2] == static_cast<uint32_t>(record_kind_t::span);
         }
 
+        static bool _is_quaternion(const _verifier_t *verifier, uint32_t record)
+        {
+            return verifier->record_words[_RECORD_WORDS * record + 2] == static_cast<uint32_t>(record_kind_t::quaternion);
+        }
+
+        static bool _is_matrix(const _verifier_t *verifier, uint32_t record)
+        {
+            return verifier->record_words[_RECORD_WORDS * record + 2] == static_cast<uint32_t>(record_kind_t::matrix);
+        }
+
         static bool _is_map(const _verifier_t *verifier, uint32_t record)
         {
             return verifier->record_words[_RECORD_WORDS * record + 2] == static_cast<uint32_t>(record_kind_t::map);
@@ -742,6 +752,12 @@ namespace pyco_script
                 uint32_t held = static_cast<uint32_t>(top >> 32);
                 uint32_t field = static_cast<uint32_t>(top);
                 core::view_t<const uint32_t> fields = _fields_of(verifier, held);
+                // Every shape a constant may hold named, a span's refused (AQ295): word, enum, optional and fixed
+                // below, the fields' last.
+                if (!record_may_be_constant(record_shape(static_cast<record_kind_t>(verifier->record_words[_RECORD_WORDS * held + 2]))))
+                {
+                    return false;
+                }
                 if (_is_string(verifier, held) || _is_array(verifier, held) || _is_map(verifier, held))
                 {
                     // A string's word is its string's index among the program's (plans/005-data 05 W5); an array's, an
@@ -756,7 +772,8 @@ namespace pyco_script
                     // form (rule 1, 06-2b; AQ67).
                     bool named = word == 0 || (_is_string(verifier, held)  ? word - 1 < verifier->string_count && _string_length(verifier, static_cast<uint32_t>(word - 1)) > 0
                                                : _is_array(verifier, held) ? word - 1 < verifier->arrays_named && verifier->array_directory[4 * (word - 1)] == fields.data[0] && verifier->array_directory[4 * (word - 1) + 2] > 0
-                                                                           : word - 1 < verifier->maps_named && verifier->map_directory[5 * (word - 1)] == held && verifier->map_directory[5 * (word - 1) + 2] > 0);
+                                               : _is_map(verifier, held)   ? word - 1 < verifier->maps_named && verifier->map_directory[5 * (word - 1)] == held && verifier->map_directory[5 * (word - 1) + 2] > 0
+                                                                           : false); // a word's three kinds named (AQ295)
                     if (!_node_zero(verifier, *node, covered, base) || !named)
                     {
                         return false;
@@ -1251,6 +1268,26 @@ namespace pyco_script
                 {
                     return _rejected(verifier, rule_t::record_field, NO_FUNCTION, NO_OFFSET);
                 }
+                // A `quat` (08-2): four float32 components. A matrix: three or four columns, each an earlier float32
+                // vector record of that count.
+                bool quaternion = _is_quaternion(verifier, record);
+                bool shaped = fields.count == 4;
+                for (uint32_t field = 0; field < fields.count && quaternion && shaped; field++)
+                {
+                    shaped = fields.data[field] == static_cast<uint32_t>(type_t::float32);
+                }
+                bool matrix = _is_matrix(verifier, record);
+                bool columns = fields.count == 3 || fields.count == 4;
+                for (uint32_t field = 0; field < fields.count && matrix && columns; field++)
+                {
+                    uint32_t column = fields.data[field] - RECORD_BASE;
+                    columns = fields.data[field] >= RECORD_BASE && column < record && _is_vector(verifier, column) && _fields_of(verifier, column).count == fields.count &&
+                              _fields_of(verifier, column).data[0] == static_cast<uint32_t>(type_t::float32);
+                }
+                if ((quaternion && !shaped) || (matrix && !columns))
+                {
+                    return _rejected(verifier, rule_t::record_field, NO_FUNCTION, NO_OFFSET);
+                }
                 bool array = _is_array(verifier, record);
                 verifier->counted.data[record] = _is_string(verifier, record) || array || map;
                 verifier->chain_marks.data[record] = 0;
@@ -1283,7 +1320,7 @@ namespace pyco_script
                         return _rejected(verifier, rule_t::record_field, NO_FUNCTION, NO_OFFSET);
                     }
                     // A span owns nothing, so it is never counted, whatever its element (07 R23, AQ264).
-                    verifier->counted.data[record] = verifier->counted.data[record] || (type >= RECORD_BASE && !array && !map && !span && verifier->counted.data[type - RECORD_BASE]);
+                    verifier->counted.data[record] = verifier->counted.data[record] || (type >= RECORD_BASE && record_holds_fields(record_shape(static_cast<record_kind_t>(verifier->record_words[_RECORD_WORDS * record + 2]))) && verifier->counted.data[type - RECORD_BASE]);
                     verifier->hashable.data[record] = verifier->hashable.data[record] && (type < TYPE_COUNT ? !is_float(static_cast<type_t>(type)) : verifier->hashable.data[type - RECORD_BASE]);
                 }
                 if (!enumeration && !optional)
@@ -1296,9 +1333,11 @@ namespace pyco_script
                 }
                 for (uint32_t field = 0; field < fields.count; field++)
                 {
+                    // A payload is a structure record, named by the one kind it may be, so a later kind is refused and
+                    // never falls through a list of what it may not be (AQ295: `vector`, `quaternion` and `matrix`
+                    // did); and one enum's or optional's alone.
                     uint32_t payload = fields.data[field] - RECORD_BASE;
-                    if (_is_enumeration(verifier, payload) || _is_optional(verifier, payload) || _is_string(verifier, payload) || _is_array(verifier, payload) || _is_fixed(verifier, payload) || _is_map(verifier, payload) ||
-                        verifier->payload_enumerations.data[payload] != NO_RECORD)
+                    if (payload >= record || verifier->record_words[_RECORD_WORDS * payload + 2] != static_cast<uint32_t>(record_kind_t::structure) || verifier->payload_enumerations.data[payload] != NO_RECORD)
                     {
                         return _rejected(verifier, rule_t::record_case, NO_FUNCTION, NO_OFFSET);
                     }
@@ -1375,7 +1414,7 @@ namespace pyco_script
                 // only at a field of the node's record, which is strictly shallower than its holder, so a chain of
                 // nodes steps down a level of record depth each, at most RECORD_DEPTH_MAXIMUM, the VM's copy's stack.
                 // Of no span's record (07 R23): a span is a caller's temporary or a parameter's slot alone.
-                bool held = entry[0] < verifier->record_count && !_is_span(verifier, entry[0]) && entry[3] == references_end && uint64_t{entry[3]} + entry[4] <= verifier->constant_reference_count;
+                bool held = entry[0] < verifier->record_count && record_may_be_constant(record_shape(static_cast<record_kind_t>(verifier->record_words[_RECORD_WORDS * entry[0] + 2]))) && entry[3] == references_end && uint64_t{entry[3]} + entry[4] <= verifier->constant_reference_count;
                 uint64_t size = held ? verifier->layouts.data[entry[0]].size : 0;
                 uint64_t referenced = 0;
                 uint64_t after = 0;
@@ -1493,7 +1532,8 @@ namespace pyco_script
             case text_kind_t::span:
                 return _record_of_kind(verifier, form.operand, record_kind_t::span);
             case text_kind_t::vector:
-                return _record_of_kind(verifier, form.operand, record_kind_t::vector);
+                return _record_of_kind(verifier, form.operand, record_kind_t::vector) || _record_of_kind(verifier, form.operand, record_kind_t::quaternion) ||
+                       _record_of_kind(verifier, form.operand, record_kind_t::matrix); // 08-2
             }
             return false;
         }
@@ -4472,11 +4512,59 @@ namespace pyco_script
 
         // An instruction's reads held to the states the dataflow reached (R17, R25): each read's unset rule first, in
         // its operands' order, then its type rules, a read's set within the type its row reads it as.
+        // A record's scalar components, as a vector row reads them (08-2): a vector's own, a `quat`'s four float32s,
+        // a matrix's columns' in order; 0 for any other record.
+        static uint32_t _components_of(const _verifier_t *verifier, uint32_t record, uint32_t *component)
+        {
+            core::view_t<const uint32_t> fields = _fields_of(verifier, record);
+            *component = static_cast<uint32_t>(type_t::float32);
+            if (_is_vector(verifier, record))
+            {
+                *component = fields.data[0];
+                return fields.count;
+            }
+            if (_is_quaternion(verifier, record))
+            {
+                return 4;
+            }
+            return _is_matrix(verifier, record) ? fields.count * fields.count : 0;
+        }
+
+        // A product's or a resize's records (15, 08-2, R23): `quaternion_multiply` three `quat`s, `quaternion_rotate`
+        // a float32 `vec3`, a `quat` and a `vec3`; `matrix_vector` a float32 vector of n, a matrix of n and a vector of
+        // n; `matrix_multiply` three matrices of n; `matrix_resize` a matrix of n and one of the other size; n 4 for a
+        // `quat`'s, 3 or 4 for a matrix's.
+        static bool _product_records(const _verifier_t *verifier, opcode_t opcode, uint32_t count, const uint32_t *held)
+        {
+            uint32_t component = 0;
+            bool column = _is_vector(verifier, held[0]) && _components_of(verifier, held[0], &component) == count && component == static_cast<uint32_t>(type_t::float32);
+            bool same_c = held[2] == held[0];
+            switch (opcode)
+            {
+            case opcode_t::quaternion_multiply:
+                return count == 4 && _is_quaternion(verifier, held[0]) && held[1] == held[0] && same_c;
+            case opcode_t::quaternion_rotate:
+                return count == 4 && _is_vector(verifier, held[0]) && _components_of(verifier, held[0], &component) == 3 && component == static_cast<uint32_t>(type_t::float32) && _is_quaternion(verifier, held[1]) &&
+                       same_c;
+            case opcode_t::matrix_vector:
+                return column && _is_matrix(verifier, held[1]) && _fields_of(verifier, held[1]).count == count && same_c;
+            case opcode_t::matrix_multiply:
+                return _is_matrix(verifier, held[0]) && _fields_of(verifier, held[0]).count == count && held[1] == held[0] && same_c;
+            case opcode_t::matrix_resize:
+                return _is_matrix(verifier, held[0]) && _fields_of(verifier, held[0]).count == count && _is_matrix(verifier, held[1]) && _fields_of(verifier, held[1]).count == 7 - count;
+            default:
+                return false;
+            }
+        }
+
         // A vector's row (plans/005-data 08 R12, R23): each address a reference, to a slot of a vector record, the
         // destination's mutable and no program constant's; a row's vectors of its component (float32 for a `vector_`
         // row, int32 for an `ivector_` one; a conversion's source the other) and its count n, 2 to 4; a swizzle's
         // lanes inside its source (a read) or its target (a write, each once), its other vector of their count; a
-        // scalar form's `c` a value within the component's type; every bit the row does not read zero.
+        // scalar form's `c` a value within the component's type; every bit the row does not read zero. A `quat`'s and
+        // a matrix's records in the rows that take them, `+ -`, a scalar's `*` and `/`, `-` and `==`, of 4, 9 or 16
+        // components, and a `quat` as a swizzle's lanes, a read's source or a write's target (AQ288); a product's and
+        // a resize's by `_product_records` (08-2).
         static bool _check_vector_reads(_verifier_t *verifier, uint32_t index, uint32_t at, const instruction_t &instruction, const _state_t *frame)
         {
             const _function_record_t &record = verifier->records[index];
@@ -4484,6 +4572,10 @@ namespace pyco_script
             bool equal = opcode == opcode_t::vector_equal;
             bool clamp = opcode == opcode_t::vector_clamp || opcode == opcode_t::ivector_clamp;
             bool swizzle = opcode == opcode_t::swizzle_read || opcode == opcode_t::swizzle_write;
+            bool product = opcode == opcode_t::quaternion_multiply || opcode == opcode_t::quaternion_rotate || opcode == opcode_t::matrix_vector || opcode == opcode_t::matrix_multiply ||
+                           opcode == opcode_t::matrix_resize;
+            bool composite = opcode == opcode_t::vector_add || opcode == opcode_t::vector_subtract || opcode == opcode_t::vector_scale || opcode == opcode_t::vector_divide_scalar ||
+                             opcode == opcode_t::vector_negate || opcode == opcode_t::vector_equal; // a `quat`'s and a matrix's rows
             vector_c_t c_kind = vector_c_of(opcode);
             uint32_t count = vector_count_of(instruction);
             bool integer = opcode == opcode_t::ivector_add || opcode == opcode_t::ivector_subtract || opcode == opcode_t::ivector_multiply || opcode == opcode_t::ivector_divide ||
@@ -4495,7 +4587,9 @@ namespace pyco_script
             // fourth a swizzle's count, each zero otherwise; n 2 to 4, a swizzle's zero.
             uint32_t lanes_count = swizzle ? swizzle_count_of(instruction) : 0;
             bool encoded = (c_kind != vector_c_t::none || instruction.c == 0) && (clamp || swizzle || vector_d_of(instruction) == 0) && (swizzle || swizzle_count_of(instruction) == 0) &&
-                           (swizzle ? count == 0 && lanes_count >= 2 && lanes_count <= 4 && (swizzle_lanes_of(instruction) >> (2 * lanes_count)) == 0 : count >= 2 && count <= 4);
+                           (swizzle ? count == 0 && lanes_count >= 2 && lanes_count <= 4 && (swizzle_lanes_of(instruction) >> (2 * lanes_count)) == 0
+                                    : product ? (opcode == opcode_t::quaternion_multiply || opcode == opcode_t::quaternion_rotate ? count == 4 : count == 3 || count == 4)
+                                              : (count >= 2 && count <= 4) || (composite && (count == 9 || count == 16)));
             if (!encoded)
             {
                 return _rejected(verifier, rule_t::vector_row, index, at);
@@ -4527,38 +4621,51 @@ namespace pyco_script
                     return _rejected(verifier, rule_t::reference_read, index, at);
                 }
                 held[which] = _target_record(verifier, record, state);
-                if (!_is_vector(verifier, held[which]))
+                uint32_t ignored = 0;
+                if (_components_of(verifier, held[which], &ignored) == 0)
                 {
                     return _rejected(verifier, rule_t::reference_record, index, at);
                 }
+            }
+            if (product)
+            {
+                return _product_records(verifier, opcode, count, held) ? true : _rejected(verifier, rule_t::reference_record, index, at);
             }
             // Then each vector's component, count and lanes, by the records held.
             for (uint32_t which = 0; which < address_count; which++)
             {
                 bool destination = !equal && which == 0;
                 core::view_t<const uint32_t> fields = _fields_of(verifier, held[which]);
+                uint32_t held_component = 0;
+                uint32_t held_count = _components_of(verifier, held[which], &held_component);
                 bool other = (opcode == opcode_t::vector_to_ivector || opcode == opcode_t::ivector_to_vector) && destination;
                 uint32_t wanted = other ? static_cast<uint32_t>(integer ? type_t::float32 : type_t::int32) : component;
-                bool fits = swizzle || fields.data[0] == wanted;
+                // A `quat` or a matrix in a row that takes one, or a `quat` as a swizzle's lanes, a read's source or
+                // a write's target (AQ288); any other row's every record a vector.
+                bool lanes_record = swizzle && (opcode == opcode_t::swizzle_read) == (which == 1);
+                bool kind = _is_vector(verifier, held[which]) || (composite && !swizzle) || (lanes_record && _is_quaternion(verifier, held[which]));
+                bool fits = kind && (swizzle || held_component == wanted);
                 if (swizzle)
                 {
                     // The lanes' vector (a read's source, a write's target) holds every lane; the other has their
                     // count; both one component.
-                    bool lanes_side = (opcode == opcode_t::swizzle_read) == (which == 1);
                     uint32_t seen = 0;
-                    fits = fields.data[0] == _fields_of(verifier, held[1 - which]).data[0];
+                    uint32_t other_component = 0;
+                    PYCO_SCRIPT_UNUSED(_components_of(verifier, held[1 - which], &other_component));
+                    fits = kind && held_component == other_component;
                     for (uint32_t lane = 0; lane < lanes_count && fits; lane++)
                     {
                         uint32_t at_lane = (swizzle_lanes_of(instruction) >> (2 * lane)) & 3;
-                        fits = !lanes_side || (at_lane < fields.count && (opcode == opcode_t::swizzle_read || (seen & (1u << at_lane)) == 0));
+                        fits = !lanes_record || (at_lane < held_count && (opcode == opcode_t::swizzle_read || (seen & (1u << at_lane)) == 0));
                         seen |= 1u << at_lane;
                     }
-                    fits = fits && (lanes_side || fields.count == lanes_count);
+                    fits = fits && (lanes_record || held_count == lanes_count);
                 }
                 else
                 {
-                    fits = fits && fields.count == count;
+                    fits = fits && held_count == count;
                 }
+                PYCO_SCRIPT_UNUSED(fields);
                 if (!fits)
                 {
                     return _rejected(verifier, rule_t::reference_record, index, at);
@@ -6557,7 +6664,14 @@ namespace pyco_script
             {
                 entry_t &top = walk[depth - 1];
                 record_t row = bytecode::record(program, top.record);
-                if (row.kind == record_kind_t::string || row.kind == record_kind_t::array || row.kind == record_kind_t::map)
+                record_shape_t shape = record_shape(row.kind);
+                if (!record_may_be_constant(shape))
+                {
+                    // A span's, counted nowhere and no constant's, so no constant's walk enters one (AQ295).
+                    depth--;
+                    continue;
+                }
+                if (shape == record_shape_t::word)
                 {
                     uint64_t word = 0;
                     memcpy(&word, bytes + top.offset, sizeof(word));
@@ -6570,22 +6684,22 @@ namespace pyco_script
                     depth--;
                     continue;
                 }
-                if (row.kind == record_kind_t::optional)
+                if (shape == record_shape_t::optional)
                 {
                     // An empty one's value is zero, its words the empty ones (rule 1, 06-2b), walked as a full one's.
                     top = {.record = row.fields.data[0] - RECORD_BASE, .field = 0, .offset = top.offset};
                     continue;
                 }
-                if (row.kind == record_kind_t::enumeration)
+                if (shape == record_shape_t::enumeration)
                 {
                     uint32_t tag = 0;
                     memcpy(&tag, bytes + top.offset, sizeof(tag));
                     top = {.record = row.fields.data[tag] - RECORD_BASE, .field = 0, .offset = top.offset + field_offset(verified, top.record, tag)};
                     continue;
                 }
-                // A fixed array's elements are its fields, each at its multiple of the element's size (06 R2), in the
-                // array's own bytes, which it walks once.
-                bool fixed = row.kind == record_kind_t::fixed;
+                // The shapes left, fields and fixed: a fixed array's elements are its fields, each at its multiple of
+                // the element's size (06 R2), in the array's own bytes, which it walks once.
+                bool fixed = shape == record_shape_t::fixed;
                 if (top.field == (fixed ? row.length : row.fields.count))
                 {
                     depth--;
@@ -6601,6 +6715,31 @@ namespace pyco_script
                 PYCO_SCRIPT_ASSERT(depth < RECORD_DEPTH_MAXIMUM, "a record's nesting within RECORD_DEPTH_MAXIMUM (record_depth)");
                 walk[depth++] = {.record = type - RECORD_BASE, .field = 0, .offset = at};
             }
+        }
+
+        // A record's own counting as a leaf, every kind named (AQ295): a string's, an array's or a map's word; none for
+        // any other, whose fields are walked.
+        static counting_t _leaf_counting(record_kind_t kind)
+        {
+            switch (kind)
+            {
+            case record_kind_t::string:
+                return counting_t::string;
+            case record_kind_t::array:
+                return counting_t::array;
+            case record_kind_t::map:
+                return counting_t::map;
+            case record_kind_t::structure:
+            case record_kind_t::enumeration:
+            case record_kind_t::optional:
+            case record_kind_t::fixed:
+            case record_kind_t::span:
+            case record_kind_t::vector:
+            case record_kind_t::quaternion:
+            case record_kind_t::matrix:
+                return counting_t::none;
+            }
+            return counting_t::none;
         }
 
         // The program's arrays as the run reads them (plans/005-data 06 R1): in one allocation, each non-empty one's
@@ -6991,7 +7130,7 @@ namespace pyco_script
                 cases[index] = 0;
                 // A fixed array's shape, read by the run at every element (AQ187); UINT32_MAX for another kind's.
                 record_t row = record(program, index);
-                bool fixed = row.kind == record_kind_t::fixed;
+                bool fixed = record_shape(row.kind) == record_shape_t::fixed;
                 uint32_t element = fixed ? row.fields.data[0] : UINT32_MAX;
                 uint64_t stride = !fixed ? 0 : (element < TYPE_COUNT ? scalar_layout(static_cast<type_t>(element)).size : layouts[element - RECORD_BASE].size);
                 shapes[index] = {.length = fixed ? row.length : 0, .element = element, .stride = static_cast<uint32_t>(stride)};
@@ -7007,17 +7146,15 @@ namespace pyco_script
                 // An optional's value and its presence byte fill it likewise, its value zero when it is empty (plans/
                 // 005-data 04 R5). A fixed array's elements fill it, of length 1 and more (06 R2).
                 record_t row = record(program, index);
-                bool enumeration = row.kind == record_kind_t::enumeration;
-                bool optional = row.kind == record_kind_t::optional;
+                record_shape_t shape = record_shape(row.kind);
+                bool enumeration = shape == record_shape_t::enumeration;
+                bool optional = shape == record_shape_t::optional;
                 // Counted when it is a string or an array or holds one (plans/005-data 05 R4, 06 R3), so never plain:
                 // its bytes are its strings' and arrays' addresses, not their equality. A string or an array is a leaf,
                 // counted where it stands; a record holding one is walked (R26).
-                counting[index] = row.kind == record_kind_t::string  ? counting_t::string
-                                  : row.kind == record_kind_t::array ? counting_t::array
-                                  : row.kind == record_kind_t::map   ? counting_t::map
-                                                                     : counting_t::none;
+                counting[index] = _leaf_counting(row.kind);
                 // A span owns nothing: it is counted nowhere, whatever its element (005/07 R23, AQ264).
-                for (uint32_t field = 0; field < row.fields.count && counting[index] == counting_t::none && row.kind != record_kind_t::span; field++)
+                for (uint32_t field = 0; field < row.fields.count && counting[index] == counting_t::none && record_holds_fields(shape); field++)
                 {
                     counting[index] = row.fields.data[field] >= RECORD_BASE && counting[row.fields.data[field] - RECORD_BASE] != counting_t::none ? counting_t::walked : counting_t::none;
                 }
@@ -7030,7 +7167,7 @@ namespace pyco_script
                     // An array's element may name a later record (06 R25, AQ228), whose entries this pass has not
                     // written yet; an array is a word, never plain, so nothing of its element is read, as the layout
                     // pass reads nothing of it.
-                    if (row.kind == record_kind_t::array || row.kind == record_kind_t::map)
+                    if (shape == record_shape_t::word)
                     {
                         continue;
                     }
@@ -7039,7 +7176,7 @@ namespace pyco_script
                     kept = kept && (scalar ? !is_float(static_cast<type_t>(type)) : plain[type - RECORD_BASE]);
                     uint64_t size = scalar ? scalar_layout(static_cast<type_t>(type)).size : layouts[type - RECORD_BASE].size;
                     // A fixed array's one field stands for its length's elements, packed by its element's size (06 R2).
-                    total += enumeration ? 0 : (row.kind == record_kind_t::fixed ? size * row.length : size);
+                    total += enumeration ? 0 : (shape == record_shape_t::fixed ? size * row.length : size);
                     largest = size > largest ? size : largest;
                     if (enumeration || optional)
                     {
@@ -7049,7 +7186,7 @@ namespace pyco_script
                 }
                 bool filled = enumeration ? row.fields.count > 0 && wide[at - 1] == total && total + largest == layouts[index].size : total == layouts[index].size;
                 // A span is never plain (07 R23): its bytes are its view's address, length and size, not its elements.
-                plain[index] = kept && row.fields.count > 0 && filled && counting[index] == counting_t::none && row.kind != record_kind_t::span;
+                plain[index] = kept && row.fields.count > 0 && filled && counting[index] == counting_t::none && record_holds_fields(shape);
             }
             core::free(allocator, wide, sizeof(uint64_t) * fields, alignof(uint64_t));
             for (uint32_t index = 0; index < functions; index++)

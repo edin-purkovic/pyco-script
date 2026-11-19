@@ -334,7 +334,8 @@ namespace pyco_script
             const type_table_t *types = &checker->model->types;
             diagnostics::report(checker->diagnostics, code_t::e0506, argument);
             core::string_builder_t *note = _scratch(checker);
-            type_t component = vector_component(types, vector);
+            type_t component = TYPE_NONE;
+            PYCO_SCRIPT_UNUSED(math_components(types, vector, &component));
             bool written = core::append(note, core::text("`")) && append_type_name(note, types, vector) && core::append(note, core::text("` takes `")) && append_type_name(note, types, component) &&
                            core::append(note, core::text("` components and vectors of them, not `")) && append_type_name(note, types, given) && core::append(note, core::text("`"));
             if (!written)
@@ -350,13 +351,16 @@ namespace pyco_script
         // converted component by component, as 03 converts a scalar, a constant's first trapping component giving the
         // error. An untyped constant takes the component's type (03: E0304, E0305); any other argument is E0506. A
         // constant when every argument is: its components, as a struct constant holds its fields, of the vector's type
-        // (a distinct type's value its representation's, as a case's payload is).
+        // (a distinct type's value its representation's, as a case's payload is). A `quat` by the same rule, four
+        // `float`s (`quat(axis, w)`, `quat(v4)`), but with no splat (E1504), and from a `quat` a copy; a `quat` or a
+        // matrix as a vector's argument is E0310, its note the swizzle that reads its components (005/08 R3).
         PYCO_SCRIPT_NOINLINE static _operand_t _vector_construction(_checker_t *checker, const _context_t &context, type_t target, uint32_t arguments, source::range_t call)
         {
             const type_table_t *types = &checker->model->types;
             type_t vector = representation(types, target);
-            type_t component = vector_component(types, vector);
-            uint32_t wanted = vector_count(types, vector);
+            type_t component = TYPE_NONE;
+            uint32_t wanted = math_components(types, vector, &component);
+            bool quaternion = is_quaternion(types, vector);
             uint32_t count = syntax::child_count(context.tree, arguments);
             _record_resolution(context, arguments, resolution_t::vector_make);
             _operand_t only = {};
@@ -367,7 +371,7 @@ namespace pyco_script
                 _operand_t operand = _argument(checker, context, argument, TYPE_NONE);
                 only = operand;
                 type_t held = representation(types, operand.type);
-                if (is_vector(types, held) && vector_count(types, held) == wanted && !same(vector_component(types, held), component))
+                if (!quaternion && is_vector(types, held) && vector_count(types, held) == wanted && !same(vector_component(types, held), component))
                 {
                     if (operand.value._value == 0)
                     {
@@ -389,7 +393,11 @@ namespace pyco_script
                 {
                     return ERROR_OPERAND;
                 }
-                if (!is_vector(types, held))
+                if (quaternion && is_quaternion(types, held))
+                {
+                    return {.type = target, .value = operand.value}; // a copy, as `vec3(v)` of a `vec3` is
+                }
+                if (!is_vector(types, held) && !is_quaternion(types, held) && !is_matrix(types, held) && !quaternion)
                 {
                     // The splat: one scalar for every component.
                     if (_adapt(checker, context, argument, _range(context, argument), &operand, component) == _adapted_t::failed)
@@ -451,6 +459,20 @@ namespace pyco_script
                     }
                     given += components;
                 }
+                else if (is_quaternion(types, held) || is_matrix(types, held))
+                {
+                    // A `quat`'s or a matrix's components are no vector's (15's table keeps them apart): E0310, its
+                    // note the swizzle or the column that reads them.
+                    diagnostics::report(checker->diagnostics, code_t::e0310, range);
+                    core::string_builder_t *note = _scratch(checker);
+                    bool written = core::append(note, core::text(is_quaternion(types, held) ? "a `quat` is no argument of a constructor; read its components as `q.xyzw`" : "a matrix is no argument of a vector's constructor; read a column as `m.c0`"));
+                    if (!written)
+                    {
+                        _refused(checker);
+                    }
+                    diagnostics::note(checker->diagnostics, core::view(note));
+                    failed = true;
+                }
                 else
                 {
                     _not_a_component(checker, vector, operand.type, range);
@@ -466,7 +488,8 @@ namespace pyco_script
                 diagnostics::report(checker->diagnostics, code_t::e1504, call);
                 core::string_builder_t *note = _scratch(checker);
                 bool written = core::append(note, core::text("`")) && append_type_name(note, types, target) && core::append(note, core::text("` takes ")) && core::append_unsigned(note, wanted) &&
-                               core::append(note, core::text(" components, one value for all of them, or a vector of its length; ")) && core::append_unsigned(note, given) && core::append(note, core::text(given == 1 ? " is given" : " are given"));
+                               core::append(note, core::text(quaternion ? " components (no one value for all of them), or a `quat`; " : " components, one value for all of them, or a vector of its length; ")) && core::append_unsigned(note, given) &&
+                               core::append(note, core::text(given == 1 ? " is given" : " are given"));
                 if (!written)
                 {
                     _refused(checker);
@@ -477,12 +500,118 @@ namespace pyco_script
             return {.type = target, .value = constant ? _structure_value(checker, vector, {.data = members, .count = wanted}) : value_t{0}};
         }
 
+        // A matrix's constructor (15, 005/08 R3, U6): its columns in order, each a `vec` of its count (E1504 for
+        // another count of arguments, its note the counts; E0506 at an argument that is no such column); a matrix of
+        // its own type, a copy; or of the other size, `mat3(m4)` its upper left (each column's `xyz`) and `mat4(m3)`
+        // `m3`'s columns with a fourth component 0.0 and a fourth column `vec4(0.0, 0.0, 0.0, 1.0)`, copies of
+        // components, so no rounding is in them. One scalar is no splat (E1504, as GLSL's diagonal is not 15's). A
+        // constant when every argument is: its columns' values, each a vector's.
+        PYCO_SCRIPT_NOINLINE static _operand_t _matrix_construction(_checker_t *checker, const _context_t &context, type_t target, uint32_t arguments, source::range_t call)
+        {
+            const type_table_t *types = &checker->model->types;
+            type_t matrix = representation(types, target);
+            uint32_t wanted = matrix_count(types, matrix);
+            type_t column = matrix_column(types, matrix);
+            uint32_t count = syntax::child_count(context.tree, arguments);
+            _record_resolution(context, arguments, resolution_t::vector_make);
+            _operand_t only = {};
+            bool scalar = false;
+            if (count == 1)
+            {
+                only = _argument(checker, context, syntax::child(context.tree, arguments, 0), TYPE_NONE);
+                if (same(only.type, TYPE_ERROR))
+                {
+                    return ERROR_OPERAND;
+                }
+                type_t held = representation(types, only.type);
+                if (is_matrix(types, held))
+                {
+                    uint32_t from = matrix_count(types, held);
+                    if (only.value._value == 0 || from == wanted)
+                    {
+                        return {.type = target, .value = from == wanted ? only.value : value_t{0}};
+                    }
+                    value_t zero = _typed_value(checker, TYPE_FLOAT32, 0);
+                    value_t one = _typed_value(checker, TYPE_FLOAT32, core::bits_of(1.0f));
+                    value_t columns[4] = {};
+                    for (uint32_t at = 0; at < wanted; at++)
+                    {
+                        value_t components[4] = {};
+                        for (uint32_t row = 0; row < wanted; row++)
+                        {
+                            components[row] = at < from && row < from ? _vector_member(checker, _vector_member(checker, only.value, at), row) : at == row ? one : zero;
+                        }
+                        columns[at] = _structure_value(checker, column, {.data = components, .count = wanted});
+                    }
+                    return {.type = target, .value = _structure_value(checker, matrix, {.data = columns, .count = wanted})};
+                }
+                scalar = !is_math_type(types, held) && !is_quaternion(types, held);
+            }
+            bool failed = false;
+            bool constant = true;
+            value_t columns[4] = {};
+            for (uint32_t index = 0; index < count && !scalar; index++)
+            {
+                uint32_t argument = syntax::child(context.tree, arguments, index);
+                _operand_t operand = count == 1 ? only : _argument(checker, context, argument, TYPE_NONE);
+                if (same(operand.type, TYPE_ERROR))
+                {
+                    failed = true;
+                    continue;
+                }
+                if (!same(representation(types, operand.type), column))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0506, _range(context, argument));
+                    core::string_builder_t *note = _scratch(checker);
+                    bool written = core::append(note, core::text("`")) && append_type_name(note, types, matrix) && core::append(note, core::text("` takes `")) && append_type_name(note, types, column) &&
+                                   core::append(note, core::text("` columns, not `")) && append_type_name(note, types, operand.type) && core::append(note, core::text("`"));
+                    if (!written)
+                    {
+                        _refused(checker);
+                    }
+                    diagnostics::note(checker->diagnostics, core::view(note));
+                    failed = true;
+                    continue;
+                }
+                constant = constant && operand.value._value != 0;
+                columns[index < 4 ? index : 3] = operand.value;
+            }
+            if (failed)
+            {
+                return ERROR_OPERAND;
+            }
+            if (count != wanted || scalar)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e1504, call);
+                core::string_builder_t *note = _scratch(checker);
+                bool written = core::append(note, core::text("`")) && append_type_name(note, types, target) && core::append(note, core::text("` takes ")) && core::append_unsigned(note, wanted) &&
+                               core::append(note, core::text(" columns of `")) && append_type_name(note, types, column) && core::append(note, core::text("`, or a matrix (no one value for all of them); ")) &&
+                               core::append_unsigned(note, count) && core::append(note, core::text(count == 1 ? " is given" : " are given"));
+                if (!written)
+                {
+                    _refused(checker);
+                }
+                diagnostics::note(checker->diagnostics, core::view(note));
+                return ERROR_OPERAND;
+            }
+            return {.type = target, .value = constant ? _structure_value(checker, matrix, {.data = columns, .count = wanted}) : value_t{0}};
+        }
+
         // `T(x)`: exactly one argument (E0505), an untyped constant taking `T` directly (03).
         PYCO_SCRIPT_NOINLINE static _operand_t _conversion(_checker_t *checker, const _context_t &context, type_t target, uint32_t arguments, source::range_t call)
         {
-            if (is_vector(&checker->model->types, representation(&checker->model->types, target)))
+            bool matrix = is_matrix(&checker->model->types, representation(&checker->model->types, target));
+            if (matrix || is_math_type(&checker->model->types, representation(&checker->model->types, target)))
             {
-                return _vector_construction(checker, context, target, arguments, call);
+                // A vector's, a `quat`'s or a matrix's construction is no node of its own before a selector either
+                // (`vec4(a).w`, `quat(q).xyz`): its type is recorded at its arguments, which the IR reads (AQ294, as
+                // AQ163 for a record's conversion).
+                _operand_t made = matrix ? _matrix_construction(checker, context, target, arguments, call) : _vector_construction(checker, context, target, arguments, call);
+                if (!same(made.type, TYPE_ERROR))
+                {
+                    _record(context, arguments, made.type, made.value);
+                }
+                return made;
             }
             _record_resolution(context, arguments, resolution_t::conversion);
             uint32_t count = syntax::child_count(context.tree, arguments);
@@ -860,7 +989,13 @@ namespace pyco_script
             {
                 return ERROR_OPERAND;
             }
-            return _built_in_value(checker, context, built_in, operands, nodes, call);
+            // Its type recorded at its arguments, which the IR reads where a selector follows (`min(a, b).y`, AQ294).
+            _operand_t result = _built_in_value(checker, context, built_in, operands, nodes, call);
+            if (!same(result.type, TYPE_ERROR) && !same(result.type, TYPE_NONE))
+            {
+                _record(context, arguments, result.type, result.value);
+            }
+            return result;
         }
 
         // ---- the deliberate conversions -----------------------------------------------------------------------------
@@ -1146,10 +1281,9 @@ namespace pyco_script
         {
             if (core::at(&context.side->resolutions, suffix) == resolution_t::vector_component)
             {
-                uint32_t indices[4] = {};
-                bool mixed = false;
-                PYCO_SCRIPT_UNUSED(vector_letters(_text(checker, _token_range(context, _node(context, suffix).last_token)), indices, &mixed));
-                return indices[0];
+                uint32_t index = 0;
+                PYCO_SCRIPT_UNUSED(component_index(_text(checker, _token_range(context, _node(context, suffix).last_token)), &index));
+                return index;
             }
             symbol_t field = core::at(&context.side->symbols, suffix);
             return field._value != 0 && _row(checker, field).kind == symbol_kind_t::field ? field_index(checker->model, field) : UINT32_MAX;
@@ -1917,7 +2051,8 @@ namespace pyco_script
         // component of the component's type, more a swizzle, a vector of their count, in any order and with repeats;
         // constant when the vector is. A letter of the two sets mixed is E1502, a letter past the vector's count or a
         // name of more than four E1503, and any other name E0604. The selector records which it is (R5: a component
-        // is a path, a field's step; a swizzle a value, or an assignment's target).
+        // is a path, a field's step; a swizzle a value, or an assignment's target). A `quat`'s are `x y z w` alone,
+        // `q.r` E1503 with that note (U3), its swizzles `vec`s (005/08-2).
         PYCO_SCRIPT_NOINLINE static _operand_t _vector_selector(_checker_t *checker, const _context_t &context, uint32_t suffix, _operand_t value)
         {
             const type_table_t *types = &checker->model->types;
@@ -1925,6 +2060,9 @@ namespace pyco_script
             source::range_t range = _token_range(context, token);
             core::string_view_t name = _text(checker, range);
             type_t vector = representation(types, value.type);
+            type_t component = TYPE_NONE;
+            uint32_t count = math_components(types, vector, &component);
+            bool quaternion = is_quaternion(types, vector);
             uint32_t indices[4] = {};
             bool mixed = false;
             uint32_t letters = vector_letters(name, indices, &mixed);
@@ -1948,18 +2086,22 @@ namespace pyco_script
             bool past = letters == 0; // more than four
             for (uint32_t at = 0; at < letters; at++)
             {
-                past = past || indices[at] >= vector_count(types, vector);
+                past = past || indices[at] >= count;
             }
-            if (past)
+            bool colored = quaternion && letters != 0 && (name.data[0] == 'r' || name.data[0] == 'g' || name.data[0] == 'b' || name.data[0] == 'a');
+            if (past || colored)
             {
                 diagnostics::report(checker->diagnostics, code_t::e1503, range, name);
                 if (letters == 0)
                 {
                     diagnostics::note(checker->diagnostics, core::text("a swizzle names two to four components"));
                 }
+                else if (colored)
+                {
+                    diagnostics::note(checker->diagnostics, core::text("a `quat`'s components are `x y z w`: a quaternion is no color"));
+                }
                 return ERROR_OPERAND;
             }
-            type_t component = vector_component(types, vector);
             if (letters == 1)
             {
                 _record_resolution(context, suffix, resolution_t::vector_component);
@@ -1983,12 +2125,47 @@ namespace pyco_script
             return {.type = swizzled, .value = folded};
         }
 
+        // A matrix's column (15, 005/08-2): `c0` to `c2`, and `c3` of a `mat4`, a `vec` of its count, a path as a
+        // field's (R2), constant when the matrix is. `c3` of a `mat3` is E1503; any other name E0604, with the
+        // columns' names, since a matrix has no component letters.
+        PYCO_SCRIPT_NOINLINE static _operand_t _matrix_selector(_checker_t *checker, const _context_t &context, uint32_t suffix, _operand_t value)
+        {
+            const type_table_t *types = &checker->model->types;
+            uint32_t token = _node(context, suffix).last_token;
+            source::range_t range = _token_range(context, token);
+            core::string_view_t name = _text(checker, range);
+            type_t matrix = representation(types, value.type);
+            uint32_t index = 0;
+            bool column = name.length == 2 && name.data[0] == 'c' && component_index(name, &index);
+            if (!column)
+            {
+                _no_member(checker, context.file, value.type, name, range);
+                diagnostics::note(checker->diagnostics, core::text(matrix_count(types, matrix) == 3 ? "a `mat3`'s columns are `c0`, `c1` and `c2`" : "a `mat4`'s columns are `c0` to `c3`"));
+                return ERROR_OPERAND;
+            }
+            if (index >= matrix_count(types, matrix))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e1503, range, name);
+                diagnostics::note(checker->diagnostics, core::text("a `mat3`'s columns are `c0`, `c1` and `c2`"));
+                return ERROR_OPERAND;
+            }
+            type_t vector = matrix_column(types, matrix);
+            _record_resolution(context, suffix, resolution_t::vector_component);
+            value_t folded = value.value._value != 0 ? member(checker->model, value.value, index) : value_t{0};
+            _record(context, suffix, vector, folded);
+            return {.type = vector, .value = folded};
+        }
+
         // A field of a value (06 "Fields"): of a struct, by its name, and constant when the value is; E0604 for a name
         // the type does not have, a scalar's every name. The field is recorded at the selector, which names it. A
-        // vector's are its components and swizzles (005/08 R5).
+        // vector's are its components and swizzles (005/08 R5), a `quat`'s too, and a matrix's its columns.
         PYCO_SCRIPT_NOINLINE static _operand_t _field_read(_checker_t *checker, const _context_t &context, uint32_t suffix, _operand_t value)
         {
-            if (is_vector(&checker->model->types, representation(&checker->model->types, value.type)))
+            if (is_matrix(&checker->model->types, representation(&checker->model->types, value.type)))
+            {
+                return _matrix_selector(checker, context, suffix, value);
+            }
+            if (is_math_type(&checker->model->types, representation(&checker->model->types, value.type)))
             {
                 return _vector_selector(checker, context, suffix, value);
             }

@@ -62,9 +62,11 @@ namespace pyco_script
                     return _append(dump, "(") && semantic::append_type_name(dump->out, &dump->model->types, row.checker_type) && _append(dump, ")") &&
                            (whole || _append(dump, row.which == semantic::RESULT_FAILED ? ".failed" : ".ok"));
                 }
-                if (row.kind == structure_kind_t::array || row.kind == structure_kind_t::fixed || row.kind == structure_kind_t::string || row.kind == structure_kind_t::map)
+                if (row.kind == structure_kind_t::array || row.kind == structure_kind_t::fixed || row.kind == structure_kind_t::string || row.kind == structure_kind_t::map ||
+                    row.kind == structure_kind_t::vector || row.kind == structure_kind_t::quaternion || row.kind == structure_kind_t::matrix)
                 {
-                    // `[]int` and `[4]int` (005/06), `[string: int]` (005/07), `string`.
+                    // `[]int` and `[4]int` (005/06), `[string: int]` (005/07), `string`; `vec3`, `quat` and `mat4` by
+                    // their names (005/08: they were named as an optional's payload, `vec3.some`).
                     return semantic::append_type_name(dump->out, &dump->model->types, row.checker_type);
                 }
                 if (row.checker_type._value != 0)

@@ -41,7 +41,7 @@ static void built_in_types_have_fixed_handles(test::context_t *context)
     // 03's rules ask come from the handle alone.
     semantic::type_table_t table = {.allocator = context->allocator};
     PYCO_SCRIPT_REQUIRE(context, semantic::add_built_in_types(&table));
-    PYCO_SCRIPT_CHECK_EQUAL(context, table.rows.count, semantic::BUILT_IN_TYPE_COUNT + 6);
+    PYCO_SCRIPT_CHECK_EQUAL(context, table.rows.count, semantic::BUILT_IN_TYPE_COUNT + 9);
     for (uint32_t handle = 0; handle < semantic::BUILT_IN_TYPE_COUNT; handle++)
     {
         PYCO_SCRIPT_CHECK(context, static_cast<uint32_t>(semantic::kind_of(&table, {handle})) == handle);
@@ -57,6 +57,14 @@ static void built_in_types_have_fixed_handles(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, _named(context, &table, vector, VECTORS[index]));
     }
     PYCO_SCRIPT_CHECK(context, !semantic::is_vector(&table, semantic::TYPE_FLOAT32) && !semantic::is_scalar(&table, semantic::TYPE_VEC3));
+    // `quat`, `mat3` and `mat4` after them (005/08-2), each with its scalar components and its members.
+    semantic::type_t component = semantic::TYPE_NONE;
+    PYCO_SCRIPT_CHECK(context, semantic::is_quaternion(&table, semantic::TYPE_QUAT) && _named(context, &table, semantic::TYPE_QUAT, "quat"));
+    PYCO_SCRIPT_CHECK(context, semantic::math_components(&table, semantic::TYPE_QUAT, &component) == 4 && semantic::same(component, semantic::TYPE_FLOAT32));
+    PYCO_SCRIPT_CHECK(context, semantic::is_matrix(&table, semantic::TYPE_MAT3) && semantic::matrix_count(&table, semantic::TYPE_MAT3) == 3 && _named(context, &table, semantic::TYPE_MAT3, "mat3"));
+    PYCO_SCRIPT_CHECK(context, semantic::is_matrix(&table, semantic::TYPE_MAT4) && semantic::same(semantic::matrix_column(&table, semantic::TYPE_MAT4), semantic::TYPE_VEC4) && _named(context, &table, semantic::TYPE_MAT4, "mat4"));
+    PYCO_SCRIPT_CHECK(context, semantic::math_components(&table, semantic::TYPE_MAT4, &component) == 16 && semantic::math_members(&table, semantic::TYPE_MAT4) == 4);
+    PYCO_SCRIPT_CHECK(context, !semantic::is_vector(&table, semantic::TYPE_QUAT) && semantic::is_math_type(&table, semantic::TYPE_MAT3) && !semantic::is_math_type(&table, semantic::TYPE_STRING));
     PYCO_SCRIPT_CHECK(context, _named(context, &table, semantic::TYPE_INT32, "int") && _named(context, &table, semantic::TYPE_FLOAT32, "float"));
     PYCO_SCRIPT_CHECK(context, _named(context, &table, semantic::TYPE_FLOAT64, "float64") && _named(context, &table, semantic::TYPE_UNTYPED_INTEGER, "untyped integer"));
     PYCO_SCRIPT_CHECK(context, semantic::is_integer(&table, semantic::TYPE_UINT64) && !semantic::is_signed(&table, semantic::TYPE_UINT8) && semantic::is_signed(&table, semantic::TYPE_INT64));
@@ -113,7 +121,7 @@ static void composite_types_are_interned_once(test::context_t *context)
     PYCO_SCRIPT_REQUIRE(context, semantic::intern_signature(&table, {.data = parameters, .count = 2}, {.data = mutable_first, .count = 2}, semantic::TYPE_BOOL, &moded));
     PYCO_SCRIPT_REQUIRE(context, semantic::intern_signature(&table, {.data = parameters, .count = 2}, {.data = values, .count = 2}, semantic::TYPE_INT8, &returning));
     PYCO_SCRIPT_CHECK(context, semantic::same(first, again) && !semantic::same(first, moded) && !semantic::same(first, returning) && !semantic::same(moded, returning));
-    PYCO_SCRIPT_CHECK(context, first._value == semantic::TYPE_IVEC4._value + 1); // handles in first-use order, after the vectors'
+    PYCO_SCRIPT_CHECK(context, first._value == semantic::TYPE_MAT4._value + 1); // handles in first-use order, after 15's types'
     semantic::type_t none = {0};
     semantic::type_t pair = {0};
     semantic::type_t pair_again = {0};
@@ -326,6 +334,7 @@ static const test::case_t CASES[] = {
     {"vector_literals_defaults_and_constants", vector_literals_defaults_and_constants},
     {"vector_optionals_compile_whole", vector_optionals_compile_whole},
     {"a_bit_cast_of_no_scalar_is_e0318", a_bit_cast_of_no_scalar_is_e0318},
+    {"quaternions_and_matrices_check_as_15_says", quaternions_and_matrices_check_as_15_says},
     {"conversions_cover_every_pair", conversions_cover_every_pair},
     {"strings_give_their_bytes_and_characters", strings_give_their_bytes_and_characters},
     {"joined_strings_stay_below_their_limit", joined_strings_stay_below_their_limit},

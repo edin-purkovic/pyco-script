@@ -132,7 +132,8 @@ namespace pyco_script
                                                        "array reference loops", "element arguments", "trees built", "trees walked", "map locals", "map literals", "map inserts", "map removals",
                                                        "map reads", "map loops", "map reference loops", "map bindings", "map writes through this",
                                                        "bound indexes", "span calls", "span writes", "lent passed over", "hidden passed over",
-                                                       "vector calls", "integer vector calls", "vectors of two", "vectors of three", "vectors of four"};
+                                                       "vector calls", "integer vector calls", "vectors of two", "vectors of three", "vectors of four",
+                                                       "quaternion calls", "matrices of three", "matrices of four"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -336,6 +337,7 @@ namespace pyco_script
             uint32_t vector_number;     // the root's vector family, `g_N` and its kin (005/08 Q14), with FEATURE_VECTORS, or 0
             uint32_t vector_length;     // its float vectors' length, 2 to 4
             uint32_t cell_length;       // its integer vectors' length, 2 to 4
+            uint32_t matrix_size;       // its matrices' size: 4 where vector_length is, else 3, with no draw (08-2)
             uint32_t counter_number;    // the root's counter, `k_N :: struct { m [int: int] }` and its mutable methods
                                         // (AQ260), with FEATURE_MAPS and FEATURE_STRUCTS, or 0
             uint64_t unbudgeted;        // the wide family's bytes, its declarations' and its statements', outside the budget
@@ -3275,6 +3277,43 @@ namespace pyco_script
             _write_unsigned(state, length);
         }
 
+        // The family's quaternions and matrices (08-2), `g_N_turns` over a `quat` pair and a `matK` with its `vecK`, K
+        // `matrix_size`, folded into an `int` by bits as the vector functions are; `g_N_spin` a distinct `quat` and
+        // `g_N_frame` a struct of both.
+        static void _write_turns(_state_t *state)
+        {
+            const char *matrix = state->matrix_size == 4 ? "mat4" : "mat3";
+            const char *other = state->matrix_size == 4 ? "mat3" : "mat4";
+            const char *vector = state->matrix_size == 4 ? "vec4" : "vec3";
+            _write_name(state, "g_", state->vector_number);
+            _write(state, "_spin :: distinct quat\n\n");
+            _write_name(state, "g_", state->vector_number);
+            _write(state, "_frame :: struct { turn quat, frame ");
+            _write(state, matrix);
+            _write(state, " }\n\n");
+            _write_name(state, "g_", state->vector_number);
+            _write(state, "_turns :: function(q quat, r quat, m ");
+            _write(state, matrix);
+            _write(state, ", v ");
+            _write(state, vector);
+            _write(state, ", s float) int {\n    t := q + r * s - q / 2.0\n    t = -t + s * r\n    u := q * r\n    p := u * vec3(v.x, v.y, s)\n"
+                          "    t.xy = vec2(s, 1.0)\n    t.zw += vec2(s)\n    w := t.wzyx\n    n := m * m + m * s - m / 2.0\n    n = -n + s * m\n    k := n * v\n"
+                          "    n.c1 = n * n.c1\n    n.c0.x += s\n    o := n * m\n    back := ");
+            _write(state, matrix);
+            _write(state, "(");
+            _write(state, other);
+            _write(state, "(n))\n    spun := ");
+            _write_name(state, "g_", state->vector_number);
+            _write(state, "_spin(t) * s\n    plain := quat{}\n    frames := [");
+            _write_name(state, "g_", state->vector_number);
+            _write(state, "_frame { .turn = t, .frame = n }, ");
+            _write_name(state, "g_", state->vector_number);
+            _write(state, "_frame{}]\n    frames[1].turn = frames[1].turn * u\n    frames[1].frame.c1 += k\n    keyed := [1: t]\n    keyed[2] = u\n"
+                          "    return bit_cast[int](t.x) ^ bit_cast[int](u.w) ^ bit_cast[int](p.y) ^ bit_cast[int](w.x) ^ bit_cast[int](k.x) ^ bit_cast[int](n.c1.y) ^ bit_cast[int](back.c0.x) ^ "
+                          "bit_cast[int](quat(spun).z) ^ bit_cast[int](frames[1].turn.x) ^ bit_cast[int](frames[1].frame.c1.x) ^ bit_cast[int]((keyed[2] ?? plain).w) ^ "
+                          "(if t == u then 1 else 0) ^ (if n != m then 2 else 0) ^ bit_cast[int](frames[0].frame.c2.z) ^ bit_cast[int](o.c2.x)\n}\n\n");
+        }
+
         static void _write_vectors(_state_t *state)
         {
             state->vector_number = 0;
@@ -3286,6 +3325,7 @@ namespace pyco_script
             state->vector_number = _name(state);
             state->vector_length = 2 + _below(state, 3);
             state->cell_length = 2 + _below(state, 3);
+            state->matrix_size = state->vector_length == 4 ? 4 : 3;
             static const char *const REVERSED[5] = {"", "", "yx", "zyx", "wzyx"};
             static const char *const WRITTEN[5] = {"", "", "yx", "zx", "wy"};
             uint32_t n = state->vector_length;
@@ -3314,6 +3354,16 @@ namespace pyco_script
             _write(state, " {\n    value = value + ");
             _write_vector_type(state, true, m);
             _write(state, "(1)\n    return value * 2\n}\n\n");
+            _write_turns(state);
+            // A distinct type over each vector, made and read through a selector at once (AQ294).
+            _write_name(state, "g_", state->vector_number);
+            _write(state, "_way :: distinct ");
+            _write_vector_type(state, false, n);
+            _write(state, "\n\n");
+            _write_name(state, "g_", state->vector_number);
+            _write(state, "_spot :: distinct ");
+            _write_vector_type(state, true, m);
+            _write(state, "\n\n");
             // The float function.
             _write_name(state, "g_", state->vector_number);
             _write(state, " :: function(a ");
@@ -3336,8 +3386,24 @@ namespace pyco_script
             _write(state, "_body { .at = d }]\n    items[1].at += e\n    items[1].at += items[0].at\n    items.push(");
             _write_name(state, "g_", state->vector_number);
             _write(state, "_body { .at = f })\n    places := [1: c]\n    places[2] = w\n    total := items.length()\n"
-                          "    for item in items {\n        total = total ^ bit_cast[int](item.at.x) ^ bit_cast[int](item.at.y) ^ item.tag\n    }\n"
-                          "    return total ^ bit_cast[int]((places[2] ?? e).y) ^ (if c == d then 1 else 0) ^ (if e != f then 2 else 0) ^ bit_cast[int](w.x) ^ bit_cast[int](h.y)\n}\n\n");
+                          "    for item in items {\n        total = total ^ bit_cast[int](item.at.x) ^ bit_cast[int](item.at.y) ^ item.tag\n    }\n");
+            // Its quaternions and matrix from its own values (08-2), so the family draws nothing more.
+            _write(state, "    q := quat(vec3(a.x, a.y, s), b.x)\n    r := quat(vec3(b.y, s, c.x), d.y)\n");
+            _write(state, state->matrix_size == 4 ? "    v := vec4(a.x, b.y, s, c.y)\n    m := mat4(v, v * 2.0, v + vec4(1.0), -v)\n"
+                                                  : "    v := vec3(a.x, b.y, s)\n    m := mat3(v, v * 2.0, v + vec3(1.0))\n");
+            // Each construction read through a selector before it is held (AQ294): a conversion, a built-in's result,
+            // a swizzle of one, a conversion to the integer vector of `e` (within 0..1, so it never traps) and the
+            // distinct type's.
+            _write(state, "    read := bit_cast[int](");
+            _write_vector_type(state, false, n);
+            _write(state, "(c).x) ^ bit_cast[int](min(a, b).y) ^ bit_cast[int](clamp(c, 0.0, 1.0).yx.x) ^ ");
+            _write_vector_type(state, true, n);
+            _write(state, "(e).y ^ bit_cast[int](");
+            _write_name(state, "g_", state->vector_number);
+            _write(state, "_way(a).y)\n");
+            _write(state, "    return total ^ bit_cast[int]((places[2] ?? e).y) ^ (if c == d then 1 else 0) ^ (if e != f then 2 else 0) ^ bit_cast[int](w.x) ^ bit_cast[int](h.y) ^ read ^ ");
+            _write_name(state, "g_", state->vector_number);
+            _write(state, "_turns(q, r, m, v, s)\n}\n\n");
             // The integer function: its operands small, so nothing overflows; `b` the divisor its caller guards.
             _write_name(state, "g_", state->vector_number);
             _write(state, "_cells :: function(a ");
@@ -3360,7 +3426,14 @@ namespace pyco_script
             _write_name(state, "g_", state->vector_number);
             _write(state, "_body { .cell = c }]\n    bodies[0].cell += d\n    bodies[0].cell += bodies[0].cell\n    total := seen.length() ^ (seen[c] ?? 7) ^ (if c == d then 1 else 0)\n"
                           "    for key, value in seen {\n        total = total ^ key.x ^ value\n    }\n"
-                          "    return total ^ bodies[0].cell.y ^ w.x ^ e.x ^ h.y\n}\n\n");
+                          "    return total ^ bodies[0].cell.y ^ w.x ^ e.x ^ h.y ^ abs(min(c, a)).x ^ max(c, e).yx.y ^ ");
+            // Each construction read through a selector before it is held (AQ294), as the float function's.
+            _write_vector_type(state, true, m);
+            _write(state, "(s).y ^ bit_cast[int](");
+            _write_vector_type(state, false, m);
+            _write(state, "(e).x) ^ ");
+            _write_name(state, "g_", state->vector_number);
+            _write(state, "_spot(d).x\n}\n\n");
             state->unbudgeted += state->out.bytes.count - before;
         }
 
@@ -6265,6 +6338,8 @@ namespace pyco_script
             {
                 _count(state, LENGTHS[state->cell_length]);
             }
+            _count(state, construct_t::quaternion_call);
+            _count(state, state->matrix_size == 4 ? construct_t::matrices_of_four : construct_t::matrices_of_three);
             state->unbudgeted += state->out.bytes.count - before; // outside the budget, as the family is
             return true;
         }

@@ -13,6 +13,39 @@ namespace pyco_script
 {
     namespace codegen
     {
+        // The bytecode's record kind of an IR structure's kind, every kind named, no default (AQ295): a kind added is a
+        // compile error here, never a structure record. A payload is a struct's record (005/03 R9).
+        static bytecode::record_kind_t _record_kind_of(ir::structure_kind_t kind)
+        {
+            switch (kind)
+            {
+            case ir::structure_kind_t::structure:
+            case ir::structure_kind_t::payload:
+                return bytecode::record_kind_t::structure;
+            case ir::structure_kind_t::enumeration:
+                return bytecode::record_kind_t::enumeration;
+            case ir::structure_kind_t::optional:
+                return bytecode::record_kind_t::optional;
+            case ir::structure_kind_t::string:
+                return bytecode::record_kind_t::string;
+            case ir::structure_kind_t::array:
+                return bytecode::record_kind_t::array;
+            case ir::structure_kind_t::fixed:
+                return bytecode::record_kind_t::fixed;
+            case ir::structure_kind_t::map:
+                return bytecode::record_kind_t::map;
+            case ir::structure_kind_t::span:
+                return bytecode::record_kind_t::span;
+            case ir::structure_kind_t::vector:
+                return bytecode::record_kind_t::vector;
+            case ir::structure_kind_t::quaternion:
+                return bytecode::record_kind_t::quaternion;
+            case ir::structure_kind_t::matrix:
+                return bytecode::record_kind_t::matrix;
+            }
+            return bytecode::record_kind_t::structure;
+        }
+
         static uint32_t _structure_index(ir::type_t type)
         {
             return type._value - ir::TYPE_COUNT;
@@ -158,20 +191,10 @@ namespace pyco_script
                     }
                 }
                 uint32_t added = 0;
-                bool string = row.kind == ir::structure_kind_t::string;
                 bool fixed = row.kind == ir::structure_kind_t::fixed;
-                bool map = row.kind == ir::structure_kind_t::map;
-                bool span = row.kind == ir::structure_kind_t::span;
-                bool vector = row.kind == ir::structure_kind_t::vector;
                 // A map's record (005/07 R1): its key's and its value's type words, both made before it. A span's
                 // (R23): its element's type word, made before it.
-                bytecode::record_kind_t kind = enumeration ? bytecode::record_kind_t::enumeration
-                                               : optional  ? bytecode::record_kind_t::optional
-                                               : string    ? bytecode::record_kind_t::string
-                                               : map       ? bytecode::record_kind_t::map
-                                               : span      ? bytecode::record_kind_t::span
-                                               : vector    ? bytecode::record_kind_t::vector
-                                                           : bytecode::record_kind_t::structure;
+                bytecode::record_kind_t kind = _record_kind_of(row.kind);
                 // A fixed array's record (005/06 R2): its element's type word and its length.
                 bytecode::built_t built = fixed ? bytecode::add_fixed_record(state->builder, state->record_words.data[0], row.length, &added)
                                                 : bytecode::add_record(state->builder, kind, {.data = state->record_words.data, .count = state->record_words.count}, &added);
@@ -181,7 +204,10 @@ namespace pyco_script
                     return false;
                 }
                 state->structure_records.data[top] = added;
-                if (enumeration)
+                // Laid out as the loader's lay_out_records places each kind, every kind named, no default (AQ295).
+                switch (kind)
+                {
+                case bytecode::record_kind_t::enumeration:
                 {
                     // Its tag at 0 and every payload at the union's offset, as the loader's lay_out_records places
                     // them.
@@ -192,45 +218,47 @@ namespace pyco_script
                     {
                         state->field_offsets.data[row.first_field + field] = offset;
                     }
+                    break;
                 }
-                else if (string)
-                {
-                    // One word, as the loader's lay_out_records places a string (005/05 R1).
+                case bytecode::record_kind_t::string:
+                case bytecode::record_kind_t::array:
+                    // One word, as the loader's lay_out_records places a string (005/05 R1); an array's is made above.
                     state->structure_layouts.data[top] = {.size = 8, .alignment = 8, .depth = 1};
-                }
-                else if (map)
-                {
+                    break;
+                case bytecode::record_kind_t::map:
                     // One word, as lay_out_records places a map (005/07 R1); its key's and value's fields at 0, no
                     // place in it.
                     state->structure_layouts.data[top] = {.size = 8, .alignment = 8, .depth = 1};
                     state->field_offsets.data[row.first_field] = 0;
                     state->field_offsets.data[row.first_field + 1] = 0;
-                }
-                else if (span)
-                {
+                    break;
+                case bytecode::record_kind_t::span:
                     // Two words, its first element's address, then its length and its element's size, as
                     // lay_out_records places a span (R23, R28); its one field, its element, at 0, no place in it.
                     state->structure_layouts.data[top] = {.size = 16, .alignment = 8, .depth = 1};
                     state->field_offsets.data[row.first_field] = 0;
-                }
-                else if (fixed)
-                {
+                    break;
+                case bytecode::record_kind_t::fixed:
                     // Its elements from 0, as lay_out_records places a fixed array (005/06 R2); its one field, its
                     // element, at 0.
                     state->structure_layouts.data[top] = bytecode::lay_out_fixed(state->record_layouts.data[0], row.length);
                     state->field_offsets.data[row.first_field] = 0;
-                }
-                else if (optional)
+                    break;
+                case bytecode::record_kind_t::optional:
                 {
                     // Its payload at 0 and its presence byte after it, as the loader's lay_out_records places them.
                     uint64_t presence = 0;
                     state->structure_layouts.data[top] = bytecode::lay_out_optional(state->record_layouts.data[0], &presence);
                     state->field_offsets.data[row.first_field + ir::OPTIONAL_PAYLOAD] = 0;
                     state->field_offsets.data[row.first_field + ir::OPTIONAL_PRESENCE] = presence;
+                    break;
                 }
-                else
-                {
+                case bytecode::record_kind_t::structure:
+                case bytecode::record_kind_t::vector:
+                case bytecode::record_kind_t::quaternion:
+                case bytecode::record_kind_t::matrix:
                     state->structure_layouts.data[top] = bytecode::lay_out({.data = state->record_layouts.data, .count = state->record_layouts.count}, state->field_offsets.data + row.first_field);
+                    break;
                 }
                 // The IR lays its structures out by the same rules, which a constant's nodes are decided by (005/06
                 // R36).

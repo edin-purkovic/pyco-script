@@ -1,0 +1,47 @@
+# Matrices (plans/005-data 08-2, Q6's two matrix kernels): `m * v`, a `mat4` times each of 1,000 `vec4`s, and
+# `m * r`, each of 100 `mat4`s times one turn, n rounds, the products summed (two columns to a sum), then FNV-1a over
+# the sums' bits, so each float is held to C++'s bits. Every constant is a binary fraction, so no literal rounds. The
+# C++ references are in matrices.cpp.
+
+hash_of :: function(h uint32, v vec4) uint32 {
+    a := wrapping_mul(h ^ bit_cast[uint32](v.x), uint32(16777619))
+    b := wrapping_mul(a ^ bit_cast[uint32](v.y), uint32(16777619))
+    c := wrapping_mul(b ^ bit_cast[uint32](v.z), uint32(16777619))
+    return wrapping_mul(c ^ bit_cast[uint32](v.w), uint32(16777619))
+}
+
+export transforms :: function(rounds int) uint32 {
+    points := []vec4{}
+    for index in 0 ..< 1000 {
+        points.push(vec4(float(index % 17) * 0.25, float(index % 5) - 2.0, float(index) * 0.0625, 1.0))
+    }
+    m := mat4(vec4(0.5, 0.25, 0.0, 0.0), vec4(-0.25, 0.5, 0.125, 0.0), vec4(0.0, -0.125, 0.75, 0.0), vec4(1.5, -2.0, 0.5, 1.0))
+    sum := vec4(0.0)
+    last := vec4(0.0)
+    for _ in 0 ..< rounds {
+        for index in 0 ..< points.length() {
+            last = m * points[index]
+            sum += last
+        }
+    }
+    return hash_of(hash_of(uint32(2166136261), sum), last)
+}
+
+export compositions :: function(rounds int) uint32 {
+    frames := []mat4{}
+    for index in 0 ..< 100 {
+        f := float(index % 9) * 0.125
+        frames.push(mat4(vec4(f, 0.5, 0.0, 0.0), vec4(-0.5, f, 0.25, 0.0), vec4(0.0, -0.25, 1.0, 0.0), vec4(f * 2.0, 1.0, -1.0, 1.0)))
+    }
+    turn := mat4(vec4(0.5, 0.5, 0.0, 0.0), vec4(-0.5, 0.5, 0.0, 0.0), vec4(0.0, 0.0, 1.0, 0.0), vec4(0.25, -0.25, 0.5, 1.0))
+    first := vec4(0.0)
+    fourth := vec4(0.0)
+    for _ in 0 ..< rounds {
+        for index in 0 ..< frames.length() {
+            product := frames[index] * turn
+            first += product.c0 + product.c1
+            fourth += product.c2 + product.c3
+        }
+    }
+    return hash_of(hash_of(uint32(2166136261), first), fourth)
+}

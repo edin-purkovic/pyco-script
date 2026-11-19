@@ -909,8 +909,8 @@ void a_run_the_work_ends_is_told_from_a_difference(test::context_t *context)
     // allocation. A wide `text` grown each step and appended whole into an emptied string makes them under the budget
     // and the live cap. Under the bound the runs compare alike; with the evaluator's side small its run ends refused at
     // the allocation that crosses it, the work's and not the live cap's, and a later run that makes no string still
-    // runs; with the VM's side small the VM's runs are `work_capped`, which a fuzz passes over, unless the evaluator's
-    // side made under a quarter of its limit, a difference.
+    // runs; with the VM's side small the VM's runs are `work_capped`, which a fuzz passes over, unless the VM's run
+    // made more than WORK_RUN_TIMES times what the evaluator's run of it made, a difference (AQ293).
     const char *text = "wide :: function(count int) int {\n    s := \"\"\n    t := \"\"\n    for index in 0 ..< count {\n        s += \"{index:4096}\"\n        t = \"\"\n        t += s\n    }\n    return t.length()\n}\n\n"
                        "main :: function() int {\n    return wide(3)\n}\n";
     built_program_t built = {};
@@ -934,10 +934,21 @@ void a_run_the_work_ends_is_told_from_a_difference(test::context_t *context)
     // The VM's side small: work_capped beside an evaluator's side that made the bytes, a difference beside one that
     // made under a quarter of its limit.
     differential::input_work_t vm_small = {.evaluator = work.evaluator, .vm = {.limit = SMALL, .made = 0, .refused = false}, .interpreter = work.interpreter};
-    differential::compared_t worked = under ? differential::vm_alike(context->allocator, &program, function, {steps, 1}, limits, &outcome, core::peak_bytes(&evaluated), &difference, &vm_small) : differential::compared_t::refused;
+    // The evaluator's run made what its side made (one run); judged against it, the VM's capped run is within
+    // WORK_RUN_TIMES of it, and against an evaluator's run of a sixty-fourth of SMALL it is past it.
+    uint64_t evaluator_made = work.evaluator.made;
+    differential::compared_t worked = under ? differential::vm_alike(context->allocator, &program, function, {steps, 1}, limits, &outcome, core::peak_bytes(&evaluated), &difference, &vm_small, evaluator_made) : differential::compared_t::refused;
     differential::input_work_t unexplained_work = {.evaluator = {.limit = differential::work_bytes(), .made = 0, .refused = false}, .vm = {.limit = SMALL, .made = 0, .refused = false}, .interpreter = work.interpreter};
     core::clear(&difference);
-    differential::compared_t unexplained = under ? differential::vm_alike(context->allocator, &program, function, {steps, 1}, limits, &outcome, core::peak_bytes(&evaluated), &difference, &unexplained_work) : differential::compared_t::refused;
+    differential::compared_t unexplained = under ? differential::vm_alike(context->allocator, &program, function, {steps, 1}, limits, &outcome, core::peak_bytes(&evaluated), &difference, &unexplained_work, SMALL / (4 * differential::WORK_RUN_TIMES))
+                                                 : differential::compared_t::refused;
+    // AQ296: a run under the cap is judged too: against an evaluator's run of the floor, the VM's whole run is past
+    // WORK_RUN_TIMES times it, a difference with no cap met.
+    differential::input_work_t roomy = {.evaluator = work.evaluator, .vm = {.limit = differential::work_bytes(), .made = 0, .refused = false}, .interpreter = work.interpreter};
+    core::clear(&difference);
+    differential::compared_t past = under ? differential::vm_alike(context->allocator, &program, function, {steps, 1}, limits, &outcome, core::peak_bytes(&evaluated), &difference, &roomy, differential::WORK_RATIO_FLOOR)
+                                          : differential::compared_t::refused;
+    bool uncapped = !roomy.vm.refused;
     evaluator::destroy(&outcome);
     core::destroy(&evaluated);
     // The evaluator's side small: refused at the crossing allocation, by the work and not the cap; then a run that
@@ -963,12 +974,14 @@ void a_run_the_work_ends_is_told_from_a_difference(test::context_t *context)
     bool runs = differential::run_evaluator(&idle, bytecode::program(&program), function, {none, 1}, limits, &idle_outcome, evaluator::mode_t::trusting) == evaluator::ran_t::ran && idle_outcome.trap == bytecode::trap_t::none;
     evaluator::destroy(&idle_outcome);
     core::destroy(&idle);
-    if (!under || alike != differential::compared_t::alike || worked != differential::compared_t::work_capped || unexplained != differential::compared_t::different || !refused || !spent || !runs)
+    if (!under || alike != differential::compared_t::alike || worked != differential::compared_t::work_capped || unexplained != differential::compared_t::different || past != differential::compared_t::different || !uncapped || !refused ||
+        !spent || !runs)
     {
         printf("the input's work: under %u (made %llu), alike %u, worked %u, unexplained %u, refused %u (made %llu), spent %u, runs %u: %.*s\n", under, static_cast<unsigned long long>(work.evaluator.made), static_cast<uint32_t>(alike), static_cast<uint32_t>(worked),
                static_cast<uint32_t>(unexplained), refused, static_cast<unsigned long long>(small.evaluator.made), spent, runs, static_cast<int>(difference.bytes.count), difference.bytes.data);
     }
     PYCO_SCRIPT_CHECK(context, under && alike == differential::compared_t::alike && worked == differential::compared_t::work_capped && unexplained == differential::compared_t::different);
+    PYCO_SCRIPT_CHECK(context, past == differential::compared_t::different && uncapped); // AQ296
     PYCO_SCRIPT_CHECK(context, refused && spent && runs);
     core::destroy(&difference.bytes);
     bytecode::destroy(&program);

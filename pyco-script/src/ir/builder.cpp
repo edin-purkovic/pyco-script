@@ -166,9 +166,13 @@ namespace pyco_script
         static void _mark_vector(const semantic::type_table_t *types, semantic::type_t type, bool *used)
         {
             type = semantic::representation(types, type);
-            if (semantic::is_vector(types, type))
+            if (semantic::is_math_type(types, type))
             {
                 used[type._value - semantic::TYPE_VEC2._value] = true;
+            }
+            if (semantic::is_matrix(types, type))
+            {
+                used[semantic::matrix_column(types, type)._value - semantic::TYPE_VEC2._value] = true; // its columns', first
             }
         }
 
@@ -274,7 +278,7 @@ namespace pyco_script
             // enum of the two as R9 lays one out (R5). One whose value the IR has no type for is in no program that
             // compiled.
             const semantic::type_table_t *types = &model->types;
-            bool vectors[6] = {};
+            bool vectors[9] = {}; // the six vectors, `quat`, `mat3` and `mat4`, at TYPE_VEC2 on
             _vectors_used(model, vectors);
             for (uint32_t type = semantic::BUILT_IN_TYPE_COUNT; type < types->rows.count && kept; type++)
             {
@@ -285,6 +289,20 @@ namespace pyco_script
                     {
                         uint32_t index = ir->structures.count;
                         kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = semantic::vector_count(types, {type}), .leaves = 0, .kind = structure_kind_t::vector, .checker_type = {type}}) &&
+                               core::insert(&ir->_by_structure, type, TYPE_COUNT + index);
+                    }
+                    continue;
+                }
+                // A `quat` and a matrix (08-2), one the program uses: four `float` fields; a matrix's columns, each a
+                // field of its column's vector, interned before it.
+                if (semantic::is_quaternion(types, {type}) || semantic::is_matrix(types, {type}))
+                {
+                    if (vectors[type - semantic::TYPE_VEC2._value])
+                    {
+                        bool quaternion = semantic::is_quaternion(types, {type});
+                        uint32_t index = ir->structures.count;
+                        kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = quaternion ? 4 : semantic::matrix_count(types, {type}), .leaves = 0,
+                                                                       .kind = quaternion ? structure_kind_t::quaternion : structure_kind_t::matrix, .checker_type = {type}}) &&
                                core::insert(&ir->_by_structure, type, TYPE_COUNT + index);
                     }
                     continue;
@@ -415,6 +433,12 @@ namespace pyco_script
                     case structure_kind_t::vector:
                         type = _lowered(model, ir, semantic::vector_component(types, row.checker_type)); // a component
                         break;
+                    case structure_kind_t::quaternion:
+                        type = TYPE_FLOAT32; // a component (08-2)
+                        break;
+                    case structure_kind_t::matrix:
+                        type = _lowered(model, ir, semantic::matrix_column(types, row.checker_type)); // a column (08-2)
+                        break;
                     }
                     kept = core::push(&ir->fields, type) && core::push(&ir->field_leaves, 0u);
                 }
@@ -482,26 +506,33 @@ namespace pyco_script
                     {
                         break; // a refused push leaves `laid` short, which an optional's and a fixed array's layout read
                     }
+                    // Every kind named, no default (AQ295): a kind added is a compile error here, never a struct's.
                     bytecode::layout_t layout = {.size = 8, .alignment = 8, .depth = 1};
-                    if (enumeration)
+                    switch (row.kind)
                     {
+                    case structure_kind_t::enumeration:
                         layout = bytecode::lay_out_enumeration({.data = laid.data, .count = laid.count}, nullptr);
-                    }
-                    else if (optional)
-                    {
+                        break;
+                    case structure_kind_t::optional:
                         layout = bytecode::lay_out_optional(laid.data[0], nullptr);
-                    }
-                    else if (row.kind == structure_kind_t::fixed)
-                    {
+                        break;
+                    case structure_kind_t::fixed:
                         layout = bytecode::lay_out_fixed(laid.data[0], row.length);
-                    }
-                    else if (row.kind == structure_kind_t::span)
-                    {
+                        break;
+                    case structure_kind_t::span:
                         layout = {.size = 16, .alignment = 8, .depth = 1}; // its address, then its length (R23)
-                    }
-                    else if (row.kind != structure_kind_t::string && !array_row)
-                    {
+                        break;
+                    case structure_kind_t::string:
+                    case structure_kind_t::array:
+                    case structure_kind_t::map:
+                        break; // one word
+                    case structure_kind_t::structure:
+                    case structure_kind_t::payload:
+                    case structure_kind_t::vector:
+                    case structure_kind_t::quaternion:
+                    case structure_kind_t::matrix:
                         layout = bytecode::lay_out({.data = laid.data, .count = laid.count}, nullptr);
+                        break;
                     }
                     row.bytes = layout.size;
                     row.alignment = layout.alignment;
@@ -2170,7 +2201,7 @@ namespace pyco_script
             semantic::type_t type = semantic::representation(&model->types, semantic::constant(model, value).type);
             return semantic::is_structure(&model->types, type) || semantic::is_optional(&model->types, type) || semantic::is_result(&model->types, type) ||
                    semantic::is_string(&model->types, type) || semantic::is_array(&model->types, type) || semantic::is_fixed(&model->types, type) ||
-                   semantic::is_map(&model->types, type) || semantic::is_vector(&model->types, type) || (semantic::is_enumeration(&model->types, type) && semantic::has_payloads(&model->types, type));
+                   semantic::is_map(&model->types, type) || semantic::is_math_type(&model->types, type) || (semantic::is_enumeration(&model->types, type) && semantic::has_payloads(&model->types, type));
         }
 
         // A record value's members in the model: a struct's fields, an optional's value and then its presence, as the
@@ -2194,9 +2225,9 @@ namespace pyco_script
             {
                 return semantic::array_length(model, value); // its elements listed, or its repeated one (005/06 R35)
             }
-            if (semantic::is_vector(&model->types, type))
+            if (semantic::is_math_type(&model->types, type))
             {
-                return semantic::vector_count(&model->types, type); // its components (005/08 R2)
+                return semantic::math_members(&model->types, type); // its components, a matrix's columns (005/08 R2)
             }
             uint64_t tag = semantic::constant(model, semantic::member(model, value, 0)).bits;
             if (semantic::is_result(&model->types, type))
@@ -2749,13 +2780,24 @@ namespace pyco_script
             return made;
         }
 
+        // Whether a type is one of 15's, a vector, a `quat` or a matrix (08-2), and its components' type.
+        static bool _math(const _builder_t *builder, type_t type)
+        {
+            return math_components(builder->ir, type) != 0;
+        }
+
+        static type_t _component_of(const _builder_t *builder, type_t type)
+        {
+            return is_vector(builder->ir, type) ? vector_component(builder->ir, type) : TYPE_FLOAT32;
+        }
+
         // A vector operand's place, or a scalar's made into a vector of `type`: a place read by the operation after
         // every operand is evaluated, so it is kept first when `later` says a later operand may change it (04's order,
         // 005/01 R5).
         static _place_t _vector_operand(_builder_t *builder, uint32_t node, type_t type, bool later, source::range_t range)
         {
             type_t given = _type(builder, node);
-            if (!is_vector(builder->ir, given))
+            if (math_components(builder->ir, given) == 0) // a `quat` or a matrix is no scalar to splat (08-2)
             {
                 return _splat(builder, type, _value(builder, node), range);
             }
@@ -2783,16 +2825,43 @@ namespace pyco_script
         {
             source::range_t range = _range(builder, arguments);
             uint32_t count = _count(builder, arguments);
-            bool whole = count == 1 && is_vector(builder->ir, _type(builder, _child(builder, arguments, 0)));
+            if (is_matrix(builder->ir, type))
+            {
+                // A matrix (08-2, U6): one of its own type copied, one of the other size resized by its row, or its
+                // columns, each copied into its field in order after a whole write.
+                if (count == 1)
+                {
+                    uint32_t argument = _child(builder, arguments, 0);
+                    _place_t source = _place(builder, argument);
+                    if (same(_type(builder, argument), type))
+                    {
+                        _copy(builder, made, source, range);
+                        return;
+                    }
+                    _vector_operation(builder, opcode_t::matrix_resize, made, &source, 1, nullptr, range);
+                    return;
+                }
+                _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &made, 1);
+                for (uint32_t index = 0; index < count && !_stopped(builder); index++)
+                {
+                    uint32_t argument = _child(builder, arguments, index);
+                    _copy(builder, _field_of(builder, made, index), _place(builder, argument), _range(builder, argument));
+                }
+                return;
+            }
+            type_t first = count == 1 ? _type(builder, _child(builder, arguments, 0)) : TYPE_NONE;
+            // One argument written whole: a vector converted or copied, or a `quat` copied; a `quat` from a `vec4` by
+            // its components below (08-2).
+            bool whole = count == 1 && (same(first, type) || (is_vector(builder->ir, first) && is_vector(builder->ir, type)));
             if (!whole)
             {
                 _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &made, 1); // a whole write before the stores
             }
-            if (count == 1)
+            if (count == 1 && (whole || !is_vector(builder->ir, first)))
             {
                 uint32_t argument = _child(builder, arguments, 0);
                 type_t given = _type(builder, argument);
-                if (!is_vector(builder->ir, given))
+                if (!_math(builder, given))
                 {
                     value_t scalar = _value(builder, argument);
                     for (uint32_t index = 0; index < vector_count(builder->ir, type) && !_stopped(builder); index++)
@@ -2802,7 +2871,7 @@ namespace pyco_script
                     return;
                 }
                 _place_t source = _place(builder, argument);
-                if (!same(vector_component(builder->ir, given), vector_component(builder->ir, type)))
+                if (!same(given, type) && !same(vector_component(builder->ir, given), vector_component(builder->ir, type)))
                 {
                     _vector_operation(builder, same(vector_component(builder->ir, type), TYPE_INT32) ? opcode_t::vector_to_ivector : opcode_t::ivector_to_vector, made, &source, 1, nullptr, range);
                     return;
@@ -2878,13 +2947,33 @@ namespace pyco_script
             }
         }
 
+        // `left * right`'s product of 15 (08-2), when the pair is one: its operation and its result's type, the left's
+        // for `q * r` and `a * b`, the vector's for `q * v` and `m * v`; false for a component-wise pair.
+        static bool _product_of(const _builder_t *builder, type_t left, type_t right, opcode_t *opcode, type_t *result)
+        {
+            const program_t *ir = builder->ir;
+            bool vector = is_vector(ir, right);
+            *opcode = is_quaternion(ir, left) ? (vector ? opcode_t::quaternion_rotate : opcode_t::quaternion_multiply) : (vector ? opcode_t::matrix_vector : opcode_t::matrix_multiply);
+            *result = vector ? right : left;
+            return (is_quaternion(ir, left) && (vector || is_quaternion(ir, right))) || (is_matrix(ir, left) && (vector || is_matrix(ir, right)));
+        }
+
         // One step of a vector's operator chain, `left op right` into `destination`: either may be a scalar of the
-        // component (R8), the vector's place the step's source and the scalar its operand.
+        // component (R8), the vector's place the step's source and the scalar its operand; `*` of a `quat` or a
+        // matrix and another of 15's types its product (08-2).
         static void _vector_step(_builder_t *builder, token_kind_t token, type_t type, _place_t left, value_t left_scalar, _place_t right, value_t right_scalar, _place_t destination, source::range_t range)
         {
-            bool integer = same(vector_component(builder->ir, type), TYPE_INT32);
+            bool integer = same(_component_of(builder, type), TYPE_INT32);
             bool left_vector = left.slot != 0;
             bool right_vector = right.slot != 0;
+            opcode_t product = opcode_t::vector_add;
+            type_t made = TYPE_NONE;
+            if (left_vector && right_vector && (token == token_kind_t::star || token == token_kind_t::star_equal) && _product_of(builder, _place_type(builder, left), _place_type(builder, right), &product, &made))
+            {
+                const _place_t sources[2] = {left, right};
+                _vector_operation(builder, product, destination, sources, 2, nullptr, range);
+                return;
+            }
             opcode_t opcode = _vector_opcode(token, integer, left_vector, right_vector);
             if (left_vector && right_vector)
             {
@@ -2902,7 +2991,7 @@ namespace pyco_script
         {
             uint32_t count = _count(builder, node);
             type_t type = _type(builder, node);
-            type_t component = vector_component(builder->ir, type);
+            type_t component = _component_of(builder, type);
             _place_t vector = _no_place(builder);
             value_t scalar = {0};
             uint32_t next = 1;
@@ -2915,9 +3004,9 @@ namespace pyco_script
                 }
                 scalar = _model_constant(builder, prefix);
             }
-            else if (is_vector(builder->ir, _type(builder, _child(builder, node, 0))))
+            else if (_math(builder, _type(builder, _child(builder, node, 0))))
             {
-                vector = _vector_operand(builder, _child(builder, node, 0), type, _later_changes(builder, node, 1, count > 1 ? 2 : 1), _range(builder, node));
+                vector = _vector_operand(builder, _child(builder, node, 0), _type(builder, _child(builder, node, 0)), _later_changes(builder, node, 1, count > 1 ? 2 : 1), _range(builder, node));
             }
             else
             {
@@ -2929,7 +3018,7 @@ namespace pyco_script
                 uint32_t written = syntax::operator_token(builder->tree, node, index);
                 token_kind_t token = _token(builder, written);
                 source::range_t range = _token_range(builder, written);
-                bool operand_vector = is_vector(builder->ir, _type(builder, operand));
+                bool operand_vector = _math(builder, _type(builder, operand));
                 if (vector.slot == 0 && !operand_vector)
                 {
                     scalar = _binary_operation(builder, _arithmetic_opcode(token, component), scalar, _value(builder, operand), component, range);
@@ -2937,8 +3026,16 @@ namespace pyco_script
                 }
                 _place_t right = operand_vector ? _place(builder, operand) : _no_place(builder);
                 value_t right_scalar = operand_vector ? value_t{0} : _value(builder, operand);
-                _place_t destination = index + 1 == count && into.slot != 0 ? into : _temporary(builder, type);
-                _vector_step(builder, token, type, vector, scalar, right, right_scalar, destination, range);
+                // Each step's own type (08-2): a product's result, or its operand of 15's types, so `m * a * v` is a
+                // matrix and then a vector.
+                type_t step = vector.slot != 0 ? _place_type(builder, vector) : _type(builder, operand);
+                opcode_t product = opcode_t::vector_add;
+                if (vector.slot != 0 && operand_vector && token == token_kind_t::star)
+                {
+                    PYCO_SCRIPT_UNUSED(_product_of(builder, _place_type(builder, vector), _type(builder, operand), &product, &step));
+                }
+                _place_t destination = index + 1 == count && into.slot != 0 ? into : _temporary(builder, step);
+                _vector_step(builder, token, step, vector, scalar, right, right_scalar, destination, range);
                 vector = destination;
             }
             return vector;
@@ -2949,15 +3046,22 @@ namespace pyco_script
         {
             type_t type = _type(builder, node);
             _place_t operand = _place(builder, _child(builder, node, 0));
-            _vector_operation(builder, same(vector_component(builder->ir, type), TYPE_INT32) ? opcode_t::ivector_negate : opcode_t::vector_negate, into, &operand, 1, nullptr, _range(builder, node));
+            _vector_operation(builder, same(_component_of(builder, type), TYPE_INT32) ? opcode_t::ivector_negate : opcode_t::vector_negate, into, &operand, 1, nullptr, _range(builder, node));
             return into;
         }
 
+        static type_t _suffix_type(_builder_t *builder, uint32_t node, uint32_t arguments);
+
         // `min`, `max`, `clamp` and `abs` on vectors (15): each argument a vector, or a scalar made into one first
-        // (R23), into a temporary of the result's type.
+        // (R23), into a temporary of the result's type, its suffix's and not the postfix's, which a selector after it
+        // makes a component's (AQ294).
         static _place_t _vector_built_in(_builder_t *builder, uint32_t node, semantic::built_in_t built_in, uint32_t arguments)
         {
-            type_t type = _type(builder, node);
+            type_t type = _suffix_type(builder, node, arguments);
+            if (_stopped(builder))
+            {
+                return _no_place(builder);
+            }
             bool integer = same(vector_component(builder->ir, type), TYPE_INT32);
             source::range_t range = _range(builder, node);
             uint32_t count = _count(builder, arguments);
@@ -2987,20 +3091,32 @@ namespace pyco_script
             return made;
         }
 
-        // A vector's literal (R3): every component zero, then each named one its value, by its letter.
+        // A vector's literal (R3): every component zero, then each named one its value, by its letter. A `quat`'s
+        // and a matrix's (08-2): the identity, its default, then each named component stored or column copied.
         static _place_t _vector_literal_into(_builder_t *builder, uint32_t node, type_t type, _place_t place)
         {
-            _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, _range(builder, node), &place, 1);
+            bool vector = is_vector(builder->ir, type);
+            if (vector)
+            {
+                _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, _range(builder, node), &place, 1);
+            }
+            else
+            {
+                _value_into(builder, _default_value(builder, type), place, _range(builder, node));
+            }
             for (uint32_t index = 1; index < _count(builder, node) && !_stopped(builder); index++)
             {
                 uint32_t part = _child(builder, node, index);
                 core::string_view_t name = source::text(builder->registry, _token_range(builder, _node(builder, part).first_token + 1));
-                uint32_t lanes[4] = {};
-                bool mixed = false;
-                PYCO_SCRIPT_UNUSED(semantic::vector_letters(name, lanes, &mixed)); // one letter, the checker's
-                _store(builder, _field_of(builder, place, lanes[0]), _value(builder, _child(builder, part, 0)), _range(builder, part));
+                uint32_t field = 0;
+                PYCO_SCRIPT_UNUSED(semantic::component_index(name, &field)); // one letter or a column, the checker's
+                if (is_matrix(builder->ir, type))
+                {
+                    _copy(builder, _field_of(builder, place, field), _place(builder, _child(builder, part, 0)), _range(builder, part));
+                    continue;
+                }
+                _store(builder, _field_of(builder, place, field), _value(builder, _child(builder, part, 0)), _range(builder, part));
             }
-            PYCO_SCRIPT_UNUSED(type);
             return place;
         }
 
@@ -3375,9 +3491,9 @@ namespace pyco_script
         // value's (005/04-1: building from the slot alone stored past a payload's field when a value did not fold).
         PYCO_SCRIPT_NOINLINE static _place_t _literal_into(_builder_t *builder, uint32_t node, type_t type, _place_t place)
         {
-            if (is_vector(builder->ir, type))
+            if (_math(builder, type))
             {
-                return _vector_literal_into(builder, node, type, place); // 005/08 R3
+                return _vector_literal_into(builder, node, type, place); // 005/08 R3, 08-2
             }
             source::range_t range = _range(builder, node);
             _value_into(builder, _default_value(builder, type), place, range);
@@ -3426,10 +3542,8 @@ namespace pyco_script
             }
             if (semantic::resolution_of(builder->model, builder->file, selector) == semantic::resolution_t::vector_component)
             {
-                uint32_t lanes[4] = {};
-                bool one = _lanes(builder, selector, lanes) == 1;
-                *index = lanes[0];
-                return one;
+                // A vector's or a `quat`'s component, or a matrix's column (005/08-2).
+                return semantic::component_index(source::text(builder->registry, _token_range(builder, _node(builder, selector).last_token)), index);
             }
             semantic::symbol_t symbol = _symbol(builder, selector);
             if (symbol._value == 0 || semantic::symbol(builder->model, symbol).kind != semantic::symbol_kind_t::field)
@@ -3628,7 +3742,9 @@ namespace pyco_script
             case semantic::type_kind_t::map: // its key, then its value (005/07)
                 return 2;
             case semantic::type_kind_t::vector:
-                return semantic::vector_count(types, type); // its components (005/08 Q11)
+            case semantic::type_kind_t::quaternion:
+            case semantic::type_kind_t::matrix:
+                return semantic::math_members(types, type); // its components, a matrix's columns (005/08 Q11)
             case semantic::type_kind_t::structure:
                 return semantic::symbol(model, {semantic::structure_symbol(types, type)}).field_count;
             case semantic::type_kind_t::enumeration:
@@ -3672,6 +3788,10 @@ namespace pyco_script
                 return {.kind = _text_item_kind_t::type, .of = semantic::span_element(types, type)._value, .expanded = false};
             case semantic::type_kind_t::vector:
                 return {.kind = _text_item_kind_t::type, .of = semantic::vector_component(types, type)._value, .expanded = false};
+            case semantic::type_kind_t::quaternion:
+                return {.kind = _text_item_kind_t::type, .of = semantic::TYPE_FLOAT32._value, .expanded = false}; // 08-2
+            case semantic::type_kind_t::matrix:
+                return {.kind = _text_item_kind_t::type, .of = semantic::matrix_column(types, type)._value, .expanded = false}; // a column
             case semantic::type_kind_t::map:
                 return {.kind = _text_item_kind_t::type, .of = (at == 0 ? semantic::map_key(types, type) : semantic::map_value(types, type))._value, .expanded = false};
             case semantic::type_kind_t::result:
@@ -3783,8 +3903,11 @@ namespace pyco_script
                     made.kind = text_kind_t::result;
                     break;
                 case semantic::type_kind_t::vector:
+                case semantic::type_kind_t::quaternion:
+                case semantic::type_kind_t::matrix:
                 {
-                    // `vec3(1.0, 2.0, 3.0)` (10, 005/08 Q11): named as 15 writes it, its components its children.
+                    // `vec3(1.0, 2.0, 3.0)` (10, 005/08 Q11): named as 15 writes it, its components its children; a
+                    // `quat`'s likewise, and a matrix's its columns, each a vector's form (08-2).
                     made.kind = text_kind_t::vector;
                     core::string_builder_t written = {.bytes = {.allocator = builder->allocator}};
                     bool appended = semantic::append_type_name(&written, types, type);
@@ -4108,9 +4231,9 @@ namespace pyco_script
                 return place;
             }
             case node_kind_t::sum:
-                if (is_vector(builder->ir, type))
+                if (_math(builder, type))
                 {
-                    return _vector_place(builder, node, type); // 005/08 R6
+                    return _vector_place(builder, node, type); // 005/08 R6, a `quat`'s and a matrix's too
                 }
                 return _joined_into(builder, node, _temporary(builder, type));
             case node_kind_t::product: // a vector's, the only one a place has
@@ -4239,16 +4362,16 @@ namespace pyco_script
                 return;
             }
             case node_kind_t::sum:
-                if (is_vector(builder->ir, type))
+                if (_math(builder, type))
                 {
-                    _vector_place_into(builder, node, destination); // 005/08 R6
+                    _vector_place_into(builder, node, destination); // 005/08 R6, a `quat`'s and a matrix's too
                     return;
                 }
                 _joined_into(builder, node, destination);
                 return;
             case node_kind_t::product:
             case node_kind_t::unary:
-                if (is_vector(builder->ir, type))
+                if (_math(builder, type))
                 {
                     _vector_place_into(builder, node, destination);
                     return;
@@ -4404,10 +4527,10 @@ namespace pyco_script
         {
             uint32_t written = syntax::operator_token(builder->tree, node, 1);
             source::range_t range = _token_range(builder, written);
-            if (is_vector(builder->ir, type) && same(vector_component(builder->ir, type), TYPE_FLOAT32))
+            if (_math(builder, type) && same(_component_of(builder, type), TYPE_FLOAT32))
             {
-                // A float vector's `==` by IEEE per component, and `!=` its `not` (005/08 R1); an int vector's is its
-                // bytes', `equal_structures`'.
+                // A float vector's `==` by IEEE per component, and `!=` its `not` (005/08 R1), a `quat`'s and a
+                // matrix's likewise (08-2); an int vector's is its bytes', `equal_structures`'.
                 _place_t compared[2] = {_kept_from(builder, _place(builder, _child(builder, node, 0)), type, _child(builder, node, 1), range), _no_place(builder)};
                 compared[1] = _place(builder, _child(builder, node, 1));
                 uint32_t made = _emit_places(builder, opcode_t::vector_equal, nullptr, 0, &TYPE_BOOL, 1, 0, range, compared, 2);
@@ -5132,12 +5255,31 @@ namespace pyco_script
 
         // `T(x)` (03 "Conversions"): nothing for the same type, `convert` where every value fits or rounds, and
         // `convert_checked` where one may not.
+        // Whether a postfix's suffix with no type recorded at it is its last, so the postfix's type is the suffix's
+        // (AQ294): one a selector, an index or a call follows is the checker's gap, an assert, and the build refused,
+        // never the following suffix's type, which in release read a vector's tables past their end.
+        static bool _suffix_last(_builder_t *builder, uint32_t node, uint32_t arguments)
+        {
+            bool last = _child(builder, node, _count(builder, node) - 1) == arguments;
+            PYCO_SCRIPT_ASSERT(last, "a suffix another follows has its type recorded at its arguments (AQ294)");
+            if (!last)
+            {
+                _refused(builder);
+            }
+            return last;
+        }
+
         // The type a call's or a conversion's suffix gives in postfix `node`: the one the checker records at its
-        // arguments when a method's receiver is that value, no node of its own (005/02 R2), else the node's.
-        static type_t _suffix_type(const _builder_t *builder, uint32_t node, uint32_t arguments)
+        // arguments when a method's receiver is that value, no node of its own (005/02 R2), or a selector follows it
+        // (AQ294), else the node's when the suffix is its last; TYPE_NONE, the build refused, otherwise.
+        static type_t _suffix_type(_builder_t *builder, uint32_t node, uint32_t arguments)
         {
             semantic::type_t recorded = semantic::type_of(builder->model, builder->file, arguments);
-            return recorded._value != 0 ? _lowered(builder->model, builder->ir, recorded) : _type(builder, node);
+            if (recorded._value != 0)
+            {
+                return _lowered(builder->model, builder->ir, recorded);
+            }
+            return _suffix_last(builder, node, arguments) ? _type(builder, node) : TYPE_NONE;
         }
 
         // ---- enums (005/03 R3, R9) ----------------------------------------------------------------------------------
@@ -5330,11 +5472,16 @@ namespace pyco_script
             _start(builder, passed);
         }
 
-        // The checker's type of a conversion's suffix: the one recorded at its arguments, else the postfix's.
-        static semantic::type_t _suffix_semantic_type(const _builder_t *builder, uint32_t node, uint32_t arguments)
+        // The checker's type of a conversion's suffix: the one recorded at its arguments, else the postfix's when the
+        // suffix is its last (AQ294); none, the build refused, otherwise.
+        static semantic::type_t _suffix_semantic_type(_builder_t *builder, uint32_t node, uint32_t arguments)
         {
             semantic::type_t recorded = semantic::type_of(builder->model, builder->file, arguments);
-            return recorded._value != 0 ? recorded : semantic::type_of(builder->model, builder->file, node);
+            if (recorded._value != 0)
+            {
+                return recorded;
+            }
+            return _suffix_last(builder, node, arguments) ? semantic::type_of(builder->model, builder->file, node) : semantic::type_t{};
         }
 
         static value_t _conversion(_builder_t *builder, uint32_t node, uint32_t arguments)
@@ -5343,6 +5490,10 @@ namespace pyco_script
             value_t value = _value(builder, argument);
             type_t from = _type(builder, argument);
             type_t to = _suffix_type(builder, node, arguments);
+            if (_stopped(builder))
+            {
+                return value;
+            }
             if (!same(from, to))
             {
                 opcode_t opcode = converts(opcode_t::convert, from, to) ? opcode_t::convert : opcode_t::convert_checked;
@@ -5448,6 +5599,10 @@ namespace pyco_script
                 operands[index] = _value(builder, _argument_node(builder, _child(builder, arguments, index)));
             }
             type_t type = _suffix_type(builder, node, arguments);
+            if (_stopped(builder))
+            {
+                return operands[0];
+            }
             type_t from = _type(builder, _argument_node(builder, _child(builder, arguments, 0)));
             bool conversion = built_in == semantic::built_in_t::saturating_convert || built_in == semantic::built_in_t::wrapping_convert || built_in == semantic::built_in_t::bit_cast;
             if ((conversion && same(from, type)) || (built_in == semantic::built_in_t::abs && is_integer(type) && !is_signed(type)))
@@ -7136,6 +7291,10 @@ namespace pyco_script
         {
             // In a temporary, or a declaration's slot when it is given one.
             type_t type = _suffix_type(builder, node, suffix);
+            if (_stopped(builder))
+            {
+                return {{0}, 0, 0, nullptr};
+            }
             _place_t made = builder->destination.slot != 0 ? builder->destination : _temporary(builder, type);
             builder->destination = _no_place(builder);
             _vector_made_into(builder, suffix, type, made);
@@ -7921,7 +8080,7 @@ namespace pyco_script
                 {
                     _copy(builder, current, read, _range(builder, target));
                 }
-                bool vector = is_vector(builder->ir, _type(builder, value));
+                bool vector = _math(builder, _type(builder, value));
                 _place_t right = vector ? _place(builder, value) : _no_place(builder);
                 value_t scalar = vector ? value_t{0} : _value(builder, value);
                 _vector_step(builder, _token(builder, written), type, current, value_t{0}, right, scalar, current, range);
@@ -7950,7 +8109,7 @@ namespace pyco_script
             {
                 current = _kept_from(builder, base, type, value, _range(builder, target));
             }
-            bool vector = is_vector(builder->ir, _type(builder, value));
+            bool vector = _math(builder, _type(builder, value));
             _place_t right = vector ? _place(builder, value) : _no_place(builder);
             value_t scalar = vector ? value_t{0} : _value(builder, value);
             _place_t destination = swizzle ? current : base;
@@ -7988,7 +8147,7 @@ namespace pyco_script
                 // `items[i] op= value` (09, 005/06-1): the index once, the element read, then stored back; a string's
                 // copied out, appended to and copied in.
                 type_t type = element.element;
-                if (is_string(builder->ir, type) || is_vector(builder->ir, type))
+                if (is_string(builder->ir, type) || _math(builder, type))
                 {
                     _place_t text = _temporary(builder, type);
                     _place_t loaded[2] = {text, element.array};
@@ -8005,11 +8164,12 @@ namespace pyco_script
                     {
                         _emit_places(builder, element.fixed ? opcode_t::fixed_load_record : opcode_t::array_load_record, &element.index, 1, nullptr, 0, 0, _range(builder, target), loaded, 2);
                     }
-                    if (is_vector(builder->ir, type))
+                    if (_math(builder, type))
                     {
-                        // A vector element (005/08): copied out, operated on in place, stored back.
+                        // A vector element (005/08), a `quat`'s or a matrix's (08-2): copied out, operated on in place,
+                        // stored back.
                         uint32_t value = _child(builder, node, 1);
-                        bool vector = is_vector(builder->ir, _type(builder, value));
+                        bool vector = _math(builder, _type(builder, value));
                         _place_t right = vector ? _place(builder, value) : _no_place(builder);
                         value_t scalar = vector ? value_t{0} : _value(builder, value);
                         _vector_step(builder, _token(builder, written), type, text, value_t{0}, right, scalar, text, _token_range(builder, written));
@@ -8030,9 +8190,9 @@ namespace pyco_script
                 _store_element(builder, element, made, _no_place(builder), _range(builder, target));
                 return;
             }
-            if (is_vector(builder->ir, _type(builder, target)))
+            if (_math(builder, _type(builder, target)))
             {
-                _vector_compound(builder, node, target, written); // 005/08 R6
+                _vector_compound(builder, node, target, written); // 005/08 R6, 08-2
                 return;
             }
             if (is_string(builder->ir, _type(builder, target)) && _kind(builder, target) == node_kind_t::postfix && _through_element(builder, target, _count(builder, target)))

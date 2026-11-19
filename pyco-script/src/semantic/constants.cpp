@@ -578,6 +578,44 @@ namespace pyco_script
         // optional's value, an optional's `none`; 0 for a type in error. A field's type nests at most E9918's depth,
         // and an optional's the parser's. Each type's once (AQ181): a record's members are its fields' zero values,
         // shared, so `s_k`'s is k values, not 2^k, as `_default_value`'s are.
+        // A value of 15's types (005/08 R4): a vector's every component zero; a `quat`'s and a matrix's zero too, or
+        // with `identity` the identity, a `quat`'s `w` 1 and a matrix's diagonal 1. A matrix's members are its columns,
+        // each a `vec` value; 0 when a value could not be made.
+        static value_t _math_value(_checker_t *checker, type_t type, bool identity)
+        {
+            const type_table_t *types = &checker->model->types;
+            if (is_vector(types, type))
+            {
+                value_t zero = _typed_value(checker, vector_component(types, type), 0);
+                const value_t members[4] = {zero, zero, zero, zero};
+                return zero._value == 0 ? value_t{0} : _structure_value(checker, type, {.data = members, .count = vector_count(types, type)});
+            }
+            value_t zero = _typed_value(checker, TYPE_FLOAT32, 0);
+            value_t one = identity ? _typed_value(checker, TYPE_FLOAT32, core::bits_of(1.0f)) : zero;
+            if (zero._value == 0 || one._value == 0)
+            {
+                return {0};
+            }
+            if (is_quaternion(types, type))
+            {
+                const value_t members[4] = {zero, zero, zero, one};
+                return _structure_value(checker, type, {.data = members, .count = 4});
+            }
+            uint32_t count = matrix_count(types, type);
+            value_t columns[4] = {};
+            for (uint32_t column = 0; column < count; column++)
+            {
+                value_t components[4] = {zero, zero, zero, zero};
+                components[column] = one;
+                columns[column] = _structure_value(checker, matrix_column(types, type), {.data = components, .count = count});
+                if (columns[column]._value == 0)
+                {
+                    return {0};
+                }
+            }
+            return _structure_value(checker, type, {.data = columns, .count = count});
+        }
+
         static value_t _zero_value_of(_checker_t *checker, type_t type);
 
         static value_t _zero_value(_checker_t *checker, type_t type)
@@ -632,14 +670,12 @@ namespace pyco_script
             {
                 return _typed_value(checker, enumeration_underlying(types, type), 0);
             }
-            if (is_vector(types, type))
+            if (is_math_type(types, type))
             {
-                // Every component zero, as its default (005/08 R4; AQ278: none was made, so `?vec2`'s `none` was an
-                // error operand with nothing reported).
-                type_t component = vector_component(types, type);
-                value_t zero = _typed_value(checker, component, 0);
-                const value_t members[4] = {zero, zero, zero, zero};
-                return zero._value == 0 ? value_t{0} : _structure_value(checker, type, {.data = members, .count = vector_count(types, type)});
+                // Every component zero (005/08 R4; AQ278: none was made, so `?vec2`'s `none` was an error operand
+                // with nothing reported). A `quat`'s and a matrix's too: zero bytes standing for no value, never read
+                // as one, unlike their default, the identity (`_default_value`).
+                return _math_value(checker, type, false);
             }
             // An enum is no scalar to ask: one with payloads is a record, below (AQ120: is_scalar asserted on it).
             if (!is_enumeration(types, type) && is_scalar(types, type))
@@ -817,13 +853,11 @@ namespace pyco_script
             {
                 return _typed_value(checker, type, 0);
             }
-            if (is_vector(&checker->model->types, type))
+            if (is_math_type(&checker->model->types, type))
             {
-                // Every component zero (06 "Default values", 15; 005/08 R4).
-                type_t component = vector_component(&checker->model->types, type);
-                value_t zero = _typed_value(checker, component, 0);
-                const value_t members[4] = {zero, zero, zero, zero};
-                return zero._value == 0 ? value_t{0} : _structure_value(checker, type, {.data = members, .count = vector_count(&checker->model->types, type)});
+                // A vector's every component zero; `quat{}`, `mat3{}` and `mat4{}` the identity (06 "Default values",
+                // 15; 005/08 R4).
+                return _math_value(checker, type, true);
             }
             if (!is_structure(&checker->model->types, type))
             {

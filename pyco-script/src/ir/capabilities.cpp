@@ -216,6 +216,32 @@ namespace pyco_script
         // is a struct's alone (005/04 R5). A string, and any struct that holds one, is a string's too (005/05), and an
         // array, or any struct that holds one, an array's and a string's, since its writes count as a string's (06); a
         // map, or any struct that holds one, a map's and a string's, as an array's (07).
+        // Whether a structure of `kind` is an enum's: an enum, or a case's payload that is no optional's `some`. Every
+        // kind named, no default (AQ295): this was a list of what an enum's is not, through which a vector, a `quat`, a
+        // matrix and a span fell, each taken for an enum's.
+        static bool _enumeration_capable(structure_kind_t kind, bool some)
+        {
+            switch (kind)
+            {
+            case structure_kind_t::enumeration:
+                return true;
+            case structure_kind_t::payload:
+                return !some;
+            case structure_kind_t::structure:
+            case structure_kind_t::optional:
+            case structure_kind_t::string:
+            case structure_kind_t::array:
+            case structure_kind_t::fixed:
+            case structure_kind_t::map:
+            case structure_kind_t::span:
+            case structure_kind_t::vector:
+            case structure_kind_t::quaternion:
+            case structure_kind_t::matrix:
+                return false;
+            }
+            return false;
+        }
+
         static uint32_t _type_capabilities(const program_t *program, type_t type)
         {
             if (is_structure(type))
@@ -224,8 +250,7 @@ namespace pyco_script
                 // An optional's rows, itself and its `some` payload just before it, are no enum's; a result's are (R5).
                 uint32_t index = type._value - TYPE_COUNT;
                 bool some = row && row->kind == structure_kind_t::payload && index + 1 < program->structures.count && program->structures.data[index + 1].kind == structure_kind_t::optional;
-                bool enumeration = row && row->kind != structure_kind_t::structure && row->kind != structure_kind_t::optional && row->kind != structure_kind_t::string && row->kind != structure_kind_t::array && row->kind != structure_kind_t::fixed &&
-                                   row->kind != structure_kind_t::map && !some;
+                bool enumeration = row && _enumeration_capable(row->kind, some);
                 return CAPABILITY_STRUCTURES | (enumeration ? CAPABILITY_ENUMERATIONS : 0) | (row && row->strings ? CAPABILITY_STRINGS : 0) | (row && row->arrays ? CAPABILITY_ARRAYS : 0) | (row && row->maps ? CAPABILITY_MAPS : 0);
             }
             if (same(type, TYPE_INT64) || same(type, TYPE_UINT64))

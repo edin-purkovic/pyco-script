@@ -145,6 +145,7 @@ void vector_components_and_swizzles_are_written(pyco_script::test::context_t *co
 void vector_literals_defaults_and_constants(pyco_script::test::context_t *context);
 void vector_optionals_compile_whole(pyco_script::test::context_t *context);
 void a_bit_cast_of_no_scalar_is_e0318(pyco_script::test::context_t *context);
+void quaternions_and_matrices_check_as_15_says(pyco_script::test::context_t *context);
 // conversion_tests.cpp: every conversion by its target's kind and its operand's (AQ176).
 void conversions_cover_every_pair(pyco_script::test::context_t *context);
 // scale_tests.cpp: long inputs, each a cost paid once per item of a program (003-05-2's AL1-AL2 and their sweep).

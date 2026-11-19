@@ -6,6 +6,7 @@
 #include "differential/differential.h"
 
 #include <pyco-script/pyco_script.h>
+#include <pyco-script/src/core/numbers.h>
 
 #include <string.h>
 
@@ -64,6 +65,59 @@ namespace
         pyco_script::value_t results[pyco_script::differential::HOSTED_RESULTS_MOST];
     };
 
+    // A result's canonical bits, as the oracles keep them (core::to_bits), or false for a type no result has.
+    bool _bits_of(const pyco_script::value_t &value, uint64_t *bits)
+    {
+        switch (value.type)
+        {
+        case pyco_script::value_type_t::boolean:
+            *bits = value.as.boolean ? 1 : 0;
+            return true;
+        case pyco_script::value_type_t::int8:
+            *bits = pyco_script::core::to_bits<int8_t>(value.as.int8);
+            return true;
+        case pyco_script::value_type_t::int16:
+            *bits = pyco_script::core::to_bits<int16_t>(value.as.int16);
+            return true;
+        case pyco_script::value_type_t::int32:
+            *bits = pyco_script::core::to_bits<int32_t>(value.as.int32);
+            return true;
+        case pyco_script::value_type_t::int64:
+            *bits = pyco_script::core::to_bits<int64_t>(value.as.int64);
+            return true;
+        case pyco_script::value_type_t::uint8:
+            *bits = pyco_script::core::to_bits<uint8_t>(value.as.uint8);
+            return true;
+        case pyco_script::value_type_t::uint16:
+            *bits = pyco_script::core::to_bits<uint16_t>(value.as.uint16);
+            return true;
+        case pyco_script::value_type_t::uint32:
+            *bits = pyco_script::core::to_bits<uint32_t>(value.as.uint32);
+            return true;
+        case pyco_script::value_type_t::uint64:
+            *bits = pyco_script::core::to_bits<uint64_t>(value.as.uint64);
+            return true;
+        case pyco_script::value_type_t::float32:
+            *bits = pyco_script::core::to_bits<pyco_script::float32_t>(value.as.float32);
+            return true;
+        case pyco_script::value_type_t::float64:
+            *bits = pyco_script::core::to_bits<pyco_script::float64_t>(value.as.float64);
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    // Whether `bits` are a NaN of a float `type`.
+    bool _nan(pyco_script::ir::type_t type, uint64_t bits)
+    {
+        if (pyco_script::ir::same(type, pyco_script::ir::TYPE_FLOAT32))
+        {
+            return (bits & 0x7F800000u) == 0x7F800000u && (bits & 0x007FFFFFu) != 0;
+        }
+        return pyco_script::ir::same(type, pyco_script::ir::TYPE_FLOAT64) && (bits & 0x7FF0000000000000ull) == 0x7FF0000000000000ull && (bits & 0x000FFFFFFFFFFFFFull) != 0;
+    }
+
     // `input` compiled, `main` found by its signature and called under the oracle's limits when the input gives it,
     // everything from `tracking`, then destroyed.
     hosted_t _host(pyco_script::core::tracking_allocator_t *tracking, const pyco_script::differential::hosted_input_t *input)
@@ -113,6 +167,24 @@ namespace
         pyco_script::destroy(compiler);
         return hosted;
     }
+
+    // The whole run's outcome against the oracle's O0 run's (AQ287): the same trap, or returned with the same results.
+    // The trap kinds are numbered alike in the IR and the API, as the VM raises the IR's.
+    bool _outcome_alike(const pyco_script::differential::hosted_input_t *input, const hosted_t &whole)
+    {
+        if (input->trap != pyco_script::ir::trap_t::none)
+        {
+            return whole.status == pyco_script::call_status_t::trapped && static_cast<uint32_t>(whole.trap) == static_cast<uint32_t>(input->trap);
+        }
+        bool alike = whole.status == pyco_script::call_status_t::returned;
+        for (uint32_t result = 0; result < input->result_count && alike; result++)
+        {
+            uint64_t bits = 0;
+            uint64_t wanted = input->result_bits[result];
+            alike = _bits_of(whole.results[result], &bits) && (bits == wanted || (_nan(input->results[result], bits) && _nan(input->results[result], wanted)));
+        }
+        return alike;
+    }
 } // namespace
 
 bool pyco_script::differential::refuses_cleanly(const allocator_t *allocator, const hosted_input_t *input, uint64_t draw, refusal_report_t *report)
@@ -131,6 +203,13 @@ bool pyco_script::differential::refuses_cleanly(const allocator_t *allocator, co
     if (input->calls && whole.program && whole.status != pyco_script::call_status_t::returned && whole.status != pyco_script::call_status_t::trapped)
     {
         report->ended = "the whole run's call neither returned nor trapped";
+        return false;
+    }
+    if (input->judged && input->calls && whole.program && !_outcome_alike(input, whole))
+    {
+        report->ended = "the whole run's outcome is not the oracle's (AQ287)";
+        report->compiled = static_cast<uint32_t>(whole.compiled);
+        report->status = static_cast<uint32_t>(whole.status);
         return false;
     }
     // One of the run's three parts first, the compile, the context's making or the call, so every part is reached

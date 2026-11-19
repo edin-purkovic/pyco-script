@@ -806,6 +806,16 @@ namespace pyco_script
                 return bytecode::opcode_t::swizzle_read;
             case ir::opcode_t::swizzle_write:
                 return bytecode::opcode_t::swizzle_write;
+            case ir::opcode_t::quaternion_multiply:
+                return bytecode::opcode_t::quaternion_multiply;
+            case ir::opcode_t::quaternion_rotate:
+                return bytecode::opcode_t::quaternion_rotate;
+            case ir::opcode_t::matrix_vector:
+                return bytecode::opcode_t::matrix_vector;
+            case ir::opcode_t::matrix_multiply:
+                return bytecode::opcode_t::matrix_multiply;
+            case ir::opcode_t::matrix_resize:
+                return bytecode::opcode_t::matrix_resize;
             default:
                 return bytecode::opcode_t::vector_add;
             }
@@ -850,9 +860,15 @@ namespace pyco_script
                 emitted.word = feeds[3] == _NONE ? 0 : uint32_t{_register(state, feeds[3])} << 16;
                 break;
             }
-            if (shape != ir::vector_shape_t::swizzle_read && shape != ir::vector_shape_t::swizzle_write)
+            if (shape == ir::vector_shape_t::product || shape == ir::vector_shape_t::resize)
             {
-                emitted.word |= ir::vector_count(state->ir, first) << 8;
+                // n: 4 for a `quat`'s product, a matrix's columns for its, the destination's for a resize (08-2).
+                ir::type_t matrix = shape == ir::vector_shape_t::resize || row.opcode == ir::opcode_t::matrix_multiply ? first : ir::access_type(state->ir, function, function->accesses.data[row.first_access + 1], &leaf);
+                emitted.word |= (ir::is_matrix(state->ir, matrix) ? ir::matrix_count(state->ir, matrix) : 4) << 8;
+            }
+            else if (shape != ir::vector_shape_t::swizzle_read && shape != ir::vector_shape_t::swizzle_write)
+            {
+                emitted.word |= ir::math_components(state->ir, first) << 8; // a `quat`'s 4, a matrix's 9 or 16 (08-2)
             }
             if (!_put(state, emitted, row.range))
             {

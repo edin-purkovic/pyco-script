@@ -168,5 +168,113 @@ namespace pyco_script
             PYCO_SCRIPT_ASSERT((to == scalar_kind_t::int32 && from == scalar_kind_t::float32) || (to == scalar_kind_t::float32 && from == scalar_kind_t::int32), "a conversion between vec and ivec");
             return to == scalar_kind_t::int32 ? _convert_by_count<int32_t, float32_t>(vector, count, result) : _convert_by_count<float32_t, int32_t>(vector, count, result);
         }
+
+        uint32_t product_left_count(product_t product)
+        {
+            switch (product)
+            {
+            case product_t::quaternion_multiply:
+            case product_t::quaternion_rotate:
+                return 4;
+            case product_t::matrix3_vector:
+            case product_t::matrix3_multiply:
+            case product_t::matrix3_from_matrix4:
+                return product == product_t::matrix3_from_matrix4 ? 16 : 9;
+            case product_t::matrix4_vector:
+            case product_t::matrix4_multiply:
+            case product_t::matrix4_from_matrix3:
+                return product == product_t::matrix4_from_matrix3 ? 9 : 16;
+            }
+            return 0;
+        }
+
+        uint32_t product_right_count(product_t product)
+        {
+            switch (product)
+            {
+            case product_t::quaternion_multiply:
+                return 4;
+            case product_t::quaternion_rotate:
+            case product_t::matrix3_vector:
+                return 3;
+            case product_t::matrix4_vector:
+                return 4;
+            case product_t::matrix3_multiply:
+                return 9;
+            case product_t::matrix4_multiply:
+                return 16;
+            case product_t::matrix3_from_matrix4:
+            case product_t::matrix4_from_matrix3:
+                return 0;
+            }
+            return 0;
+        }
+
+        uint32_t product_result_count(product_t product)
+        {
+            switch (product)
+            {
+            case product_t::quaternion_multiply:
+                return 4;
+            case product_t::quaternion_rotate:
+            case product_t::matrix3_vector:
+                return 3;
+            case product_t::matrix4_vector:
+                return 4;
+            case product_t::matrix3_multiply:
+            case product_t::matrix3_from_matrix4:
+                return 9;
+            case product_t::matrix4_multiply:
+            case product_t::matrix4_from_matrix3:
+                return 16;
+            }
+            return 0;
+        }
+
+        void evaluate_product(product_t product, const uint64_t *left, const uint64_t *right, uint64_t *result)
+        {
+            float first[VECTOR_COMPONENTS_MAXIMUM] = {};
+            float second[VECTOR_COMPONENTS_MAXIMUM] = {};
+            float made[VECTOR_COMPONENTS_MAXIMUM] = {};
+            for (uint32_t index = 0; index < product_left_count(product); index++)
+            {
+                first[index] = from_bits<float>(left[index]);
+            }
+            for (uint32_t index = 0; index < product_right_count(product); index++)
+            {
+                second[index] = from_bits<float>(right[index]);
+            }
+            switch (product)
+            {
+            case product_t::quaternion_multiply:
+                quaternion_multiply(first, second, made);
+                break;
+            case product_t::quaternion_rotate:
+                quaternion_rotate(first, second, made);
+                break;
+            case product_t::matrix3_vector:
+                matrix_vector<3>(first, second, made);
+                break;
+            case product_t::matrix4_vector:
+                matrix_vector<4>(first, second, made);
+                break;
+            case product_t::matrix3_multiply:
+                matrix_multiply<3>(first, second, made);
+                break;
+            case product_t::matrix4_multiply:
+                matrix_multiply<4>(first, second, made);
+                break;
+            case product_t::matrix3_from_matrix4:
+                matrix_resize<3, 4>(first, made);
+                break;
+            case product_t::matrix4_from_matrix3:
+                matrix_resize<4, 3>(first, made);
+                break;
+            }
+            for (uint32_t index = 0; index < product_result_count(product); index++)
+            {
+                result[index] = to_bits(made[index]);
+            }
+        }
     } // namespace core
 } // namespace pyco_script

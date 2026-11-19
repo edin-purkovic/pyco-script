@@ -68,6 +68,10 @@ void capabilities_are_read_from_the_ir(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, _checks_as(context, three, _without(ir::CAPABILITY_RECURSION), ir::CAPABILITY_COUNTS | ir::CAPABILITY_RECURSION | ir::CAPABILITY_EXITS, "recursion in function 0 at 5:12", "a cycle of three lacked"));
     const char *chain = "inner :: function() int {\n    return 1\n}\n\nouter :: function() int {\n    return inner()\n}\n\nmain :: function() int {\n    return outer()\n}\n";
     PYCO_SCRIPT_CHECK(context, _checks_as(context, chain, _without(ir::CAPABILITY_RECURSION), ir::CAPABILITY_COUNTS, "none", "calls with no cycle"));
+    // AQ295: a vector, a `quat` and a matrix are structs' alone, never an enum's (their kinds fell through a list of
+    // what an enum's is not).
+    const char *math = "main :: function() float {\n    v := vec3(1.0, 2.0, 3.0)\n    q := quat{}\n    m := mat3{}\n    return v.x + q.w + m.c0.x\n}\n";
+    PYCO_SCRIPT_CHECK(context, _checks_as(context, math, ir::CAPABILITIES_BYTECODE, ir::CAPABILITY_STRUCTURES, "none", "vectors, a quat and a matrix"));
     // The passes only remove what a program uses: a checked product of constants folds, and with it the trap.
     built_program_t built = {};
     build_text(context->allocator, "main :: function() int {\n    small := 3\n    return small * 4\n}\n", &built);

@@ -924,10 +924,11 @@ namespace pyco_script
                     }
                     continue;
                 }
-                if (row.kind == ir::structure_kind_t::vector)
+                if (row.kind == ir::structure_kind_t::vector || row.kind == ir::structure_kind_t::quaternion || row.kind == ir::structure_kind_t::matrix)
                 {
                     // A vector in 10's form, `vec3(1.0, 2.0, 3.0)` (005/08 Q11): its name as 15 writes it, then its
-                    // components' leaves in order, then what it ends passes over.
+                    // components' leaves in order, then what it ends passes over. A `quat` likewise, and a matrix its
+                    // columns, each a vector's form (08-2).
                     written = top.next > 0 || (semantic::append_written_type(out, &compiled->model, &compiled->program, row.checker_type) && core::append_byte(out, '('));
                     if (written && top.next == row.field_count)
                     {
@@ -940,6 +941,12 @@ namespace pyco_script
                     ir::type_t component = compiled->ir.fields.data[row.first_field + top.next];
                     written = written && (top.next == 0 || core::append(out, core::text(", ")));
                     top.next++;
+                    if (ir::is_structure(component))
+                    {
+                        uint32_t column_cursor = top.cursor; // `top` may move as the stack grows
+                        written = written && core::push(&open, {.type = component, .next = 0, .opened = 0, .payload = false, .skipped = 0, .cursor = column_cursor});
+                        continue;
+                    }
                     written = written && cursor->at < cursor->leaves.count && _append_scalar(out, cursor->leaves.data[cursor->at++], component);
                     continue;
                 }

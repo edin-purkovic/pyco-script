@@ -1,0 +1,74 @@
+# tools/verification/handler_table.txt: handler_check.py's table (AQ301). One handler a line:
+#   <row> <most `bl`s> <most stack accesses> <most `adrp`s>   # its reason when a figure is not dd85112's
+# Each figure is the most the row's release handler may hold on its straight line (handler_check.py says what that
+# is). They are dd85112's release `_execute`, never a cut's base, so a regression never becomes the next base. A
+# figure that must change (a handler that must call) is changed here in the same cut, its reason beside it and in the
+# cut's note, so it is read at intake.
+
+# The calls and the step (dd85112: call 61 instructions, return_values 34, step 10). The call's adrp is 1 from 005-08-2c
+# (AQ301's F1, `_vector_rows` returning pc alone): the dispatch table's base rebuilt by adrp and add, two instructions
+# and no memory access, where dd85112 moved three registers; a second eviction would show as a refusal.
+call 0 4 1                      # adrp 1: AQ301's F1, the table's base rebuilt
+return_values 0 1 0
+step 0 1 0
+
+# The jump, the move and the scalar arithmetic of fib_iterative's loop (step, wrapping_add_int32, branch_less_signed,
+# wrapping_add_uint64, move, jump) and its kin.
+jump 0 0 0
+move 0 0 0
+add_int32 0 0 0
+add_int64 0 0 0
+wrapping_add_int32 0 0 0
+wrapping_add_int64 0 0 0
+wrapping_add_uint64 0 0 0
+less_signed 0 0 0
+
+# The conditional branches, every one of the primary page's.
+branch_equal 0 0 0
+branch_not_equal 0 0 0
+branch_less_signed 0 0 0
+branch_less_unsigned 0 0 0
+branch_less_equal_signed 0 0 0
+branch_less_equal_unsigned 0 0 0
+branch_equal_signed_short 0 0 0
+branch_not_equal_signed_short 0 0 0
+branch_equal_unsigned_short 0 0 0
+branch_not_equal_unsigned_short 0 0 0
+branch_less_signed_short 0 0 0
+branch_less_equal_signed_short 0 0 0
+branch_greater_signed_short 0 0 0
+branch_greater_equal_signed_short 0 0 0
+branch_less_unsigned_short 0 0 0
+branch_less_equal_unsigned_short 0 0 0
+branch_greater_unsigned_short 0 0 0
+branch_greater_equal_unsigned_short 0 0 0
+branch_equal_float32 0 0 0
+branch_not_equal_float32 0 0 0
+branch_less_float32 0 0 0
+branch_less_equal_float32 0 0 0
+branch_unless_less_float32 0 0 0
+branch_unless_less_equal_float32 0 0 0
+branch_equal_float64 0 0 0
+branch_not_equal_float64 0 0 0
+branch_less_float64 0 0 0
+branch_less_equal_float64 0 0 0
+branch_unless_less_float64 0 0 0
+branch_unless_less_equal_float64 0 0 0
+branch_true 0 0 0
+branch_false 0 0 0
+
+# The eleven float rows run in place (vm.cpp's `_vector_in_place`), on the extended page. dd85112 had no such handler:
+# their figures are the leaf code 005-08-1d gave them (AQ285), counts 2 to 4 in place and 9 and 16 by a branch to
+# `_vector_entry`; 005-08-2's call for 9 and 16 in the handler, and the hot/cold splitter's `_execute (.cold.N)` call
+# for 2 to 4, made them call (AQ301).
+vector_add 0 0 0
+vector_subtract 0 0 0
+vector_multiply 0 0 0
+vector_divide 0 0 0
+vector_scale 0 0 0
+vector_divide_scalar 0 0 0
+vector_scalar_divide 0 0 0
+vector_negate 0 0 0
+vector_absolute 0 0 0
+vector_minimum 0 0 0
+vector_maximum 0 0 0

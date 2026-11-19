@@ -675,13 +675,59 @@ namespace pyco_script
             return true;
         }
 
+        // A product's or a resize's types (15, 08-2): `quaternion_multiply` three `quat`s; `quaternion_rotate` a
+        // `vec3`, a `quat` and a `vec3`; `matrix_vector` a float vector, a matrix of its count and a vector of its
+        // type; `matrix_multiply` three matrices of one type; `matrix_resize` a matrix and a matrix of the other size.
+        // Each writes its destination whole, so none enters an optional.
+        static bool _check_product(_verifier_t *verifier, uint32_t instruction)
+        {
+            const program_t *program = verifier->program;
+            const instruction_t &row = verifier->function->instructions.data[instruction];
+            type_t made = _access_type(verifier, row, 0);
+            type_t first = _access_type(verifier, row, 1);
+            type_t second = row.access_count > 2 ? _access_type(verifier, row, 2) : TYPE_NONE;
+            bool vec3 = is_vector(program, made) && vector_count(program, made) == 3 && same(vector_component(program, made), TYPE_FLOAT32);
+            bool held = false;
+            switch (row.opcode)
+            {
+            case opcode_t::quaternion_multiply:
+                held = is_quaternion(program, made) && same(first, made) && same(second, made);
+                break;
+            case opcode_t::quaternion_rotate:
+                held = vec3 && is_quaternion(program, first) && same(second, made);
+                break;
+            case opcode_t::matrix_vector:
+                held = is_matrix(program, first) && is_vector(program, made) && same(vector_component(program, made), TYPE_FLOAT32) && vector_count(program, made) == matrix_count(program, first) && same(second, made);
+                break;
+            case opcode_t::matrix_multiply:
+                held = is_matrix(program, made) && same(first, made) && same(second, made);
+                break;
+            case opcode_t::matrix_resize:
+                held = is_matrix(program, made) && is_matrix(program, first) && matrix_count(program, made) != matrix_count(program, first);
+                break;
+            default:
+                break;
+            }
+            if (!held)
+            {
+                return _fail(verifier, row.block, instruction, "a product's or a resize's places are not of the types its opcode holds");
+            }
+            if (_enters_optional(verifier, row, 0))
+            {
+                return _fail(verifier, row.block, instruction, "a vector's operation writes into an optional, which only its whole writes do");
+            }
+            return true;
+        }
+
         // A vector's operation (005/08 R16): its accesses, operand and result by its shape (ir.h's
         // vector_shape_t). Each vector a vector structure's, one of `float` for a `vector_` operation and of `int` for
         // an `ivector_` one; the destination's and the sources' one type, but a conversion's, which keeps the count and
         // changes the component, and a swizzle's, whose lanes lie in its source (a read) or its target (a write, each
         // lane once) and whose other vector has their count. A scalar operand is of the component's type;
         // `vector_equal` gives a bool. A destination is written whole, or a swizzle's target in it, so neither enters
-        // an optional, which only its whole writes write.
+        // an optional, which only its whole writes write. A `quat` and a matrix are held to the bytecode verifier's
+        // list (AQ290): the rows that take them, `+ -`, a scalar's `*` and `/`, `-` and `==`, and a `quat` as a
+        // swizzle's lanes, a read's source or a write's target (AQ288), its other vector a float one.
         static bool _check_vector_call(_verifier_t *verifier, uint32_t instruction)
         {
             const function_t *function = verifier->function;
@@ -689,7 +735,7 @@ namespace pyco_script
             const instruction_t &row = function->instructions.data[instruction];
             const value_t *operands = function->operands.data + row.first_operand;
             vector_shape_t shape = vector_shape(row.opcode);
-            uint32_t accesses_wanted = shape == vector_shape_t::binary ? 3 : shape == vector_shape_t::clamp ? 4 : 2;
+            uint32_t accesses_wanted = shape == vector_shape_t::binary || shape == vector_shape_t::product ? 3 : shape == vector_shape_t::clamp ? 4 : 2;
             uint32_t operands_wanted = shape == vector_shape_t::scalar ? 1 : 0;
             uint32_t results_wanted = shape == vector_shape_t::equal ? 1 : 0;
             if (row.access_count != accesses_wanted || row.operand_count != operands_wanted || row.result_count != results_wanted)
@@ -698,11 +744,27 @@ namespace pyco_script
             }
             type_t first = _access_type(verifier, row, 0);
             type_t second = _access_type(verifier, row, 1);
-            if (!is_vector(program, first) || !is_vector(program, second))
+            // A `quat`'s and a matrix's component-wise operations are a float vector's over their components, 4, 9 or
+            // 16 (08-2); a swizzle reads a `quat`'s lanes too.
+            if (math_components(program, first) == 0 || math_components(program, second) == 0)
             {
                 return _fail(verifier, row.block, instruction, "a vector's operation reaches a place that is no vector");
             }
-            type_t component = shape == vector_shape_t::convert ? vector_component(program, second) : vector_component(program, first);
+            if (shape == vector_shape_t::product || shape == vector_shape_t::resize)
+            {
+                return _check_product(verifier, instruction);
+            }
+            bool composite = !is_vector(program, first) || !is_vector(program, second);
+            opcode_t opcode = row.opcode;
+            bool composite_row = opcode == opcode_t::vector_add || opcode == opcode_t::vector_subtract || opcode == opcode_t::vector_scale || opcode == opcode_t::vector_divide_scalar ||
+                                 opcode == opcode_t::vector_negate || opcode == opcode_t::vector_equal; // the bytecode verifier's (AQ290)
+            bool quaternion_lanes = (shape == vector_shape_t::swizzle_read && is_vector(program, first) && is_quaternion(program, second)) ||
+                                    (shape == vector_shape_t::swizzle_write && is_quaternion(program, first) && is_vector(program, second));
+            if (composite && !composite_row && !quaternion_lanes)
+            {
+                return _fail(verifier, row.block, instruction, "a quaternion's or a matrix's operation is a vector's of one that takes no such operand");
+            }
+            type_t component = shape == vector_shape_t::convert ? vector_component(program, second) : is_vector(program, first) ? vector_component(program, first) : TYPE_FLOAT32;
             // A swizzle is of either component, its two vectors alike (AQ277); every other row's is its opcode's.
             bool swizzle = shape == vector_shape_t::swizzle_read || shape == vector_shape_t::swizzle_write;
             bool held = swizzle ? same(component, TYPE_INT32) || same(component, TYPE_FLOAT32) : same(component, vector_operation_is_integer(row.opcode) ? TYPE_INT32 : TYPE_FLOAT32);
@@ -727,6 +789,9 @@ namespace pyco_script
             case vector_shape_t::convert:
                 held = held && vector_count(program, first) == vector_count(program, second) && !same(vector_component(program, first), component);
                 break;
+            case vector_shape_t::product:
+            case vector_shape_t::resize:
+                break; // `_check_product`'s, above
             case vector_shape_t::swizzle_read:
             case vector_shape_t::swizzle_write:
             {
@@ -735,12 +800,14 @@ namespace pyco_script
                 type_t made = read ? first : second;
                 uint32_t count = swizzle_count(row.immediate);
                 uint32_t seen = 0;
-                held = held && same(vector_component(program, second), component) && count >= 2 && count <= 4 && vector_count(program, made) == count &&
+                // A `quat`'s lanes are floats, so its other vector is a float one (AQ290).
+                bool alike = is_quaternion(program, second) ? same(component, TYPE_FLOAT32) : same(vector_component(program, second), component);
+                held = held && alike && count >= 2 && count <= 4 && vector_count(program, made) == count &&
                        (row.immediate & ~((1u << (2 * count)) - 1) & 0xFFu) == 0 && (row.immediate >> 8) == count;
                 for (uint32_t index = 0; index < count && held; index++)
                 {
                     uint32_t lane = swizzle_lane(row.immediate, index);
-                    held = lane < vector_count(program, lanes_of) && (read || (seen & (1u << lane)) == 0);
+                    held = lane < math_components(program, lanes_of) && (read || (seen & (1u << lane)) == 0);
                     seen |= 1u << lane;
                 }
                 break;

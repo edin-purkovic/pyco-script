@@ -2499,9 +2499,10 @@ namespace pyco_script
         // fixed array in place, or a span. Sliced: its source a span alone, its two 64-bit bounds compared in full,
         // the part outside the source `index_out_of_bounds`. Its length; a scalar element loaded or stored at an index
         // compared in full.
-        // A vector's operation (005/08 R16): each vector's leaves its components' canonical bits, every source read
-        // whole before the destination is written (R11), computed by core's one routine (core/vectors.h, R10), so this
-        // oracle holds no formula of its own; a trap the first component's in order (Q4), nothing written then.
+        // A vector's operation (005/08 R16), a `quat`'s and a matrix's too (08-2): each one's leaves its components'
+        // canonical bits, every source read whole before the destination is written (R11), computed by core's one
+        // routine (core/vectors.h, R10), so this oracle holds no formula of its own; a trap the first component's in
+        // order (Q4), nothing written then.
         static void _vector_operation(_machine_t *machine, _frame_t *frame, const ir::instruction_t &row, outcome_t *outcome)
         {
             const ir::program_t *program = machine->program;
@@ -2509,22 +2510,24 @@ namespace pyco_script
             const ir::value_t *operands = function.operands.data + row.first_operand;
             ir::vector_shape_t shape = ir::vector_shape(row.opcode);
             ir::type_t first = _access_type(machine, *frame, row, 0);
-            uint32_t count = ir::vector_count(program, first);
-            uint64_t sources[3][4] = {};
+            // A `quat`'s and a matrix's leaves are their components, a matrix's columns' in order (08-2).
+            uint32_t count = ir::math_components(program, first);
+            ir::type_t component = ir::is_vector(program, first) ? ir::vector_component(program, first) : ir::TYPE_FLOAT32;
+            uint64_t sources[3][core::VECTOR_COMPONENTS_MAXIMUM] = {};
             for (uint32_t access = 1; access < row.access_count && access <= 3; access++)
             {
-                memcpy(sources[access - 1], _leaf(machine, *frame, row, access), ir::vector_count(program, _access_type(machine, *frame, row, access)) * sizeof(uint64_t));
+                memcpy(sources[access - 1], _leaf(machine, *frame, row, access), ir::math_components(program, _access_type(machine, *frame, row, access)) * sizeof(uint64_t));
             }
-            uint64_t made[4] = {};
+            uint64_t made[core::VECTOR_COMPONENTS_MAXIMUM] = {};
             core::scalar_trap_t trap = core::scalar_trap_t::none;
             switch (shape)
             {
             case ir::vector_shape_t::equal:
             {
-                uint64_t left[4] = {};
+                uint64_t left[core::VECTOR_COMPONENTS_MAXIMUM] = {};
                 memcpy(left, _leaf(machine, *frame, row, 0), count * sizeof(uint64_t));
                 uint64_t equal = 0;
-                PYCO_SCRIPT_UNUSED(core::evaluate_vector(core::vector_operation_t::equal, ir::scalar_kind(ir::vector_component(program, first)), left, sources[0], nullptr, count, &equal));
+                PYCO_SCRIPT_UNUSED(core::evaluate_vector(core::vector_operation_t::equal, ir::scalar_kind(component), left, sources[0], nullptr, count, &equal));
                 machine->values.data[frame->base + row.first_result] = equal;
                 return;
             }
@@ -2553,11 +2556,16 @@ namespace pyco_script
             case ir::vector_shape_t::scalar:
             {
                 uint64_t scalar = _read(machine, *frame, operands[0]);
-                trap = core::evaluate_vector(ir::vector_operation(row.opcode), ir::scalar_kind(ir::vector_component(program, first)), sources[0], &scalar, nullptr, count, made);
+                trap = core::evaluate_vector(ir::vector_operation(row.opcode), ir::scalar_kind(component), sources[0], &scalar, nullptr, count, made);
                 break;
             }
+            case ir::vector_shape_t::product:
+            case ir::vector_shape_t::resize:
+                // 15's products and the resize, by the routine's one formula (08-2).
+                core::evaluate_product(ir::vector_product(program, row.opcode, _access_type(machine, *frame, row, 1)), sources[0], sources[1], made);
+                break;
             default:
-                trap = core::evaluate_vector(ir::vector_operation(row.opcode), ir::scalar_kind(ir::vector_component(program, first)), sources[0], sources[1], sources[2], count, made);
+                trap = core::evaluate_vector(ir::vector_operation(row.opcode), ir::scalar_kind(component), sources[0], sources[1], sources[2], count, made);
                 break;
             }
             if (trap != core::scalar_trap_t::none)

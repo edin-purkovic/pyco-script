@@ -114,6 +114,9 @@ namespace pyco_script
                     (*depth)--;
                     continue;
                 }
+                // A key's record left is the fields shape's, a struct's or an int vector's (the verifier's `hashable`
+                // names them), never a kind fallen through (AQ295).
+                PYCO_SCRIPT_ASSERT(record_shape(row.kind) == record_shape_t::fields, "a key's struct or vector");
                 uint32_t field = top.next++;
                 uint32_t type = row.fields.data[field];
                 const uint8_t *at = top.at + _field_offset(keys, row, field);

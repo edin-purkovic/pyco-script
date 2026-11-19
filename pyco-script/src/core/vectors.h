@@ -1,10 +1,11 @@
 #pragma once
-// core/vectors.h - docs/language 15's operations on vectors, each defined once (plans/005-data 08 R10): templates over
-// a vector's components, each component's operation core/scalars.h's own, so a component's trap and rounding are the
-// scalar's. Each is a template over its component count `N` too, so every length is straight-line code: the VM's
-// handler switches on a row's count to the fixed form (R23) and inlines it; the checker's folder and the two oracles
-// call `evaluate_vector` (vectors.cpp), which switches the same way on canonical bits, so a folded vector is what the
-// row computes. internal.h includes this file after scalars.h and evaluate.h; include internal.h, not this.
+// core/vectors.h - docs/language 15's operations on vectors, quaternions and matrices, each defined once
+// (plans/005-data 08 R10): templates over a vector's components, each component's operation core/scalars.h's own, so a
+// component's trap and rounding are the scalar's. Each is a template over its component count `N` too, so every length
+// is straight-line code: the VM's handler switches on a row's count to the fixed form (R23) and inlines it; the
+// checker's folder and the two oracles call `evaluate_vector` (vectors.cpp), which switches the same way on canonical
+// bits, so a folded vector is what the row computes. internal.h includes this file after scalars.h and evaluate.h;
+// include internal.h, not this.
 //
 // Operands are memory, a vector's components in order as 20 lays them out, read by memcpy: a frame's slot, an
 // element, a constant's cell. Every operation reads its sources whole before it writes its result (R11), so a
@@ -217,6 +218,146 @@ namespace pyco_script
             }
         }
 
+        // ---- the products (15, 08-2, R23) ---------------------------------------------------------------------------
+
+        // A quaternion's and a matrix's products, in 15's order: each `+`, `-` and `*` a float32's own
+        // (core/scalars.h), rounding alone, left to right, so no engine fuses a product into a sum. Operands are
+        // memory as above, each read whole before the result is written (R11): a quaternion four floats, `x y z w`; a
+        // matrix its columns.
+        inline float _product(float first, float second)
+        {
+            float made = 0.0f;
+            PYCO_SCRIPT_UNUSED(multiply(first, second, &made));
+            return made;
+        }
+
+        inline float _sum(float first, float second)
+        {
+            float made = 0.0f;
+            PYCO_SCRIPT_UNUSED(add(first, second, &made));
+            return made;
+        }
+
+        inline float _difference(float first, float second)
+        {
+            float made = 0.0f;
+            PYCO_SCRIPT_UNUSED(subtract(first, second, &made));
+            return made;
+        }
+
+        // 15's `cross(a, b)`: `vec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)`.
+        inline void _cross(const float *a, const float *b, float *made)
+        {
+            made[0] = _difference(_product(a[1], b[2]), _product(a[2], b[1]));
+            made[1] = _difference(_product(a[2], b[0]), _product(a[0], b[2]));
+            made[2] = _difference(_product(a[0], b[1]), _product(a[1], b[0]));
+        }
+
+        // `q * r`, the Hamilton product, 15's four sums as written.
+        inline void quaternion_multiply(const void *left, const void *right, void *result)
+        {
+            float q[4];
+            float r[4];
+            memcpy(q, left, sizeof(q));
+            memcpy(r, right, sizeof(r));
+            float made[4];
+            made[0] = _difference(_sum(_sum(_product(q[3], r[0]), _product(q[0], r[3])), _product(q[1], r[2])), _product(q[2], r[1]));
+            made[1] = _sum(_sum(_difference(_product(q[3], r[1]), _product(q[0], r[2])), _product(q[1], r[3])), _product(q[2], r[0]));
+            made[2] = _sum(_difference(_sum(_product(q[3], r[2]), _product(q[0], r[1])), _product(q[1], r[0])), _product(q[2], r[3]));
+            made[3] = _difference(_difference(_difference(_product(q[3], r[3]), _product(q[0], r[0])), _product(q[1], r[1])), _product(q[2], r[2]));
+            memcpy(result, made, sizeof(made));
+        }
+
+        // `q * v`, a `vec3` rotated: `t = 2.0 * cross(q.xyz, v)`, then `v + q.w * t + cross(q.xyz, t)`.
+        inline void quaternion_rotate(const void *quaternion, const void *vector, void *result)
+        {
+            float q[4];
+            float v[3];
+            memcpy(q, quaternion, sizeof(q));
+            memcpy(v, vector, sizeof(v));
+            float crossed[3];
+            _cross(q, v, crossed);
+            float t[3] = {_product(2.0f, crossed[0]), _product(2.0f, crossed[1]), _product(2.0f, crossed[2])};
+            float turned[3];
+            _cross(q, t, turned);
+            float made[3];
+            for (uint32_t index = 0; index < 3; index++)
+            {
+                made[index] = _sum(_sum(v[index], _product(q[3], t[index])), turned[index]);
+            }
+            memcpy(result, made, sizeof(made));
+        }
+
+        // `m * v` of a matrix of N columns and a vector of N: `m.c0 * v.x + m.c1 * v.y + m.c2 * v.z`, then `+ m.c3 *
+        // v.w` for N 4, summed left to right, each component alone.
+        template <uint32_t N>
+        void matrix_vector(const void *matrix, const void *vector, void *result)
+        {
+            float m[N * N];
+            float v[N];
+            memcpy(m, matrix, sizeof(m));
+            memcpy(v, vector, sizeof(v));
+            float made[N];
+            for (uint32_t row = 0; row < N; row++)
+            {
+                float sum = _product(m[row], v[0]);
+                for (uint32_t column = 1; column < N; column++)
+                {
+                    sum = _sum(sum, _product(m[column * N + row], v[column]));
+                }
+                made[row] = sum;
+            }
+            memcpy(result, made, sizeof(made));
+        }
+
+        // `a * b` of two matrices of N columns: column `i` is `a * b.ci`.
+        template <uint32_t N>
+        void matrix_multiply(const void *left, const void *right, void *result)
+        {
+            float a[N * N];
+            float b[N * N];
+            memcpy(a, left, sizeof(a));
+            memcpy(b, right, sizeof(b));
+            float made[N * N];
+            for (uint32_t column = 0; column < N; column++)
+            {
+                matrix_vector<N>(a, b + column * N, made + column * N);
+            }
+            memcpy(result, made, sizeof(made));
+        }
+
+        // `mat3(m4)` and `mat4(m3)` (U6): copies of components, so nothing rounds. `mat3(m4)` is each column's `xyz`
+        // of the first three; `mat4(m3)` is `m3`'s columns each with a fourth component 0.0, and a fourth column
+        // `vec4(0.0, 0.0, 0.0, 1.0)`.
+        template <uint32_t To, uint32_t From>
+        void matrix_resize(const void *matrix, void *result)
+        {
+            float m[From * From];
+            memcpy(m, matrix, sizeof(m));
+            float made[To * To];
+            for (uint32_t column = 0; column < To; column++)
+            {
+                for (uint32_t row = 0; row < To; row++)
+                {
+                    made[column * To + row] = column < From && row < From ? m[column * From + row] : (column == row ? 1.0f : 0.0f);
+                }
+            }
+            memcpy(result, made, sizeof(made));
+        }
+
+        // The products by name, for the entry named at run time.
+        enum class product_t : uint32_t
+        {
+            quaternion_multiply = 0, // two `quat`s, a `quat`
+            quaternion_rotate,       // a `quat` and a `vec3`, a `vec3`
+            matrix3_vector,          // a `mat3` and a `vec3`, a `vec3`
+            matrix4_vector,          // a `mat4` and a `vec4`, a `vec4`
+            matrix3_multiply,        // two `mat3`s, a `mat3`
+            matrix4_multiply,        // two `mat4`s, a `mat4`
+            matrix3_from_matrix4,    // `mat3(m4)`
+            matrix4_from_matrix3,    // `mat4(m3)`
+        };
+
         // ---- the entry named at run time (vectors.cpp) --------------------------------------------------------------
 
         // The component counts a vector operation takes: 2 to 4, and 9 and 16 for the matrices' component-wise forms
@@ -229,5 +370,12 @@ namespace pyco_script
         scalar_trap_t evaluate_vector(vector_operation_t operation, scalar_kind_t kind, const uint64_t *left, const uint64_t *right, const uint64_t *third, uint32_t count, uint64_t *result);
         // A vector's components converted from `from` to `to` (int32 and float32 either way), on canonical bits.
         scalar_trap_t evaluate_vector_convert(scalar_kind_t to, scalar_kind_t from, const uint64_t *vector, uint32_t count, uint64_t *result);
+        // A product of 15 on float32 components' canonical bits: `left` the first operand's components (a matrix's
+        // columns in order), `right` the second's, null for a resize; `result` gets the result's. Never traps.
+        void evaluate_product(product_t product, const uint64_t *left, const uint64_t *right, uint64_t *result);
+        // The components a product's result has, and its operands'.
+        uint32_t product_result_count(product_t product);
+        uint32_t product_left_count(product_t product);
+        uint32_t product_right_count(product_t product); // 0 for a resize
     } // namespace core
 } // namespace pyco_script

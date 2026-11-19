@@ -105,6 +105,10 @@ pyco_script_add_suite(runner)
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/listing/sub.block" "${CMAKE_CURRENT_BINARY_DIR}/listing_empty")
 target_compile_definitions(pyco-script-runner-tests PRIVATE "PYCO_SCRIPT_RUNNER_SCRATCH=\"${CMAKE_CURRENT_BINARY_DIR}\"")
 pyco_script_add_suite(core allocation_tests.cpp container_tests.cpp text_tests.cpp number_tests.cpp scalar_tests.cpp evaluate_tests.cpp vector_tests.cpp dominator_tests.cpp)
+# AQ300: two seeds whose 9- and 16-component float vectors meet two NaN operands, where release's vectorized routine
+# commutes add and multiply and gives the other NaN's payload; the case holds a NaN alike with any NaN (03).
+add_test(NAME pyco-script-core-vectors-nan-seed-a COMMAND pyco-script-core-tests vectors_compute_as_their_components_do --seed=13794758618500078039)
+add_test(NAME pyco-script-core-vectors-nan-seed-b COMMAND pyco-script-core-tests vectors_compute_as_their_components_do --seed=1)
 pyco_script_add_suite(source)
 pyco_script_add_suite(diagnostics)
 pyco_script_add_suite(syntax parser_tests.cpp)
@@ -143,6 +147,8 @@ add_test(NAME pyco-script-api-fuzz-standing-seed COMMAND pyco-script-api-tests a
 # One input alone, as a failure's line says to repeat it (R3): at 003-10-1, input 404 of seed 20261025 traps with
 # integer_overflow, planted, so the fuzz's mix of returns is not held to one program.
 add_test(NAME pyco-script-generator-one-input COMMAND pyco-script-generator-tests generated_programs_run_alike --seed=20261025 --input=404)
+# AQ292: a seed whose first 400 programs wrote no bound index; every_production_compiles draws on until each is written.
+add_test(NAME pyco-script-generator-rare-production COMMAND pyco-script-generator-tests every_production_compiles --seed=13207895163034105976)
 # The generator's hang bound (R10) held: input 3, made to spin past it on the processor, must fail as V3's hang
 # (`--planted-slow-input`, tests/generator/cases.h).
 add_test(NAME pyco-script-generator-hang-is-bounded
@@ -206,6 +212,15 @@ if(NOT PYCO_SCRIPT_VM_SWITCH_DISPATCH AND NOT MSVC AND CMAKE_BUILD_TYPE MATCHES 
     add_test(NAME pyco-script-dispatch-check
         COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/dispatch_check.py"
             "--stamp=${PYCO_SCRIPT_VM_STAMP}" ${PYCO_SCRIPT_COPIED_MOST} "$<TARGET_OBJECTS:pyco-script-vm>" "${PROJECT_SOURCE_DIR}/pyco-script/src/bytecode/opcodes.inc")
+    # The hot handlers' calls, stack accesses and adrps held to dd85112's figures (AQ301,
+    # tools/verification/handler_check.py, its table handler_table.txt). Release alone: dev's handlers hold its asserts'
+    # code, whose figures move with any assert added.
+    if(CMAKE_BUILD_TYPE STREQUAL "Release")
+        add_test(NAME pyco-script-handler-check
+            COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/handler_check.py"
+                "--stamp=${PYCO_SCRIPT_VM_STAMP}" "$<TARGET_OBJECTS:pyco-script-vm>" "${PROJECT_SOURCE_DIR}/pyco-script/src/bytecode/opcodes.inc"
+                "${PROJECT_SOURCE_DIR}/tools/verification/handler_table.txt")
+    endif()
 endif()
 
 # The runner's failure path, end to end: a deliberately failing case must end the real process with exit code 1 and
@@ -381,6 +396,20 @@ if(PYCO_SCRIPT_ASSERTS AND PYCO_SCRIPT_LLDB)
             "-DFORBIDDEN_OUTPUT=exited with status"
             -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
     set_tests_properties(pyco-script-fix-edits-never-overlap PROPERTIES TIMEOUT 120)
+    # The IR builder's assert that a suffix another follows has its type recorded (AQ294): a construction read through
+    # a selector, its record cleared, reports and traps; without asserts, an_unrecorded_suffix_is_refused holds the
+    # refusal.
+    add_test(NAME pyco-script-builder-asserts-a-recorded-suffix
+        COMMAND "${CMAKE_COMMAND}"
+            "-DBINARY=$<TARGET_FILE:pyco-script-ir-tests>"
+            -DARGUMENT=--deliberate-unrecorded-suffix
+            "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
+            "-DEXPECTED_OUTPUT_1=PYCO_SCRIPT_ASSERT failed: [^:]*builder.cpp:[0-9]+: last: a suffix another follows has its type recorded at its arguments \\(AQ294\\)"
+            "-DEXPECTED_OUTPUT_2=stop reason = "
+            "-DEXPECTED_OUTPUT_3=frame #[1-9][0-9]*: .*_vector_made_values"
+            "-DFORBIDDEN_OUTPUT=exited with status"
+            -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
+    set_tests_properties(pyco-script-builder-asserts-a-recorded-suffix PROPERTIES TIMEOUT 120)
     pyco_script_add_container_assert_row(pyco-script-at-checks-bounds out-of-bounds
         "PYCO_SCRIPT_ASSERT failed: [^:]*containers.h:[0-9]+: index < array->count: an index inside the array" _deliberate_out_of_bounds)
     # The VM's debug net (plans/003 09 R12, AQ15): a verified block changed in place, so the assert for what changed

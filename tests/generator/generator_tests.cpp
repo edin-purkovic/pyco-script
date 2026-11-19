@@ -7,6 +7,7 @@
 #include "differential/differential.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 using namespace pyco_script;
@@ -199,6 +200,7 @@ struct _census_t
     uint64_t runs;
     uint32_t capped; // the programs an interpreter run's cap passed over (AQ198)
     uint32_t work_capped; // the programs whose work passed a run over (AQ200)
+    double vm_ratio_most; // the most a VM run made over its evaluator's run, past differential::WORK_RATIO_FLOOR (AQ293)
     uint32_t unpaid;      // and whose unpaid work did (AQ201)
     uint64_t slowest;    // milliseconds, one program's oracle
     uint64_t steps_most; // the most steps an O0 run that returned took
@@ -245,6 +247,7 @@ static void _add(_census_t *census, const generator::program_t *program, const o
     census->runs += report->runs;
     census->capped += report->capped ? 1 : 0;
     census->work_capped += report->work_capped ? 1 : 0;
+    census->vm_ratio_most = report->work.vm_ratio_most > census->vm_ratio_most ? report->work.vm_ratio_most : census->vm_ratio_most;
     census->unpaid += report->unpaid ? 1 : 0;
     for (uint32_t index = 0; index < ir::TYPE_COUNT; index++)
     {
@@ -303,6 +306,8 @@ static void _print_census(const char *program_name, const _census_t *census)
     printf("%s: the generator's census, the most of codegen's bounds taken (AQ136): registers %.3f, words %.3f, bytes %.3f\n", program_name, census->bound_most[0], census->bound_most[1], census->bound_most[2]);
     printf("%s: the generator's census, the refusals (one each, R7): no compiler %u, the compile refused %u, no context %u, out_of_memory %u, a trap's message lost %u\n", program_name, census->refusals[0], census->refusals[1], census->refusals[2], census->refusals[3], census->refusals[4]);
     printf("%s: the generator's census, the programs passed over at the interpreter's cap (AQ198): %u, at the work cap (AQ200): %u, at the unpaid work cap (AQ201): %u\n", program_name, census->capped, census->work_capped, census->unpaid);
+    printf("%s: the generator's census, the most a VM run made over its evaluator's run (AQ293, past %llu bytes): %.2f, the bound %llu\n", program_name, static_cast<unsigned long long>(differential::WORK_RATIO_FLOOR), census->vm_ratio_most,
+           static_cast<unsigned long long>(differential::WORK_RUN_TIMES));
     printf("%s: the generator's census, the O0 runs:", program_name);
     for (uint32_t index = 0; index < generator::TRAP_KINDS; index++)
     {
@@ -428,6 +433,15 @@ void calls_keep_their_lent_roots_apart(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, sound && elements > 0);
 }
 
+static int _by_ratio(const void *first, const void *second)
+{
+    float a = *static_cast<const float *>(first);
+    float b = *static_cast<const float *>(second);
+    return a < b ? -1 : a > b ? 1 : 0;
+}
+
+bool work_ratios_measure = false;
+
 void generated_programs_run_alike(test::context_t *context)
 {
     // R1-R3, R10: generated programs, each under a mask drawn for it, judged by the oracle; a failure printed with its
@@ -442,6 +456,11 @@ void generated_programs_run_alike(test::context_t *context)
     // The hang bound is this thread's processor time, as the coverage-guided fuzzer's is (pyco-62's ruling at 10-3-2):
     // a hang spins, and a machine that stalls the process ends no input.
     test::thread_clock_t clock = test::this_thread_clock();
+    // AQ293's measure (`--work-ratios`): every VM run's ratio over its evaluator's run, past the floor.
+    core::array_t<float> ratios = {.allocator = context->allocator};
+    differential::set_work_ratios(work_ratios_measure ? &ratios : nullptr);
+    double ratio_most = 0;
+    uint32_t ratio_input = UINT32_MAX;
     for (uint32_t input = 0; input < count && sound; input++)
     {
         // Each input is 8 bytes of the run's sequence, which fuzz_one turns into a program and judges.
@@ -482,10 +501,13 @@ void generated_programs_run_alike(test::context_t *context)
         {
             PYCO_SCRIPT_REQUIRE(context, core::push(&hosted_files, {.path = generator::path(&program, file), .text = generator::text(&program, file)}));
         }
-        differential::hosted_input_t hosted = {.files = {.data = hosted_files.data, .count = hosted_files.count}, .calls = true, .results = {}, .result_count = program.main_result_count};
+        // The whole run held to the oracle's O0 outcome (AQ287), when the oracle passed it with its results whole.
+        differential::hosted_input_t hosted = {.files = {.data = hosted_files.data, .count = hosted_files.count}, .calls = true, .results = {}, .result_count = program.main_result_count,
+                                               .judged = report.check == oracle_check_t::none && (report.trap != ir::trap_t::none || report.results.count == program.main_result_count), .trap = report.trap, .result_bits = {}};
         for (uint32_t result = 0; result < program.main_result_count; result++)
         {
             hosted.results[result] = program.main_results[result];
+            hosted.result_bits[result] = result < report.results.count ? report.results.data[result] : 0;
         }
         if (sound && report.check == oracle_check_t::none && !differential::refuses_cleanly(context->allocator, &hosted, word * 0x9E3779B97F4A7C15ull, &refusal))
         {
@@ -501,12 +523,29 @@ void generated_programs_run_alike(test::context_t *context)
             census.refusals[ending] += strcmp(refusal.ended, ENDINGS[ending]) == 0 ? 1 : 0;
         }
         core::destroy(&hosted_files);
+        if (report.work.vm_ratio_most > ratio_most)
+        {
+            ratio_most = report.work.vm_ratio_most;
+            ratio_input = input;
+        }
         _add(&census, &program, &report, taken);
         destroy(&report);
         generator::destroy(&program);
     }
     test::release_thread_clock(clock);
+    differential::set_work_ratios(nullptr);
     _print_census("pyco-script-generator-tests", &census);
+    if (ratio_input != UINT32_MAX)
+    {
+        printf("pyco-script-generator-tests: the most a VM run made over its evaluator's run, %.2f, at input %u (--seed=%llu --input=%u)\n", ratio_most, ratio_input, static_cast<unsigned long long>(seed), ratio_input);
+    }
+    if (work_ratios_measure && ratios.count > 0)
+    {
+        qsort(ratios.data, ratios.count, sizeof(float), _by_ratio);
+        printf("pyco-script-generator-tests: AQ293's measure: %u VM runs past %llu bytes of their evaluator's run: least %.3f, median %.3f, most %.3f\n", ratios.count, static_cast<unsigned long long>(differential::WORK_RATIO_FLOOR),
+               static_cast<double>(ratios.data[0]), static_cast<double>(ratios.data[ratios.count / 2]), static_cast<double>(ratios.data[ratios.count - 1]));
+    }
+    core::destroy(&ratios);
     PYCO_SCRIPT_CHECK(context, sound && census.programs > 0);
     // The mix, over a sample: one input alone (`--input=K`), the run a failure says repeats it, may well trap.
     PYCO_SCRIPT_CHECK(context, !sound || _mix_holds(census, _mix_gate_t::returns));
@@ -550,6 +589,149 @@ void the_mix_needs_a_sample(test::context_t *context)
     core::free(context->allocator, census, sizeof(_census_t), alignof(_census_t));
 }
 
+// The productions and constructs no program of `census` wrote (pressure's aside, which this case's features leave
+// out), each said when `say`; `unwritten` marked by index, the productions' first and the constructs' after.
+static uint32_t _unwritten(const _census_t *census, bool say, uint8_t *unwritten)
+{
+    core::view_t<const generator::production_t> productions = generator::productions();
+    uint32_t count = 0;
+    for (uint32_t index = 0; index < productions.count + generator::CONSTRUCT_COUNT; index++)
+    {
+        bool production = index < productions.count;
+        uint32_t construct = production ? 0 : index - productions.count;
+        bool none = production ? census->operations[static_cast<uint32_t>(productions.data[index].opcode)] == 0
+                               : census->constructs[construct] == 0 && construct != static_cast<uint32_t>(generator::construct_t::pressure);
+        if (unwritten != nullptr)
+        {
+            unwritten[index] = none ? 1 : 0;
+        }
+        count += none ? 1 : 0;
+        if (none && say)
+        {
+            core::string_view_t name = production ? ir::operation_info(productions.data[index].opcode).name : generator::construct_name(static_cast<generator::construct_t>(construct));
+            printf("no program wrote %.*s\n", static_cast<int>(name.length), name.data);
+        }
+    }
+    return count;
+}
+
+// A production's or a construct's name, by `_unwritten`'s index.
+static core::string_view_t _written_name(uint32_t index)
+{
+    core::view_t<const generator::production_t> productions = generator::productions();
+    return index < productions.count ? ir::operation_info(productions.data[index].opcode).name : generator::construct_name(static_cast<generator::construct_t>(index - productions.count));
+}
+
+static int _by_count(const void *first, const void *second)
+{
+    uint32_t a = *static_cast<const uint32_t *>(first);
+    uint32_t b = *static_cast<const uint32_t *>(second);
+    return a < b ? -1 : a > b ? 1 : 0;
+}
+
+uint32_t production_needs_seeds = 0;
+
+// The programs `seed`'s run of every_production_compiles needs before every production and construct is written,
+// by generation alone (the oracle draws nothing from the seed's sequence), or 0 past `limit`; each written last
+// counted in `last`, by `_unwritten`'s index, when it is given. `before` and `after` hold that many items each.
+static uint32_t _production_need(const allocator_t *allocator, uint64_t seed, generator::options_t options, uint32_t limit, uint8_t *before, uint8_t *after, uint32_t *last, bool *made)
+{
+    core::view_t<const generator::production_t> productions = generator::productions();
+    uint32_t items = productions.count + generator::CONSTRUCT_COUNT;
+    test::random_t random = {.state = seed};
+    _census_t census = {};
+    *made = true;
+    PYCO_SCRIPT_UNUSED(_unwritten(&census, false, before));
+    for (uint32_t input = 0; input < limit; input++)
+    {
+        generator::program_t program = {.allocator = allocator};
+        *made = generator::generate(&random, options, &program);
+        if (!*made)
+        {
+            generator::destroy(&program);
+            return 0;
+        }
+        oracle_report_t report = {};
+        _add(&census, &program, &report, 0);
+        generator::destroy(&program);
+        if (_unwritten(&census, false, after) == 0)
+        {
+            for (uint32_t index = 0; index < items && last != nullptr; index++)
+            {
+                last[index] += before[index] != 0 ? 1 : 0;
+            }
+            return input + 1;
+        }
+        memcpy(before, after, items);
+    }
+    return 0;
+}
+
+// AQ292's measure (`--production-needs=N`): for N seeds drawn from the case's, `_production_need` to twice
+// PRODUCTIONS_BOUND; then the least, the median and the most, and how often each was the last written.
+static void _measure_production_needs(test::context_t *context, generator::options_t options)
+{
+    test::random_t seeds = {.state = test::seed(context)};
+    core::view_t<const generator::production_t> productions = generator::productions();
+    uint32_t items = productions.count + generator::CONSTRUCT_COUNT;
+    core::array_t<uint32_t> needs = {.allocator = context->allocator};
+    core::array_t<uint32_t> last = {.allocator = context->allocator};
+    core::array_t<uint8_t> before = {.allocator = context->allocator};
+    core::array_t<uint8_t> after = {.allocator = context->allocator};
+    PYCO_SCRIPT_REQUIRE(context, core::resize(&last, items) && core::resize(&before, items) && core::resize(&after, items));
+    uint64_t most_seed = 0;
+    uint32_t most = 0;
+    uint32_t unreached = 0;
+    for (uint32_t which = 0; which < production_needs_seeds; which++)
+    {
+        uint64_t seed = test::next(&seeds);
+        bool made = true;
+        uint32_t needed = _production_need(context->allocator, seed, options, 2 * PRODUCTIONS_BOUND, before.data, after.data, last.data, &made);
+        PYCO_SCRIPT_REQUIRE(context, made);
+        unreached += needed == 0 ? 1 : 0;
+        needed = needed == 0 ? 2 * PRODUCTIONS_BOUND + 1 : needed;
+        if (needed > most)
+        {
+            most = needed;
+            most_seed = seed;
+        }
+        PYCO_SCRIPT_REQUIRE(context, core::push(&needs, needed));
+    }
+    qsort(needs.data, needs.count, sizeof(uint32_t), _by_count);
+    printf("pyco-script-generator-tests: production needs over %u seeds from %llu: least %u, median %u, most %u (seed %llu), %u past %u\n", production_needs_seeds, static_cast<unsigned long long>(test::seed(context)), needs.data[0],
+           needs.data[needs.count / 2], needs.data[needs.count - 1], static_cast<unsigned long long>(most_seed), unreached, 2 * PRODUCTIONS_BOUND);
+    for (uint32_t index = 0; index < items; index++)
+    {
+        if (last.data[index] > 0)
+        {
+            core::string_view_t name = _written_name(index);
+            printf("pyco-script-generator-tests: last written: %.*s %u\n", static_cast<int>(name.length), name.data, last.data[index]);
+        }
+    }
+    core::destroy(&needs);
+    core::destroy(&last);
+    core::destroy(&before);
+    core::destroy(&after);
+}
+
+// AQ292's regression: seed 13207895163034105976 wrote no bound index in every_production_compiles's fixed 400
+// programs; its run needs more than 400 now, and within the bound (its ctest entry runs the whole case on it).
+void a_rare_production_is_drawn_for(test::context_t *context)
+{
+    generator::options_t options = generator::DEFAULT_OPTIONS;
+    options.features = generator::FEATURE_ALL & ~(generator::FEATURE_TRAPS | generator::FEATURE_PRESSURE);
+    uint32_t items = generator::productions().count + generator::CONSTRUCT_COUNT;
+    core::array_t<uint8_t> before = {.allocator = context->allocator};
+    core::array_t<uint8_t> after = {.allocator = context->allocator};
+    PYCO_SCRIPT_REQUIRE(context, core::resize(&before, items) && core::resize(&after, items));
+    bool made = true;
+    uint32_t needed = _production_need(context->allocator, 13207895163034105976ull, options, PRODUCTIONS_BOUND, before.data, after.data, nullptr, &made);
+    printf("pyco-script-generator-tests: seed 13207895163034105976 needs %u programs\n", needed);
+    PYCO_SCRIPT_CHECK(context, made && needed > 400 && needed <= PRODUCTIONS_BOUND);
+    core::destroy(&before);
+    core::destroy(&after);
+}
+
 void every_production_compiles(test::context_t *context)
 {
     // R1: programs under every feature but planted traps and pressure each compile with no diagnostic and run alike,
@@ -558,14 +740,20 @@ void every_production_compiles(test::context_t *context)
     test::random_t random = {.state = seed};
     generator::options_t options = generator::DEFAULT_OPTIONS;
     options.features = generator::FEATURE_ALL & ~(generator::FEATURE_TRAPS | generator::FEATURE_PRESSURE);
+    if (production_needs_seeds > 0)
+    {
+        _measure_production_needs(context, options);
+        return;
+    }
     _census_t census = {};
-    // 400 programs, so the rarest constructs are each written in a run: 005/03-2's enums with payloads drew their share
-    // from field references' and NaN fields', and at 150 programs 3 of seeds 101-130 wrote one of them in none (HEAD's
-    // generator 1 of 30); at 400, none of the 30. Arrays drew theirs in turn: at 400, 06-1's generator missed field
-    // references on 1 of seeds 13 and 101-130 (117), and 06-1b's, with the holder, on 1 (123), as it did at 500.
+    // At least 400 programs, for the census's shares, and then until every production and construct has been
+    // written, to PRODUCTIONS_BOUND (AQ292): a rare one written late is a figure on the end line, not a failure. At a
+    // fixed 400, seed 13207895163034105976 wrote no bound index.
     uint32_t count = test::iterations(context, 400);
     bool sound = true;
-    for (uint32_t input = 0; input < count && sound; input++)
+    uint32_t needed = 0;
+    uint32_t input = 0;
+    for (; input < PRODUCTIONS_BOUND && sound && (input < count || needed == 0); input++)
     {
         generator::program_t program = {.allocator = context->allocator};
         PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, options, &program));
@@ -579,16 +767,7 @@ void every_production_compiles(test::context_t *context)
         _add(&census, &program, &report, 0);
         destroy(&report);
         generator::destroy(&program);
-    }
-    core::view_t<const generator::production_t> productions = generator::productions();
-    for (uint32_t index = 0; index < productions.count && sound; index++)
-    {
-        if (census.operations[static_cast<uint32_t>(productions.data[index].opcode)] == 0)
-        {
-            core::string_view_t name = ir::operation_info(productions.data[index].opcode).name;
-            printf("no program wrote %.*s\n", static_cast<int>(name.length), name.data);
-            test::fail_at(context, __FILE__, __LINE__, "every production written");
-        }
+        needed = needed == 0 && _unwritten(&census, false, nullptr) == 0 ? input + 1 : needed;
     }
     // Each construct's count, so a share near none is seen before a seed misses it (005/06-2a).
     printf("pyco-script-generator-tests: every production's census:");
@@ -598,13 +777,12 @@ void every_production_compiles(test::context_t *context)
         printf("%s %.*s %llu", index == 0 ? "" : ",", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(census.constructs[index]));
     }
     printf("\n");
-    for (uint32_t index = 0; index < generator::CONSTRUCT_COUNT && sound; index++)
+    if (sound)
     {
-        if (census.constructs[index] == 0 && index != static_cast<uint32_t>(generator::construct_t::pressure))
+        printf("pyco-script-generator-tests: every production and construct written by program %u of %u drawn (at least %u, the bound %u)\n", needed, input, count, PRODUCTIONS_BOUND);
+        if (_unwritten(&census, true, nullptr) > 0)
         {
-            core::string_view_t name = generator::construct_name(static_cast<generator::construct_t>(index));
-            printf("no program wrote %.*s\n", static_cast<int>(name.length), name.data);
-            test::fail_at(context, __FILE__, __LINE__, "every construct written");
+            test::fail_at(context, __FILE__, __LINE__, "every production and construct written within the bound");
         }
     }
     PYCO_SCRIPT_CHECK(context, sound);
@@ -1206,7 +1384,7 @@ void a_refused_message_copy_ends_as_its_trap(test::context_t *context)
 {
     static const char TEXT[] = "main :: function() int {\n    health := 5\n    health -= 10\n    assert(health > 0, \"health must stay positive, is {health}\")\n    return health\n}\n";
     const differential::hosted_file_t file = {.path = core::text("main.pyco"), .text = {.data = TEXT, .length = sizeof(TEXT) - 1}};
-    differential::hosted_input_t hosted = {.files = {.data = &file, .count = 1}, .calls = true, .results = {ir::TYPE_INT32}, .result_count = 1};
+    differential::hosted_input_t hosted = {.files = {.data = &file, .count = 1}, .calls = true, .results = {ir::TYPE_INT32}, .result_count = 1, .judged = true, .trap = ir::trap_t::assertion_failed, .result_bits = {}};
     bool clean = true;
     uint32_t lost = 0;
     uint32_t ran_out = 0;
@@ -1224,6 +1402,42 @@ void a_refused_message_copy_ends_as_its_trap(test::context_t *context)
     }
     PYCO_SCRIPT_CHECK(context, clean);
     PYCO_SCRIPT_CHECK(context, lost > 0 && ran_out > 0);
+}
+
+// AQ287: a refused run's whole run, through the API as a host makes it, is held to the oracle's O0 outcome. `main`
+// returns 7 and is judged against 7 (clean), against 8 (refused), against a NaN's bits (refused), and against a trap
+// it does not raise (refused); a float's NaN is alike with any NaN of its type.
+void a_hosted_run_is_held_to_the_oracle(test::context_t *context)
+{
+    static const char TEXT[] = "main :: function() (int, float) {\n    zero := 0.0\n    return 7, zero / zero\n}\n";
+    const differential::hosted_file_t file = {.path = core::text("main.pyco"), .text = {.data = TEXT, .length = sizeof(TEXT) - 1}};
+    struct judged_t
+    {
+        uint64_t seven;
+        uint64_t nan;
+        ir::trap_t trap;
+        bool clean;
+    };
+    // 0x7FC00001 a NaN other than the one the division makes, alike all the same.
+    const judged_t JUDGED[] = {
+        {7, 0x7FC00001u, ir::trap_t::none, true},
+        {8, 0x7FC00001u, ir::trap_t::none, false},
+        {7, 0x3F800000u, ir::trap_t::none, false},
+        {7, 0x7FC00001u, ir::trap_t::integer_overflow, false},
+    };
+    for (const judged_t &judged : JUDGED)
+    {
+        differential::hosted_input_t hosted = {.files = {.data = &file, .count = 1}, .calls = true, .results = {ir::TYPE_INT32, ir::TYPE_FLOAT32}, .result_count = 2, .judged = true, .trap = judged.trap,
+                                               .result_bits = {judged.seven, judged.nan}};
+        differential::refusal_report_t refusal = {};
+        bool clean = differential::refuses_cleanly(context->allocator, &hosted, 0, &refusal);
+        bool held = clean == judged.clean && (clean || strcmp(refusal.ended, "the whole run's outcome is not the oracle's (AQ287)") == 0);
+        if (!held)
+        {
+            printf("judged against %llu, %#llx, trap %u: clean %d, %s\n", static_cast<unsigned long long>(judged.seven), static_cast<unsigned long long>(judged.nan), static_cast<uint32_t>(judged.trap), clean ? 1 : 0, refusal.ended ? refusal.ended : "");
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+    }
 }
 
 void a_run_past_the_interpreters_cap_is_passed_over(test::context_t *context)

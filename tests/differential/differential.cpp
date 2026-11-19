@@ -470,8 +470,15 @@ namespace pyco_script
             return evaluator::run(program, entry, arguments, limits, outcome, mode);
         }
 
+        static core::array_t<float> *_work_ratios = nullptr;
+
+        void set_work_ratios(core::array_t<float> *ratios)
+        {
+            _work_ratios = ratios;
+        }
+
         compared_t vm_alike(const allocator_t *allocator, const bytecode::verified_program_t *program, uint32_t entry, core::view_t<const uint64_t> arguments, const evaluator::limits_t &limits, const evaluator::outcome_t *expected,
-                            size_t expected_peak, core::string_builder_t *difference, input_work_t *work)
+                            size_t expected_peak, core::string_builder_t *difference, input_work_t *work, uint64_t expected_made)
         {
             // Each struct parameter or result of the entry an area of the caller's, zeroed, its address the argument
             // (01-3, R10): the struct parameters' in order, then the results', as the entry's slots number them.
@@ -555,7 +562,19 @@ namespace pyco_script
                 // AQ200: and through the input's VM side, when it has one.
                 work_allocator_t vm_work = {.parent = allocator, .work = work == nullptr ? nullptr : &work->vm, .view = {}};
                 core::tracking_allocator_t run = {.parent = working(&vm_work), .limit_bytes = RUN_BYTES_MOST};
+                uint64_t made_before = work == nullptr ? 0 : work->vm.made;
                 vm::ran_t ran = vm::run(&context, program, entry, {.data = passed.data, .count = passed.count}, results.data, core::allocator_of(&run));
+                // AQ293: this run's bytes made against the evaluator's run of it, each mode alone.
+                uint64_t run_made = work == nullptr ? 0 : work->vm.made - made_before;
+                if (work != nullptr && expected_made >= WORK_RATIO_FLOOR)
+                {
+                    double ratio = static_cast<double>(run_made) / static_cast<double>(expected_made);
+                    work->vm_ratio_most = ratio > work->vm_ratio_most ? ratio : work->vm_ratio_most;
+                    if (_work_ratios != nullptr)
+                    {
+                        PYCO_SCRIPT_UNUSED(core::push(_work_ratios, static_cast<float>(ratio)));
+                    }
+                }
                 if (ran == vm::ran_t::trapped && context.trap == bytecode::trap_t::out_of_memory && core::past_limit(&run) > 0)
                 {
                     // The cap's end, not the language's (AQ161); one the evaluator's peak can't explain is a
@@ -570,17 +589,28 @@ namespace pyco_script
                 }
                 else if (ran == vm::ran_t::trapped && context.trap == bytecode::trap_t::out_of_memory && core::refused_count(&run) > 0 && work != nullptr && work->vm.refused)
                 {
-                    // The input's VM side spent (AQ200); one its evaluator side can't explain is a difference.
-                    compared = work->evaluator.made >= work->vm.limit / 4 ? compared_t::work_capped : compared_t::different;
+                    // The input's VM side spent (AQ200): passed over, unless this run made more than WORK_RUN_TIMES
+                    // times what the evaluator's run of it made (AQ293), a difference.
+                    compared = run_made <= WORK_RUN_TIMES * expected_made ? compared_t::work_capped : compared_t::different;
                     if (compared == compared_t::different)
                     {
-                        PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the VM's side made ")) && core::append_unsigned(difference, work->vm.made) && core::append(difference, core::text(" bytes, the evaluator's ")) &&
-                                           core::append_unsigned(difference, work->evaluator.made) && core::append(difference, mode == 1 ? core::text(" (moving the stacks at every call)") : core::text("")));
+                        PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the VM's run made ")) && core::append_unsigned(difference, run_made) && core::append(difference, core::text(" bytes at the work cap, past ")) &&
+                                           core::append_unsigned(difference, WORK_RUN_TIMES) && core::append(difference, core::text(" times the evaluator's run's ")) && core::append_unsigned(difference, expected_made) &&
+                                           core::append(difference, mode == 1 ? core::text(" (moving the stacks at every call)") : core::text("")));
                     }
                 }
                 else if (ran == vm::ran_t::trapped && context.trap == bytecode::trap_t::out_of_memory && (core::refused_count(&run) > 0 || core::refused_count(&stacks) > 0))
                 {
                     compared = compared_t::refused; // its allocator's refusal, which a sweep makes (AQ161)
+                }
+                else if (work != nullptr && expected_made >= WORK_RATIO_FLOOR && run_made > WORK_RUN_TIMES * expected_made)
+                {
+                    // AQ296: a run the cap did not cut is judged too, cap or no cap: past WORK_RUN_TIMES times what the
+                    // evaluator's run of it made, a difference.
+                    PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the VM's run made ")) && core::append_unsigned(difference, run_made) && core::append(difference, core::text(" bytes, past ")) &&
+                                       core::append_unsigned(difference, WORK_RUN_TIMES) && core::append(difference, core::text(" times the evaluator's run's ")) && core::append_unsigned(difference, expected_made) &&
+                                       core::append(difference, mode == 1 ? core::text(" (moving the stacks at every call)") : core::text("")));
+                    compared = compared_t::different;
                 }
                 else if (!same(expected, ran, &context, results.data, difference))
                 {
@@ -785,7 +815,9 @@ namespace pyco_script
                 }
                 evaluator::limits_t evaluating = {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget, .unpaid = work == nullptr ? nullptr : &work->evaluator_unpaid.made,
                                                   .unpaid_limit = work == nullptr ? 0 : work->evaluator_unpaid.limit};
+                uint64_t evaluator_before = work == nullptr ? 0 : work->evaluator.made;
                 evaluator::ran_t ran = run_evaluator(&evaluated, bytecode::program(program), entry, {.data = arguments.data, .count = arguments.count}, evaluating, &outcome, evaluator::mode_t::trusting);
+                uint64_t evaluator_made = work == nullptr ? 0 : work->evaluator.made - evaluator_before;
                 if (ran == evaluator::ran_t::unpaid)
                 {
                     work->evaluator_unpaid.refused = true;
@@ -807,7 +839,8 @@ namespace pyco_script
                 }
                 else
                 {
-                    compared = vm_alike(allocator, program, entry, {.data = arguments.data, .count = arguments.count}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, core::peak_bytes(&evaluated), difference, work);
+                    compared = vm_alike(allocator, program, entry, {.data = arguments.data, .count = arguments.count}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, core::peak_bytes(&evaluated), difference, work,
+                                        evaluator_made);
                 }
                 core::destroy(&arguments);
                 evaluator::destroy(&outcome);

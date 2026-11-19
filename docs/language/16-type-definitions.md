@@ -83,7 +83,22 @@ seconds added to frames, a local position passed where a world position belongs.
   distinct string keeps its base's operations: its slices, its methods, `for` and its text form, a slice and `+`
   giving the distinct type.
 - `position :: distinct vec3` keeps the vector operators, swizzles and constructors. Its components and swizzles have
-  the base's types: of a `color :: distinct vec4`, `tint.rgb` is a `vec3` and `tint.r` a `float`.
+  the base's types: of a `color :: distinct vec4`, `tint.rgb` is a `vec3` and `tint.r` a `float`. A distinct type over
+  any type of [15](15-vectors-and-matrices.md) keeps every form of its construction under its own name, giving the
+  distinct type. An operator's row takes each operand as the row's type or a distinct type over it. Two operands of one
+  row type must be of one type, or it is an error (E0301). A scalar operand is the component's type. The result is the
+  type of the operand whose row type the result's is:
+
+  | Written | Its row | Result |
+  |---|---|---|
+  | `tint * 2.0`, `tint * f` with `f float` | `vec4 * float` | `color` |
+  | `tint + tint` | `vec4 + vec4` | `color` |
+  | `tint + vec4(0.5)` | `vec4 + vec4`, of two types | E0301 |
+  | `-tint`, `tint == tint` | `-vec4`, `vec4 == vec4` | `color`, `bool` |
+  | `m * p` with `p position` | `mat3 * vec3` | `position` |
+  | `turn * p` with `turn quat` | `quat * vec3` | `position` |
+  | `spin * spin` with `spin :: distinct quat` | `quat * quat` | `spin` |
+  | `spin * quat{}` | `quat * quat`, of two types | E0301 |
 - The right side of `distinct` must be a type (E1602).
 
 ```pyco

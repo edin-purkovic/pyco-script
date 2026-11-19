@@ -305,6 +305,8 @@ namespace pyco_script
             case type_kind_t::map:
             case type_kind_t::span:
             case type_kind_t::vector:
+            case type_kind_t::quaternion:
+            case type_kind_t::matrix:
                 break;
             }
             PYCO_SCRIPT_ASSERT(false, "folding is of scalar types, a distinct type's on its representation");

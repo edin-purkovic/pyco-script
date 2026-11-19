@@ -475,6 +475,8 @@ namespace pyco_script
                     // the length, neither counted: a view of storage another owns, a parameter's or a call's temporary
             vector, // a vector of 15 (005/08 R2): its components' fields, 2 to 4 of `float` or `int`, laid out as C's array of
                     // them, uncounted and plain where they are `int` (R1)
+            quaternion, // `quat` (08-2): four `float` fields, `x y z w`, uncounted and not plain
+            matrix,     // `mat3`, `mat4` (08-2): its columns' fields, each a `float` vector of its count, uncounted
         };
 
         // A program's struct (005/01 R3): its definition's symbol, for its name and its module's (a payload's: its
@@ -725,6 +727,12 @@ namespace pyco_script
         bool is_vector(const program_t *program, type_t type);
         type_t vector_component(const program_t *program, type_t type);
         uint32_t vector_count(const program_t *program, type_t type);
+        // A `quat`'s and a matrix's (08-2), and any of 15's types: its scalar components' count, a matrix's columns'
+        // in order (16 at most); 0 for any other type.
+        bool is_quaternion(const program_t *program, type_t type);
+        bool is_matrix(const program_t *program, type_t type);
+        uint32_t matrix_count(const program_t *program, type_t type); // its columns, 3 or 4
+        uint32_t math_components(const program_t *program, type_t type);
         // A vector operation's shape (005/08 R16), which says its accesses and operands: the destination first, written
         // whole, wherever it has one.
         enum class vector_shape_t : uint32_t
@@ -737,8 +745,12 @@ namespace pyco_script
             convert,       // the destination and one vector of its count and the other component
             swizzle_read,  // the destination and the source, of one component; the immediate its lanes and count
             swizzle_write, // the target, written at the immediate's lanes, and the source, of the lanes' count
+            product,       // the destination and two sources by the product's types (08-2)
+            resize,        // the destination, a matrix, and one matrix of the other size (08-2)
         };
         vector_shape_t vector_shape(opcode_t opcode);
+        // A product's or a resize's routine (core/vectors.h, 08-2), by its opcode and its first source's type.
+        core::product_t vector_product(const program_t *program, opcode_t opcode, type_t first);
         // Whether a vector operation's vectors are of `int`, which traps per component (Q4); a conversion's, its
         // source's.
         bool vector_operation_is_integer(opcode_t opcode);

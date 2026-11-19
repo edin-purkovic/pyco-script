@@ -997,3 +997,113 @@ void the_verifier_holds_a_span_to_its_rows(test::context_t *context)
         destroy(&built);
     }
 }
+
+void the_verifier_holds_a_quaternion_to_its_rows(test::context_t *context)
+{
+    // 005/08 AQ288, AQ290: a `quat` is held to the bytecode verifier's list, the rows that take it (`+ -`, a scalar's
+    // `*` and `/`, `-` and `==`) and its lanes, a swizzle read's source or a swizzle write's target, the other vector
+    // a float one. As built it verifies (AQ288: a swizzle write into a `quat` was refused); then its `+` made a `*`,
+    // component-wise but no row of a `quat`'s (refused), and its swizzle read's destination an `ivec2` (refused).
+    static const char TEXT[] = "main :: function() (quat, vec2, quat, ivec2) {\n    q := quat(1.0, 2.0, 3.0, 4.0)\n    r := q + q\n    v := q.xy\n    q.zw = vec2(5.0, 6.0)\n"
+                               "    cell := ivec2(1, 2)\n    return r, v, q, cell\n}\n";
+    for (uint32_t trial = 0; trial < 3; trial++)
+    {
+        built_program_t built = {};
+        build_text(context->allocator, TEXT, &built);
+        if (!built.built || built.ir.functions.count != 1)
+        {
+            printf("quaternions: not built (compiled %d): %.*s\n", built.compiled ? 1 : 0, static_cast<int>(built.violation.bytes.count), built.violation.bytes.data);
+            PYCO_SCRIPT_CHECK(context, false);
+            destroy(&built);
+            return;
+        }
+        ir::function_t *main = &built.ir.functions.data[0];
+        uint32_t add = _find(main, ir::opcode_t::vector_add);
+        uint32_t read = _find(main, ir::opcode_t::swizzle_read);
+        bool written = _find(main, ir::opcode_t::swizzle_write) != UINT32_MAX;
+        // The `ivec2`'s slot: an access of no path whose type is an int vector.
+        uint32_t cell = UINT32_MAX;
+        for (uint32_t index = 0; index < main->instructions.count && cell == UINT32_MAX; index++)
+        {
+            const ir::instruction_t &row = main->instructions.data[index];
+            for (uint32_t access = 0; access < row.access_count && cell == UINT32_MAX; access++)
+            {
+                const ir::access_t &held = main->accesses.data[row.first_access + access];
+                uint32_t leaf = 0;
+                ir::type_t type = ir::access_type(&built.ir, main, held, &leaf);
+                if (held.index_count == 0 && ir::is_vector(&built.ir, type) && ir::same(ir::vector_component(&built.ir, type), ir::TYPE_INT32))
+                {
+                    cell = held.slot;
+                }
+            }
+        }
+        const char *expected = nullptr;
+        bool changed = add != UINT32_MAX && read != UINT32_MAX && written && cell != UINT32_MAX;
+        if (changed && trial == 1)
+        {
+            main->instructions.data[add].opcode = ir::opcode_t::vector_multiply;
+            expected = "a quaternion's or a matrix's operation is a vector's of one that takes no such operand";
+        }
+        if (changed && trial == 2)
+        {
+            main->accesses.data[main->instructions.data[read].first_access].slot = cell;
+            expected = "a vector's operation's vectors, scalar, result or lanes are not of the types its opcode holds";
+        }
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        ir::verified_t verified = ir::verify(&built.ir, 0, &message);
+        uint32_t at = 0;
+        bool held = changed && (trial == 0 ? verified == ir::verified_t::held : verified == ir::verified_t::violated && core::find(core::view(&message), core::text(expected), &at));
+        if (!held)
+        {
+            printf("quaternions, trial %u: changed %d, verified %u: %.*s\n", trial, changed ? 1 : 0, static_cast<uint32_t>(verified), static_cast<int>(message.bytes.count), reinterpret_cast<const char *>(message.bytes.data));
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        core::destroy(&message.bytes);
+        destroy(&built);
+    }
+}
+
+// AQ294's program: a construction read through a selector, compiled, and the type the checker recorded at the
+// construction's arguments cleared, as a checker that missed it would leave them. The count cleared.
+static uint32_t _unrecorded_suffix(const allocator_t *allocator, built_program_t *built)
+{
+    static const ir_file_t FILE = {"main.pyco", "main :: function() float {\n    a := vec4(1.0, 2.0, 3.0, 4.0)\n    return vec4(a).w\n}\n"};
+    compile_program(allocator, allocator, &FILE, 1, true, built);
+    uint32_t cleared = 0;
+    semantic::file_model_t *file = &built->model.files.data[0];
+    for (uint32_t node = 0; built->compiled && node < file->types.count; node++)
+    {
+        if (semantic::resolution_of(&built->model, 0, node) == semantic::resolution_t::vector_make)
+        {
+            file->types.data[node] = {0};
+            cleared++;
+        }
+    }
+    return cleared;
+}
+
+// What `--deliberate-unrecorded-suffix` runs, where asserts are on: the builder's assert that a suffix another follows
+// has its type recorded (AQ294) reports and traps (its ctest entry, pyco-script-builder-asserts-a-recorded-suffix).
+int deliberate_unrecorded_suffix(void)
+{
+    built_program_t built = {};
+    uint32_t cleared = _unrecorded_suffix(heap_allocator(), &built);
+    bool constructed = cleared > 0 && build_ir(&built);
+    destroy(&built);
+    return constructed ? 0 : 1;
+}
+
+void an_unrecorded_suffix_is_refused(test::context_t *context)
+{
+    // AQ294: a construction a selector follows, with no type recorded at its arguments, is the checker's gap, which
+    // the builder refuses, never reading the selector's type as the construction's. With asserts on it is their
+    // assert (the ctest entry); without, the build is refused and nothing is built.
+    built_program_t built = {};
+    uint32_t cleared = _unrecorded_suffix(context->allocator, &built);
+    PYCO_SCRIPT_CHECK(context, cleared > 0);
+    if constexpr (PYCO_SCRIPT_ASSERTS == 0)
+    {
+        PYCO_SCRIPT_CHECK(context, !build_ir(&built));
+    }
+    destroy(&built);
+}

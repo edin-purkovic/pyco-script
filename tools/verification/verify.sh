@@ -27,6 +27,18 @@
 in_use() {
     python3 -I "$TOOLS/gate.py" used
 }
+# Whether the other presets' log shows its four suite-running presets' ctest passed, coverage's entry passed, no
+# suite's verdict FAILED and the run ended: `yes` or `no` (AQ299's false pass: since AQ258 ctest leaves out the whole
+# runs of the suites run above, so a suite's FAILED verdict there reached no judgement, as release's core did at 2b).
+rest_passed() {
+    local log=$1
+    if [ "$(grep -cE '^[0-9-]+ [0-9:]+   ctest: 100% tests passed, 0 tests failed out of [0-9]+ ?$' "$log" 2>/dev/null)" = 4 ] && ! grep -qE '^[0-9-]+ [0-9:]+   [a-z-]+: FAILED' "$log" 2>/dev/null &&
+        grep -qE '^[0-9-]+ [0-9:]+   coverage: 100% tests passed, 0 tests failed out of 1$' "$log" 2>/dev/null && tail -1 "$log" 2>/dev/null | grep -qE '^[0-9-]+ [0-9:]+ RUN ENDED$'; then
+        echo yes
+    else
+        echo no
+    fi
+}
 # Whether the checks' log shows both presets' ctest passed and the run ended: `yes` or `no`.
 # The checks passed: both presets' ctest in full, no suite's verdict under lldb FAILED (lldb_verdict.sh, AQ118: a crash
 # under lldb writes no report to count), and the run ended.
@@ -98,6 +110,13 @@ if [ "${1:-}" = self-test ]; then
     [ "$(checks_passed $D/checks)" = no ] || { echo "verify self-test: FAILED: checks with a suite's FAILED verdict must not pass"; failed=1; }
     printf '2026-11-05 03:20:00   spec: passed: pyco-script-spec-tests: 40 cases\n%s\n%s\n2026-11-05 03:35:20 RUN ENDED\n' "$pass" "${pass/50/52}" > $D/checks
     [ "$(checks_passed $D/checks)" = yes ] || { echo "verify self-test: FAILED: checks with a suite's passed verdict must pass"; failed=1; }
+    # AQ299: the other presets judged as the checks are: four ctest lines, coverage's and the end pass; a suite's FAILED
+    # verdict among them does not, though every ctest line passes.
+    coverage='2026-11-05 04:30:00   coverage: 100% tests passed, 0 tests failed out of 1'
+    printf '%s\n%s\n%s\n%s\n%s\n2026-11-05 04:31:00 RUN ENDED\n' "$pass" "$pass" "$pass" "$pass" "$coverage" > $D/rest
+    [ "$(rest_passed $D/rest)" = yes ] || { echo "verify self-test: FAILED: the other presets with four ctest lines, coverage's and RUN ENDED must pass"; failed=1; }
+    printf '2026-11-05 04:00:00   core: FAILED (exit 1, stops 0, summary 1): FAIL a_case\n%s\n%s\n%s\n%s\n%s\n2026-11-05 04:31:00 RUN ENDED\n' "$pass" "$pass" "$pass" "$pass" "$coverage" > $D/rest
+    [ "$(rest_passed $D/rest)" = no ] || { echo "verify self-test: FAILED: the other presets with a suite's FAILED verdict must not pass"; failed=1; }
     # AQ148 (b): 100 rows, a base build of 8 minutes, 10 rows in 2 minutes: 90 left at 12 s are 18 minutes, worth a
     # worker; with 90 done in the same pace's time, 10 left are 2 minutes, not worth one; pass 1 ended is the columns'.
     { echo '2026-11-10 12:00:00 pass 1 begins: 100 rows'; echo '2026-11-10 12:08:00 [worker 0] pass 1 base build: passed'
@@ -243,8 +262,9 @@ for second in $(seq 1 60); do
     sleep 1
 done
 passed=$(cat $P1 $P2 | grep -cE '^[0-9-]+ [0-9:]+   ctest: 100% tests passed, 0 tests failed out of [0-9]+ ?$')
-say "the presets: $passed of 6 presets' ctest passed; $(grep -E '  coverage: (100%|pyco_script coverage: the library|pyco-script-coverage-codes)|crash reports after' $P2 | sed 's/^[0-9-]* [0-9:]* //' | tr '\n' ';')"
-if [ "$passed" != "6" ] || ! grep -qE '^[0-9-]+ [0-9:]+   coverage: 100% tests passed, 0 tests failed out of 1$' $P2 || ! tail -1 $P2 | grep -qE '^[0-9-]+ [0-9:]+ RUN ENDED$'; then
+suites_failed=$(grep -cE '^[0-9-]+ [0-9:]+   [a-z-]+: FAILED' $P2)
+say "the presets: $passed of 6 presets' ctest passed, $suites_failed suite verdicts FAILED in the other presets; $(grep -E '  coverage: (100%|pyco_script coverage: the library|pyco-script-coverage-codes)|crash reports after' $P2 | sed 's/^[0-9-]* [0-9:]* //' | tr '\n' ';')"
+if [ "$passed" != "6" ] || [ "$(rest_passed $P2)" != yes ]; then
     say "the presets did not all pass"
     clean=no
 fi

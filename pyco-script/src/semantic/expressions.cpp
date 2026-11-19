@@ -447,16 +447,19 @@ namespace pyco_script
 
         // ---- unary operators ----------------------------------------------------------------------------------------
 
+        static uint32_t _flat_bits(_checker_t *checker, type_t type, value_t value, uint64_t bits[core::VECTOR_COMPONENTS_MAXIMUM]);
+        static value_t _from_flat_bits(_checker_t *checker, type_t type, const uint64_t *bits);
+
         // The operator of `node` on its operand, checked and folded.
         PYCO_SCRIPT_NOINLINE static _operand_t _unary_operation(_checker_t *checker, const _context_t &context, uint32_t node, syntax::token_kind_t written, uint32_t inner, _operand_t operand)
         {
             source::range_t range = _range(context, node);
             // A distinct type's operators are its representation's, giving it (16, 005/02 R4).
             type_t scalar = operand_representation(&checker->model->types, operand.type);
-            if (is_vector(&checker->model->types, scalar))
+            if (is_math_type(&checker->model->types, scalar))
             {
-                // A vector's unary `-`, component by component, an integer vector's smallest component trapping
-                // (005/08 R6); `!` and `~` have no row for it (E0302).
+                // A vector's, a `quat`'s and a matrix's unary `-`, component by component, an integer vector's
+                // smallest component trapping (005/08 R6); `!` and `~` have no row for them (E0302).
                 if (written != syntax::token_kind_t::minus)
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0302, range);
@@ -466,20 +469,19 @@ namespace pyco_script
                 {
                     return operand;
                 }
-                type_t component = vector_component(&checker->model->types, scalar);
-                uint32_t count = vector_count(&checker->model->types, scalar);
-                value_t members[4] = {};
+                type_t component = TYPE_NONE;
+                uint32_t count = math_components(&checker->model->types, scalar, &component);
+                uint64_t bits[core::VECTOR_COMPONENTS_MAXIMUM] = {};
+                PYCO_SCRIPT_UNUSED(_flat_bits(checker, scalar, operand.value, bits));
                 for (uint32_t index = 0; index < count; index++)
                 {
-                    uint64_t bits = 0;
-                    if (_fold_negate(component, _constant(checker, member(checker->model, operand.value, index)).bits, &bits) != core::scalar_trap_t::none)
+                    if (_fold_negate(component, bits[index], &bits[index]) != core::scalar_trap_t::none)
                     {
                         diagnostics::report(checker->diagnostics, code_t::e0308, range);
                         return ERROR_OPERAND;
                     }
-                    members[index] = _typed_value(checker, component, bits);
                 }
-                return {.type = operand.type, .value = _structure_value(checker, scalar, {.data = members, .count = count})};
+                return {.type = operand.type, .value = _from_flat_bits(checker, scalar, bits)};
             }
             if (written == syntax::token_kind_t::bang)
             {
@@ -668,13 +670,145 @@ namespace pyco_script
             return value._value != 0 ? _operand_t{.type = left.operand.type, .value = value} : ERROR_OPERAND;
         }
 
-        // A vector's arithmetic (15, 005/08 R6 to R8), component by component: `+ - * /` between two vectors of one
-        // type, `%` too between integer vectors; `*`, `/` and an integer vector's `%` with a scalar of the component's
-        // type on either side, an untyped constant taking it. An operator with no row for the left operand's type is
-        // E0302 (`%` on a float vector, the bit operators); one whose rows take no such pair E0301 (`v + 1.0`, `vec3 +
-        // vec4`, `v * 2.0` with `v` an `ivec3`). Folded when both are constant, each component as its scalar's
-        // operation folds (E0308, E0309), and a constant integer divisor with a zero component E0306 in any expression
-        // (R15).
+        // A constant of 15's types as its scalar components' bits, a matrix's columns' in order; their count.
+        static uint32_t _flat_bits(_checker_t *checker, type_t type, value_t value, uint64_t bits[core::VECTOR_COMPONENTS_MAXIMUM])
+        {
+            const type_table_t *types = &checker->model->types;
+            if (is_matrix(types, type))
+            {
+                uint32_t count = matrix_count(types, type);
+                for (uint32_t column = 0; column < count; column++)
+                {
+                    value_t held = member(checker->model, value, column);
+                    for (uint32_t row = 0; row < count; row++)
+                    {
+                        bits[column * count + row] = _constant(checker, member(checker->model, held, row)).bits;
+                    }
+                }
+                return count * count;
+            }
+            type_t component = TYPE_NONE;
+            uint32_t count = math_components(types, type, &component);
+            for (uint32_t index = 0; index < count; index++)
+            {
+                bits[index] = _constant(checker, member(checker->model, value, index)).bits;
+            }
+            return count;
+        }
+
+        // A constant of 15's types from its scalar components' bits, as `_flat_bits` reads them.
+        static value_t _from_flat_bits(_checker_t *checker, type_t type, const uint64_t *bits)
+        {
+            const type_table_t *types = &checker->model->types;
+            type_t component = TYPE_NONE;
+            uint32_t count = math_components(types, type, &component);
+            if (is_matrix(types, type))
+            {
+                uint32_t columns = matrix_count(types, type);
+                value_t held[4] = {};
+                for (uint32_t column = 0; column < columns; column++)
+                {
+                    value_t members[4] = {};
+                    for (uint32_t row = 0; row < columns; row++)
+                    {
+                        members[row] = _typed_value(checker, TYPE_FLOAT32, bits[column * columns + row]);
+                    }
+                    held[column] = _structure_value(checker, matrix_column(types, type), {.data = members, .count = columns});
+                }
+                return _structure_value(checker, type, {.data = held, .count = columns});
+            }
+            value_t members[4] = {};
+            for (uint32_t index = 0; index < count && index < 4; index++)
+            {
+                members[index] = _typed_value(checker, component, bits[index]);
+            }
+            return _structure_value(checker, type, {.data = members, .count = count});
+        }
+
+        // A product of 15 (005/08-2): `q * r`, `q * v` of a `vec3`, `a * b` of two matrices of one size and `m * v` of
+        // a vector of its size, each by the routine's one formula (R10), folded when both are constant (E0309 for an
+        // infinity or NaN from finite operands). Its result is the type of the operand whose row type it is (R9): the
+        // left's for `q * r` and `a * b`, the vector's for `q * v` and `m * v`. False when the pair is no product's.
+        static bool _product(_checker_t *checker, const _side_t &left, const _side_t &right, source::range_t range, _operand_t *made)
+        {
+            const type_table_t *types = &checker->model->types;
+            type_t first = representation(types, left.operand.type);
+            type_t second = representation(types, right.operand.type);
+            core::product_t product = core::product_t::quaternion_multiply;
+            type_t result = TYPE_NONE;
+            if (is_quaternion(types, first) && is_quaternion(types, second))
+            {
+                result = left.operand.type;
+            }
+            else if (is_quaternion(types, first) && same(second, TYPE_VEC3))
+            {
+                product = core::product_t::quaternion_rotate;
+                result = right.operand.type;
+            }
+            else if (is_matrix(types, first) && same(first, second))
+            {
+                product = matrix_count(types, first) == 3 ? core::product_t::matrix3_multiply : core::product_t::matrix4_multiply;
+                result = left.operand.type;
+            }
+            else if (is_matrix(types, first) && same(second, matrix_column(types, first)))
+            {
+                product = matrix_count(types, first) == 3 ? core::product_t::matrix3_vector : core::product_t::matrix4_vector;
+                result = right.operand.type;
+            }
+            else
+            {
+                return false;
+            }
+            bool alike = product == core::product_t::quaternion_multiply || product == core::product_t::matrix3_multiply || product == core::product_t::matrix4_multiply;
+            if (alike && !same(left.operand.type, right.operand.type))
+            {
+                _different_types(checker, left, right, range); // two of one row type are of one type (R9)
+                *made = ERROR_OPERAND;
+                return true;
+            }
+            if (left.operand.value._value == 0 || right.operand.value._value == 0)
+            {
+                *made = {.type = result, .value = {0}};
+                return true;
+            }
+            uint64_t first_bits[core::VECTOR_COMPONENTS_MAXIMUM] = {};
+            uint64_t second_bits[core::VECTOR_COMPONENTS_MAXIMUM] = {};
+            uint64_t bits[core::VECTOR_COMPONENTS_MAXIMUM] = {};
+            uint32_t first_count = _flat_bits(checker, first, left.operand.value, first_bits);
+            uint32_t second_count = _flat_bits(checker, second, right.operand.value, second_bits);
+            core::evaluate_product(product, first_bits, second_bits, bits);
+            bool finite = true;
+            for (uint32_t index = 0; index < first_count; index++)
+            {
+                finite = finite && _is_finite(TYPE_FLOAT32, first_bits[index]);
+            }
+            for (uint32_t index = 0; index < second_count; index++)
+            {
+                finite = finite && _is_finite(TYPE_FLOAT32, second_bits[index]);
+            }
+            for (uint32_t index = 0; index < core::product_result_count(product) && finite; index++)
+            {
+                if (!_is_finite(TYPE_FLOAT32, bits[index]))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0309, range);
+                    *made = ERROR_OPERAND;
+                    return true;
+                }
+            }
+            *made = {.type = result, .value = _from_flat_bits(checker, representation(types, result), bits)};
+            return true;
+        }
+
+        // The arithmetic of 15's types (15, 005/08 R6 to R9), component by component: `+ - * /` between two vectors
+        // of one type, `%` too between integer vectors; `*`, `/` and an integer vector's `%` with a scalar of the
+        // component's type on either side, an untyped constant taking it. A `quat`'s and a matrix's: `+` and `-`
+        // between two of one type, `*` with a `float` on either side and `/` by one, each component by component;
+        // their products by `_product`. An operator with no row for the left operand's type is E0302 (`%` on a float
+        // vector, a `quat` or a matrix, the bit operators); one whose rows take no such pair E0301 (`v + 1.0`, `vec3
+        // + vec4`, `v * 2.0` with `v` an `ivec3`, `f / q`), and `v * m` with its note. Folded when both are constant,
+        // each component as its scalar's operation folds (E0308, E0309), and a constant integer divisor with a zero
+        // component E0306 in any expression (R15). A distinct type's operand is its base's row, and the result the
+        // distinct operand's type (R9).
         PYCO_SCRIPT_NOINLINE static _operand_t _vector_arithmetic(_checker_t *checker, const _context_t &context, _operator_t operation, _side_t left, _side_t right, source::range_t range)
         {
             const type_table_t *types = &checker->model->types;
@@ -682,13 +816,31 @@ namespace pyco_script
             {
                 return ERROR_OPERAND;
             }
-            bool left_vector = is_vector(types, representation(types, left.operand.type));
-            bool right_vector = is_vector(types, representation(types, right.operand.type));
+            type_t left_base = representation(types, left.operand.type);
+            type_t right_base = representation(types, right.operand.type);
+            bool left_vector = is_math_type(types, left_base);
+            bool right_vector = is_math_type(types, right_base);
+            bool bitwise = operation == _operator_t::bit_and || operation == _operator_t::bit_or || operation == _operator_t::bit_xor;
+            if (operation == _operator_t::multiply && left_vector && right_vector && !bitwise)
+            {
+                _operand_t made = {};
+                if (_product(checker, left, right, range, &made))
+                {
+                    return made;
+                }
+                if (is_vector(types, left_base) && is_matrix(types, right_base))
+                {
+                    _different_types(checker, left, right, range);
+                    diagnostics::note(checker->diagnostics, core::text("`v * m` has no meaning here: write `m * v`, or `math.transpose(m) * v` for the row vector's product"));
+                    return ERROR_OPERAND;
+                }
+            }
             type_t written = left_vector ? left.operand.type : right.operand.type;
             type_t vector = representation(types, written);
-            type_t component = vector_component(types, vector);
+            type_t component = TYPE_NONE;
+            uint32_t count = math_components(types, vector, &component);
             bool integer = same(component, TYPE_INT32);
-            bool bitwise = operation == _operator_t::bit_and || operation == _operator_t::bit_or || operation == _operator_t::bit_xor;
+            bool composite = !is_vector(types, vector); // a `quat`'s or a matrix's rows
             bool scaling = operation == _operator_t::multiply || operation == _operator_t::divide || operation == _operator_t::remainder;
             if (bitwise || (operation == _operator_t::remainder && !integer && left_vector))
             {
@@ -705,13 +857,15 @@ namespace pyco_script
                     return ERROR_OPERAND;
                 }
             }
+            // A `quat`'s and a matrix's rows: `+` and `-` of two, `*` with a scalar on either side, `/` by one on the
+            // right.
+            bool composite_row = !composite || (scalar ? operation == _operator_t::multiply || (operation == _operator_t::divide && scalar == &right) : operation == _operator_t::add || operation == _operator_t::subtract);
             bool paired = scalar ? scaling && same(scalar->operand.type, component) && (operation != _operator_t::remainder || integer) : same(left.operand.type, right.operand.type);
-            if (!paired)
+            if (!paired || !composite_row)
             {
                 _different_types(checker, left, right, range);
                 return ERROR_OPERAND;
             }
-            uint32_t count = vector_count(types, vector);
             bool division = operation == _operator_t::divide || operation == _operator_t::remainder;
             if (division && integer && right.operand.value._value != 0)
             {
@@ -730,25 +884,33 @@ namespace pyco_script
             {
                 return {.type = written, .value = {0}};
             }
-            value_t members[4] = {};
+            uint64_t first_bits[core::VECTOR_COMPONENTS_MAXIMUM] = {};
+            uint64_t second_bits[core::VECTOR_COMPONENTS_MAXIMUM] = {};
+            uint64_t bits[core::VECTOR_COMPONENTS_MAXIMUM] = {};
+            if (left_vector)
+            {
+                PYCO_SCRIPT_UNUSED(_flat_bits(checker, left_base, left.operand.value, first_bits));
+            }
+            if (right_vector)
+            {
+                PYCO_SCRIPT_UNUSED(_flat_bits(checker, right_base, right.operand.value, second_bits));
+            }
             for (uint32_t index = 0; index < count; index++)
             {
-                uint64_t first = _constant(checker, left_vector ? member(checker->model, left.operand.value, index) : left.operand.value).bits;
-                uint64_t second = _constant(checker, right_vector ? member(checker->model, right.operand.value, index) : right.operand.value).bits;
-                uint64_t bits = 0;
-                if (_fold_binary(component, operation, first, second, &bits) != core::scalar_trap_t::none)
+                uint64_t first = left_vector ? first_bits[index] : _constant(checker, left.operand.value).bits;
+                uint64_t second = right_vector ? second_bits[index] : _constant(checker, right.operand.value).bits;
+                if (_fold_binary(component, operation, first, second, &bits[index]) != core::scalar_trap_t::none)
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0308, range);
                     return ERROR_OPERAND;
                 }
-                if (_is_finite(component, first) && _is_finite(component, second) && !_is_finite(component, bits))
+                if (_is_finite(component, first) && _is_finite(component, second) && !_is_finite(component, bits[index]))
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0309, range);
                     return ERROR_OPERAND;
                 }
-                members[index] = _typed_value(checker, component, bits);
             }
-            return {.type = written, .value = _structure_value(checker, vector, {.data = members, .count = count})};
+            return {.type = written, .value = _from_flat_bits(checker, vector, bits)};
         }
 
         PYCO_SCRIPT_NOINLINE static _operand_t _arithmetic(_checker_t *checker, const _context_t &context, _operator_t operation, _side_t left, _side_t right, source::range_t range)
@@ -757,7 +919,7 @@ namespace pyco_script
             {
                 return _joined(checker, operation, left, right, range);
             }
-            if (is_vector(&checker->model->types, representation(&checker->model->types, left.operand.type)) || is_vector(&checker->model->types, representation(&checker->model->types, right.operand.type)))
+            if (is_math_type(&checker->model->types, representation(&checker->model->types, left.operand.type)) || is_math_type(&checker->model->types, representation(&checker->model->types, right.operand.type)))
             {
                 return _vector_arithmetic(checker, context, operation, left, right, range);
             }
@@ -1236,10 +1398,10 @@ namespace pyco_script
                     }
                     continue;
                 }
-                if (is_vector(&model->types, constant.type))
+                if (is_math_type(&model->types, constant.type))
                 {
-                    // Component by component, each as its scalar compares (11, 005/08 R1).
-                    for (uint32_t index = vector_count(&model->types, constant.type); index-- > 0 && kept;)
+                    // Component by component, each as its scalar compares (11, 005/08 R1); a matrix column by column.
+                    for (uint32_t index = math_members(&model->types, constant.type); index-- > 0 && kept;)
                     {
                         kept = core::push(&pending, pair_t{.left = member(model, left, index), .right = member(model, right, index), .counted = false});
                     }
@@ -1413,10 +1575,10 @@ namespace pyco_script
             // distinct one's are its base's (16, R39: E0302 there was the checker's).
             type_t compared_base = representation(&checker->model->types, left.operand.type);
             // A map likewise, by its keys and their values in any order (11, 005/07 R9), and a span as an array (R11).
-            // A vector component by component, a float one as IEEE compares each (11, 005/08 R1), by `==` and `!=`
-            // alone (R6: `<` and its kin are E0302).
+            // A vector component by component, a float one as IEEE compares each (11, 005/08 R1), and a `quat` and a
+            // matrix likewise, by `==` and `!=` alone (R6: `<` and its kin are E0302).
             if (is_array(&checker->model->types, compared_base) || is_fixed(&checker->model->types, compared_base) || is_map(&checker->model->types, compared_base) ||
-                is_span(&checker->model->types, compared_base) || is_vector(&checker->model->types, compared_base))
+                is_span(&checker->model->types, compared_base) || is_math_type(&checker->model->types, compared_base))
             {
                 if (!equality)
                 {
@@ -2159,20 +2321,30 @@ namespace pyco_script
         // `vec3 { .y = 1.0 }` and `vec3{}` (15, 005/08 R3): each value a component named by one letter of `xyzw` or of
         // `rgba`, of the component's type, the others zero; a name twice E0605, a swizzle's name or a component past
         // the count E1503, the two sets in one literal E1502 at the later name, any other name E0604, a value without
-        // a name E0606. Constant when every value is.
+        // a name E0606. Constant when every value is. A `quat`'s names are `x y z w` alone (U3: `.r` E1503 with that
+        // note), a matrix's its columns `c0` to `c3`, each a `vec` of its count; the others the identity's (15:
+        // `quat { .x = 0.5 }` has `w` 1, `mat3 { .c0 = ... }` the identity's other columns; 005/08-2).
         PYCO_SCRIPT_NOINLINE static _operand_t _vector_literal(_checker_t *checker, const _context_t &context, uint32_t node, type_t type)
         {
             const type_table_t *types = &checker->model->types;
             type_t vector = representation(types, type);
-            type_t component = vector_component(types, vector);
-            uint32_t components = vector_count(types, vector);
+            bool quaternion = is_quaternion(types, vector);
+            bool matrix = is_matrix(types, vector);
+            type_t component = TYPE_NONE;
+            uint32_t components = math_components(types, vector, &component);
+            components = matrix ? matrix_count(types, vector) : components;
+            component = matrix ? matrix_column(types, vector) : component;
             uint32_t count = syntax::child_count(context.tree, node);
-            value_t zero = _typed_value(checker, component, 0);
-            value_t members[4] = {zero, zero, zero, zero};
+            value_t initial = _default_value(checker, vector);
+            value_t members[4] = {};
+            for (uint32_t index = 0; index < components && initial._value != 0; index++)
+            {
+                members[index] = member(checker->model, initial, index);
+            }
             bool given[4] = {};
             uint32_t set = 2; // the first name's set, 0 for `xyzw` and 1 for `rgba`
             bool failed = false;
-            bool constant = zero._value != 0;
+            bool constant = initial._value != 0;
             for (uint32_t index = 1; index < count; index++)
             {
                 uint32_t part = syntax::child(context.tree, node, index);
@@ -2190,18 +2362,26 @@ namespace pyco_script
                 core::string_view_t text = _text(checker, name);
                 uint32_t indices[4] = {};
                 bool mixed = false;
-                uint32_t letters = vector_letters(text, indices, &mixed);
-                bool lettered = letters != 0 || mixed || text.length > 4;
+                uint32_t letters = matrix ? 0 : vector_letters(text, indices, &mixed);
+                if (matrix && text.length == 2 && text.data[0] == 'c' && component_index(text, &indices[0]))
+                {
+                    letters = 1; // a column, `c0` to `c3`
+                }
+                bool lettered = letters != 0 || mixed || (!matrix && text.length > 4);
                 if (!lettered)
                 {
                     _no_member(checker, context.file, type, text, name);
                     failed = true;
                     continue;
                 }
-                uint32_t this_set = text.data[0] == 'x' || text.data[0] == 'y' || text.data[0] == 'z' || text.data[0] == 'w' ? 0 : 1;
-                if (letters != 1 || indices[0] >= components)
+                uint32_t this_set = matrix || text.data[0] == 'x' || text.data[0] == 'y' || text.data[0] == 'z' || text.data[0] == 'w' ? 0 : 1;
+                if (letters != 1 || indices[0] >= components || (quaternion && this_set == 1))
                 {
                     diagnostics::report(checker->diagnostics, code_t::e1503, name, text);
+                    if (quaternion && this_set == 1 && letters == 1)
+                    {
+                        diagnostics::note(checker->diagnostics, core::text("a `quat`'s components are `x y z w`: a quaternion is no color"));
+                    }
                     failed = true;
                     continue;
                 }
@@ -2276,7 +2456,7 @@ namespace pyco_script
                 value_t value = _default_value(checker, type);
                 return value._value != 0 ? _operand_t{.type = type, .value = value} : ERROR_OPERAND;
             }
-            if (is_vector(&checker->model->types, base))
+            if (is_math_type(&checker->model->types, base))
             {
                 return _vector_literal(checker, context, node, type);
             }

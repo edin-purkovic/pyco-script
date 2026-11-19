@@ -204,6 +204,12 @@ namespace benchmarks
     // Vectors (particles/particles.cpp, 08, Q6's kernel): 10,000 particles moved n steps, their positions' bits hashed.
     uint64_t particles(const int32_t *arguments);
     bool particles_checked(const int32_t *arguments, uint64_t *result);
+    // Matrices (matrices/matrices.cpp, 08-2, Q6's kernels): `m * v` over 1,000 points and `m * r` over 100 frames, n
+    // rounds, their sums' bits hashed.
+    uint64_t transforms(const int32_t *arguments);
+    bool transforms_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t compositions(const int32_t *arguments);
+    bool compositions_checked(const int32_t *arguments, uint64_t *result);
 
     // The self-test's references (runner/fixtures.cpp): one that gives its input, and one folded on a constant.
     uint64_t identity(const int32_t *arguments);

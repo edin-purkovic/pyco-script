@@ -7,11 +7,12 @@
 # The dispatch check (AQ285, AQ286): when the cut changes a file the VM's object is built from (vm.cpp and every file
 # its compile reads, from the dependency file of build/dev's last build of it, else anything under pyco-script/; or the
 # build's CMake files), it builds that object with dev's and with release's flags in a copy of HEAD with the cut's files
-# over it, runs dispatch_check.py on each (release with its --copied-most bound) through ctest's entry, and writes both
-# figures at the top of snapshots/<name>.md, under its title, so a note never says the VM is unchanged without them.
+# over it, runs dispatch_check.py on each (release with its --copied-most bound) through ctest's entry, and on release
+# handler_check.py too through its entry (AQ301: the hot handlers held to dd85112's table), and writes the figures at
+# the top of snapshots/<name>.md, under its title, so a note never says the VM is unchanged without them.
 # A figure that does not hold is checked again on HEAD's own object: the cut is refused unless HEAD's does not hold
-# either and the cut's count of dispatches through a copy of pc is no greater, both figures then given and the note
-# saying so. A reading cut (`reading`) runs both checks and writes both figures, held or NOT HELD, and is never refused.
+# either and the cut is no worse on each count, its dispatches through a copy of pc and its handlers past the table,
+# both figures then given and the note saying so. A reading cut (`reading`) runs both checks and writes both figures, held or NOT HELD, and is never refused.
 # (005-08-1: a whole cut that left vm.cpp alone ran no check, and release's figure had been 275 of 557 against the
 # bound 24 since the reading cut; 005-08-1c: the fix of a defect on such a base, the auditor's ruling on AQ286.) Write
 # the note before the cut, since the figures go into it.
@@ -57,22 +58,31 @@ else
 fi
 vm_inputs=$(printf '%s\n' $files $deleted | grep -E '^cmake/|^CMakeLists\.txt$|^CMakePresets\.json$|/CMakeLists\.txt$' || true)
 vm_inputs=$(printf '%s\n' $vm_inputs $(printf '%s\n' $files $deleted | grep -Fxf <(printf '%s\n' $vm_reads pyco-script/src/vm/vm.cpp) || true) | sort -u | grep . || true)
-# _dispatch <tree> <label> <logs prefix> <preset>: the VM's object of <tree> built with <preset>'s flags and checked;
-# prints "held|NOT HELD <count> <figure>".
+# _dispatch <tree> <label> <logs prefix> <preset>: the VM's object of <tree> built with <preset>'s flags and checked,
+# on release by the handler check as well; prints "held|NOT <copied>:<handlers past the table> <figure>". A tree whose
+# release has no handler entry (a HEAD before AQ301) counts none past it.
 _dispatch() {
     if ! (cd "$1" && cmake --preset $4 > "$3_configure_$4.log" 2>&1) ||
         ! bash tools/verification/gated.sh "$D/gate_$NAME.log" "$NAME's $2 $4 VM object (dispatch check)" dev 1 cmake --build "$1/build/$4" -j 4 --target pyco-script-vm-stamp > "$3_build_$4.log" 2>&1; then
         echo "unbuilt"
         return
     fi
-    (cd "$1/build/$4" && perl -e 'alarm 120; exec @ARGV' ctest -V -R '^pyco-script-dispatch-check$' > "$3_check_$4.log" 2>&1)
-    local figure count
+    local entries='^pyco-script-dispatch-check$'
+    [ "$4" != release ] || entries='^pyco-script-(dispatch|handler)-check$'
+    (cd "$1/build/$4" && perl -e 'alarm 120; exec @ARGV' ctest -V -R "$entries" > "$3_check_$4.log" 2>&1)
+    local figure count handlers past
     figure=$(grep -oE '[0-9]+ of [0-9]+ dispatches through a copy of pc' "$3_check_$4.log" | head -1)
     count=$(echo "$figure" | cut -d' ' -f1)
-    if grep -qE '100% tests passed, 0 tests failed out of 1' "$3_check_$4.log"; then
-        echo "held ${count:-?} $figure"
+    handlers=$(grep -oE '[0-9]+ handlers within the table: [^;]*' "$3_check_$4.log" | head -1)
+    past=$(echo "$handlers" | grep -oE '[0-9]+ past it' | cut -d' ' -f1)
+    [ -n "$handlers" ] && figure="$figure; $handlers"
+    if [ "$4" = release ] && [ -z "$handlers" ] && grep -q 'pyco-script-handler-check' "$3_check_$4.log"; then
+        past="?"
+    fi
+    if grep -qE '100% tests passed, 0 tests failed out of [0-9]+' "$3_check_$4.log" && [ -n "$count" ]; then
+        echo "held ${count}:${past:-0} $figure"
     else
-        echo "NOT ${count:-?} $figure"
+        echo "NOT ${count:-?}:${past:-0} $figure"
     fi
 }
 if [ -n "$vm_inputs" ]; then
@@ -97,7 +107,8 @@ if [ -n "$vm_inputs" ]; then
             base=$(_dispatch "$C/base" "HEAD's" "$C/base" $preset)
             base_count=$(echo "$base" | cut -d' ' -f2)
             base_figure=${base#* * }
-            if [ "${base%% *}" = NOT ] && [ "$count" -le "$base_count" ] 2>/dev/null; then
+            if [ "${base%% *}" = NOT ] && [ "${count%%:*}" -le "${base_count%%:*}" ] 2>/dev/null &&
+                [ "${count##*:}" -le "${base_count##*:}" ] 2>/dev/null; then
                 line="$preset: NOT HELD, $figure, no worse than HEAD's own, NOT HELD, $base_figure ($C/cut_check_$preset.log, $C/base_check_$preset.log)"
                 below=yes
             else

@@ -4777,7 +4777,10 @@ namespace pyco_script
             bool clamp = opcode == opcode_t::vector_clamp || opcode == opcode_t::ivector_clamp;
             bytecode::vector_c_t c_kind = bytecode::vector_c_of(opcode);
             uint32_t count = bytecode::vector_count_of(instruction);
-            if (!_assumed(machine, assumption_t::operands, swizzle || (count >= 2 && count <= 4)))
+            bool product = opcode == opcode_t::quaternion_multiply || opcode == opcode_t::quaternion_rotate || opcode == opcode_t::matrix_vector || opcode == opcode_t::matrix_multiply ||
+                           opcode == opcode_t::matrix_resize;
+            // n 2 to 4, or 9 and 16 for a matrix's component-wise rows; a product's 4 or a matrix's 3 or 4 (08-2).
+            if (!_assumed(machine, assumption_t::operands, swizzle || (count >= 2 && count <= 4) || (!product && (count == 9 || count == 16))))
             {
                 return true;
             }
@@ -4827,10 +4830,44 @@ namespace pyco_script
                 }
                 return true;
             }
+            if (product)
+            {
+                // 15's products and the resize (08-2), by the routine's one formula on canonical bits.
+                bool four = count == 4;
+                core::product_t computed = opcode == opcode_t::quaternion_multiply ? core::product_t::quaternion_multiply
+                                           : opcode == opcode_t::quaternion_rotate ? core::product_t::quaternion_rotate
+                                           : opcode == opcode_t::matrix_vector     ? (four ? core::product_t::matrix4_vector : core::product_t::matrix3_vector)
+                                           : opcode == opcode_t::matrix_multiply   ? (four ? core::product_t::matrix4_multiply : core::product_t::matrix3_multiply)
+                                                                                   : (four ? core::product_t::matrix4_from_matrix3 : core::product_t::matrix3_from_matrix4);
+                uint64_t operands[2][core::VECTOR_COMPONENTS_MAXIMUM] = {};
+                const uint32_t counts[2] = {core::product_left_count(computed), core::product_right_count(computed)};
+                for (uint32_t which = 0; which < 2 && which + 1 < address_count; which++)
+                {
+                    for (uint32_t index = 0; index < counts[which]; index++)
+                    {
+                        uint32_t bits = 0;
+                        memcpy(&bits, referred[which + 1].bytes + 4 * index, 4);
+                        operands[which][index] = bits;
+                    }
+                }
+                uint64_t result[core::VECTOR_COMPONENTS_MAXIMUM] = {};
+                core::evaluate_product(computed, operands[0], operands[1], result);
+                for (uint32_t index = 0; index < core::product_result_count(computed); index++)
+                {
+                    uint32_t bits = static_cast<uint32_t>(result[index]);
+                    memcpy(referred[0].bytes + 4 * index, &bits, 4);
+                }
+                if (!referred[0].field)
+                {
+                    *referred[0].written = 1;
+                }
+                return true;
+            }
             bool integer = _vector_row_is_integer(opcode);
             core::scalar_kind_t kind = integer ? core::scalar_kind_t::int32 : core::scalar_kind_t::float32;
-            // Each vector's components as canonical bits: a 4-byte component read, an int's sign-extended.
-            uint64_t components[4][4] = {};
+            // Each vector's components as canonical bits: a 4-byte component read, an int's sign-extended; a `quat`'s
+            // and a matrix's 4, 9 or 16 (08-2).
+            uint64_t components[4][core::VECTOR_COMPONENTS_MAXIMUM] = {};
             for (uint32_t which = equal ? 0 : 1; which < address_count; which++)
             {
                 bool from_int = integer || opcode == opcode_t::ivector_to_vector;
@@ -4841,7 +4878,7 @@ namespace pyco_script
                     components[which][index] = from_int ? static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(bits))) : bits;
                 }
             }
-            uint64_t made[4] = {};
+            uint64_t made[core::VECTOR_COMPONENTS_MAXIMUM] = {};
             core::scalar_trap_t trap = core::scalar_trap_t::none;
             if (equal)
             {
@@ -5532,7 +5569,8 @@ namespace pyco_script
                     fits = fits && record.kind == bytecode::record_kind_t::span && form.child_count == 1;
                     break;
                 case bytecode::text_kind_t::vector:
-                    fits = fits && record.kind == bytecode::record_kind_t::vector && record.fields.count == form.child_count;
+                    fits = fits && (record.kind == bytecode::record_kind_t::vector || record.kind == bytecode::record_kind_t::quaternion || record.kind == bytecode::record_kind_t::matrix) &&
+                           record.fields.count == form.child_count;
                     break;
                 default:
                     fits = false;

@@ -291,6 +291,7 @@ namespace pyco_script
             case opcode_t::ivector_to_vector:
             case opcode_t::swizzle_read:
             case opcode_t::swizzle_write:
+            case opcode_t::matrix_resize: // its one source (08-2)
                 return vector_c_t::none;
             default:
                 return vector_c_t::address;

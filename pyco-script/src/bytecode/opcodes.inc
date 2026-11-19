@@ -576,6 +576,14 @@ PYCO_SCRIPT_OPCODE(vector_to_ivector, vector, extended, none, address, TRAP_CONV
 PYCO_SCRIPT_OPCODE(ivector_to_vector, vector, extended, none, address, 0, none, none, none, a, "a's vec = b's ivec, each component rounded to nearest")
 PYCO_SCRIPT_OPCODE(swizzle_read, vector, extended, none, address, 0, none, none, none, a, "a's vector = b's at the lanes")
 PYCO_SCRIPT_OPCODE(swizzle_write, vector, extended, none, address, 0, none, none, none, a, "a's vector at the lanes = b's")
+// 15's products and the resize (plans/005-data 08-2, R23), each by core/vectors.h's one formula, never trapping: n
+// the second word's, 4 for a `quat`'s, a matrix's columns for its products, a resize's its destination's. A `quat`'s
+// and a matrix's other operations are the rows above over their 4, 9 or 16 components.
+PYCO_SCRIPT_OPCODE(quaternion_multiply, vector, extended, none, address, 0, none, none, none, a, "a's quat = b's * c's, the Hamilton product")
+PYCO_SCRIPT_OPCODE(quaternion_rotate, vector, extended, none, address, 0, none, none, none, a, "a's vec3 = b's quat * c's vec3, its rotation")
+PYCO_SCRIPT_OPCODE(matrix_vector, vector, extended, none, address, 0, none, none, none, a, "a's vector = b's matrix * c's vector")
+PYCO_SCRIPT_OPCODE(matrix_multiply, vector, extended, none, address, 0, none, none, none, a, "a's matrix = b's * c's")
+PYCO_SCRIPT_OPCODE(matrix_resize, vector, extended, none, address, 0, none, none, none, a, "a's matrix = b's of the other size, mat3(m4) or mat4(m3)")
 
 // Control (R4, 06 R5). `jump_table` is the IR's `switch`; `step` counts V14's step at a loop body's entry; `call`
 // checks the depth, then counts its step, then enters the callee with its window at register a, b arguments in, c

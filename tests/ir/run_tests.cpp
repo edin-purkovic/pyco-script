@@ -4,6 +4,8 @@
 
 #include "cases.h"
 
+#include <string.h>
+
 using namespace pyco_script;
 
 static const test::case_t CASES[] = {
@@ -56,6 +58,8 @@ static const test::case_t CASES[] = {
     {"the_verifier_holds_an_elements_pin", the_verifier_holds_an_elements_pin},
     {"the_verifier_refuses_a_record_from_its_arrays_holder", the_verifier_refuses_a_record_from_its_arrays_holder},
     {"the_verifier_holds_a_span_to_its_rows", the_verifier_holds_a_span_to_its_rows},
+    {"the_verifier_holds_a_quaternion_to_its_rows", the_verifier_holds_a_quaternion_to_its_rows},
+    {"an_unrecorded_suffix_is_refused", an_unrecorded_suffix_is_refused},
     {"constant_propagation_folds_through_the_evaluator", constant_propagation_folds_through_the_evaluator},
     {"constant_propagation_reads_a_shift_count_as_its_own_type", constant_propagation_reads_a_shift_count_as_its_own_type},
     {"control_flow_simplification_keeps_the_regions", control_flow_simplification_keeps_the_regions},
@@ -89,5 +93,9 @@ static const test::case_t CASES[] = {
 
 int main(int argument_count, char **arguments)
 {
+    if (argument_count == 2 && strcmp(arguments[1], "--deliberate-unrecorded-suffix") == 0)
+    {
+        return deliberate_unrecorded_suffix();
+    }
     return test::run(CASES, PYCO_SCRIPT_COUNT_OF(CASES), argument_count, arguments);
 }

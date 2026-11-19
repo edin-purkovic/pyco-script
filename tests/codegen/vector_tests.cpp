@@ -35,6 +35,12 @@ void vector_programs_run_alike(test::context_t *context)
         {"an integer trap in component order", "main :: function() int {\n    big := ivec2(1, 2147483647)\n    sum := big + ivec2(1, 1)\n    return sum.x\n}\n"},
         {"the first of two components' traps (Q4)", "main :: function() int {\n    d := ivec2(0, -1)\n    q := ivec2(1, -2147483648) / d\n    return q.x\n}\n"},
         {"a later argument's call changes an earlier one's variable (AQ281)", "bump :: function(&mutable value vec2) vec2 {\n    value = vec2(100.0, 100.0)\n    return vec2(8.0, 8.0)\n}\n\nnudge :: function(&mutable value float) float {\n    value = 100.0\n    return 8.0\n}\n\nlift :: function(&mutable value ivec3) ivec3 {\n    value = ivec3(100)\n    return ivec3(8)\n}\n\nmain :: function() (float, float, float, float, int) {\n    v := vec2(1.0, 5.0)\n    low := vec2(2.0, 2.0)\n    r := clamp(v, low, bump(&mutable v))\n    s := 1.0\n    t := clamp(s, 2.0, nudge(&mutable s))\n    w := vec2(1.0, 5.0)\n    m := max(w, bump(&mutable w))\n    i := ivec3(1, 5, 9)\n    j := clamp(i, 2, lift(&mutable i))\n    return r.x, r.y, t, m.y, j.x * 100 + j.y * 10 + j.z\n}\n"},
+        {"a quaternion's literal, default and components (08-2)", "main :: function() (float, float, float, float, float) {\n    q := quat { .x = 0.5 }\n    d := quat{}\n    made := quat(vec3(1.0, 2.0, 3.0), 4.0)\n    return q.x, q.w, d.w, q.y, made.z + made.w\n}\n"},
+        {"the Hamilton product and a rotation (15, 08-2)", "main :: function() (float, float, float, float, float, float) {\n    turn := quat(0.0, 0.0, 1.0, 0.0)\n    v := turn * vec3(1.0, 0.0, 0.0)\n    twice := turn * turn\n    return v.x, v.y, twice.z, twice.w, (turn + turn).z, (turn * 2.0).z\n}\n"},
+        {"matrices: columns, the identity, products and the resize (15, U6, 08-2)", "main :: function() (float, float, float, float, float, float, float) {\n    moved := mat4{} * vec4(1.0, 2.0, 3.0, 1.0)\n    scale := mat3 { .c0 = vec3(2.0, 0.0, 0.0) }\n    v := scale * vec3(1.0, 1.0, 1.0)\n    both := scale * scale\n    small := mat3(mat4{})\n    big := mat4(scale)\n    return moved.z, v.x, v.y, both.c0.x, small.c2.z, big.c3.w, big.c0.w\n}\n"},
+        {"a quaternion's and a matrix's own operand and column writes (Q7, 08-2)", "main :: function() (float, float, float) {\n    m := mat3 { .c0 = vec3(2.0, 0.0, 0.0) }\n    m = m * m\n    m.c1 = m * m.c1\n    q := quat(0.0, 0.0, 1.0, 0.0)\n    q = q * q\n    m.c2.z += 1.0\n    return m.c0.x, q.w, m.c2.z\n}\n"},
+        {"R4: every default of a quat and a matrix the identity (06's table, 08-2)", "failure :: enum { bad }\n\nspot :: struct { turn quat, frame mat3 }\n\nwrap :: enum { held(turn quat, frame mat4), empty }\n\noutcome :: quat or failure\n\nspin :: distinct quat\n\nmain :: function() (float, float, float, float, float, float, float, float) {\n    s := spot{}\n    corners := [4]quat{}\n    frames := [2]mat4{}\n    w := wrap{}\n    held := match w {\n        .held(turn, frame) => turn.w + frame.c3.w\n        .empty => -1.0\n    }\n    o := outcome{}\n    ok := match o {\n        .ok(turn) => turn.w\n        .failed(_) => -1.0\n    }\n    d := quat(spin{})\n    return s.turn.w, s.frame.c1.y, corners[3].w, frames[1].c2.z, held, ok, d.w, s.frame.c0.y\n}\n"},
+        {"no multiply and add fused in m * v (R17, 08-2)", "transform :: function(m mat3, v vec3) vec3 {\n    return m * v\n}\n\nA :: 1.000244140625\nC :: 1.00048828125\nM :: mat3(vec3(A, 0.0, 0.0), vec3(-C, 0.0, 0.0), vec3(0.0))\nV :: vec3(A, 1.0, 0.0)\nFOLDED :: M * V\n\nmain :: function() (float, float) {\n    r := transform(M, V)\n    return r.x, FOLDED.x\n}\n"},
         {"a vector its own swizzle's source (R11)", "main :: function() (float, float, int) {\n    v := vec3(1.0, 2.0, 3.0)\n    v = v.zyx\n    w := ivec2(5, 7)\n    w = w.yx\n    w.yx = w\n    return v.x, v.z, w.x * 10 + w.y\n}\n"},
         {"division by zero in a component", "main :: function() int {\n    d := ivec2(4, 0)\n    q := ivec2(8, 8) / d\n    return q.x\n}\n"},
         {"the operators",
@@ -79,6 +85,24 @@ void vector_constants_read_in_place_run_alike(test::context_t *context)
             printf("%s: no constant read in place\n", program.name);
         }
         PYCO_SCRIPT_CHECK(context, reads > 0);
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, program.text, program.name));
+    }
+}
+
+void constructions_read_through_a_selector_run_alike(test::context_t *context)
+{
+    // AQ294: a construction read through a selector, an index or a swizzle before it is held, its type the
+    // construction's and not the selector's, on the three engines at both levels: each form of the sweep's table.
+    static const _vector_program_t PROGRAMS[] = {
+        {"a vector from scalars and smaller vectors", "main :: function() (float, float, float) {\n    x := 1.5\n    xy := vec2(x, 2.5)\n    return vec4(x, x, x, 4.0).w, vec3(xy, 3.5).z, vec4(xy, xy).zw.y\n}\n"},
+        {"a vector from another, converted and copied", "main :: function() (int, float, int) {\n    v := vec2(2.5, -1.5)\n    i := ivec3(1, 2, 3)\n    return ivec2(v).y, vec2(v).x, ivec3(i).zy.x\n}\n"},
+        {"a built-in's vector and its swizzle", "main :: function() (float, int, float) {\n    a := vec3(1.0, -2.0, 3.0)\n    b := vec3(0.5, 0.5, 0.5)\n    return min(a, b).y, abs(ivec2(-3, 4)).x, clamp(a, 0.0, 1.0).zy.x\n}\n"},
+        {"a distinct vector's and a distinct struct's", "speed :: distinct vec2\n\npoint :: struct { x int, y int }\n\nspot :: distinct point\n\nmain :: function() (float, int) {\n    a := vec2(1.0, 2.0)\n    p := point { .x = 1, .y = 9 }\n    return speed(a).y, spot(p).y\n}\n"},
+        {"a quat's and a matrix's, and a column", "turn :: distinct quat\n\nmain :: function() (float, float, float, float) {\n    q := quat(0.0, 0.0, 1.0, 0.5)\n    m := mat3 { .c1 = vec3(7.0, 8.0, 9.0) }\n    big := mat4{}\n    return quat(q).w, turn(q).z, mat3(m).c1.y, mat3(big).c2.z\n}\n"},
+        {"a literal indexed and a struct literal's field", "point :: struct { x int, y int }\n\nmain :: function() (int, int, int, float) {\n    i := 1\n    k := 2\n    a := 4.0\n    return [4, 5, 6][i], [2: 7, 3: 8][k] ?? 0, point { .x = i, .y = 2 }.y, vec3 { .y = a }.y\n}\n"},
+    };
+    for (const _vector_program_t &program : PROGRAMS)
+    {
         PYCO_SCRIPT_CHECK(context, runs_alike(context, program.text, program.name));
     }
 }

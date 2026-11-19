@@ -23,9 +23,10 @@ kept apart from positions declares `color :: distinct vec4` ([16](16-type-defini
 ## Construction
 
 - **Components:** `vec3(1.0, 0.0, 0.0)`, `ivec2(3, 4)`, `quat(x, y, z, w)` in lane order.
-- **One value for every component:** `vec3(0.5)`.
+- **One value for every component:** `vec3(0.5)`, a vector's alone: `quat(0.5)` and `mat3(2.0)` are E1504.
 - **From smaller vectors and scalars,** in order: `vec4(position.xyz, 1.0)`. Too many or too few components is an
-  error (E1504).
+  error (E1504). The rule is a `quat`'s too, `quat(axis, w)` and `quat(v)` of a `vec4` among its forms. A `quat` or a
+  matrix is no argument of a vector's constructor (E0310, its note `q.xyzw`).
 - **From another vector type of the same length,** component by component with the scalar conversion rules
   ([03](03-scalars-and-operators.md#conversions)): `vec3(cell)` from an `ivec3`; `ivec3(position)` truncates each
   component toward zero and traps with `conversion_out_of_range` exactly as `int(x)` does.
@@ -33,17 +34,22 @@ kept apart from positions declares `color :: distinct vec4` ([16](16-type-defini
   the identity's for `quat` and the matrices, so `quat { .x = 0.5 }` has `w` 1 and `mat3 { .c0 = ... }` keeps the
   identity's other columns.
 - **Default values:** `vec3{}` is zero; `quat{}`, `mat3{}` and `mat4{}` are the identity, a valid value.
-- **Matrices from columns:** `mat4(column0, column1, column2, column3)`, `mat3(column0, column1, column2)`.
+- **Matrices from columns:** `mat4(column0, column1, column2, column3)`, `mat3(column0, column1, column2)`, each a
+  `vec` of the matrix's size (E0506 otherwise). A matrix is also made from one of its own type, and from the other
+  size: `mat3(m4)` is `m4`'s upper left, each of its first three columns' `xyz`, and `mat4(m3)` is `m3`'s columns,
+  each with a fourth component 0.0, and a fourth column `vec4(0.0, 0.0, 0.0, 1.0)`. Both copy components, so nothing
+  in them rounds.
 - Literals of constants are constant expressions: `UP :: vec3(0.0, 1.0, 0.0)`.
 
 ## Components and swizzles
 
 - `v.x`, `v.y`, `v.z`, `v.w` (or `v.r`, `v.g`, `v.b`, `v.a`) read and write one component. A component the type does not
-  have is an error (E1503).
+  have is an error (E1503). A `quat`'s components are `x y z w` alone: a quaternion is no color, so `q.r` is E1503.
 - **Swizzles** read two to four components as a vector, in any order and with repeats: `v.xy`, `v.zyx`, `v.xxxx`,
   `color.rgb`. A swizzle may be assigned when it names no component twice: `v.xy = vec2(1.0, 2.0)`; a repeated name in a
   write is an error (E1501). Mixing the two sets of names in one swizzle (`v.xg`) is an error (E1502).
 - A matrix's columns are `m.c0`, `m.c1`, `m.c2` (and `m.c3` for `mat4`), each a vector that can be read and written.
+  `c3` of a `mat3` is E1503, and a component's letter on a matrix is E0604.
 
 ## Operators
 
@@ -51,9 +57,18 @@ kept apart from positions declares `color :: distinct vec4` ([16](16-type-defini
   scalar of its component type, on either side; unary `-`; `==` and `!=`, true when every component is equal. Integer
   vectors trap with `integer_overflow` and `division_by_zero` per component, as `int` does. Operands of different
   types are an error (E0301).
-- **Quaternions:** `+` and `-` between quaternions, and `*` with a float, component by component; `q * r` is the
-  Hamilton product; `q * v` rotates a `vec3`.
-- **Matrices:** `a * b` between two matrices of one size; `m * v` with a vector of the matrix's size.
+- **Quaternions:** `+` and `-` between quaternions, `*` with a float on either side, `/` by one, and unary `-`, each
+  component by component; `q * r` is the Hamilton product; `q * v` rotates a `vec3`.
+- **Matrices:** `+` and `-` between two matrices of one size, `*` with a float on either side, `/` by one, and unary
+  `-`, each component by component; `a * b` between two matrices of one size; `m * v` with a vector of the matrix's
+  size. `v * m` is an error (E0301): GLSL reads the vector as a row, so it means `transpose(m) * v`, and the error's
+  note says to write `m * v` or `math.transpose(m) * v`.
+- **`==` and `!=`** compare a quaternion and a matrix component by component, as a float vector does.
+- **Compound assignment** follows each row whose result is its left operand's type: `v op= w`, `v *= s`, `q *= r`,
+  `m *= m`, `m *= s`. `m *= v` and `q *= v` are an error (E0301), since each gives a vector.
+- **The codes.** An operator with no row for its left operand's type, or a unary operator's operand, is E0302 (`%` on
+  a float vector, a quaternion or a matrix, the bit operators, `<` and its kin). One with rows of which none takes the
+  pair is E0301 (`v + 1.0`, `vec3 + vec4`, `f / q`, `q * vec4`).
 - **Order of operations.** Every result is defined to the bit (the language promises the same results on every
   machine), so each operation's order is fixed:
   - `cross(a, b)` is `vec3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)`.
@@ -104,6 +119,16 @@ main :: function() (quat, mat3, vec2) {
 ```
 
 ```pyco
+main :: function() quat {
+    q := quat{}
+    q.xy = vec2(9.0, 8.0)
+    q.zw += vec2(1.0, 2.0)
+    return q
+}
+# expect: quat(9.0, 8.0, 1.0, 3.0)
+```
+
+```pyco
 main :: function() ivec2 {
     far := vec2(3000000000.0, 0.0)
     return ivec2(far)   # expect trap conversion_out_of_range
@@ -135,6 +160,14 @@ main :: function() float {
 ```pyco
 main :: function() vec3 {
     return vec3(1.0, 2.0)   # expect error E1504 at "vec3(1.0, 2.0)"
+}
+```
+
+```pyco
+main :: function() mat3 {
+    m := mat3{}
+    m *= vec3(1.0)   # expect error E0301 at "m *= vec3(1.0)"
+    return m
 }
 ```
 

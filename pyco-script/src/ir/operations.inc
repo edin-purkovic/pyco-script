@@ -281,6 +281,17 @@ PYCO_SCRIPT_OPERATION(vector_to_ivector, "vector_to_ivector", vector_call, none,
 PYCO_SCRIPT_OPERATION(ivector_to_vector, "ivector_to_vector", vector_call, none, 0, none)
 PYCO_SCRIPT_OPERATION(swizzle_read, "swizzle_read", vector_call, none, 0, none)
 PYCO_SCRIPT_OPERATION(swizzle_write, "swizzle_write", vector_call, none, 0, none)
+// The products of 15 (08-2, R23), each computed by core/vectors.h's one formula, never trapping: the destination,
+// written whole, then the two sources. `quaternion_multiply` two `quat`s, a `quat`; `quaternion_rotate` a `quat` and a
+// `vec3`, a `vec3`; `matrix_vector` a matrix and a vector of its count, that vector's type; `matrix_multiply` two
+// matrices of one type, that type; `matrix_resize` the destination and one matrix of the other size, `mat3(m4)` and
+// `mat4(m3)` (U6). Every other operation of a `quat` or a matrix is a vector operation over its components, 4, 9 or
+// 16 of them, its places the `quat`'s or the matrix's.
+PYCO_SCRIPT_OPERATION(quaternion_multiply, "quaternion_multiply", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(quaternion_rotate, "quaternion_rotate", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(matrix_vector, "matrix_vector", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(matrix_multiply, "matrix_multiply", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(matrix_resize, "matrix_resize", vector_call, none, 0, none)
 // A struct moved whole (R3): the destination gets the source's leaves, and the source is left zero, a string in it
 // "", so its counts move with it and none changes.
 PYCO_SCRIPT_OPERATION(move, "move", move, none, 0, none)

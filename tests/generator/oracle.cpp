@@ -110,13 +110,16 @@ static bool _runs_alike(const allocator_t *allocator, const ir::program_t *ir, u
     // The entry's bytecode parameters each a zero, a struct parameter's or result's an address its caller gives (R10).
     core::array_t<uint64_t> arguments = {.allocator = allocator};
     alike = alike && differential::entry_arguments(bytecode::program(program), entry, &arguments);
+    uint64_t evaluator_before = report->work.evaluator.made;
     evaluator::ran_t evaluated_ran = alike ? differential::run_evaluator(&evaluated, bytecode::program(program), entry, {.data = arguments.data, .count = arguments.count},
                                                                           {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget, .unpaid = &report->work.evaluator_unpaid.made, .unpaid_limit = report->work.evaluator_unpaid.limit}, &outcome,
                                                                           evaluator::mode_t::trusting)
                                            : evaluator::ran_t::ran;
     alike = alike && evaluated_ran == evaluator::ran_t::ran;
     alike = alike && differential::same(&expected, &outcome, &difference);
-    differential::compared_t compared = alike ? differential::vm_alike(allocator, program, entry, {.data = arguments.data, .count = arguments.count}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, core::peak_bytes(&evaluated), &difference, &report->work)
+    uint64_t evaluator_made = report->work.evaluator.made - evaluator_before; // the run's own, for AQ293's judgement
+    differential::compared_t compared = alike ? differential::vm_alike(allocator, program, entry, {.data = arguments.data, .count = arguments.count}, {.recursion_limit = limits.recursion_limit, .step_budget = limits.step_budget}, &outcome, core::peak_bytes(&evaluated), &difference, &report->work,
+                                                                       evaluator_made)
                                               : differential::compared_t::alike;
     alike = alike && compared == differential::compared_t::alike;
     core::destroy(&arguments);

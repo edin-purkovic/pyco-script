@@ -900,9 +900,92 @@ namespace pyco_script
             // laid out as C's array of them; uncounted, and plain, compared by its bytes, where its components are
             // int32 (R1). Its rows read and write it through its slot's address (R19, R23).
             vector,
+            // A `quat` (plans/005-data 08-2, R2): four float32 fields, `x y z w`; uncounted, and not plain. Its rows
+            // are the vectors' of four components, and its two products' (R23).
+            quaternion,
+            // A matrix, `mat3` or `mat4` (R2): three or four fields, its columns, each an earlier float32 vector record
+            // of its own count, column by column as C's arrays; uncounted, and not plain. Its component-wise rows are
+            // the vectors' of 9 or 16 components, and its products' and its resize's of their own (R23).
+            matrix,
         };
 
-        constexpr uint32_t RECORD_KIND_COUNT = 9;
+        constexpr uint32_t RECORD_KIND_COUNT = 11;
+
+        // A record's shape, how its slot is laid out and walked (AQ295). A place that decides by a record's kind beyond
+        // the one kind it admits takes its shape, naming the shapes it takes, and this switch names every kind with no
+        // default, so a kind added is a compile error here and never falls through a list of what a kind is not (as
+        // `vector`, `quaternion` and `matrix` fell through the verifier's list of what a payload may not be).
+        enum class record_shape_t : uint32_t
+        {
+            fields,      // a struct, a vector, a `quat`, a matrix: its fields in order, each at its offset
+            word,        // a string, an array, a map: one counted word
+            view,        // a span: two words, a view of elements another owns, counted nowhere
+            enumeration, // a tag, then its cases' payloads at one offset
+            optional,    // its payload, then its presence
+            fixed,       // its element, `length` times in place
+        };
+
+        constexpr record_shape_t record_shape(record_kind_t kind)
+        {
+            switch (kind)
+            {
+            case record_kind_t::structure:
+            case record_kind_t::vector:
+            case record_kind_t::quaternion:
+            case record_kind_t::matrix:
+                return record_shape_t::fields;
+            case record_kind_t::string:
+            case record_kind_t::array:
+            case record_kind_t::map:
+                return record_shape_t::word;
+            case record_kind_t::span:
+                return record_shape_t::view;
+            case record_kind_t::enumeration:
+                return record_shape_t::enumeration;
+            case record_kind_t::optional:
+                return record_shape_t::optional;
+            case record_kind_t::fixed:
+                return record_shape_t::fixed;
+            }
+            return record_shape_t::fields; // past RECORD_KIND_COUNT, which the verifier refuses (`record_kind`)
+        }
+
+        // Whether a record of `shape` holds its fields in its own bytes, so a counted field makes it counted and its
+        // bytes may be plain: a struct-like one's, an enum's, an optional's, a fixed array's; never a word's (counted
+        // where it stands, its fields types, no place) nor a span's (a view of another's). Every shape named (AQ295).
+        constexpr bool record_holds_fields(record_shape_t shape)
+        {
+            switch (shape)
+            {
+            case record_shape_t::fields:
+            case record_shape_t::enumeration:
+            case record_shape_t::optional:
+            case record_shape_t::fixed:
+                return true;
+            case record_shape_t::word:
+            case record_shape_t::view:
+                return false;
+            }
+            return false;
+        }
+
+        // Whether a constant may be of `shape`: any but a span's, a caller's temporary alone (07 R23). Every shape
+        // named (AQ295).
+        constexpr bool record_may_be_constant(record_shape_t shape)
+        {
+            switch (shape)
+            {
+            case record_shape_t::fields:
+            case record_shape_t::word:
+            case record_shape_t::enumeration:
+            case record_shape_t::optional:
+            case record_shape_t::fixed:
+                return true;
+            case record_shape_t::view:
+                return false;
+            }
+            return false;
+        }
 
         // A span's slot (R28), as the VM's rows write it and read it.
         struct span_slot_t

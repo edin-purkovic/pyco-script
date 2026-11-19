@@ -12,6 +12,15 @@ constexpr uint64_t GENERATOR_INPUT_MILLISECONDS = 10000;
 // The input `--planted-slow-input=K` makes spin past that bound, on the processor, so the bound's check is held by a
 // ctest entry (pyco-script-generator-hang-is-bounded); UINT32_MAX when none.
 extern uint32_t planted_slow_input;
+// The most programs every_production_compiles draws before every production and construct is written (AQ292):
+// over twice the most its measure saw (`--production-needs=1000`, 005-08-2, 1,000 seeds from 9571155847780494115 on
+// `debug`, with 08-2's quaternions and matrices): least 42, median 128, most 543 (seed 3962475543636082139); the last
+// written most often array reference loops (157), bound indexes (143) and lent passed over (122).
+constexpr uint32_t PRODUCTIONS_BOUND = 1100;
+// `--production-needs=N`: every_production_compiles measures N seeds' needs instead of judging (AQ292).
+extern uint32_t production_needs_seeds;
+// `--work-ratios`: generated_programs_run_alike gives AQ293's measure, every VM run's ratio over its evaluator's run.
+extern bool work_ratios_measure;
 // The fewest programs whose mix the fuzz holds to most returning (R2). About 9 in 100 do not return (003-10-1's 500k,
 // E9909 and the traps), so 20 programs, all guarded, fail it by chance about 3 times in a million.
 constexpr uint32_t MIX_PROGRAMS_LEAST = 20;
@@ -49,3 +58,5 @@ void a_twins_entry_replays_as_a_side_pair(pyco_script::test::context_t *context)
 void a_corpus_file_holds_every_file_of_its_program(pyco_script::test::context_t *context);
 void the_oracle_reports_each_fault(pyco_script::test::context_t *context);
 void a_refused_message_copy_ends_as_its_trap(pyco_script::test::context_t *context);
+void a_hosted_run_is_held_to_the_oracle(pyco_script::test::context_t *context);
+void a_rare_production_is_drawn_for(pyco_script::test::context_t *context);

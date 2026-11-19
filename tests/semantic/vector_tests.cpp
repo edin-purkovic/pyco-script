@@ -192,3 +192,33 @@ void a_bit_cast_of_no_scalar_is_e0318(test::context_t *context)
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }
+
+void quaternions_and_matrices_check_as_15_says(test::context_t *context)
+{
+    // 005/08-2: `quat` and the matrices in the checker. R3's one rule with no splat for either (E1504), a matrix's
+    // columns each its own size (E0506), a `quat` or a matrix as a vector's argument E0310; U3's names (`q.r` E1503),
+    // a `mat3`'s `c3` E1503 and a matrix's letter E0604; R6 and R7's table: `v * m` E0301 with its note, `%` on a
+    // `quat` E0302, `f / q` and `q * vec4` E0301, `m *= v` and `q *= v` E0301 (AQ289), and R9's two of one row
+    // type of one type; `min` on vectors alone (15). Then every form R3 and U6 accept, and constants folded through
+    // the routine, compiling clean.
+    const program_case_t PROGRAMS[] = {
+        _one("a quat's splat", "main :: function() quat {\n    return quat(0.5)\n}\n", "E1504 main.pyco:2 `quat(0.5)`\n  note `quat` takes 4 components (no one value for all of them), or a `quat`; 1 is given\n"),
+        _one("a matrix's splat", "main :: function() mat3 {\n    return mat3(2.0)\n}\n", "E1504 main.pyco:2 `mat3(2.0)`\n  note `mat3` takes 3 columns of `vec3`, or a matrix (no one value for all of them); 1 is given\n"),
+        _one("a matrix of too few columns", "main :: function() mat3 {\n    return mat3(vec3(1.0), vec3(2.0))\n}\n", "E1504 main.pyco:2 `mat3(vec3(1.0), vec3(2.0))`\n  note `mat3` takes 3 columns of `vec3`, or a matrix (no one value for all of them); 2 are given\n"),
+        _one("a matrix's column of another size", "main :: function() mat3 {\n    return mat3(vec3(1.0), vec4(2.0), vec3(1.0))\n}\n", "E0506 main.pyco:2 `vec4(2.0)`\n  note `mat3` takes `vec3` columns, not `vec4`\n"),
+        _one("a quat as a vector's argument", "main :: function() vec4 {\n    q := quat{}\n    return vec4(q)\n}\n", "E0310 main.pyco:3 `q`\n  note a `quat` is no argument of a constructor; read its components as `q.xyzw`\n"),
+        _one("a quat's color names", "main :: function() float {\n    q := quat{}\n    return q.r\n}\n", "E1503 main.pyco:3 `r`\n  note a `quat`'s components are `x y z w`: a quaternion is no color\n"),
+        _one("a mat3's fourth column", "main :: function() vec3 {\n    m := mat3{}\n    return m.c3\n}\n", "E1503 main.pyco:3 `c3`\n  note a `mat3`'s columns are `c0`, `c1` and `c2`\n"),
+        _one("a matrix's component letter", "main :: function() float {\n    m := mat3{}\n    return m.x\n}\n", "E0604 main.pyco:3 `x`\n  note a `mat3`'s columns are `c0`, `c1` and `c2`\n"),
+        _one("v * m", "main :: function() vec3 {\n    m := mat3{}\n    return vec3(1.0) * m\n}\n", "E0301 main.pyco:3 `vec3(1.0) * m`\n  label main.pyco:3 `vec3(1.0)` this is `vec3`\n  label main.pyco:3 `m` this is `mat3`\n  note `v * m` has no meaning here: write `m * v`, or `math.transpose(m) * v` for the row vector's product\n"),
+        _one("a quat's remainder", "main :: function() quat {\n    q := quat{}\n    return q % 2.0\n}\n", "E0302 main.pyco:3 `q % 2.0`\n"),
+        _one("a scalar divided by a quat", "main :: function() quat {\n    q := quat{}\n    return 2.0 / q\n}\n", "E0301 main.pyco:3 `2.0 / q`\n  label main.pyco:3 `2.0` this is `float`\n  label main.pyco:3 `q` this is `quat`\n"),
+        _one("a quat times a vec4", "main :: function() vec4 {\n    q := quat{}\n    return q * vec4(1.0)\n}\n", "E0301 main.pyco:3 `q * vec4(1.0)`\n  label main.pyco:3 `q` this is `quat`\n  label main.pyco:3 `vec4(1.0)` this is `vec4`\n"),
+        _one("m *= v (AQ289)", "main :: function() mat3 {\n    m := mat3{}\n    m *= vec3(1.0)\n    return m\n}\n", "E0301 main.pyco:3 `m *= vec3(1.0)`\n  label main.pyco:3 `m` this is `mat3`\n  label main.pyco:3 `vec3(1.0)` this is `vec3`\n"),
+        _one("q *= v (AQ289)", "main :: function() quat {\n    q := quat{}\n    q *= vec3(1.0)\n    return q\n}\n", "E0301 main.pyco:3 `q *= vec3(1.0)`\n  label main.pyco:3 `q` this is `quat`\n  label main.pyco:3 `vec3(1.0)` this is `vec3`\n"),
+        _one("a distinct quat times a quat (R9)", "rotation :: distinct quat\n\nmain :: function() rotation {\n    r := rotation(quat{})\n    return r * quat{}\n}\n", "E0301 main.pyco:5 `r * quat{}`\n  label main.pyco:5 `r` this is `rotation`\n  label main.pyco:5 `quat{}` this is `quat`\n"),
+        _one("min of matrices (15: vectors alone)", "main :: function() mat3 {\n    return min(mat3{}, mat3{})\n}\n", "E0506 main.pyco:2 `mat3{}`\n"),
+        _one("every form R3 and U6 accept, and constants folded", "TURN :: quat(0.0, 0.0, 1.0, 0.0)\nTWICE :: TURN * TURN\nMOVED :: mat4{} * vec4(1.0, 2.0, 3.0, 1.0)\nSMALL :: mat3(mat4{})\n\nposition :: distinct vec3\n\nmain :: function() (quat, quat, vec4, mat3, mat4, position, float) {\n    axis := vec3(0.0, 0.0, 1.0)\n    made := quat(axis, 0.0)\n    four := quat(vec4(1.0))\n    big := mat4(mat3{})\n    p := position(vec3(1.0))\n    moved := mat3{} * p\n    return made * four, TWICE, MOVED, SMALL, big, moved, -TURN.z\n}\n", ""),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}

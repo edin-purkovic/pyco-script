@@ -101,6 +101,8 @@ The note of a stage that measures sets the three side by side.
 | a nested default at the inline bytes, `constants/` | `copied_under(n int) int` | 700000 | 20, 210 | 10, 55 |
 | a nested default past them | `copied_over(n int) int` | 200000 | 20, 210 | 10, 55 |
 | 10,000 particles moved, `vec3` | `particles(steps int) uint32` | 2000 | 4, 941628277 | 2, 2892580877 |
+| `m * v`, a `mat4` times 1,000 `vec4`s, `matrices/` | `transforms(rounds int) uint32` | 3000 | 4, 2157707845 | 2, 3449553477 |
+| `m * r`, 100 `mat4`s times one | `compositions(rounds int) uint32` | 21000 | 4, 129708389 | 2, 1681600869 |
 
 - **Full sizes:** each is the least at which the plain C++ reference takes 10 ms or more and Pyco Script optimized 1 s
   or less, on `release` at 11-1 (Apple M4 Pro). The auditor's preview sizes were the start, and five were raised: tak
@@ -121,7 +123,13 @@ The note of a stage that measures sets the three side by side.
   holds each float to C++'s bits. Every constant is a binary fraction, so no literal rounds. Sized by the rule above
   from Q6's C++ figure, 2.84 ms for 500 steps (`snapshots/005-08-1-plan.md`), so 2,000; alone on `release` in
   005-08-1d's windows the C++ reference took 10.24 to 10.38 ms at 2,000. Its ctest results are the implementor's run
-  of the references at 08-1d.
+  of the references at 08-1d, and the auditor's own reference, written from `particles.pyco`, agrees at both sizes.
+- **The matrix kernels** (plans/005-data 08-2, Q6's transform and composition), `matrices/matrices.pyco`: `m * v`,
+  a `mat4` times each of 1,000 `vec4`s, and `m * r`, each of 100 `mat4`s times one turn, n rounds, each product
+  summed into a `vec4` (two columns to a sum for `m * r`), then FNV-1a over the sums' bits. The C++ references sum
+  each product's components in 15's order. Sized by the rule above from Q6's C++ figures, 3.39 ms for a million
+  `m * v` and 1.17 ms for 250,000 `m * r` (`snapshots/005-08-1-plan.md`), so 3,000 and 21,000 rounds, until a stage's
+  run alone measures them. Their ctest results are the implementor's run of the references at 08-2.
 - **The ctest sizes' results** are the auditor's run of the references, and the runner checks them against the
   references at every run.
 - **The second size** gives another result, so a reference folded on a constant input is found as a result, not by

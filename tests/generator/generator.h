@@ -98,7 +98,8 @@ namespace pyco_script
         constexpr uint32_t FEATURE_ARRAYS = 1u << 28;         // dynamic arrays by value, their rows and their `for` (005/06-1)
         constexpr uint32_t FEATURE_MAPS = 1u << 29;           // maps by value, their rows, `==`, text and `for` (005/07-1)
         constexpr uint32_t FEATURE_VECTORS = 1u << 30;        // the vector family, float and integer (005/08 Q14)
-        constexpr uint32_t FEATURE_ALL = (1u << 31) - 1;
+        constexpr uint32_t FEATURE_MATH = 1u << 31;           // 21's `math` in the root, its functions on scalars (005/09 Q15)
+        constexpr uint32_t FEATURE_ALL = UINT32_MAX; // every bit a feature, FEATURE_MATH the 32nd (005/09)
 
         struct options_t
         {

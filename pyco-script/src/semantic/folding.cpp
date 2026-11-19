@@ -411,6 +411,11 @@ namespace pyco_script
             case built_in_t::none:
             case built_in_t::assertion:
             case built_in_t::must:
+#define PYCO_SCRIPT_MATH_FUNCTION(name, shapes, note, half) case built_in_t::math_##name: // never folded (18)
+#define PYCO_SCRIPT_MATH_CONSTANT(name, float32_bits, float64_bits)
+#include "math.inc"
+#undef PYCO_SCRIPT_MATH_FUNCTION
+#undef PYCO_SCRIPT_MATH_CONSTANT
                 break;
             }
             PYCO_SCRIPT_ASSERT(false, "a scalar function");

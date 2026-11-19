@@ -1976,7 +1976,52 @@ static void _matrix_of_scalars(bytecode::program_t *program)
     _record_words(program)[bytecode::_RECORD_WORDS * 0 + 2] = static_cast<uint32_t>(bytecode::record_kind_t::matrix);
 }
 
+// 21's `vector_math` (005/09 R17): its function past the routine's, which is `math_code`; or `floor`, which takes one
+// source, with the base row's `c` kept, which is `vector_row`.
+static void _vector_math_past_its_functions(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[16], 3, _primary_code(opcode_t::vector_math));
+    _set_byte(&_code(program, 0)[17], 3, core::MATH_FUNCTION_COUNT);
+}
+
+static void _vector_math_of_one_with_a_c(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[16], 3, _primary_code(opcode_t::vector_math));
+    _set_byte(&_code(program, 0)[17], 3, static_cast<uint32_t>(core::math_function_t::floor));
+}
+
+// AQ306: the slot walk reads a vector row's sources by vector_source_registers. The base's s2 left unwritten (its
+// `zero` at 12 made s1's again); then a `mix` of s1, s1 and s2 reads s2 as its third source, `d`; and a `vector_dot`
+// into r2, which held s2's reference, is no write of s2, so the load through r4 (made s2's) reads it unwritten.
+static void _s2_unwritten(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[12], 1, 1);
+}
+
+static void _vector_mix_of_an_unwritten_third(bytecode::program_t *program)
+{
+    _s2_unwritten(program);
+    _set_byte(&_code(program, 0)[16], 3, _primary_code(opcode_t::vector_math));
+    _set_byte(&_code(program, 0)[16], 2, 1);
+    _code(program, 0)[17] = 1u | 3u << 8 | 2u << 16 | static_cast<uint32_t>(core::math_function_t::mix) << 24;
+}
+
+static void _vector_dot_over_a_reference(bytecode::program_t *program)
+{
+    _s2_unwritten(program);
+    _code(program, 0)[7] = 32;
+    _set_byte(&_code(program, 0)[16], 3, _primary_code(opcode_t::vector_dot));
+    _set_byte(&_code(program, 0)[16], 1, 2);
+    _set_byte(&_code(program, 0)[16], 2, 0);
+    _code(program, 0)[17] = 1u | 3u << 8;
+    _set_byte(&_code(program, 0)[18], 2, 4);
+}
+
 static const _rule_case_t VECTOR_CASES[] = {
+    {"a mix's third source unwritten (AQ306)", bytecode::rule_t::slot_unwritten, 0, 16, false, _vector_mix_of_an_unwritten_third},
+    {"a vector_dot's `a` no destination (AQ306)", bytecode::rule_t::slot_unwritten, 0, 18, false, _vector_dot_over_a_reference},
+    {"a vector_math's function past the routine's (005/09)", bytecode::rule_t::math_code, 0, 16, false, _vector_math_past_its_functions},
+    {"a vector_math of one source with a c (005/09)", bytecode::rule_t::vector_row, 0, 16, false, _vector_math_of_one_with_a_c},
     {"a vector row's count past 4", bytecode::rule_t::vector_row, 0, 16, false, _vector_count_past_four},
     {"a vector row's count of 1", bytecode::rule_t::vector_row, 0, 16, false, _vector_count_of_one},
     {"a vector row's d where it is no clamp", bytecode::rule_t::vector_row, 0, 16, false, _vector_d_where_no_clamp},

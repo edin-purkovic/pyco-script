@@ -340,7 +340,22 @@ namespace pyco_script
             bit_cast,
             assertion, // `assert` (04)
             must,      // `must` (08), an optional's value or a trap
+            // 21's `math` module, reached through an `import math` alone (semantic/math.inc, plans/005-data 09 Q1).
+#define PYCO_SCRIPT_MATH_FUNCTION(name, shapes, note, half) math_##name,
+#define PYCO_SCRIPT_MATH_CONSTANT(name, float32_bits, float64_bits)
+#include "math.inc"
+#undef PYCO_SCRIPT_MATH_FUNCTION
+#undef PYCO_SCRIPT_MATH_CONSTANT
         };
+
+        // A module name's `target_module` when it names 21's `math` (09 Q1), whose names are the checker's.
+        constexpr uint32_t MATH_MODULE = UINT32_MAX;
+
+        // Whether a built-in is one of `math`'s functions, which are in math.inc's order after `must`.
+        constexpr bool is_math_function(built_in_t built_in)
+        {
+            return built_in > built_in_t::must;
+        }
 
         // A struct's limits (005/01 R12): its fields (E9914), and its size, below 2^31 bytes as 06 lays it out (E9915);
         // and its nesting, bytecode::RECORD_DEPTH_MAXIMUM deep (R21, E9918).

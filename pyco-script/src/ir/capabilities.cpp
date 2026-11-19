@@ -21,7 +21,7 @@ namespace pyco_script
 {
     namespace ir
     {
-        static const char *const CAPABILITY_NAMES[CAPABILITY_COUNT] = {"int64", "float64", "traps", "counts", "recursion", "exits", "structs", "enums", "strings", "arrays", "maps"};
+        static const char *const CAPABILITY_NAMES[CAPABILITY_COUNT] = {"int64", "float64", "traps", "counts", "recursion", "exits", "structs", "enums", "strings", "arrays", "maps", "math"};
 
         core::string_view_t capability_name(uint32_t capability)
         {
@@ -295,6 +295,7 @@ namespace pyco_script
                     const edge_t &passed = row.edges.data[edge];
                     capabilities |= _values_capabilities(program, row, row.arguments.data + passed.first_argument, passed.argument_count);
                 }
+                capabilities |= is_math_operation(held.opcode) ? CAPABILITY_MATH : 0;
                 capabilities |= held.access_count > 0 ? CAPABILITY_STRUCTURES : 0;
                 for (uint32_t access = 0; access < held.access_count; access++)
                 {

@@ -240,6 +240,30 @@ namespace pyco_script
             type_t type = type_t::int64;
             switch (info.format)
             {
+            case format_t::math_call:
+            case format_t::integer_division:
+                // `math_float32 r1, r2, r3, r4, function 11`, `integer_division r1, r2, r3, function 0, kind 3`.
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.b);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.c);
+                if (info.format == format_t::math_call)
+                {
+                    _text(disassembly, core::text(", "));
+                    _register(disassembly, math_d_of(instruction));
+                    _text(disassembly, core::text(", function "));
+                    _unsigned(disassembly, math_function_of(instruction));
+                }
+                else
+                {
+                    _text(disassembly, core::text(", function "));
+                    _unsigned(disassembly, division_function_of(instruction));
+                    _text(disassembly, core::text(", kind "));
+                    _unsigned(disassembly, division_kind_of(instruction));
+                }
+                return;
             case format_t::abc:
             case format_t::abc_count:
             case format_t::abcd:
@@ -667,6 +691,22 @@ namespace pyco_script
                 // (plans/005-data 08 R23): its registers by its row, then its count or its lanes.
                 _text(disassembly, core::text(" "));
                 _register(disassembly, instruction.a);
+                if (instruction.opcode == opcode_t::vector_math)
+                {
+                    // `vector_math r1, r2, r3, r4, n 3, function 11`: its sources by its code (005/09).
+                    uint8_t sources[3] = {};
+                    uint32_t count = vector_source_registers(instruction, sources);
+                    for (uint32_t source = 0; source < count; source++)
+                    {
+                        _text(disassembly, core::text(", "));
+                        _register(disassembly, sources[source]);
+                    }
+                    _text(disassembly, core::text(", n "));
+                    _unsigned(disassembly, vector_count_of(instruction));
+                    _text(disassembly, core::text(", function "));
+                    _unsigned(disassembly, vector_function_of(instruction));
+                    return;
+                }
                 _text(disassembly, core::text(", "));
                 _register(disassembly, instruction.b);
                 if (vector_c_of(instruction.opcode) != vector_c_t::none)

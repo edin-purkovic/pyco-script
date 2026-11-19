@@ -567,6 +567,10 @@ Each entry runs in Pyco Script's floating-point environment, round to nearest wi
 compiler folds has the bits a run of it gives. The host's environment is restored when the entry returns or traps, and
 when the compilation ends. Host functions called from a script run in Pyco Script's environment. A batch switches once.
 
+A NaN a host reads, as a result or in memory a script wrote, has an unspecified sign and payload: two machines, or two
+optimization levels, may give NaNs of different bits, and nothing at the boundary makes them alike. Every other bit of
+every value is the same everywhere. A script can't tell one NaN from another ([03](03-scalars-and-operators.md#floats)).
+
 ### Steps and depth
 
 The two limits a host sets on an entry ([05](05-functions.md#limits-the-host-sets)) are counted as the source writes the

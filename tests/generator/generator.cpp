@@ -66,6 +66,25 @@ namespace pyco_script
             {opcode_t::saturating_convert, operand_types_t::numeric, shape_t::deliberate, guard_t::none, "saturating_convert", trap_t::none},
             {opcode_t::wrapping_convert, operand_types_t::integers, shape_t::deliberate, guard_t::none, "wrapping_convert", trap_t::none},
             {opcode_t::bit_cast, operand_types_t::numeric, shape_t::deliberate, guard_t::none, "bit_cast", trap_t::none},
+            // 21's `math` (005/09 Q15), in the root alone, which imports it: each function on its scalars, an integer
+            // division's divisor kept from zero as `/`'s is (1..7, so never -1), or zero where traps are planted.
+            {opcode_t::math_floor, operand_types_t::floats, shape_t::call_one, guard_t::none, "math.floor", trap_t::none},
+            {opcode_t::math_ceil, operand_types_t::floats, shape_t::call_one, guard_t::none, "math.ceil", trap_t::none},
+            {opcode_t::math_trunc, operand_types_t::floats, shape_t::call_one, guard_t::none, "math.trunc", trap_t::none},
+            {opcode_t::math_round, operand_types_t::floats, shape_t::call_one, guard_t::none, "math.round", trap_t::none},
+            {opcode_t::math_sqrt, operand_types_t::floats, shape_t::call_one, guard_t::none, "math.sqrt", trap_t::none},
+            {opcode_t::math_fract, operand_types_t::floats, shape_t::call_one, guard_t::none, "math.fract", trap_t::none},
+            {opcode_t::math_sign, operand_types_t::floats, shape_t::call_one, guard_t::none, "math.sign", trap_t::none},
+            {opcode_t::math_radians, operand_types_t::floats, shape_t::call_one, guard_t::none, "math.radians", trap_t::none},
+            {opcode_t::math_degrees, operand_types_t::floats, shape_t::call_one, guard_t::none, "math.degrees", trap_t::none},
+            {opcode_t::math_mod, operand_types_t::floats, shape_t::call_two, guard_t::none, "math.mod", trap_t::none},
+            {opcode_t::math_step, operand_types_t::floats, shape_t::call_two, guard_t::none, "math.step", trap_t::none},
+            {opcode_t::math_mix, operand_types_t::floats, shape_t::call_three, guard_t::none, "math.mix", trap_t::none},
+            {opcode_t::math_smoothstep, operand_types_t::floats, shape_t::call_three, guard_t::none, "math.smoothstep", trap_t::none},
+            {opcode_t::div_floor, operand_types_t::integers, shape_t::call_two, guard_t::divisor, "math.div_floor", trap_t::division_by_zero},
+            {opcode_t::mod_floor, operand_types_t::integers, shape_t::call_two, guard_t::divisor, "math.mod_floor", trap_t::division_by_zero},
+            {opcode_t::div_euclid, operand_types_t::integers, shape_t::call_two, guard_t::divisor, "math.div_euclid", trap_t::division_by_zero},
+            {opcode_t::mod_euclid, operand_types_t::integers, shape_t::call_two, guard_t::divisor, "math.mod_euclid", trap_t::division_by_zero},
         };
 
         core::view_t<const production_t> productions()
@@ -1173,6 +1192,12 @@ namespace pyco_script
 
         static bool _allowed(const _state_t *state, const production_t &production)
         {
+            if (ir::is_math_operation(production.opcode))
+            {
+                // The root's import is the only one; and never in a folded twin, a constant expression, where a `math`
+                // call runs at compile time (18), which is M4b's (V15).
+                return _has(state, FEATURE_MATH) && state->module == 0 && state->twin == _twin_mode_t::none;
+            }
             switch (production.opcode)
             {
             case opcode_t::bit_and:
@@ -1348,11 +1373,25 @@ namespace pyco_script
             case shape_t::call_two:
             case shape_t::call_three:
             {
+                // An integer division of 21's (005/09): its divisor guarded or planted as `/`'s is.
+                bool divides = production.guard == guard_t::divisor;
+                planted = divides && _planted(state, production);
                 _write(state, production.spelling);
                 _write(state, "(");
                 varying = _expression(state, type, depth - 1);
                 _write(state, ", ");
-                varying = _operand(state, type, depth - 1) || varying;
+                if (divides)
+                {
+                    _write(state, planted ? "(" : "((");
+                    bool second = _expression(state, type, depth - 1);
+                    _write(state, planted ? " & 0)" : " & 7) | 1)");
+                    varying = varying || second;
+                    trap_varies = second; // a constant zero divisor is E0306, so a planted one must vary
+                }
+                else
+                {
+                    varying = _operand(state, type, depth - 1) || varying;
+                }
                 if (production.shape == shape_t::call_three)
                 {
                     _write(state, ", ");
@@ -3389,6 +3428,19 @@ namespace pyco_script
                           "    for item in items {\n        total = total ^ bit_cast[int](item.at.x) ^ bit_cast[int](item.at.y) ^ item.tag\n    }\n");
             // Its quaternions and matrix from its own values (08-2), so the family draws nothing more.
             _write(state, "    q := quat(vec3(a.x, a.y, s), b.x)\n    r := quat(vec3(b.y, s, c.x), d.y)\n");
+            // 21's `math` on its vectors and quaternions (005/09 Q15), each shape once: every component-wise function,
+            // a scalar standing for a vector where U3 allows it, `cross` of a `vec3`, the three that give a `float`,
+            // and a `quat`'s `mix`, `dot` and `normalize`; folded into `total` by their bits.
+            if (_has(state, FEATURE_MATH))
+            {
+                _write(state, "    mv := math.floor(c) + math.ceil(c) + math.trunc(c) + math.round(c) + math.fract(c) + math.sign(c) + math.sqrt(abs(c)) + math.radians(c)\n"
+                              "    mv += math.degrees(c) + math.mod(c, b) + math.mod(c, 2.0) + math.step(b, c) + math.step(0.5, c) + math.mix(a, b, c) + math.mix(a, b, s)\n"
+                              "    mv += math.smoothstep(a, b, c) + math.smoothstep(0.0, 1.0, c) + math.normalize(c)\n");
+                _write(state, n == 3 ? "    mv += math.cross(a, b)\n" : "");
+                _write(state, "    mq := math.normalize(math.mix(q, r, s))\n    ms := math.dot(a, b) + math.length(c) + math.distance(a, b) + math.dot(q, r)\n"
+                              "    total = total ^ bit_cast[int](mv.x) ^ bit_cast[int](mv.y) ^ bit_cast[int](ms) ^ bit_cast[int](mq.w)\n");
+                _count(state, construct_t::vector_call);
+            }
             _write(state, state->matrix_size == 4 ? "    v := vec4(a.x, b.y, s, c.y)\n    m := mat4(v, v * 2.0, v + vec4(1.0), -v)\n"
                                                   : "    v := vec3(a.x, b.y, s)\n    m := mat3(v, v * 2.0, v + vec3(1.0))\n");
             // Each construction read through a selector before it is held (AQ294): a conversion, a built-in's result,
@@ -7785,7 +7837,9 @@ namespace pyco_script
                 _write_name(state, "import m_", module);
                 _write(state, "\n");
             }
-            _write(state, modules > 0 ? "\n" : "");
+            // 21's `math` (005/09 Q15): imported by the root alone, and used by `main` at least once, so W1701 never.
+            _write(state, _has(state, FEATURE_MATH) ? "import math\n" : "");
+            _write(state, modules > 0 || _has(state, FEATURE_MATH) ? "\n" : "");
             _write_constants(state, 0);
             _write_type_definitions(state);
             // The structs first, so a payload may hold one.
@@ -7862,6 +7916,13 @@ namespace pyco_script
             }
             _write(state, state->main_result_count > 1 ? ") {\n" : " {\n");
             state->indent = 1;
+            if (_has(state, FEATURE_MATH))
+            {
+                _write_indent(state);
+                uint32_t first = _here(state);
+                _write(state, "_ = math.floor(0.5)\n");
+                _record(state, first, range_kind_t::statement, {});
+            }
             // The recursive function, by its guarded call, and the pressure function, whose values are all read.
             for (uint32_t index = 0; index < state->functions.count && state->kept; index++)
             {

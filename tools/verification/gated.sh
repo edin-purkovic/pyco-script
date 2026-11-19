@@ -3,6 +3,9 @@
 # AQ159): it takes a slot before it starts and gives it back at its end, however it ends, so development work and the
 # drivers are counted in one place. Its start and end go to the log with the machine's state. A build should name its
 # directory by its absolute path (`cmake --build <tree>/build/debug -j 4`), so an ungated one is seen by path too.
+# The group is what the run waits beside (AQ298): `dev` for a development build or suite, `measure` for a long
+# results-only measure, so a debug build never waits behind it in `dev`'s one slot, and `long-build` for long_start.sh's
+# builds; the long fuzzes' processes are `long-fuzz`, through long_fuzzes.py.
 # Usage: bash tools/verification/gated.sh <log> <what> <group> <limit> <command...>, e.g.
 #   bash tools/verification/gated.sh $S/dev.log "build semantic" dev 1 cmake --build $PWD/build/debug -j 4 --target ...
 set -u

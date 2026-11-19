@@ -124,6 +124,7 @@ PYCO_SCRIPT_RULE(span_remade, "a make or a slice writes a span's memory slot tha
 PYCO_SCRIPT_RULE(span_touched, "a row other than a slice, a call and a move reads a span's memory slot, a make among them")
 PYCO_SCRIPT_RULE(span_writable, "a call passes a span made read-only to a `&mutable` parameter, or a writable slice is made from one")
 PYCO_SCRIPT_RULE(vector_row, "a vector row's count, lanes, or a byte its row does not read is not as its row takes them (plans/005-data 08 R23)")
+PYCO_SCRIPT_RULE(math_code, "a math row's function is none its routine has, a division's kind is no integer type, or an operand its function does not take is not register 0 (plans/005-data 09 R17)")
 
 // ---- each function's debug entries, with the block's flag (R12) -----------------------------------------------------
 PYCO_SCRIPT_RULE(debug_order, "a function's debug entries are not in strictly increasing order of their offsets")

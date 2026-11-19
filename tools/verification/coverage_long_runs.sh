@@ -14,9 +14,14 @@
 # said so, and its seed rerun. The bounds are compiled in (tests/spec/cases.h). Crash reports are counted by our
 # binaries' exact names.
 # Each process, and each merge, takes its slot through pyco-script's gate (gate.py, AQ159), group `long-fuzz` at
-# LONG_RUN_LIMIT (long_fuzzes.py's limit:N, 1 unless given), before it starts, and gives it back when it ends: a
+# LONG_RUN_LIMIT (long_fuzzes.py's limit:N, 1 unless given), or the gate's long-limit when one is written (AQ284,
+# read at each claim), before it starts, and gives it back when it ends: a
 # target's four processes, each with its own inputs, run that many at a time, so a smaller limit takes longer and runs
 # no fewer inputs, and no process gets more than its alarm was set for. The gate's waits are said in the log.
+# The hold now (gate.py, AQ305): each process's job looks for the hold's end mark every 5 seconds; when it is there the
+# job ends the process's group and the binary's process of its seed, says so, gives no verdict, and once its slot is
+# given again (the hold lifted) reruns the process whole with the same seed and files made afresh. A merge, minutes
+# long, ends at its boundary as before. long_fuzzes.py's `self-test coverage-hold` holds this on a planted binary.
 # Usage: bash tools/verification/coverage_long_runs.sh <log directory> <block inputs> <source inputs> <flight file>
 mkdir -p "$1" || exit 1
 W=$(cd "$1" && pwd)
@@ -102,17 +107,37 @@ for target in $TARGETS; do
         base=$W/${target}_$k
         rm -f $base.mapped $base.corpus $base.stdout $base.stderr $base.lldb
         : > $base.stdout
-        claim=$(python3 -I $GATE acquire "coverage long run ${target}_$k" long-fuzz $LIMIT $$ $LOG) || { echo "$(date '+%Y-%m-%d %H:%M:%S') ${target}_$k: NOT STARTED, the gate failed" >> $LOG; continue; }
+        claim=$(python3 -I $GATE acquire "coverage long run ${target}_$k" long-fuzz $(python3 -I $GATE long-limit-of $LIMIT) $$ $LOG) || { echo "$(date '+%Y-%m-%d %H:%M:%S') ${target}_$k: NOT STARTED, the gate failed" >> $LOG; continue; }
         flight add $out
         echo "$(date '+%Y-%m-%d %H:%M:%S') ${target}_$k: seed $seed, $inputs inputs" >> $LOG
         echo "${target}_$k:$seed" >> $SEEDS
         rm -f $base.rss
         (tail -n +1 -F $base.stdout 2>/dev/null | stamp > $out) &
         followers="$followers $!"
-        # The process and its slot's return in one background job, so the next process's claim waits for this one's end.
-        (perl -e 'setpgrp(0,0); alarm 10800; exec @ARGV' lldb --batch -o "process launch -o $base.stdout -e $base.stderr" -k "bt 32" -k quit -- $BIN ${target}_fuzzed_by_coverage --iterations=$inputs --case-seconds=0 --seed=$seed --fuzz-progress=$every --fuzz-mapped=$base.mapped --fuzz-corpus=$base.corpus < /dev/null > $base.lldb 2>&1
-         python3 -I $GATE release $claim
-         verdict $target $k
+        # The process and its slot's return in one background job, so the next process's claim waits for this one's end;
+        # while the hold has its end mark, the process is ended and rerun whole, its seed the same (AQ305).
+        (while true; do
+             perl -e 'setpgrp(0,0); alarm 10800; exec @ARGV' lldb --batch -o "process launch -o $base.stdout -e $base.stderr" -k "bt 32" -k quit -- $BIN ${target}_fuzzed_by_coverage --iterations=$inputs --case-seconds=0 --seed=$seed --fuzz-progress=$every --fuzz-mapped=$base.mapped --fuzz-corpus=$base.corpus < /dev/null > $base.lldb 2>&1 &
+             job=$!
+             ended=0
+             while kill -0 $job 2>/dev/null; do
+                 if python3 -I $GATE ends; then
+                     kill -KILL -$job 2>/dev/null
+                     pkill -9 -f -- "^$BIN ${target}_fuzzed_by_coverage .*--seed=$seed "
+                     ended=1
+                     break
+                 fi
+                 sleep 5
+             done
+             wait $job
+             python3 -I $GATE release $claim
+             [ $ended = 1 ] || break
+             echo "$(date '+%Y-%m-%d %H:%M:%S') ${target}_$k: ended at the hold (gate.py hold now, AQ305): no verdict; rerun whole with seed $seed once the hold is lifted" >> $LOG
+             rm -f $base.mapped $base.corpus $base.stderr $base.lldb
+             : > $base.stdout
+             claim=$(python3 -I $GATE acquire "coverage long run ${target}_$k" long-fuzz $(python3 -I $GATE long-limit-of $LIMIT) $$ $LOG) || { echo "$(date '+%Y-%m-%d %H:%M:%S') ${target}_$k: NOT RERUN, the gate failed" >> $LOG; ended=2; break; }
+         done
+         [ $ended = 2 ] || verdict $target $k
          flight remove $out) &
         runs="$runs $!"
     done
@@ -130,7 +155,7 @@ for target in $TARGETS; do
     done
     if [ -n "$corpora" ]; then
         out=$W/${target}_merge.log
-        claim=$(python3 -I $GATE acquire "coverage merge $target" long-fuzz $LIMIT $$ $LOG)
+        claim=$(python3 -I $GATE acquire "coverage merge $target" long-fuzz $(python3 -I $GATE long-limit-of $LIMIT) $$ $LOG)
         perl -e 'setpgrp(0,0); alarm 3600; exec @ARGV' lldb --batch -o "process launch -o $W/${target}_merge.stdout -e $W/${target}_merge.stderr" -k "bt 32" -k quit -- $BIN ${target}_fuzzed_by_coverage --case-seconds=0 --fuzz-merge=${corpora#,} --fuzz-corpus=$W/${target}_merged.corpus < /dev/null > $W/${target}_merge.lldb 2>&1
         cat $W/${target}_merge.stdout $W/${target}_merge.stderr | stamp > $out
         python3 -I $GATE release $claim

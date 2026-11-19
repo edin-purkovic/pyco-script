@@ -478,6 +478,11 @@ namespace pyco_script
             return is_matrix(program, type) ? matrix_count(program, type) * matrix_count(program, type) : 0;
         }
 
+        bool is_math_operation(opcode_t opcode)
+        {
+            return (opcode >= opcode_t::math_floor && opcode <= opcode_t::mod_euclid) || (opcode >= opcode_t::vector_math && opcode <= opcode_t::vector_distance);
+        }
+
         vector_shape_t vector_shape(opcode_t opcode)
         {
             switch (opcode)
@@ -515,6 +520,14 @@ namespace pyco_script
                 return vector_shape_t::product;
             case opcode_t::matrix_resize:
                 return vector_shape_t::resize;
+            case opcode_t::vector_math:
+                return vector_shape_t::math;
+            case opcode_t::vector_dot:
+            case opcode_t::vector_length:
+            case opcode_t::vector_distance:
+                return vector_shape_t::reduce;
+            case opcode_t::vector_normalize:
+                return vector_shape_t::unary;
             default:
                 return vector_shape_t::binary;
             }

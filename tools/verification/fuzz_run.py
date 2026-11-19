@@ -5,12 +5,64 @@
 # with a time limit, its survivors killed by path, and a timestamped progress log with a heartbeat every five minutes,
 # its verdict by lldb's output (processes.lldb_verdict, AQ118), and RUN ENDED last. A process that does not pass keeps
 # its whole output in `<log without .log>.output` (AQ153). long_fuzzes.py runs four of them per fuzz.
+# The hold now (gate.py, AQ305): when the gate's hold has its end mark, the run's group and its binary's processes are
+# ended within seconds, its log says so, no verdict is given, and it exits ENDED_AT_THE_HOLD, for its driver to rerun it
+# whole with the same seed once the hold is lifted. A process of no driver's (`--self-test`) proves that path on a
+# planted binary.
 # Usage: python3 -I tools/verification/fuzz_run.py <preset> <suite> <case> <iterations> <limit seconds> <log> [arg...]
 import os, signal, subprocess, sys, time
 
 sys.dont_write_bytecode = True  # no __pycache__ in the tree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gate  # noqa: E402
 import processes  # noqa: E402
+
+ENDED_AT_THE_HOLD = 3
+# How often the run looks for the hold's end mark, in seconds; its output is read at the same pace.
+POLL_SECONDS = 5
+
+if sys.argv[1:] == ["--self-test"]:
+    # A planted tree: these tools beside a binary that sleeps, run as a release spec suite under a gate of its own; the
+    # hold now set two seconds in. It must end at once with ENDED_AT_THE_HOLD, say so, give no verdict, and leave no
+    # process of the binary.
+    import shutil, tempfile
+    here = os.path.dirname(os.path.abspath(__file__))
+    work = tempfile.mkdtemp(prefix="fuzz_run_self_test_")
+    tools = os.path.join(work, "tools", "verification")
+    os.makedirs(tools)
+    for name in ("fuzz_run.py", "gate.py", "processes.py", "lldb_verdict.sh"):
+        shutil.copy(os.path.join(here, name), tools)
+    os.makedirs(os.path.join(work, "build", "release", "bin"))
+    planted = os.path.join(work, "build", "release", "bin", "pyco-script-spec-tests")
+    open(planted + ".c", "w").write("#include <unistd.h>\nint main(void) { sleep(120); return 0; }\n")
+    failures = []
+    if subprocess.run(["cc", "-o", planted, planted + ".c"], capture_output=True).returncode != 0:
+        failures.append("the planted binary did not build")
+    else:
+        environment = dict(os.environ, PYCO_SCRIPT_GATE=os.path.join(work, "gate"))
+        log_path = os.path.join(work, "run.log")
+        began = time.time()
+        run = subprocess.Popen([sys.executable, "-I", os.path.join(tools, "fuzz_run.py"), "release", "spec", "planted_case", "10", "600", log_path, "--seed=7"], env=environment, stdin=subprocess.DEVNULL)
+        time.sleep(2)
+        subprocess.run([sys.executable, "-I", os.path.join(tools, "gate.py"), "hold", "now"], env=environment, check=True)
+        status = run.wait(timeout=120)
+        text = open(log_path).read()
+        if status != ENDED_AT_THE_HOLD:
+            failures.append(f"it exited {status}, not {ENDED_AT_THE_HOLD}")
+        if text.count("ended at the hold") != 1:
+            failures.append("its log must say once that it ended at the hold")
+        if "lldb's verdict" in text:
+            failures.append("an ended run must give no verdict")
+        if time.time() - began > 30:
+            failures.append(f"it took {time.time() - began:.0f} s to end, not seconds")
+        if subprocess.run(["pgrep", "-f", planted], capture_output=True).returncode == 0:
+            failures.append("a process of the planted binary was left")
+            subprocess.run(["pkill", "-9", "-f", planted])
+    shutil.rmtree(work, ignore_errors=True)
+    for failure in failures:
+        print(f"fuzz_run self-test: FAILED: {failure}")
+    print("fuzz_run self-test: " + ("passed" if not failures else f"{len(failures)} failed"))
+    sys.exit(1 if failures else 0)
 
 preset, suite, case, iterations, limit, log_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5]), sys.argv[6]
 extra = sys.argv[7:]
@@ -39,12 +91,19 @@ started = time.time()
 process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", stdin=subprocess.DEVNULL, start_new_session=True, cwd=tree)
 output = []
 beat = started
+ended_at_the_hold = False
 while True:
     try:
-        out, _ = process.communicate(timeout=60)
+        out, _ = process.communicate(timeout=POLL_SECONDS)
         output.append(out)
         break
     except subprocess.TimeoutExpired:
+        if gate.hold_ends():
+            processes.kill_group(process.pid, signal.SIGKILL)
+            out, _ = process.communicate()
+            output.append(out)
+            ended_at_the_hold = True
+            break
         if time.time() - started > limit + 60:
             processes.kill_group(process.pid, signal.SIGKILL)
             out, _ = process.communicate()
@@ -56,6 +115,10 @@ while True:
             say(f"running, {time.time() - started:.0f} s")
 killed = reap()
 text = "".join(output)
+if ended_at_the_hold:
+    say(f"ended at the hold (gate.py hold now, AQ305) after {time.time() - started:.0f} s, {killed} process(es) of the binary ended: no verdict; its driver reruns it whole with the same seed")
+    say(f"RUN ENDED: {case} at the hold")
+    sys.exit(ENDED_AT_THE_HOLD)
 for line in text.split("\n"):
     # The suite's lines, and a fuzz's own failure lines ("the API fuzz, seed N, iteration M: ..."), which part 4's API
     # failure showed this filter dropping; and the coverage-guided engine's ("pyco-script-fuzzer: ..."), its end line

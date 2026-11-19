@@ -261,6 +261,12 @@ static const test::case_t CASES[] = {
     {"a_vector_operation_reads_its_sources_before_it_writes", a_vector_operation_reads_its_sources_before_it_writes},
     {"a_float_vectors_equality_is_ieee", a_float_vectors_equality_is_ieee},
     {"vector_conversions_trap_in_order", vector_conversions_trap_in_order},
+    {"the_rounding_functions_are_exact_and_keep_a_zeros_sign", the_rounding_functions_are_exact_and_keep_a_zeros_sign},
+    {"the_formula_functions_give_their_edge_table", the_formula_functions_give_their_edge_table},
+    {"radians_and_degrees_round_their_constants_once", radians_and_degrees_round_their_constants_once},
+    {"the_integer_functions_trap_as_division_does_and_keep_the_identity", the_integer_functions_trap_as_division_does_and_keep_the_identity},
+    {"the_vector_functions_follow_their_formulas", the_vector_functions_follow_their_formulas},
+    {"math_runs_with_no_fused_operation", math_runs_with_no_fused_operation},
     {"dominators_hold_on_random_graphs", dominators_hold_on_random_graphs},
 };
 

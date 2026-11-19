@@ -373,6 +373,31 @@ namespace pyco_script
                     *result = core::to_bits(core::wrapping_negate(value));
                     return core::scalar_trap_t::none;
                 }
+                else if constexpr (E == math_floor || E == math_ceil || E == math_trunc || E == math_round || E == math_sqrt)
+                {
+                    // 21's one-instruction functions (09 R6), core/math.h's: the target's instruction where it has one.
+                    if constexpr (E == math_floor)
+                    {
+                        *result = core::to_bits(core::math_floor(value));
+                    }
+                    else if constexpr (E == math_ceil)
+                    {
+                        *result = core::to_bits(core::math_ceil(value));
+                    }
+                    else if constexpr (E == math_trunc)
+                    {
+                        *result = core::to_bits(core::math_trunc(value));
+                    }
+                    else if constexpr (E == math_round)
+                    {
+                        *result = core::to_bits(core::math_round(value));
+                    }
+                    else
+                    {
+                        *result = core::to_bits(core::math_sqrt(value));
+                    }
+                    return core::scalar_trap_t::none;
+                }
                 else
                 {
                     static_assert(E == saturating_negate, "a unary operator or function");
@@ -570,6 +595,44 @@ namespace pyco_script
 
         // A vector row: its count, the second word's second byte, switched on to the fixed form for it, so each
         // length is straight-line code (R23); a swizzle moves its lanes, the third byte, their count the fourth.
+        // 21's `math` on a vector or a `quat` (09 R6, R15): core/math.h's routines on the rows' addresses, n the
+        // components; `vector_dot`, `vector_length` and `vector_distance` a float32 written to `a`; `vector_math` the
+        // function in the second word's top byte, its sources b, c and d as the function takes them (the verifier holds
+        // the others zero, and they are never read). Out of `_execute` with every vector row (R8), and out of
+        // `_vector_rows` too, a call from its case as 08's products are (AQ309): inlined there, core's routines grew
+        // its frame from 0x70 to 0x180 bytes and its stack accesses from 14 to 46, which every vector row's entry paid
+        // (`transforms` 1.066 of 47967a8's). tools/verification/handler_check.py holds `_vector_rows`' figures (R18).
+        template <opcode_t R>
+        PYCO_SCRIPT_NOINLINE static core::scalar_trap_t _vector_math(uint64_t *registers, uint32_t word, uint32_t second)
+        {
+            uint32_t count = (second >> 8) & 0xFF;
+            const void *b = reinterpret_cast<const void *>(registers[_b(word)]);
+            const void *c = reinterpret_cast<const void *>(registers[static_cast<uint8_t>(second)]);
+            if constexpr (R == opcode_t::vector_dot || R == opcode_t::vector_length || R == opcode_t::vector_distance)
+            {
+                float32_t made = R == opcode_t::vector_dot ? core::vector_dot(count, b, c) : R == opcode_t::vector_length ? core::vector_length(count, b) : core::vector_distance(count, b, c);
+                registers[_a(word)] = core::to_bits(made);
+            }
+            else
+            {
+                void *to = reinterpret_cast<void *>(registers[_a(word)]);
+                if constexpr (R == opcode_t::vector_normalize)
+                {
+                    core::vector_normalize(count, b, to);
+                }
+                else if constexpr (R == opcode_t::vector_cross)
+                {
+                    core::vector_cross(b, c, to);
+                }
+                else
+                {
+                    const void *d = reinterpret_cast<const void *>(registers[static_cast<uint8_t>(second >> 16)]);
+                    core::math_vector(static_cast<core::math_function_t>(second >> 24), count, b, c, d, to);
+                }
+            }
+            return core::scalar_trap_t::none;
+        }
+
         template <opcode_t R>
         static inline core::scalar_trap_t _vector_row(uint64_t *registers, uint32_t word, uint32_t second)
         {
@@ -586,6 +649,11 @@ namespace pyco_script
             else if constexpr (R == opcode_t::quaternion_multiply || R == opcode_t::quaternion_rotate || R == opcode_t::matrix_vector || R == opcode_t::matrix_multiply || R == opcode_t::matrix_resize)
             {
                 return _vector_product<R>(registers, word, second);
+            }
+            else if constexpr (R == opcode_t::vector_math || R == opcode_t::vector_normalize || R == opcode_t::vector_cross || R == opcode_t::vector_dot || R == opcode_t::vector_length ||
+                               R == opcode_t::vector_distance)
+            {
+                return _vector_math<R>(registers, word, second);
             }
             else
             {
@@ -618,6 +686,11 @@ namespace pyco_script
         template <opcode_t R>
         static inline core::scalar_trap_t _vector_row_narrow(uint64_t *registers, uint32_t word, uint32_t second)
         {
+            if constexpr (R == opcode_t::vector_math || R == opcode_t::vector_normalize || R == opcode_t::vector_cross || R == opcode_t::vector_dot || R == opcode_t::vector_length ||
+                          R == opcode_t::vector_distance)
+            {
+                return _vector_math<R>(registers, word, second); // never in place (R8): compiled, not reached
+            }
             switch ((second >> 8) & 0xFF)
             {
             case 2:
@@ -4425,6 +4498,16 @@ namespace pyco_script
             goto _vector_entry;                                                                               \
         }                                                                                                     \
     }
+// 21's coded rows (plans/005-data 09 R17, R8): out of `_execute`, run by `_vector_rows` as the vector rows are, an
+// integer division's trap left in `context->trap` as theirs.
+#define PYCO_SCRIPT_VM_BODY_math_call(format, page, result, operands, evaluation, kind, other) \
+    {                                                                                            \
+        goto _vector_entry;                                                                      \
+    }
+#define PYCO_SCRIPT_VM_BODY_integer_division(format, page, result, operands, evaluation, kind, other) \
+    {                                                                                                   \
+        goto _vector_entry;                                                                             \
+    }
 // A field's reference: its reference plus the offset, which the verifier holds to begin a record field (005/01 R22a).
 #define PYCO_SCRIPT_VM_BODY_memory_field(format, page, result, operands, evaluation, kind, other)               \
     {                                                                                                         \
@@ -5006,6 +5089,45 @@ namespace pyco_script
         // the call and return handlers kept the frame record on the stack (release [sp] 6 and 4, dd85112's 4 and 1),
         // the calls kernels 20 to 40% slower. tools/verification/handler_check.py holds the handlers' figures.
 
+        // 21's coded rows (09 R17): a scalar's formula function by its code, core::math_scalar, in the row's float
+        // type; an integer division by its code and kind, core's evaluator of core::integer_division, its trap the
+        // division's. The operands a code does not take are register 0, read and never used. A function of its own,
+        // called from `_vector_rows`' case, as `_vector_math` is (AQ309).
+        template <opcode_t R>
+        PYCO_SCRIPT_NOINLINE static core::scalar_trap_t _coded_row(uint64_t *registers, uint32_t word, uint32_t second)
+        {
+            uint64_t b = registers[_b(word)];
+            uint64_t c = registers[static_cast<uint8_t>(second)];
+            if constexpr (R == opcode_t::integer_division)
+            {
+                core::operation_t operation = static_cast<core::operation_t>(static_cast<uint32_t>(core::operation_t::div_floor) + ((second >> 8) & 0xFF));
+                core::scalar_kind_t kind = static_cast<core::scalar_kind_t>((second >> 16) & 0xFF);
+                const uint64_t operands[2] = {b, c};
+                uint64_t made = 0;
+                core::scalar_trap_t trap = core::evaluate(operation, kind, kind, {.data = operands, .count = 2}, &made);
+                if (trap == core::scalar_trap_t::none)
+                {
+                    registers[_a(word)] = made;
+                }
+                return trap;
+            }
+            else
+            {
+                core::math_function_t function = static_cast<core::math_function_t>((second >> 16) & 0xFF);
+                uint64_t d = registers[static_cast<uint8_t>(second >> 8)];
+                if constexpr (R == opcode_t::math_float32)
+                {
+                    registers[_a(word)] = core::to_bits(core::math_scalar(function, core::from_bits<float32_t>(b), core::from_bits<float32_t>(c), core::from_bits<float32_t>(d)));
+                }
+                else
+                {
+                    static_assert(R == opcode_t::math_float64, "a coded row");
+                    registers[_a(word)] = core::to_bits(core::math_scalar(function, core::from_bits<float64_t>(b), core::from_bits<float64_t>(c), core::from_bits<float64_t>(d)));
+                }
+                return core::scalar_trap_t::none;
+            }
+        }
+
         // One row of `_vector_rows`: false for a row that is no vector's, which ends the run; the format a template
         // argument, so another row's discarded branch names no vector routine.
         template <opcode_t R, format_t F>
@@ -5015,6 +5137,12 @@ namespace pyco_script
             {
                 _check<format_t::vector, page_t::extended, type_class_t::none>(net, pc, registers);
                 *trap = _vector_row<R>(registers, word, pc[1]);
+                return true;
+            }
+            else if constexpr (F == format_t::math_call || F == format_t::integer_division)
+            {
+                _check<F, page_t::extended, type_class_t::none>(net, pc, registers);
+                *trap = _coded_row<R>(registers, word, pc[1]);
                 return true;
             }
             else
@@ -5262,6 +5390,9 @@ namespace pyco_script
         // trap in the context (AQ301).
         _vector_entry:
         {
+            // The trap `_vector_rows` leaves is read as this run's: none may stand before it (AQ302), as `run` clears
+            // it and only a trap's end writes it otherwise.
+            PYCO_SCRIPT_ASSERT(context->trap == bytecode::trap_t::none, "no trap standing when the vector rows run (AQ302)");
             pc = _vector_rows(context, net, registers, pc);
             if (context->trap != bytecode::trap_t::none) [[unlikely]]
             {

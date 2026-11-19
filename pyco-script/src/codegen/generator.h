@@ -35,6 +35,8 @@ namespace pyco_script
             step,
             call,
             memory, // a slot operation (plans/005-data 01 R17), emitted by its form
+            coded,  // 21's coded rows (plans/005-data 09 R17): `immediate` a math_float row's function, or an
+                    // integer_division's function and, above it, its kind; every operand in a register
         };
 
         struct _selection_t

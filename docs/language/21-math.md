@@ -8,17 +8,36 @@ and `abs` are in the universe scope ([03](03-scalars-and-operators.md#built-in-f
 
 ## How results are defined
 
-- **Correctly rounded.** `sqrt`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `exp2`, `log`, `log2`,
-  `log10` and `pow` give the exact mathematical result rounded to nearest, ties to even, in the argument's type, for
-  `float32` and `float64` alike. That is one definition for every implementation, checkable against an exact
-  reference, and Pyco Script carries its own implementations, since C libraries disagree in the last bit. Special values
-  follow IEEE 754-2019's recommended operations (section 9.2): `sin(inf)` is NaN, `log(0.0)` is `-inf`, `log(-1.0)` is
-  NaN. `pow` follows C's Annex F, so `pow(x, 0.0)` is `1.0` for every `x`, NaN included, and `pow(1.0, y)` is `1.0`.
+- **Correctly rounded.** `sqrt` in both types, and `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `exp`, `exp2`, `log`,
+  `log2` and `log10` in `float32`, give the exact mathematical result rounded to nearest, ties to even. Each is checked
+  against an exact reference over every `float32` input.
+- **Pyco Script's own algorithm.** `atan2` and `pow` in `float32`, and every transcendental in `float64`, are defined by
+  the library's routine: a fixed algorithm of IEEE operations, with a written analysis bounding its error under one ulp
+  over its whole domain, published with a file of inputs and result bits that a second implementation must reproduce.
+  Their bits are the same on every machine and at every optimization level. A later version may replace a routine only
+  with a correctly rounded one, so a result can move only toward the exact one, by its last bit. Pyco Script carries
+  its own implementations of every function here, since C libraries disagree in the last bit.
+- **Special values** follow IEEE 754-2019's recommended operations (section 9.2) in both kinds: `sin(inf)` is NaN,
+  `log(0.0)` is `-inf`, `log(-1.0)` is NaN. `pow` follows C's Annex F, so `pow(x, 0.0)` is `1.0` for every `x`, NaN
+  included, and `pow(1.0, y)` is `1.0`.
 - **Everything else is defined by its formula** below, each operation rounding on its own, left to right, as
   [15](15-vectors-and-matrices.md#operators) does for the vector operators.
 - **Shapes.** A function on floats takes `float32` or `float64`, and the vector types component by component where the
   table says so; the result has the argument's type. These are built-in functions that accept each listed type, as the
-  universe's `min` does, not overloads ([05](05-functions.md#definitions)).
+  universe's `min` does, not overloads ([05](05-functions.md#definitions)). The tables are the whole list:
+  - **A scalar beside a vector** stands for a vector of its value only where shader languages allow it: `mix`'s third
+    argument, `step`'s first, `smoothstep`'s first two, `mod`'s second and `pow`'s second. Elsewhere it is an error,
+    `atan2(v, 1.0)` among them, and `mix` of quaternions takes a `float` third argument alone.
+  - **Integer vectors** are taken by none of these functions, since each is written in floats: `dot(ivec3, ivec3)` is
+    an error.
+  - **A distinct type** is converted first, as for any library function ([16](16-type-definitions.md)):
+    `math.normalize(vec3(p))`.
+  - **An untyped constant** takes `float` where no argument is typed, since every shape of a float function is a
+    float's: `math.sqrt(2)` is `math.sqrt(2.0)`. An integer variable is converted first, `math.sqrt(float(count))`. The
+    integer functions' constants take `int`.
+
+  An argument that fits no shape, given the arguments before it, is an error (E0506) whose note names the shapes; a
+  wrong number of arguments is E0505.
 
 ## Constants
 
@@ -29,18 +48,18 @@ is rounded once, to the type it takes at its use ([03](03-scalars-and-operators.
 
 | Function | Takes | Definition |
 |---|---|---|
-| `floor(x)`, `ceil(x)`, `trunc(x)` | Floats, vectors | The integer value below, above, or toward zero; exact |
-| `round(x)` | Floats, vectors | The nearest integer value, halves away from zero, as C's `round`; exact |
-| `fract(x)` | Floats, vectors | `x - floor(x)` |
+| `floor(x)`, `ceil(x)`, `trunc(x)` | Floats, vectors | The integer value below, above, or toward zero; exact. A zero result has `x`'s sign, as IEEE's roundToIntegral gives: `ceil(-0.5)` is `-0.0` |
+| `round(x)` | Floats, vectors | The nearest integer value, halves away from zero, as C's `round`; exact, a zero result with `x`'s sign |
+| `fract(x)` | Floats, vectors | `x - floor(x)`, which can round to `1.0`: `fract(-1e-30)` is `1.0` |
 | `sign(x)` | Floats, vectors | `1.0` above zero, `-1.0` below; a zero or a NaN is returned as it is |
-| `mod(x, y)` | Floats, vectors | `x - y * floor(x / y)`, GLSL's: the result takes `y`'s sign. 03's `%` is C's truncated remainder |
+| `mod(x, y)` | Floats, vectors | `x - y * floor(x / y)`, GLSL's: a nonzero result takes `y`'s sign, and a zero result is `0.0`. The subtraction rounds, so the result can equal `y` in magnitude (`mod(1e-30, -1.0)` is `-1.0`), and `mod(x, inf)` is NaN, unlike C's `fmod`. 03's `%` is C's truncated remainder |
 | `step(edge, x)` | Floats, vectors | `0.0` where `x < edge`, else `1.0` |
 | `smoothstep(low, high, x)` | Floats, vectors | `t * t * (3.0 - 2.0 * t)` with `t = clamp((x - low) / (high - low), 0.0, 1.0)`; when `low == high`, `step(low, x)` |
 | `mix(a, b, t)` | Floats, vectors, quaternions | `a * (1.0 - t) + b * t`. For finite `a` and `b` it gives `a` at `t == 0.0` and `b` at `t == 1.0`, except that a zero end may come back with the other zero's sign; an infinite end gives NaN at the other end, since `inf * 0.0` is NaN |
 | `dot(a, b)` | Vectors, quaternions | `a.x * b.x + a.y * b.y`, and the further components, summed left to right |
 | `length(v)` | Vectors | `sqrt(dot(v, v))`, with no scaling against overflow |
 | `distance(a, b)` | Vectors | `length(a - b)` |
-| `normalize(v)` | Vectors, quaternions | `v / length(v)`, component by component, **and `v` itself when its length is zero**, so a zero vector stays zero rather than becoming NaN |
+| `normalize(v)` | Vectors, quaternions | `v / length(v)`, component by component, **and `v` itself when `length(v)` is zero**, so a zero vector stays zero rather than becoming NaN; that includes a vector so small that `dot(v, v)` underflows to zero |
 | `cross(a, b)` | `vec3` | 15's definition |
 | `radians(degrees)`, `degrees(radians)` | Floats, vectors | `x * (PI / 180.0)` and `x * (180.0 / PI)`, the constant rounded once to the argument's type |
 
@@ -115,8 +134,13 @@ main :: function() (float, float, float, float, float, float) {
 | `div_floor(a, b)`, `mod_floor(a, b)` | Two values of one integer type | Division rounding toward negative infinity, and its remainder, which takes `b`'s sign: `a == div_floor(a, b) * b + mod_floor(a, b)` |
 | `div_euclid(a, b)`, `mod_euclid(a, b)` | Two values of one integer type | Euclidean division and its remainder, which is never negative |
 
-Each traps as `/` does ([03](03-scalars-and-operators.md#integers)): with `division_by_zero` when `b` is zero, and with
-`integer_overflow` for the smallest value divided by -1.
+Each traps as 03's `/` and `%` do ([03](03-scalars-and-operators.md#integers)), only where the result does not fit or
+`b` is zero:
+
+- all four trap with `division_by_zero` when `b` is zero, and a divisor that is a constant zero is an error (E0306);
+- `div_floor` and `div_euclid` of the smallest value by -1 trap with `integer_overflow`, since the quotient does not
+  fit;
+- `mod_floor` and `mod_euclid` of it give 0, as `%` does.
 
 ```pyco
 import math

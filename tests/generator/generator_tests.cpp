@@ -714,8 +714,10 @@ static void _measure_production_needs(test::context_t *context, generator::optio
     core::destroy(&after);
 }
 
-// AQ292's regression: seed 13207895163034105976 wrote no bound index in every_production_compiles's fixed 400
-// programs; its run needs more than 400 now, and within the bound (its ctest entry runs the whole case on it).
+// AQ292's regression: a seed whose run needs more than 400 programs to write every production and construct, and
+// within the bound (its ctest entry runs the whole case on it). It was 13207895163034105976, which wrote no bound index
+// in every_production_compiles's fixed 400; 005/09's math productions change every program's draws, and it needs 333
+// now, so the witness is 1984120785463268608, the most of 40 seeds from 20261119 (`--production-needs=40`): 452.
 void a_rare_production_is_drawn_for(test::context_t *context)
 {
     generator::options_t options = generator::DEFAULT_OPTIONS;
@@ -725,8 +727,8 @@ void a_rare_production_is_drawn_for(test::context_t *context)
     core::array_t<uint8_t> after = {.allocator = context->allocator};
     PYCO_SCRIPT_REQUIRE(context, core::resize(&before, items) && core::resize(&after, items));
     bool made = true;
-    uint32_t needed = _production_need(context->allocator, 13207895163034105976ull, options, PRODUCTIONS_BOUND, before.data, after.data, nullptr, &made);
-    printf("pyco-script-generator-tests: seed 13207895163034105976 needs %u programs\n", needed);
+    uint32_t needed = _production_need(context->allocator, 1984120785463268608ull, options, PRODUCTIONS_BOUND, before.data, after.data, nullptr, &made);
+    printf("pyco-script-generator-tests: seed 1984120785463268608 needs %u programs\n", needed);
     PYCO_SCRIPT_CHECK(context, made && needed > 400 && needed <= PRODUCTIONS_BOUND);
     core::destroy(&before);
     core::destroy(&after);

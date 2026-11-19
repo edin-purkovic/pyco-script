@@ -2503,8 +2503,62 @@ namespace pyco_script
         // canonical bits, every source read whole before the destination is written (R11), computed by core's one
         // routine (core/vectors.h, R10), so this oracle holds no formula of its own; a trap the first component's in
         // order (Q4), nothing written then.
+        // 21's `math` on a vector or a `quat` (plans/005-data 09 R15), by core/math.h's routines on its components'
+        // floats, so this oracle holds no formula of its own either: `vector_math` by its function, `vector_normalize`
+        // and `vector_cross` into the destination, and `vector_dot`, `vector_length` and `vector_distance` to a
+        // `float`.
+        static void _vector_math(_machine_t *machine, _frame_t *frame, const ir::instruction_t &row)
+        {
+            const ir::program_t *program = machine->program;
+            bool reduce = ir::vector_shape(row.opcode) == ir::vector_shape_t::reduce;
+            uint32_t first_source = reduce ? 0 : 1;
+            uint32_t count = ir::math_components(program, _access_type(machine, *frame, row, first_source));
+            float32_t sources[3][4] = {};
+            for (uint32_t access = first_source; access < row.access_count && access - first_source < 3; access++)
+            {
+                const uint64_t *leaf = _leaf(machine, *frame, row, access);
+                for (uint32_t component = 0; component < count && component < 4; component++)
+                {
+                    sources[access - first_source][component] = core::float32_of(static_cast<uint32_t>(leaf[component]));
+                }
+            }
+            float32_t made[4] = {};
+            switch (row.opcode)
+            {
+            case ir::opcode_t::vector_dot:
+            case ir::opcode_t::vector_length:
+            case ir::opcode_t::vector_distance:
+            {
+                float32_t value = row.opcode == ir::opcode_t::vector_dot      ? core::vector_dot(count, sources[0], sources[1])
+                                  : row.opcode == ir::opcode_t::vector_length ? core::vector_length(count, sources[0])
+                                                                              : core::vector_distance(count, sources[0], sources[1]);
+                machine->values.data[frame->base + row.first_result] = core::bits_of(value);
+                return;
+            }
+            case ir::opcode_t::vector_normalize:
+                core::vector_normalize(count, sources[0], made);
+                break;
+            case ir::opcode_t::vector_cross:
+                core::vector_cross(sources[0], sources[1], made);
+                break;
+            default:
+                core::math_vector(static_cast<core::math_function_t>(row.immediate), count, sources[0], sources[1], sources[2], made);
+                break;
+            }
+            uint64_t *destination = _leaf(machine, *frame, row, 0);
+            for (uint32_t component = 0; component < count && component < 4; component++)
+            {
+                destination[component] = core::bits_of(made[component]);
+            }
+        }
+
         static void _vector_operation(_machine_t *machine, _frame_t *frame, const ir::instruction_t &row, outcome_t *outcome)
         {
+            if (ir::is_math_operation(row.opcode))
+            {
+                _vector_math(machine, frame, row);
+                return;
+            }
             const ir::program_t *program = machine->program;
             const ir::function_t &function = program->functions.data[frame->function];
             const ir::value_t *operands = function.operands.data + row.first_operand;

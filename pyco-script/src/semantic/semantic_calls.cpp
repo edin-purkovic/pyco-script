@@ -736,8 +736,50 @@ namespace pyco_script
 
         // ---- the scalar functions -----------------------------------------------------------------------------------
 
+        // ---- 21's `math` module (plans/005-data 09 Q2, R11 to R14) --------------------------------------------------
+
+        // Each function's closed table of shapes, its note, its half and its spelling, in math.inc's order.
+        struct _math_shapes_t
+        {
+            const char *spelling;
+            const char *shapes;
+            const char *note;
+            uint32_t half;
+        };
+
+        static const _math_shapes_t _MATH_SHAPES[] = {
+#define PYCO_SCRIPT_MATH_FUNCTION(name, shapes, note, half) {#name, shapes, note, half},
+#define PYCO_SCRIPT_MATH_CONSTANT(name, float32_bits, float64_bits)
+#include "math.inc"
+#undef PYCO_SCRIPT_MATH_FUNCTION
+#undef PYCO_SCRIPT_MATH_CONSTANT
+        };
+
+        static const _math_shapes_t &_math_shapes(built_in_t built_in)
+        {
+            uint32_t index = static_cast<uint32_t>(built_in) - static_cast<uint32_t>(built_in_t::must) - 1;
+            PYCO_SCRIPT_ASSERT(index < PYCO_SCRIPT_COUNT_OF(_MATH_SHAPES), "a math function");
+            return _MATH_SHAPES[index];
+        }
+
+        // How many arguments a math function takes: its first shape's length, every shape's.
+        static uint32_t _math_arity(built_in_t built_in)
+        {
+            const char *shapes = _math_shapes(built_in).shapes;
+            uint32_t count = 0;
+            while (shapes[count] != '\0' && shapes[count] != '|')
+            {
+                count++;
+            }
+            return count;
+        }
+
         static uint32_t _arity(built_in_t built_in)
         {
+            if (is_math_function(built_in))
+            {
+                return _math_arity(built_in);
+            }
             switch (built_in)
             {
             case built_in_t::abs:
@@ -769,11 +811,222 @@ namespace pyco_script
             case built_in_t::assertion:
             case built_in_t::must:
                 return 1;
+#define PYCO_SCRIPT_MATH_FUNCTION(name, shapes, note, half) case built_in_t::math_##name:
+#define PYCO_SCRIPT_MATH_CONSTANT(name, float32_bits, float64_bits)
+#include "math.inc"
+#undef PYCO_SCRIPT_MATH_FUNCTION
+#undef PYCO_SCRIPT_MATH_CONSTANT
+                break; // above
             }
             return 1;
         }
 
         constexpr uint32_t _MAXIMUM_ARITY = 3;
+
+        // Whether an argument of type `written` fits a shape's kind `kind`, given what the shape's arguments before it
+        // bound: `bound[0]` the type every `S` has, `bound[1]` every `V`'s, `bound[2]` every `I`'s (TYPE_NONE while
+        // none). An untyped constant fits a scalar's kind (`S`, `f`) and an untyped integer an integer's (`I`); it
+        // binds nothing, so the typed arguments decide, and with none `S` is `float` (R12) and `I` is `int`.
+        static bool _math_fits(const type_table_t *types, char kind, type_t written, type_t *bound)
+        {
+            if (same(written, TYPE_UNTYPED_FLOAT) || same(written, TYPE_UNTYPED_INTEGER))
+            {
+                return kind == 'S' || kind == 'f' || (kind == 'I' && same(written, TYPE_UNTYPED_INTEGER));
+            }
+            if (is_distinct(types, written))
+            {
+                return false; // 16: a library function's parameter takes its base, converted (R13)
+            }
+            switch (kind)
+            {
+            case 'S':
+                if (!is_float(types, written) || (!same(bound[0], TYPE_NONE) && !same(bound[0], written)))
+                {
+                    return false;
+                }
+                bound[0] = written;
+                return true;
+            case 'f':
+                return same(written, TYPE_FLOAT32);
+            case 'V':
+                if (!is_vector(types, written) || !same(vector_component(types, written), TYPE_FLOAT32) || (!same(bound[1], TYPE_NONE) && !same(bound[1], written)))
+                {
+                    return false;
+                }
+                bound[1] = written;
+                return true;
+            case 'Q':
+                return same(written, TYPE_QUAT);
+            case '3':
+                return same(written, TYPE_VEC3);
+            case 'M':
+                return same(written, TYPE_MAT3);
+            case 'N':
+                return same(written, TYPE_MAT4);
+            case 'I':
+                if (!is_integer(types, written) || (!same(bound[2], TYPE_NONE) && !same(bound[2], written)))
+                {
+                    return false;
+                }
+                bound[2] = written;
+                return true;
+            default:
+                return false;
+            }
+        }
+
+        // The type an argument of kind `kind` takes, given what its shape bound.
+        static type_t _math_kind_type(char kind, const type_t *bound)
+        {
+            switch (kind)
+            {
+            case 'S':
+                return same(bound[0], TYPE_NONE) ? TYPE_FLOAT32 : bound[0];
+            case 'f':
+                return TYPE_FLOAT32;
+            case 'V':
+                return bound[1];
+            case 'Q':
+                return TYPE_QUAT;
+            case '3':
+                return TYPE_VEC3;
+            case 'M':
+                return TYPE_MAT3;
+            case 'N':
+                return TYPE_MAT4;
+            default:
+                return same(bound[2], TYPE_NONE) ? TYPE_INT32 : bound[2];
+            }
+        }
+
+        // A math function's result: `dot`'s, `length`'s and `distance`'s a `float`; `determinant`'s a `float`;
+        // `translation`'s, `scaling`'s and `rotation`'s a `mat4`, `rotation3`'s a `mat3`, `quat_axis_angle`'s a `quat`;
+        // every other the type of its last argument that is not a stand-in scalar (`f`), the one its shape is of.
+        static type_t _math_result(built_in_t built_in, const char *shape, uint32_t arity, const type_t *bound)
+        {
+            switch (built_in)
+            {
+            case built_in_t::math_dot:
+            case built_in_t::math_length:
+            case built_in_t::math_distance:
+            case built_in_t::math_determinant:
+                return TYPE_FLOAT32;
+            case built_in_t::math_translation:
+            case built_in_t::math_scaling:
+            case built_in_t::math_rotation:
+                return TYPE_MAT4;
+            case built_in_t::math_rotation3:
+                return TYPE_MAT3;
+            case built_in_t::math_quat_axis_angle:
+                return TYPE_QUAT;
+            default:
+                break;
+            }
+            for (uint32_t index = arity; index > 0; index--)
+            {
+                if (shape[index - 1] != 'f')
+                {
+                    return _math_kind_type(shape[index - 1], bound);
+                }
+            }
+            return TYPE_FLOAT32;
+        }
+
+        // A math function's call on its checked arguments (R11): each argument fits the shapes its predecessors left,
+        // the first that fits none E0506 at it, its note the function's shapes, a distinct value's its conversion
+        // (R13). Each untyped constant then takes its kind's type (R12: `float` where nothing typed says otherwise;
+        // 03's E0304 for an integer constant no float holds exactly), an integer function's constant zero divisor is
+        // E0306 (R14), and a later half's function ends the compilation `unsupported`. A call is never constant
+        // outside the places a constant is required (18), which are M4b's (V15), so nothing is folded.
+        PYCO_SCRIPT_NOINLINE static _operand_t _math_value(_checker_t *checker, const _context_t &context, built_in_t built_in, _operand_t *operands, const uint32_t *nodes, source::range_t call)
+        {
+            const type_table_t *types = &checker->model->types;
+            const _math_shapes_t &table = _math_shapes(built_in);
+            uint32_t arity = _math_arity(built_in);
+            constexpr uint32_t SHAPES_MOST = 4;
+            const char *shapes[SHAPES_MOST] = {};
+            type_t bound[SHAPES_MOST][3] = {};
+            bool alive[SHAPES_MOST] = {};
+            uint32_t count = 0;
+            for (const char *at = table.shapes; *at != '\0' && count < SHAPES_MOST; count++)
+            {
+                shapes[count] = at;
+                alive[count] = true;
+                for (type_t &each : bound[count])
+                {
+                    each = TYPE_NONE;
+                }
+                while (*at != '\0' && *at != '|')
+                {
+                    at++;
+                }
+                at += *at == '|' ? 1 : 0;
+            }
+            for (uint32_t index = 0; index < arity; index++)
+            {
+                bool any = false;
+                for (uint32_t shape = 0; shape < count; shape++)
+                {
+                    alive[shape] = alive[shape] && _math_fits(types, shapes[shape][index], operands[index].type, bound[shape]);
+                    any = any || alive[shape];
+                }
+                if (!any)
+                {
+                    core::string_view_t written = _text(checker, _range(context, nodes[index]));
+                    diagnostics::report(checker->diagnostics, code_t::e0506, _range(context, nodes[index]));
+                    // A distinct value's note is its conversion to its base (R13); any other's, the shapes.
+                    core::string_builder_t *note = _scratch(checker);
+                    bool kept = true;
+                    if (is_distinct(types, operands[index].type))
+                    {
+                        kept = core::append(note, core::text("a library function takes a distinct value converted to its base first, `")) &&
+                               append_type_name(note, types, representation(types, operands[index].type)) && core::append(note, core::text("(")) && core::append(note, written) &&
+                               core::append(note, core::text(")`"));
+                    }
+                    else
+                    {
+                        kept = core::append(note, core::text("`math.")) && core::append(note, core::text(table.spelling)) && core::append(note, core::text("` takes ")) &&
+                               core::append(note, core::text(table.note));
+                    }
+                    if (!kept)
+                    {
+                        _refused(checker);
+                        return ERROR_OPERAND;
+                    }
+                    diagnostics::note(checker->diagnostics, core::view(note));
+                    return ERROR_OPERAND;
+                }
+            }
+            uint32_t chosen = 0;
+            while (!alive[chosen])
+            {
+                chosen++;
+            }
+            for (uint32_t index = 0; index < arity; index++)
+            {
+                type_t target = _math_kind_type(shapes[chosen][index], bound[chosen]);
+                if (_adapt(checker, context, nodes[index], _range(context, nodes[index]), &operands[index], target) != _adapted_t::adapted)
+                {
+                    if (operands[index].type._value != TYPE_ERROR._value)
+                    {
+                        diagnostics::report(checker->diagnostics, code_t::e0506, _range(context, nodes[index]));
+                    }
+                    return ERROR_OPERAND;
+                }
+            }
+            bool integer = shapes[chosen][0] == 'I';
+            if (integer && operands[1].value._value != 0 && _constant(checker, operands[1].value).bits == 0)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0306, _range(context, nodes[1]));
+                return ERROR_OPERAND;
+            }
+            if (table.half != 1)
+            {
+                _unsupported(checker, feature_t::math_module, context.file, call);
+                return ERROR_OPERAND;
+            }
+            return {.type = _math_result(built_in, shapes[chosen], arity, bound[chosen]), .value = {0}};
+        }
 
         // `min`, `max`, `clamp` and `abs` of vectors (15, 005/08), component by component: every vector argument of one
         // type, the result's; in the first three a scalar of the component's type, or an untyped constant taking it,
@@ -990,7 +1243,7 @@ namespace pyco_script
                 return ERROR_OPERAND;
             }
             // Its type recorded at its arguments, which the IR reads where a selector follows (`min(a, b).y`, AQ294).
-            _operand_t result = _built_in_value(checker, context, built_in, operands, nodes, call);
+            _operand_t result = is_math_function(built_in) ? _math_value(checker, context, built_in, operands, nodes, call) : _built_in_value(checker, context, built_in, operands, nodes, call);
             if (!same(result.type, TYPE_ERROR) && !same(result.type, TYPE_NONE))
             {
                 _record(context, arguments, result.type, result.value);
@@ -2019,6 +2272,13 @@ namespace pyco_script
             {
                 *next = callee + 1;
                 return _must(checker, context, first_suffix, _through(context, node, callee));
+            }
+            if (is_math_function(built_in) && context.requires_constant)
+            {
+                // A `math` call in a constant expression runs at compile time (18), as a script function's does: M4b's
+                // (V15).
+                _unsupported(checker, feature_t::compile_time_calls, context.file, _through(context, node, callee));
+                return ERROR_OPERAND;
             }
             *next = callee + 1;
             return _built_in_call(checker, context, built_in, first_suffix, _through(context, node, callee));

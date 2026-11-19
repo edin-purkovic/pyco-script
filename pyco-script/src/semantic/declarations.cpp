@@ -169,7 +169,7 @@ namespace pyco_script
             uint32_t selector = syntax::child(context.tree, postfix, 1);
             uint32_t member = _node(context, selector).last_token;
             core::name_t name = {core::at(&context.tree->tokens.tokens, member).payload};
-            const symbol_t *found = core::find(&core::at(&checker->scopes, reached.target_module).names, name);
+            const symbol_t *found = reached.target_module == MATH_MODULE ? core::find(&checker->math_names, name) : core::find(&core::at(&checker->scopes, reached.target_module).names, name);
             if (found && (_row(checker, *found).flags & SYMBOL_EXPORTED))
             {
                 return *found;
@@ -1209,12 +1209,11 @@ namespace pyco_script
             {
             case import_kind_t::host:
                 return feature_t::host_modules;
-            case import_kind_t::math:
-                return feature_t::math_module;
             case import_kind_t::strings:
                 return feature_t::strings_module;
             case import_kind_t::none:
             case import_kind_t::module:
+            case import_kind_t::math: // 09-1: its names are math.inc's
                 return feature_t::none;
             }
             return feature_t::none;
@@ -1690,7 +1689,8 @@ namespace pyco_script
                 }
                 _repeated(checker, &seen, slot, context, index);
                 feature_t feature = _import_feature(import.kind);
-                uint32_t flags = import.kind == import_kind_t::module ? 0 : SYMBOL_ERRONEOUS;
+                bool reached = import.kind == import_kind_t::module || import.kind == import_kind_t::math;
+                uint32_t flags = reached ? 0 : SYMBOL_ERRONEOUS;
                 uint32_t alias = 0;
                 uint32_t names = 0;
                 _import_forms(context, import.node, &alias, &names);
@@ -1703,7 +1703,8 @@ namespace pyco_script
                     }
                     if (!_bound_once(&seen, slot, context, false, name_node))
                     {
-                        _bind_import(checker, context, {.kind = symbol_kind_t::module_name, .name = _name(context, name_node), .module = context.module, .file = context.file, .node = import.node, .name_node = name_node, .feature = feature, .flags = flags, .target_module = import.module});
+                        uint32_t target_module = import.kind == import_kind_t::math ? MATH_MODULE : import.module;
+                        _bind_import(checker, context, {.kind = symbol_kind_t::module_name, .name = _name(context, name_node), .module = context.module, .file = context.file, .node = import.node, .name_node = name_node, .feature = feature, .flags = flags, .target_module = target_module});
                     }
                 }
                 uint32_t count = names != 0 ? syntax::child_count(context.tree, names) : 0;
@@ -1716,9 +1717,9 @@ namespace pyco_script
                     }
                     core::name_t name = _name(context, name_node);
                     symbol_t target = {0};
-                    if (import.kind == import_kind_t::module)
+                    if (reached)
                     {
-                        const symbol_t *found = core::find(&core::at(&checker->scopes, import.module).names, name);
+                        const symbol_t *found = import.kind == import_kind_t::math ? core::find(&checker->math_names, name) : core::find(&core::at(&checker->scopes, import.module).names, name);
                         if (found && ((_row(checker, *found).flags & SYMBOL_EXPORTED) || (_row(checker, *found).flags & SYMBOL_ERRONEOUS)))
                         {
                             target = *found;
@@ -3956,6 +3957,15 @@ namespace pyco_script
             {
                 return false;
             }
+            bool imports_math = false;
+            for (uint32_t index = 0; index < program->imports.count; index++)
+            {
+                imports_math = imports_math || core::at(&program->imports, index).kind == import_kind_t::math;
+            }
+            if (imports_math && !_build_math(checker))
+            {
+                return false;
+            }
             model->first_declared = model->symbols.count;
             return true;
         }
@@ -3974,6 +3984,7 @@ namespace pyco_script
             }
             core::destroy(&checker->file_scopes);
             core::destroy(&checker->universe);
+            core::destroy(&checker->math_names);
             core::destroy(&checker->file_modules);
             core::destroy(&checker->declared);
             core::destroy(&checker->type_declared);

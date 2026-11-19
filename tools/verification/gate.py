@@ -26,18 +26,28 @@
 # - **The hold file** `<gate>/hold` (AQ268): while it is there the long runs' group, `long-fuzz`, makes no claim, so
 #   long_fuzzes.py and coverage_long_runs.sh stop at their next process's boundary while everything else claims as it
 #   would; a window for another session's quiet run waits for the long runs' processes alone.
+# - **The hold now** (`hold now`, AQ305): the hold file with an end mark, the word `end`. Each long-fuzz process's own
+#   driver (fuzz_run.py, coverage_long_runs.sh) sees it within seconds, ends its process's group and its binary's
+#   processes by their whole command line, and gives no verdict for that run; once the hold is lifted it reruns the same
+#   process whole, with the same seed, so a run is still a function of its seed and its binary (003/10 R17). A window
+#   then waits seconds, not a process's whole length (005-08-2c: 14 min 22 s). `ends` exits 0 while the mark stands.
 # - **Waiters in order** (AQ268): an acquire that waits registers in `<gate>/waiters` at its first wait, and a free slot
 #   goes to the earliest live waiter that the room, the pause, the hold and its group's limit admit; a later one, or a
 #   new one, waits behind it ("an earlier waiter goes first"). A waiter that has not polled for two minutes (a stopped
 #   process) or whose holder is gone is passed over and dropped. (005-07-3c: a free slot went to whichever waiter polled
 #   first, the table's worker before the auditor's probes.)
+# - **The long runs' limit** `<gate>/long-limit` (AQ284): long_fuzzes.py and coverage_long_runs.sh read it at each
+#   process's claim, in place of the `limit:N` they were started with, so a run begun at 1 beside development work is
+#   raised to 2 when that work stops, or lowered back, without a restart. `long-limit N` writes it, refused above what
+#   pyco-script's total leaves beside the claims of ours outside `long-fuzz` held as it is asked; `long-limit clear`
+#   removes it.
 # The gate's directory is PYCO_SCRIPT_GATE, else DIRECTORY below; PYCO_SCRIPT_GATE_TOTAL and PYCO_SCRIPT_GATE_ROOTS
 # (colon-separated, in ROOTS' place, so a run of ours elsewhere changes no count it expects) are for the self-test.
 # Usage: python3 -I tools/verification/gate.py acquire <what> <group> <limit> <holder pid> [<log>]: waits, each wait
 #   said to the log (or stderr), then prints the claim's path; `release <claim>`; `used`: the count and what makes it;
-#   `pause`, `unpause`, `hold`, `unhold`; `self-test`: plants test binaries, builds, compiles and development runs, held
-#   and not, and
-#   prints `gate self-test: passed` and exits 0, or names each failure and exits 1.
+#   `pause`, `unpause`, `hold`, `hold now`, `unhold`, `ends`; `long-limit <N>` or `clear`, `long-limit-of <default>`
+#   (the limit now, printed); `self-test`: plants test binaries, builds, compiles and
+#   development runs, held and not, and prints `gate self-test: passed` and exits 0, or names each failure and exits 1.
 import fcntl, json, os, re, signal, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -199,6 +209,31 @@ def paused():
 
 def on_hold():
     return os.path.exists(os.path.join(_gate(), "hold"))
+
+# Whether the hold has the end mark (AQ305): the long-fuzz processes running end now, not at their boundary.
+def hold_ends():
+    try:
+        return open(os.path.join(_gate(), "hold")).read().split()[:1] == ["end"]
+    except OSError:
+        return False
+
+# The long runs' limit now: the written one, else `default`, the one their run was started with (AQ284).
+def long_limit(default):
+    try:
+        return int(open(os.path.join(_gate(), "long-limit")).read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return default
+
+# Writes the long runs' limit, or says why not: at least 1, and no more than the total leaves beside the claims of ours
+# held outside `long-fuzz`.
+def set_long_limit(limit):
+    with _locked():
+        others = sum(1 for claim in _live() if claim["group"] != "long-fuzz")
+        if limit < 1 or limit > _total() - others:
+            return f"long-limit {limit} refused: at least 1, and at most {_total() - others}, pyco-script's {_total()} less {others} claim(s) of ours outside long-fuzz"
+        os.makedirs(_gate(), exist_ok=True)
+        open(os.path.join(_gate(), "long-limit"), "w").write(f"{limit}\n")
+        return None
 
 # Why a claim of `group` at `limit` can't be made now for the room, the pause and the hold alone, or None.
 def _refusal(group, limit, live, used, said):
@@ -516,7 +551,34 @@ def self_test():
             failures.append(f"a development claim must be made while the hold file is there: {said[-3:]}")
         else:
             os.remove(beside)
-        os.remove(os.path.join(_gate(), "hold"))
+        if hold_ends():
+            failures.append("a plain hold must not carry the end mark")
+        # The hold now (AQ305): a hold too, with the end mark the processes' drivers end their runs by.
+        if main(["hold", "now"]) != 0 or not hold_ends() or main(["ends"]) != 0:
+            failures.append("`hold now` must write the end mark, and `ends` see it")
+        if quick("a long fuzz process on hold now", "long-fuzz", 1, holder.pid) is not None:
+            failures.append("a long-fuzz claim must not be made while the hold now is there")
+        main(["unhold"])
+        if hold_ends() or main(["ends"]) != 1:
+            failures.append("the end mark must go with the hold")
+        # The long runs' limit (AQ284): the run's own until one is written; written within the total; refused above
+        # it, and above what a claim of ours outside long-fuzz leaves.
+        if long_limit(1) != 1 or set_long_limit(2) is not None or long_limit(1) != 2:
+            failures.append("long-limit 2 must be written with nothing of ours held, and read back")
+        if set_long_limit(3) is None or set_long_limit(0) is None:
+            failures.append("long-limit must be refused above pyco-script's total and below 1")
+        developing = quick("a development run beside long-limit", "dev", 2, holder.pid)
+        if developing is None:
+            failures.append(f"a development claim must be made beside a written long-limit: {said[-3:]}")
+        else:
+            if set_long_limit(2) is None:
+                failures.append("long-limit 2 must be refused while a development claim is held")
+            if set_long_limit(1) is not None:
+                failures.append("long-limit 1 must be written beside a development claim")
+            os.remove(developing)
+        main(["long-limit", "clear"])
+        if long_limit(1) != 1:
+            failures.append("`long-limit clear` must give the run's own limit back")
         # Waiters in order (AQ268): an earlier live waiter the room admits goes first; a stale one or one of a gone
         # holder does not.
         waiters = os.path.join(_gate(), "waiters")
@@ -605,13 +667,37 @@ def main(arguments):
         os.makedirs(_gate(), exist_ok=True)
         open(os.path.join(_gate(), "hold"), "w").close()
         return 0
+    if arguments == ["hold", "now"]:
+        os.makedirs(_gate(), exist_ok=True)
+        open(os.path.join(_gate(), "hold"), "w").write("end\n")
+        return 0
+    if arguments == ["ends"]:
+        return 0 if hold_ends() else 1
+    if len(arguments) == 2 and arguments[0] == "long-limit":
+        if arguments[1] == "clear":
+            try:
+                os.remove(os.path.join(_gate(), "long-limit"))
+            except FileNotFoundError:
+                pass
+            return 0
+        if not arguments[1].isdigit():
+            sys.stderr.write("gate.py: long-limit takes a number or `clear`\n")
+            return 2
+        refused = set_long_limit(int(arguments[1]))
+        if refused:
+            sys.stderr.write(f"gate.py: {refused}\n")
+            return 1
+        return 0
+    if len(arguments) == 2 and arguments[0] == "long-limit-of":
+        print(long_limit(int(arguments[1])))
+        return 0
     if arguments == ["unhold"]:
         try:
             os.remove(os.path.join(_gate(), "hold"))
         except FileNotFoundError:
             pass
         return 0
-    sys.stderr.write("usage: gate.py acquire <what> <group> <limit> <holder pid> [<log>] | release <claim> | used | held <group> | pause | unpause | hold | unhold | self-test\n")
+    sys.stderr.write("usage: gate.py acquire <what> <group> <limit> <holder pid> [<log>] | release <claim> | used | held <group> | pause | unpause | hold | hold now | unhold | ends | long-limit <N>|clear | long-limit-of <default> | self-test\n")
     return 2
 
 if __name__ == "__main__":

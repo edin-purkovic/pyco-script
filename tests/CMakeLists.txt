@@ -104,7 +104,7 @@ pyco_script_add_suite(runner)
 # and one left empty; the case writes and removes its own files there.
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/listing/sub.block" "${CMAKE_CURRENT_BINARY_DIR}/listing_empty")
 target_compile_definitions(pyco-script-runner-tests PRIVATE "PYCO_SCRIPT_RUNNER_SCRATCH=\"${CMAKE_CURRENT_BINARY_DIR}\"")
-pyco_script_add_suite(core allocation_tests.cpp container_tests.cpp text_tests.cpp number_tests.cpp scalar_tests.cpp evaluate_tests.cpp vector_tests.cpp dominator_tests.cpp)
+pyco_script_add_suite(core allocation_tests.cpp container_tests.cpp text_tests.cpp number_tests.cpp scalar_tests.cpp evaluate_tests.cpp vector_tests.cpp math_tests.cpp dominator_tests.cpp)
 # AQ300: two seeds whose 9- and 16-component float vectors meet two NaN operands, where release's vectorized routine
 # commutes add and multiply and gives the other NaN's payload; the case holds a NaN alike with any NaN (03).
 add_test(NAME pyco-script-core-vectors-nan-seed-a COMMAND pyco-script-core-tests vectors_compute_as_their_components_do --seed=13794758618500078039)
@@ -112,10 +112,10 @@ add_test(NAME pyco-script-core-vectors-nan-seed-b COMMAND pyco-script-core-tests
 pyco_script_add_suite(source)
 pyco_script_add_suite(diagnostics)
 pyco_script_add_suite(syntax parser_tests.cpp)
-pyco_script_add_suite(semantic checker_tests.cpp programs.cpp accounting.cpp conversion_tests.cpp module_tests.cpp body_tests.cpp scale_tests.cpp struct_tests.cpp method_tests.cpp type_definition_tests.cpp enum_tests.cpp optional_tests.cpp string_tests.cpp array_tests.cpp map_tests.cpp span_tests.cpp vector_tests.cpp)
+pyco_script_add_suite(semantic checker_tests.cpp programs.cpp accounting.cpp conversion_tests.cpp module_tests.cpp body_tests.cpp scale_tests.cpp struct_tests.cpp method_tests.cpp type_definition_tests.cpp enum_tests.cpp optional_tests.cpp string_tests.cpp array_tests.cpp map_tests.cpp span_tests.cpp vector_tests.cpp math_tests.cpp)
 pyco_script_add_suite(bytecode programs.cpp pairs.cpp table_tests.cpp encoding_tests.cpp program_tests.cpp disassembler_tests.cpp evaluator_tests.cpp verifier_tests.cpp layout_tests.cpp span_tests.cpp LIBRARIES pyco-script-evaluator)
 pyco_script_add_suite(ir programs.cpp dump_tests.cpp structure_tests.cpp conversion_tests.cpp optional_tests.cpp string_tests.cpp array_tests.cpp map_tests.cpp vector_tests.cpp interpreter_tests.cpp verifier_tests.cpp pass_tests.cpp table_tests.cpp capability_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp LIBRARIES pyco-script-interpreter)
-pyco_script_add_suite(codegen programs.cpp ../ir/programs.cpp ../bytecode/pairs.cpp differential_tests.cpp vector_tests.cpp constant_tests.cpp golden_tests.cpp selection_tests.cpp check_tests.cpp allocation_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp LIBRARIES pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
+pyco_script_add_suite(codegen programs.cpp ../ir/programs.cpp ../bytecode/pairs.cpp differential_tests.cpp vector_tests.cpp math_tests.cpp constant_tests.cpp golden_tests.cpp selection_tests.cpp check_tests.cpp allocation_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp LIBRARIES pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
 # The VM's suite (plans/003 09) holds it to the evaluator on the bytecode suite's hand-built programs and the codegen
 # suite's generated ones, so it builds both suites' helpers.
 pyco_script_add_suite(vm programs.cpp row_tests.cpp memory_tests.cpp map_tests.cpp limit_tests.cpp stack_tests.cpp float_tests.cpp assert_tests.cpp ../bytecode/programs.cpp ../bytecode/pairs.cpp ../ir/programs.cpp LIBRARIES pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
@@ -148,7 +148,7 @@ add_test(NAME pyco-script-api-fuzz-standing-seed COMMAND pyco-script-api-tests a
 # integer_overflow, planted, so the fuzz's mix of returns is not held to one program.
 add_test(NAME pyco-script-generator-one-input COMMAND pyco-script-generator-tests generated_programs_run_alike --seed=20261025 --input=404)
 # AQ292: a seed whose first 400 programs wrote no bound index; every_production_compiles draws on until each is written.
-add_test(NAME pyco-script-generator-rare-production COMMAND pyco-script-generator-tests every_production_compiles --seed=13207895163034105976)
+add_test(NAME pyco-script-generator-rare-production COMMAND pyco-script-generator-tests every_production_compiles --seed=1984120785463268608)
 # The generator's hang bound (R10) held: input 3, made to spin past it on the processor, must fail as V3's hang
 # (`--planted-slow-input`, tests/generator/cases.h).
 add_test(NAME pyco-script-generator-hang-is-bounded
@@ -219,6 +219,13 @@ if(NOT PYCO_SCRIPT_VM_SWITCH_DISPATCH AND NOT MSVC AND CMAKE_BUILD_TYPE MATCHES 
         add_test(NAME pyco-script-handler-check
             COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/handler_check.py"
                 "--stamp=${PYCO_SCRIPT_VM_STAMP}" "$<TARGET_OBJECTS:pyco-script-vm>" "${PROJECT_SOURCE_DIR}/pyco-script/src/bytecode/opcodes.inc"
+                "${PROJECT_SOURCE_DIR}/tools/verification/handler_table.txt")
+        # Every row a benchmark kernel's inner loop runs is in that table, with the kernels that run it (AQ303,
+        # tools/verification/handler_rows.py over tools/kernel_listing.cpp's listing), so a kernel added or changed
+        # brings its rows into the table in the same cut.
+        add_test(NAME pyco-script-handler-rows
+            COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/handler_rows.py"
+                "--lldb=${PYCO_SCRIPT_LLDB}" "$<TARGET_FILE:pyco-script-kernel-listing>" "${PROJECT_SOURCE_DIR}/benchmarks"
                 "${PROJECT_SOURCE_DIR}/tools/verification/handler_table.txt")
     endif()
 endif()
@@ -484,6 +491,29 @@ endif()
 # too.
 add_executable(pyco-script-float-tables "${PROJECT_SOURCE_DIR}/tools/float_tables.cpp")
 pyco_script_configure_target(pyco-script-float-tables)
+
+# Each benchmark kernel's optimized bytecode as the runner compiles it (tools/kernel_listing.cpp), which
+# tools/verification/handler_rows.py reads for the rows the kernels' inner loops run (AQ303). Built on every preset, so
+# it keeps compiling; its ctest entry, pyco-script-handler-rows, is release's.
+add_executable(pyco-script-kernel-listing "${PROJECT_SOURCE_DIR}/tools/kernel_listing.cpp")
+target_link_libraries(pyco-script-kernel-listing PRIVATE pyco_script)
+pyco_script_configure_target(pyco-script-kernel-listing)
+
+# core's own `floor`, `ceil`, `trunc` and `round` held to the instructions over every float32 input
+# (tools/rounding_check.cpp, plans/005-data 09 R15). Built on every preset, so it keeps compiling; its ctest entry is
+# release's, where four threads run the 2^32 inputs in seconds.
+add_executable(pyco-script-rounding-check "${PROJECT_SOURCE_DIR}/tools/rounding_check.cpp")
+target_link_libraries(pyco-script-rounding-check PRIVATE pyco_script)
+pyco_script_configure_target(pyco-script-rounding-check)
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    add_test(NAME pyco-script-rounding-check
+        COMMAND "${CMAKE_COMMAND}"
+            "-DBINARY=$<TARGET_FILE:pyco-script-rounding-check>"
+            -DEXPECTED_EXIT=0
+            "-DEXPECTED_OUTPUT_1=pyco-script-rounding-check: 4294967296 float32 inputs, 4 functions: held"
+            "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
+            -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
+endif()
 add_test(NAME pyco-script-float-tables-match
     COMMAND "${CMAKE_COMMAND}"
         "-DPROGRAM=$<TARGET_FILE:pyco-script-float-tables>"

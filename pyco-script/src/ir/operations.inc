@@ -292,6 +292,38 @@ PYCO_SCRIPT_OPERATION(quaternion_rotate, "quaternion_rotate", vector_call, none,
 PYCO_SCRIPT_OPERATION(matrix_vector, "matrix_vector", vector_call, none, 0, none)
 PYCO_SCRIPT_OPERATION(matrix_multiply, "matrix_multiply", vector_call, none, 0, none)
 PYCO_SCRIPT_OPERATION(matrix_resize, "matrix_resize", vector_call, none, 0, none)
+// 21's `math` (plans/005-data 09 Q10, R15), one operation a function, typed, never lowered here: a target maps each or
+// lowers it itself (D2), the capability `math` saying it does. Each is computed by core/math.h's routine. On a scalar
+// of one float type, the result of it: the rounding functions, `sqrt`, `fract`, `sign`, `radians`, `degrees`; `mod`
+// and `step` (the edge, then x) of two; `mix` and `smoothstep` of three. On two values of one integer type, the
+// divisions, each trapping as 03's `/` and `%` do (R5): `div_*` with both traps, `mod_*` with division_by_zero alone.
+PYCO_SCRIPT_OPERATION(math_floor, "math_floor", unary, floats, 0, math_floor)
+PYCO_SCRIPT_OPERATION(math_ceil, "math_ceil", unary, floats, 0, math_ceil)
+PYCO_SCRIPT_OPERATION(math_trunc, "math_trunc", unary, floats, 0, math_trunc)
+PYCO_SCRIPT_OPERATION(math_round, "math_round", unary, floats, 0, math_round)
+PYCO_SCRIPT_OPERATION(math_sqrt, "math_sqrt", unary, floats, 0, math_sqrt)
+PYCO_SCRIPT_OPERATION(math_fract, "math_fract", unary, floats, 0, math_fract)
+PYCO_SCRIPT_OPERATION(math_sign, "math_sign", unary, floats, 0, math_sign)
+PYCO_SCRIPT_OPERATION(math_radians, "math_radians", unary, floats, 0, math_radians)
+PYCO_SCRIPT_OPERATION(math_degrees, "math_degrees", unary, floats, 0, math_degrees)
+PYCO_SCRIPT_OPERATION(math_mod, "math_mod", binary, floats, 0, math_mod)
+PYCO_SCRIPT_OPERATION(math_step, "math_step", binary, floats, 0, math_step)
+PYCO_SCRIPT_OPERATION(math_mix, "math_mix", ternary, floats, 0, math_mix)
+PYCO_SCRIPT_OPERATION(math_smoothstep, "math_smoothstep", ternary, floats, 0, math_smoothstep)
+PYCO_SCRIPT_OPERATION(div_floor, "div_floor", binary, integers, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO, div_floor)
+PYCO_SCRIPT_OPERATION(mod_floor, "mod_floor", binary, integers, TRAP_DIVISION_BY_ZERO, mod_floor)
+PYCO_SCRIPT_OPERATION(div_euclid, "div_euclid", binary, integers, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO, div_euclid)
+PYCO_SCRIPT_OPERATION(mod_euclid, "mod_euclid", binary, integers, TRAP_DIVISION_BY_ZERO, mod_euclid)
+// On a float vector, or a `quat` where 21 says so, by its places as 08's: `vector_math` the destination, then the
+// function's sources by its operand count (math_operands), the function (core::math_function_t) the immediate and part
+// of its type; `vector_normalize` and `vector_cross` the destination, then one source and two; `vector_dot`,
+// `vector_length` and `vector_distance` their sources, two, one and two, and a `float` result.
+PYCO_SCRIPT_OPERATION(vector_math, "vector_math", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(vector_normalize, "vector_normalize", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(vector_cross, "vector_cross", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(vector_dot, "vector_dot", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(vector_length, "vector_length", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(vector_distance, "vector_distance", vector_call, none, 0, none)
 // A struct moved whole (R3): the destination gets the source's leaves, and the source is left zero, a string in it
 // "", so its counts move with it and none changes.
 PYCO_SCRIPT_OPERATION(move, "move", move, none, 0, none)

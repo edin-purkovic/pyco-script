@@ -1063,6 +1063,36 @@ void the_verifier_holds_a_quaternion_to_its_rows(test::context_t *context)
     }
 }
 
+void the_verifier_holds_a_quaternion_to_mix_alone(test::context_t *context)
+{
+    // 005/09 AQ308: of `vector_math`'s functions a `quat` takes `mix` alone (R11), as the bytecode verifier holds. As
+    // built `mix(q, q, 0.25)` verifies; its code made `floor`'s, it is refused.
+    static const char TEXT[] = "import math\n\nmain :: function() quat {\n    q := quat(1.0, 2.0, 3.0, 4.0)\n    return math.mix(q, q, 0.25)\n}\n";
+    for (uint32_t trial = 0; trial < 2; trial++)
+    {
+        built_program_t built = {};
+        build_text(context->allocator, TEXT, &built);
+        uint32_t mix = built.built && built.ir.functions.count == 1 ? _find(&built.ir.functions.data[0], ir::opcode_t::vector_math) : UINT32_MAX;
+        if (mix != UINT32_MAX && trial == 1)
+        {
+            built.ir.functions.data[0].instructions.data[mix].immediate = static_cast<uint32_t>(core::math_function_t::floor);
+            built.ir.functions.data[0].instructions.data[mix].access_count = 2; // floor's destination and one source
+        }
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        ir::verified_t verified = mix == UINT32_MAX ? ir::verified_t::held : ir::verify(&built.ir, 0, &message);
+        uint32_t at = 0;
+        bool held = mix != UINT32_MAX && (trial == 0 ? verified == ir::verified_t::held
+                                                     : verified == ir::verified_t::violated && core::find(core::view(&message), core::text("a vector's math operation's places or result are not of the types its opcode holds"), &at));
+        if (!held)
+        {
+            printf("a quaternion's mix, trial %u: found %d, verified %u: %.*s\n", trial, mix != UINT32_MAX ? 1 : 0, static_cast<uint32_t>(verified), static_cast<int>(message.bytes.count), reinterpret_cast<const char *>(message.bytes.data));
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        core::destroy(&message.bytes);
+        destroy(&built);
+    }
+}
+
 // AQ294's program: a construction read through a selector, compiled, and the type the checker recorded at the
 // construction's arguments cleared, as a checker that missed it would leave them. The count cleared.
 static uint32_t _unrecorded_suffix(const allocator_t *allocator, built_program_t *built)

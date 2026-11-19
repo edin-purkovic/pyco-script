@@ -768,6 +768,18 @@ namespace pyco_script
                 return bytecode::opcode_t::vector_clamp;
             case ir::opcode_t::vector_equal:
                 return bytecode::opcode_t::vector_equal;
+            case ir::opcode_t::vector_math:
+                return bytecode::opcode_t::vector_math;
+            case ir::opcode_t::vector_normalize:
+                return bytecode::opcode_t::vector_normalize;
+            case ir::opcode_t::vector_cross:
+                return bytecode::opcode_t::vector_cross;
+            case ir::opcode_t::vector_dot:
+                return bytecode::opcode_t::vector_dot;
+            case ir::opcode_t::vector_length:
+                return bytecode::opcode_t::vector_length;
+            case ir::opcode_t::vector_distance:
+                return bytecode::opcode_t::vector_distance;
             case ir::opcode_t::ivector_add:
                 return bytecode::opcode_t::ivector_add;
             case ir::opcode_t::ivector_subtract:
@@ -837,9 +849,18 @@ namespace pyco_script
             switch (shape)
             {
             case ir::vector_shape_t::equal:
+            case ir::vector_shape_t::reduce:
+                // A bool's or a float's value to `a`; the sources b and, where the row takes one, c (09 R6).
                 emitted.a = _register(state, row.first_result);
                 emitted.b = _register(state, feeds[0]);
-                emitted.c = _register(state, feeds[1]);
+                emitted.c = feeds[1] == _NONE ? 0 : _register(state, feeds[1]);
+                break;
+            case ir::vector_shape_t::math:
+                // The destination, then the function's sources b, c and the third byte's d; its code the top byte.
+                emitted.a = _register(state, feeds[0]);
+                emitted.b = _register(state, feeds[1]);
+                emitted.c = feeds[2] == _NONE ? 0 : _register(state, feeds[2]);
+                emitted.word = (feeds[3] == _NONE ? 0 : uint32_t{_register(state, feeds[3])} << 16) | row.immediate << 24;
                 break;
             case ir::vector_shape_t::swizzle_read:
             case ir::vector_shape_t::swizzle_write:
@@ -882,7 +903,7 @@ namespace pyco_script
             {
                 _read(state, emitted.c, scalar);
             }
-            if (shape == ir::vector_shape_t::equal)
+            if (shape == ir::vector_shape_t::equal || shape == ir::vector_shape_t::reduce)
             {
                 _write(state, emitted.a, row.first_result);
             }
@@ -1762,6 +1783,37 @@ namespace pyco_script
                     return false;
                 }
                 _read(state, emitted.b, operand);
+                _write(state, emitted.a, result);
+                return !state->refused;
+            }
+            case _shape_t::coded:
+            {
+                // 21's coded rows (09 R17): `math_float32 a, b, c, d` with the function in the word's third byte,
+                // each operand the function does not take register 0; `integer_division a, b, c` with the function in
+                // the second byte and the kind in the third.
+                uint32_t operands[3] = {_NONE, _NONE, _NONE};
+                for (uint32_t slot = 0; slot < row.operand_count && slot < 3; slot++)
+                {
+                    operands[slot] = _feed(state, row, slot);
+                }
+                bool division = selection.opcode == bytecode::opcode_t::integer_division;
+                bytecode::instruction_t emitted = {.opcode = selection.opcode, .a = _register(state, result), .b = _register(state, operands[0]), .c = 0, .d = 0, .word = 0};
+                emitted.c = row.operand_count > 1 ? _register(state, operands[1]) : uint8_t{0};
+                uint32_t d = row.operand_count > 2 ? _register(state, operands[2]) : 0;
+                emitted.word = division ? selection.immediate << 8 : (d << 8 | selection.immediate << 16);
+                if (!_put(state, emitted, row.range))
+                {
+                    return false;
+                }
+                _read(state, emitted.b, operands[0]);
+                if (row.operand_count > 1)
+                {
+                    _read(state, emitted.c, operands[1]);
+                }
+                if (row.operand_count > 2)
+                {
+                    _read(state, static_cast<uint8_t>(d), operands[2]);
+                }
                 _write(state, emitted.a, result);
                 return !state->refused;
             }

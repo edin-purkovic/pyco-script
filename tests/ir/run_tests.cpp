@@ -59,6 +59,7 @@ static const test::case_t CASES[] = {
     {"the_verifier_refuses_a_record_from_its_arrays_holder", the_verifier_refuses_a_record_from_its_arrays_holder},
     {"the_verifier_holds_a_span_to_its_rows", the_verifier_holds_a_span_to_its_rows},
     {"the_verifier_holds_a_quaternion_to_its_rows", the_verifier_holds_a_quaternion_to_its_rows},
+    {"the_verifier_holds_a_quaternion_to_mix_alone", the_verifier_holds_a_quaternion_to_mix_alone},
     {"an_unrecorded_suffix_is_refused", an_unrecorded_suffix_is_refused},
     {"constant_propagation_folds_through_the_evaluator", constant_propagation_folds_through_the_evaluator},
     {"constant_propagation_reads_a_shift_count_as_its_own_type", constant_propagation_reads_a_shift_count_as_its_own_type},

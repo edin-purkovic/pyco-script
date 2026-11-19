@@ -129,6 +129,24 @@ namespace pyco_script
                 }
                 return _matching(evaluation, type_of(operand), type_of(result), row) > 0;
             }
+            // 21's operations of no row of their own evaluation (plans/005-data 09 R17): a formula function its type's
+            // coded row, a division `integer_division`, `radians` and `degrees` the multiply the expansion makes.
+            bool single = ir::same(operand, ir::TYPE_FLOAT32);
+            if (opcode == ir::opcode_t::math_radians || opcode == ir::opcode_t::math_degrees)
+            {
+                *row = single ? bytecode::opcode_t::multiply_float32 : bytecode::opcode_t::multiply_float64;
+                return true;
+            }
+            if (opcode >= ir::opcode_t::math_fract && opcode <= ir::opcode_t::math_smoothstep)
+            {
+                *row = single ? bytecode::opcode_t::math_float32 : bytecode::opcode_t::math_float64;
+                return true;
+            }
+            if (opcode >= ir::opcode_t::div_floor && opcode <= ir::opcode_t::mod_euclid)
+            {
+                *row = bytecode::opcode_t::integer_division;
+                return true;
+            }
             // `>` and `>=` are `<` and `<=` swapped.
             core::operation_t evaluation = info.evaluation;
             if (evaluation == core::operation_t::greater || evaluation == core::operation_t::greater_equal)
@@ -292,6 +310,37 @@ namespace pyco_script
             uint32_t first = function->operands.data[row.first_operand]._value;
             ir::type_t operand = _row(state, first).type;
             ir::type_t result = function->values.data[row.first_result].type;
+            // 21's formula functions and integer divisions (09 R17): a coded row each, by the function's code, a
+            // division's kind beside it; `floor` to `sqrt` are rows of their own, found below by the table.
+            bool formula = row.opcode >= ir::opcode_t::math_fract && row.opcode <= ir::opcode_t::math_smoothstep;
+            bool division = row.opcode >= ir::opcode_t::div_floor && row.opcode <= ir::opcode_t::mod_euclid;
+            if (formula || division)
+            {
+                selection.shape = _shape_t::coded;
+                selection.immediate_slot = _NONE;
+                // The IR's math operations are core::math_function_t's, in its order, and its divisions
+                // core::integer_division_t's; bytecode's types are core's kinds (opcodes.cpp), which the VM reads.
+                static_assert(static_cast<uint32_t>(ir::opcode_t::math_smoothstep) - static_cast<uint32_t>(ir::opcode_t::math_floor) == static_cast<uint32_t>(core::math_function_t::smoothstep) &&
+                                  static_cast<uint32_t>(ir::opcode_t::math_fract) - static_cast<uint32_t>(ir::opcode_t::math_floor) == static_cast<uint32_t>(core::math_function_t::fract) &&
+                                  static_cast<uint32_t>(ir::opcode_t::math_mod) - static_cast<uint32_t>(ir::opcode_t::math_floor) == static_cast<uint32_t>(core::math_function_t::mod),
+                              "the IR's math operations are core::math_function_t's, in order");
+                static_assert(static_cast<uint32_t>(ir::opcode_t::mod_euclid) - static_cast<uint32_t>(ir::opcode_t::div_floor) == static_cast<uint32_t>(core::integer_division_t::mod_euclid) &&
+                                  static_cast<uint32_t>(ir::opcode_t::mod_floor) - static_cast<uint32_t>(ir::opcode_t::div_floor) == static_cast<uint32_t>(core::integer_division_t::mod_floor),
+                              "the IR's divisions are core::integer_division_t's, in order");
+                static_assert(static_cast<uint32_t>(bytecode::type_t::int8) == static_cast<uint32_t>(core::scalar_kind_t::int8) && static_cast<uint32_t>(bytecode::type_t::uint64) == static_cast<uint32_t>(core::scalar_kind_t::uint64),
+                              "a division's kind byte is a core kind");
+                if (formula)
+                {
+                    selection.opcode = ir::same(operand, ir::TYPE_FLOAT32) ? bytecode::opcode_t::math_float32 : bytecode::opcode_t::math_float64;
+                    selection.immediate = static_cast<uint32_t>(row.opcode) - static_cast<uint32_t>(ir::opcode_t::math_floor);
+                }
+                else
+                {
+                    selection.opcode = bytecode::opcode_t::integer_division;
+                    selection.immediate = (static_cast<uint32_t>(row.opcode) - static_cast<uint32_t>(ir::opcode_t::div_floor)) | static_cast<uint32_t>(type_of(operand)) << 8;
+                }
+                return selection;
+            }
             if (info.form == ir::form_t::conversion && conversion_is_free(row.opcode, operand, result))
             {
                 selection.shape = _shape_t::free;

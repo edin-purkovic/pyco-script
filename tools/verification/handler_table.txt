@@ -1,74 +1,131 @@
-# tools/verification/handler_table.txt: handler_check.py's table (AQ301). One handler a line:
-#   <row> <most `bl`s> <most stack accesses> <most `adrp`s>   # its reason when a figure is not dd85112's
+# tools/verification/handler_table.txt: handler_check.py's table (AQ301, AQ303). One handler a line:
+#   <row> <most `bl`s> <most stack accesses> <most `adrp`s> <kernels>   # its reason when a figure is not dd85112's
+#   left_out <row> <kernels>                                            # why it is not held
 # Each figure is the most the row's release handler may hold on its straight line (handler_check.py says what that
-# is). They are dd85112's release `_execute`, never a cut's base, so a regression never becomes the next base. A
-# figure that must change (a handler that must call) is changed here in the same cut, its reason beside it and in the
-# cut's note, so it is read at intake.
+# is): dd85112's release `_execute`, or a later cut's where that is better, never a cut's base otherwise, so a
+# regression never becomes the next base. A figure that must change (a handler that must call) is changed here in the
+# same cut, its reason beside it and in the cut's note, so it is read at intake. Every `adrp` past dd85112's rebuilds
+# the dispatch table's base, two instructions and no memory access.
+# <kernels> are the benchmarks/ files whose inner loops run the row, or `-` for a row named for another reason.
+# handler_rows.py derives them from the kernels' optimized bytecode (`--print` gives the field), and its ctest entry,
+# pyco-script-handler-rows, fails when a kernel's loop runs a row this table does not name or names the wrong kernels:
+# a kernel added or changed brings its rows here in the same cut.
 
-# The calls and the step (dd85112: call 61 instructions, return_values 34, step 10). The call's adrp is 1 from 005-08-2c
-# (AQ301's F1, `_vector_rows` returning pc alone): the dispatch table's base rebuilt by adrp and add, two instructions
-# and no memory access, where dd85112 moved three registers; a second eviction would show as a refusal.
-call 0 4 1                      # adrp 1: AQ301's F1, the table's base rebuilt
-return_values 0 1 0
-step 0 1 0
+# The calls, the return and the step (dd85112: call 61 instructions to its dispatch, return_values 34, step 10).
+call 0 4 1 counted,fib,tak                                # adrp 1 since 1a6e633 (1d): table base rebuilt
+return_values 0 1 0 boundary,counted,fib,matrices,tak
+step 0 1 0 arrays,collatz,constants,counted,fib_iterative,hash,loops,mandelbrot,matrices,particles,primes
 
-# The jump, the move and the scalar arithmetic of fib_iterative's loop (step, wrapping_add_int32, branch_less_signed,
-# wrapping_add_uint64, move, jump) and its kin.
-jump 0 0 0
-move 0 0 0
-add_int32 0 0 0
-add_int64 0 0 0
-wrapping_add_int32 0 0 0
-wrapping_add_int64 0 0 0
-wrapping_add_uint64 0 0 0
-less_signed 0 0 0
+# The jump, the move and the conditional branches, every one of the primary page's.
+branch_equal 0 0 0 -
+branch_equal_float32 0 0 0 -
+branch_equal_float64 0 0 0 -
+branch_equal_signed_short 0 0 0 collatz
+branch_equal_unsigned_short 0 0 0 -
+branch_false 0 0 0 mandelbrot
+branch_greater_equal_signed_short 0 0 0 counted,fib,mandelbrot
+branch_greater_equal_unsigned_short 0 0 0 -
+branch_greater_signed_short 0 0 0 -
+branch_greater_unsigned_short 0 0 0 -
+branch_less_equal_float32 0 0 0 -
+branch_less_equal_float64 0 0 0 -
+branch_less_equal_signed 0 0 0 arrays,tak
+branch_less_equal_signed_short 0 0 0 -
+branch_less_equal_unsigned 0 0 0 -
+branch_less_equal_unsigned_short 0 0 0 -
+branch_less_float32 0 0 0 -
+branch_less_float64 0 0 0 -
+branch_less_signed 0 0 0 arrays,constants,counted,fib_iterative,hash,loops,matrices,particles,primes
+branch_less_signed_short 0 0 0 arrays,matrices,particles
+branch_less_unsigned 0 0 0 -
+branch_less_unsigned_short 0 0 0 -
+branch_not_equal 0 0 0 -
+branch_not_equal_float32 0 0 0 -
+branch_not_equal_float64 0 0 0 -
+branch_not_equal_signed_short 0 0 0 collatz,primes
+branch_not_equal_unsigned_short 0 0 0 -
+branch_true 0 0 0 -
+branch_unless_less_equal_float32 0 0 0 -
+branch_unless_less_equal_float64 0 0 0 -
+branch_unless_less_float32 0 0 0 -
+branch_unless_less_float64 0 0 0 -
+jump 0 0 0 arrays,collatz,fib_iterative,mandelbrot,primes
+move 0 0 0 counted,fib,fib_iterative,mandelbrot,tak
 
-# The conditional branches, every one of the primary page's.
-branch_equal 0 0 0
-branch_not_equal 0 0 0
-branch_less_signed 0 0 0
-branch_less_unsigned 0 0 0
-branch_less_equal_signed 0 0 0
-branch_less_equal_unsigned 0 0 0
-branch_equal_signed_short 0 0 0
-branch_not_equal_signed_short 0 0 0
-branch_equal_unsigned_short 0 0 0
-branch_not_equal_unsigned_short 0 0 0
-branch_less_signed_short 0 0 0
-branch_less_equal_signed_short 0 0 0
-branch_greater_signed_short 0 0 0
-branch_greater_equal_signed_short 0 0 0
-branch_less_unsigned_short 0 0 0
-branch_less_equal_unsigned_short 0 0 0
-branch_greater_unsigned_short 0 0 0
-branch_greater_equal_unsigned_short 0 0 0
-branch_equal_float32 0 0 0
-branch_not_equal_float32 0 0 0
-branch_less_float32 0 0 0
-branch_less_equal_float32 0 0 0
-branch_unless_less_float32 0 0 0
-branch_unless_less_equal_float32 0 0 0
-branch_equal_float64 0 0 0
-branch_not_equal_float64 0 0 0
-branch_less_float64 0 0 0
-branch_less_equal_float64 0 0 0
-branch_unless_less_float64 0 0 0
-branch_unless_less_equal_float64 0 0 0
-branch_true 0 0 0
-branch_false 0 0 0
+# Every other row a kernel's inner loop runs: scalar arithmetic, conversions, arrays, records, frames.
+add_float64 0 0 0 mandelbrot
+add_immediate_int32 0 0 0 collatz,counted,mandelbrot,primes
+add_immediate_int64 0 0 0 collatz
+add_int32 0 0 0 arrays,boundary,constants,counted,fib,loops
+add_int64 0 0 0 loops
+address_field 0 0 0 matrices,particles
+address_of 0 0 0 arrays,constants,counted,matrices,particles
+array_element 1 0 0 particles                             # adrp 0 since 1a6e633 (1d), better, held
+array_element_mutable 1 0 0 particles                     # adrp 0 since 1a6e633 (1d), better, held
+array_load 1 0 0 arrays
+array_load_record 5 3 1 matrices,particles                # adrp 1 since 1a6e633 (1d): table base rebuilt
+array_push 4 3 0 arrays
+array_push_record 3 2 1 matrices,particles                # adrp 1 since 1a6e633 (1d): table base rebuilt
+array_store 4 1 0 arrays
+bit_and 0 0 0 constants,hash
+bit_cast_float32_to_uint32 0 0 0 matrices,particles
+bit_xor 0 0 0 hash,matrices,particles
+constant_address 0 0 0 counted
+convert_checked_signed_to_uint32 0 0 0 hash
+convert_signed_to_float32 0 0 0 matrices,particles
+copy 3 0 1 counted,matrices,particles                     # since 1a6e633 (1d): stack 0 (better, held), adrp 1
+copy_constant 3 0 0 constants
+divide_int64 0 0 0 collatz
+fixed_load 1 0 0 arrays
+fixed_store 3 1 0 arrays
+less_equal_float64 0 0 0 mandelbrot
+less_signed 0 0 0 -
+load_frame 0 0 0 constants,particles
+load_immediate 0 0 0 boundary,counted,mandelbrot,matrices
+load_through 0 0 0 matrices
+multiply_float32 0 0 0 matrices,particles
+multiply_float64 0 0 0 mandelbrot
+multiply_int32 0 0 0 loops,primes
+multiply_int64 0 0 0 collatz
+remainder_int32 0 0 0 arrays,loops,matrices,particles,primes
+remainder_int64 0 0 0 collatz
+store_frame 2 1 0 constants,matrices,particles
+string_length 0 0 0 counted
+subtract_float32 0 0 0 matrices,particles
+subtract_float64 0 0 0 mandelbrot
+subtract_immediate_int32 0 0 0 fib,tak
+wrapping_add_int32 0 0 0 arrays,constants,counted,fib_iterative,hash,loops,matrices,particles
+wrapping_add_int64 0 0 0 -
+wrapping_add_uint64 0 0 0 fib_iterative
+wrapping_multiply_uint32 0 0 0 hash,matrices,particles
+zero 2 0 0 matrices,particles
 
-# The eleven float rows run in place (vm.cpp's `_vector_in_place`), on the extended page. dd85112 had no such handler:
-# their figures are the leaf code 005-08-1d gave them (AQ285), counts 2 to 4 in place and 9 and 16 by a branch to
-# `_vector_entry`; 005-08-2's call for 9 and 16 in the handler, and the hot/cold splitter's `_execute (.cold.N)` call
-# for 2 to 4, made them call (AQ301).
-vector_add 0 0 0
-vector_subtract 0 0 0
-vector_multiply 0 0 0
-vector_divide 0 0 0
-vector_scale 0 0 0
-vector_divide_scalar 0 0 0
-vector_scalar_divide 0 0 0
-vector_negate 0 0 0
-vector_absolute 0 0 0
-vector_minimum 0 0 0
-vector_maximum 0 0 0
+# The vector rows: the eleven run in place (vm.cpp's `_vector_in_place`) and the matrix products out of line.
+matrix_multiply 1 0 0 matrices                            # absent at dd85112; one call, `_vector_rows` (AQ285)
+matrix_vector 1 0 0 matrices                              # absent at dd85112; one call, `_vector_rows` (AQ285)
+vector_absolute 0 0 0 -                                   # absent at dd85112; leaf code since 1d (AQ285, AQ301)
+vector_add 0 0 0 matrices,particles                       # absent at dd85112; leaf code since 1d (AQ285, AQ301)
+vector_divide 0 0 0 -                                     # absent at dd85112; leaf code since 1d (AQ285, AQ301)
+vector_divide_scalar 0 0 0 -                              # absent at dd85112; leaf code since 1d (AQ285, AQ301)
+vector_maximum 0 0 0 -                                    # absent at dd85112; leaf code since 1d (AQ285, AQ301)
+vector_minimum 0 0 0 -                                    # absent at dd85112; leaf code since 1d (AQ285, AQ301)
+vector_multiply 0 0 0 -                                   # absent at dd85112; leaf code since 1d (AQ285, AQ301)
+vector_negate 0 0 0 -                                     # absent at dd85112; leaf code since 1d (AQ285, AQ301)
+vector_scalar_divide 0 0 0 -                              # absent at dd85112; leaf code since 1d (AQ285, AQ301)
+vector_scale 0 0 0 particles                              # absent at dd85112; leaf code since 1d (AQ285, AQ301)
+vector_subtract 0 0 0 -                                   # absent at dd85112; leaf code since 1d (AQ285, AQ301)
+
+# The out-of-line functions (AQ309, R18): `out_of_line <function> <frame> <saved> <stack>`, the function's frame in
+# bytes, its callee-saved registers stored and its stack accesses; `in <function> <row> <bl> <stack> <adrp>
+# <instructions>`, a row's case from the function's jump-table entry to the next row's dispatch. Every row this table
+# gives kernels whose code has a case in the function has its `in` line (handler_check.py refuses one without). The
+# figures are 47967a8's release object, the base before 09-1's rows, never a later cut's unless better.
+out_of_line _vector_rows 112 8 14
+in _vector_rows matrix_multiply 1 0 0 15
+in _vector_rows matrix_vector 1 0 0 15
+in _vector_rows vector_add 0 0 0 30
+in _vector_rows vector_scale 0 0 0 30
+
+# Left out: a handler that holds a loop of its own, whose straight line from its label reaches no dispatch, so the
+# measure says nothing of it (AQ303). Its cost is its routine's. A second such row is when the measure gets its rule.
+left_out string_append counted                            # its handler holds the append's loop

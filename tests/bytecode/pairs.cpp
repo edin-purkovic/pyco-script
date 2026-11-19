@@ -193,6 +193,29 @@ static void _sample(ir_pair_t *pair, core::operation_t evaluation, test::random_
     pair->free = conversion && _free(*pair, random);
     pair->rows = 0;
     pair->row = bytecode::opcode_t::extended;
+    // 21's operations that run as no row of their own evaluation (005/09 R17): a formula function as its type's
+    // `math_float` row by its code, a division as `integer_division` by its code and kind, `radians` and `degrees` as
+    // the multiply the codegen's expansion makes; each the one row that computes it, held to core's routine by the VM's
+    // row case and the edge tables, not sampled here.
+    bool single = ir::same(pair->operand, ir::TYPE_FLOAT32);
+    if (pair->opcode >= ir::opcode_t::math_fract && pair->opcode <= ir::opcode_t::math_smoothstep && pair->opcode != ir::opcode_t::math_radians && pair->opcode != ir::opcode_t::math_degrees)
+    {
+        pair->rows = 1;
+        pair->row = single ? bytecode::opcode_t::math_float32 : bytecode::opcode_t::math_float64;
+        return;
+    }
+    if (pair->opcode == ir::opcode_t::math_radians || pair->opcode == ir::opcode_t::math_degrees)
+    {
+        pair->rows = 1;
+        pair->row = single ? bytecode::opcode_t::multiply_float32 : bytecode::opcode_t::multiply_float64;
+        return;
+    }
+    if (pair->opcode >= ir::opcode_t::div_floor && pair->opcode <= ir::opcode_t::mod_euclid)
+    {
+        pair->rows = 1;
+        pair->row = bytecode::opcode_t::integer_division;
+        return;
+    }
     for (uint32_t index = 0; index < bytecode::opcode_count() && !pair->free; index++)
     {
         const bytecode::opcode_info_t &info = bytecode::opcode_info(static_cast<bytecode::opcode_t>(index));

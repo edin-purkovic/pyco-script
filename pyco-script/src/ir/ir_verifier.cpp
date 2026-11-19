@@ -728,8 +728,73 @@ namespace pyco_script
         // an optional, which only its whole writes write. A `quat` and a matrix are held to the bytecode verifier's
         // list (AQ290): the rows that take them, `+ -`, a scalar's `*` and `/`, `-` and `==`, and a `quat` as a
         // swizzle's lanes, a read's source or a write's target (AQ288), its other vector a float one.
+        // 21's `math` on vectors (09 Q10, R15): `vector_math`'s function a known one, its accesses the destination and
+        // the function's sources, every one of one float vector type or `quat`s (`mix`'s); `vector_normalize` a float
+        // vector or a `quat`, its destination of its type; `vector_cross` three `vec3`s; `vector_dot` two float vectors
+        // or two `quat`s of one type, `vector_length` one float vector and `vector_distance` two, each with one `float`
+        // result.
+        static bool _check_vector_math(_verifier_t *verifier, uint32_t instruction)
+        {
+            const function_t *function = verifier->function;
+            const program_t *program = verifier->program;
+            const instruction_t &row = function->instructions.data[instruction];
+            opcode_t opcode = row.opcode;
+            bool reduce = vector_shape(opcode) == vector_shape_t::reduce;
+            uint32_t accesses = 0;
+            switch (opcode)
+            {
+            case opcode_t::vector_math:
+                if (row.immediate >= core::MATH_FUNCTION_COUNT)
+                {
+                    return _fail(verifier, row.block, instruction, "a vector's math function is none the routine has");
+                }
+                accesses = 1 + core::math_operands(static_cast<core::math_function_t>(row.immediate));
+                break;
+            case opcode_t::vector_cross:
+                accesses = 3;
+                break;
+            case opcode_t::vector_normalize:
+            case opcode_t::vector_dot:
+            case opcode_t::vector_distance:
+                accesses = 2;
+                break;
+            default:
+                accesses = 1; // vector_length
+                break;
+            }
+            if (row.access_count != accesses || row.operand_count != 0 || row.result_count != (reduce ? 1u : 0u) || (opcode != opcode_t::vector_math && row.immediate != 0))
+            {
+                return _fail(verifier, row.block, instruction, "a vector's math operation has another number of operands, results or accesses than its opcode");
+            }
+            type_t first = _access_type(verifier, row, 0);
+            bool float_vector = is_vector(program, first) && same(vector_component(program, first), TYPE_FLOAT32);
+            bool quaternion = is_quaternion(program, first);
+            // A `quat` where 21 takes one (R11): `mix`'s `vector_math` alone, `vector_normalize` and `vector_dot`
+            // (AQ308).
+            bool quaternion_row = (opcode == opcode_t::vector_math && row.immediate == static_cast<uint32_t>(core::math_function_t::mix)) || opcode == opcode_t::vector_normalize || opcode == opcode_t::vector_dot;
+            bool held = opcode == opcode_t::vector_cross ? float_vector && vector_count(program, first) == 3 : (float_vector || (quaternion && quaternion_row));
+            for (uint32_t access = 1; access < row.access_count; access++)
+            {
+                held = held && same(_access_type(verifier, row, access), first);
+            }
+            held = held && (!reduce || same(function->values.data[row.first_result].type, TYPE_FLOAT32));
+            if (!held)
+            {
+                return _fail(verifier, row.block, instruction, "a vector's math operation's places or result are not of the types its opcode holds");
+            }
+            if (!reduce && _enters_optional(verifier, row, 0))
+            {
+                return _fail(verifier, row.block, instruction, "a vector's operation writes into an optional, which only its whole writes do");
+            }
+            return true;
+        }
+
         static bool _check_vector_call(_verifier_t *verifier, uint32_t instruction)
         {
+            if (is_math_operation(verifier->function->instructions.data[instruction].opcode))
+            {
+                return _check_vector_math(verifier, instruction);
+            }
             const function_t *function = verifier->function;
             const program_t *program = verifier->program;
             const instruction_t &row = function->instructions.data[instruction];
@@ -791,7 +856,9 @@ namespace pyco_script
                 break;
             case vector_shape_t::product:
             case vector_shape_t::resize:
-                break; // `_check_product`'s, above
+            case vector_shape_t::math:
+            case vector_shape_t::reduce:
+                break; // `_check_product`'s and `_check_vector_math`'s, above
             case vector_shape_t::swizzle_read:
             case vector_shape_t::swizzle_write:
             {
@@ -2216,7 +2283,8 @@ namespace pyco_script
                  (held.opcode == opcode_t::array_last || held.opcode == opcode_t::array_index_of || held.opcode == opcode_t::array_reversed || (held.opcode == opcode_t::array_remove && held.access_count == 2))) ||
                 (form == form_t::map_call && _map_has_destination(held)) ||
                 (form == form_t::span_call && (held.opcode == opcode_t::span_make || held.opcode == opcode_t::span_slice)) ||
-                (form == form_t::vector_call && vector_shape(held.opcode) != vector_shape_t::equal && vector_shape(held.opcode) != vector_shape_t::swizzle_write))
+                (form == form_t::vector_call && vector_shape(held.opcode) != vector_shape_t::equal && vector_shape(held.opcode) != vector_shape_t::reduce &&
+                 vector_shape(held.opcode) != vector_shape_t::swizzle_write))
             {
                 first_whole = 0; // the destination; a copy's source, its second, is read
             }
@@ -2377,7 +2445,7 @@ namespace pyco_script
                 return index == 0 ? touch_t::writes : touch_t::copies; // each retains what it reads (AQ209)
             case form_t::vector_call:
                 // Its destination, or a swizzle's target, written; its sources read, a vector counting nothing (R1).
-                return index == 0 && vector_shape(row.opcode) != vector_shape_t::equal ? touch_t::writes : touch_t::reads;
+                return index == 0 && vector_shape(row.opcode) != vector_shape_t::equal && vector_shape(row.opcode) != vector_shape_t::reduce ? touch_t::writes : touch_t::reads;
             case form_t::call:
             {
                 const signature_t &signature = program->functions.data[row.immediate].signature;

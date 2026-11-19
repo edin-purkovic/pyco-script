@@ -425,6 +425,8 @@ namespace pyco_script
             case format_t::map_at:
             case format_t::map_method:
             case format_t::vector:
+            case format_t::math_call:
+            case format_t::integer_division:
             {
                 // Each register a string's, an array's, a fixed array's, a map's or a vector's row names, its slice's
                 // bounds among them (005/05, 06, 07, 08).
@@ -602,6 +604,28 @@ namespace pyco_script
                 operands[count++] = registers[instruction.a];
                 operands[count++] = bytecode::short_immediate(instruction);
                 break;
+            case format_t::math_call:
+            {
+                // 21's formula functions by their code (09 R17), each operand the function takes, core's evaluator.
+                uint32_t function = bytecode::math_function_of(instruction);
+                uint32_t taken = core::math_operands(static_cast<core::math_function_t>(function));
+                const uint8_t named[3] = {instruction.b, instruction.c, bytecode::math_d_of(instruction)};
+                for (uint32_t index = 0; index < taken; index++)
+                {
+                    operands[count++] = registers[named[index]];
+                }
+                core::operation_t operation = static_cast<core::operation_t>(static_cast<uint32_t>(core::operation_t::math_floor) + function);
+                return core::evaluate(operation, info.kind, info.kind, {.data = operands, .count = count}, result);
+            }
+            case format_t::integer_division:
+            {
+                // 21's integer divisions by their code and kind (09 R17), trapping as `/` and `%` do.
+                operands[count++] = registers[instruction.b];
+                operands[count++] = registers[instruction.c];
+                core::operation_t operation = static_cast<core::operation_t>(static_cast<uint32_t>(core::operation_t::div_floor) + bytecode::division_function_of(instruction));
+                core::scalar_kind_t kind = static_cast<core::scalar_kind_t>(bytecode::division_kind_of(instruction));
+                return core::evaluate(operation, kind, kind, {.data = operands, .count = count}, result);
+            }
             default:
                 break;
             }
@@ -4772,9 +4796,14 @@ namespace pyco_script
         static bool _vector_row(_machine_t *machine, outcome_t *outcome, const _frame_t *frame, uint64_t *registers, uint8_t *shadows, const instruction_t &instruction, uint32_t at)
         {
             opcode_t opcode = instruction.opcode;
-            bool equal = opcode == opcode_t::vector_equal;
+            // `vector_equal`'s bool, and 21's `vector_dot`, `vector_length` and `vector_distance`'s float32 (09 R6),
+            // written to `a`; every other's `a` is its destination.
+            bool equal = bytecode::vector_writes_a(opcode);
             bool swizzle = opcode == opcode_t::swizzle_read || opcode == opcode_t::swizzle_write;
             bool clamp = opcode == opcode_t::vector_clamp || opcode == opcode_t::ivector_clamp;
+            bool math = opcode == opcode_t::vector_math || opcode == opcode_t::vector_normalize || opcode == opcode_t::vector_cross || opcode == opcode_t::vector_dot ||
+                        opcode == opcode_t::vector_length || opcode == opcode_t::vector_distance;
+            uint32_t sources = bytecode::vector_sources_of(instruction);
             bytecode::vector_c_t c_kind = bytecode::vector_c_of(opcode);
             uint32_t count = bytecode::vector_count_of(instruction);
             bool product = opcode == opcode_t::quaternion_multiply || opcode == opcode_t::quaternion_rotate || opcode == opcode_t::matrix_vector || opcode == opcode_t::matrix_multiply ||
@@ -4792,11 +4821,11 @@ namespace pyco_script
                 addresses[address_count++] = instruction.a;
             }
             addresses[address_count++] = instruction.b;
-            if (c_kind == bytecode::vector_c_t::address)
+            if (opcode == opcode_t::vector_math ? sources >= 2 : c_kind == bytecode::vector_c_t::address)
             {
                 addresses[address_count++] = instruction.c;
             }
-            if (clamp)
+            if (clamp || (opcode == opcode_t::vector_math && sources == 3))
             {
                 addresses[address_count++] = bytecode::vector_d_of(instruction);
             }
@@ -4823,6 +4852,39 @@ namespace pyco_script
                 else
                 {
                     core::vector_swizzle_write(referred[0].bytes, lanes, lanes_count, referred[1].bytes);
+                }
+                if (!referred[0].field)
+                {
+                    *referred[0].written = 1;
+                }
+                return true;
+            }
+            if (math)
+            {
+                // 21's `math` (09 R6, R17), by core/math.h's routines on the places' own bytes, their components
+                // floats.
+                const uint8_t *first = referred[equal ? 0 : 1].bytes;
+                const uint8_t *second = address_count > (equal ? 1u : 2u) ? referred[equal ? 1 : 2].bytes : nullptr;
+                const uint8_t *third = address_count > 3 ? referred[3].bytes : nullptr;
+                if (equal)
+                {
+                    float32_t made = opcode == opcode_t::vector_dot      ? core::vector_dot(count, first, second)
+                                     : opcode == opcode_t::vector_length ? core::vector_length(count, first)
+                                                                         : core::vector_distance(count, first, second);
+                    PYCO_SCRIPT_UNUSED(_write(machine, registers, shadows, instruction, core::bits_of(made)));
+                    return true;
+                }
+                if (opcode == opcode_t::vector_normalize)
+                {
+                    core::vector_normalize(count, first, referred[0].bytes);
+                }
+                else if (opcode == opcode_t::vector_cross)
+                {
+                    core::vector_cross(first, second, referred[0].bytes);
+                }
+                else
+                {
+                    core::math_vector(static_cast<core::math_function_t>(bytecode::vector_function_of(instruction)), count, first, second, third, referred[0].bytes);
                 }
                 if (!referred[0].field)
                 {
@@ -6251,6 +6313,8 @@ namespace pyco_script
                 case format_t::abcd:
                 case format_t::ab:
                 case format_t::ab_immediate:
+                case format_t::math_call:
+                case format_t::integer_division:
                 {
                     if (info.format == format_t::ab_immediate)
                     {
@@ -7287,6 +7351,8 @@ namespace pyco_script
             switch (bytecode::opcode_info(opcode).format)
             {
             case format_t::vector: // at most sixteen components (005/08)
+            case format_t::math_call:
+            case format_t::integer_division:
             case format_t::abc:
             case format_t::abc_count:
             case format_t::abcd:

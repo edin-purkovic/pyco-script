@@ -76,6 +76,25 @@ namespace pyco_script
             saturating_negate,
             rotate_left,  // the count of `other`'s kind
             rotate_right, // the count of `other`'s kind
+            // 21's `math` (core/math.h, plans/005-data 09): a float's functions, in math_function_t's order, so
+            // `math_floor + code` is that function's; then the integer divisions, trapping as `/` and `%` do (R5)
+            math_floor,
+            math_ceil,
+            math_trunc,
+            math_round,
+            math_sqrt,
+            math_fract,
+            math_sign,
+            math_radians,
+            math_degrees,
+            math_mod,
+            math_step,
+            math_mix,
+            math_smoothstep,
+            div_floor,
+            mod_floor,
+            div_euclid,
+            mod_euclid,
                           // conversions to `kind` from `other`
             convert,
             saturating_convert,

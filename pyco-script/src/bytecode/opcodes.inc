@@ -584,6 +584,34 @@ PYCO_SCRIPT_OPCODE(quaternion_rotate, vector, extended, none, address, 0, none, 
 PYCO_SCRIPT_OPCODE(matrix_vector, vector, extended, none, address, 0, none, none, none, a, "a's vector = b's matrix * c's vector")
 PYCO_SCRIPT_OPCODE(matrix_multiply, vector, extended, none, address, 0, none, none, none, a, "a's matrix = b's * c's")
 PYCO_SCRIPT_OPCODE(matrix_resize, vector, extended, none, address, 0, none, none, none, a, "a's matrix = b's of the other size, mat3(m4) or mat4(m3)")
+// 21's `math` (plans/005-data 09 R6, R15): the five functions that are one instruction where the target has it, each in
+// each float type, a row of its own (a call through a function code cost `sqrt` 6.8 times and `floor` 2.8 times its
+// inline form, Q11), each computed by core/math.h; then a vector's: `vector_math` each component-wise function of a
+// float vector, or a `quat`'s `mix`, the function (core::math_function_t) the second word's top byte, its sources b,
+// then c and the third byte's d as the function takes them; `vector_normalize` and `vector_cross` by their formulas;
+// `math_float32` and `math_float64` a scalar's formula functions by their code (R17), and at 09-2 its transcendentals;
+// `integer_division` the four integer functions by their code and kind, its traps by its code (R5);
+// `vector_dot`, `vector_length` and `vector_distance` a float32 written to a, of b's (and c's) vector. All extended
+// (R6, R17).
+PYCO_SCRIPT_OPCODE(sqrt_float32, ab, extended, float32, float32, 0, math_sqrt, float32, float32, none, "a = IEEE's square root of b, correctly rounded")
+PYCO_SCRIPT_OPCODE(sqrt_float64, ab, extended, float64, float64, 0, math_sqrt, float64, float64, none, "a = IEEE's square root of b, correctly rounded")
+PYCO_SCRIPT_OPCODE(floor_float32, ab, extended, float32, float32, 0, math_floor, float32, float32, none, "a = b rounded down, exactly")
+PYCO_SCRIPT_OPCODE(floor_float64, ab, extended, float64, float64, 0, math_floor, float64, float64, none, "a = b rounded down, exactly")
+PYCO_SCRIPT_OPCODE(ceil_float32, ab, extended, float32, float32, 0, math_ceil, float32, float32, none, "a = b rounded up, exactly")
+PYCO_SCRIPT_OPCODE(ceil_float64, ab, extended, float64, float64, 0, math_ceil, float64, float64, none, "a = b rounded up, exactly")
+PYCO_SCRIPT_OPCODE(trunc_float32, ab, extended, float32, float32, 0, math_trunc, float32, float32, none, "a = b rounded toward zero, exactly")
+PYCO_SCRIPT_OPCODE(trunc_float64, ab, extended, float64, float64, 0, math_trunc, float64, float64, none, "a = b rounded toward zero, exactly")
+PYCO_SCRIPT_OPCODE(round_float32, ab, extended, float32, float32, 0, math_round, float32, float32, none, "a = b rounded to the nearest, halves away from zero, exactly")
+PYCO_SCRIPT_OPCODE(round_float64, ab, extended, float64, float64, 0, math_round, float64, float64, none, "a = b rounded to the nearest, halves away from zero, exactly")
+PYCO_SCRIPT_OPCODE(math_float32, math_call, extended, float32, float32, 0, none, float32, float32, none, "a = the function in the second word's third byte of b, c and d, as it takes them")
+PYCO_SCRIPT_OPCODE(math_float64, math_call, extended, float64, float64, 0, none, float64, float64, none, "a = the function in the second word's third byte of b, c and d, as it takes them")
+PYCO_SCRIPT_OPCODE(integer_division, integer_division, extended, integer, integer, TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO, none, none, none, none, "a = the division in the second word's second byte of b by c, of its third byte's kind")
+PYCO_SCRIPT_OPCODE(vector_math, vector, extended, none, address, 0, none, none, none, a, "a's vector = the function in the second word's top byte of b's, c's and d's, per component")
+PYCO_SCRIPT_OPCODE(vector_normalize, vector, extended, none, address, 0, none, none, none, a, "a's vector = normalize(b's), b's itself where its length is zero")
+PYCO_SCRIPT_OPCODE(vector_cross, vector, extended, none, address, 0, none, none, none, a, "a's vec3 = cross(b's, c's)")
+PYCO_SCRIPT_OPCODE(vector_dot, vector, extended, float32, address, 0, none, none, none, none, "a = dot(b's vector, c's)")
+PYCO_SCRIPT_OPCODE(vector_length, vector, extended, float32, address, 0, none, none, none, none, "a = length(b's vector)")
+PYCO_SCRIPT_OPCODE(vector_distance, vector, extended, float32, address, 0, none, none, none, none, "a = distance(b's vector, c's)")
 
 // Control (R4, 06 R5). `jump_table` is the IR's `switch`; `step` counts V14's step at a loop body's entry; `call`
 // checks the depth, then counts its step, then enters the callee with its window at register a, b arguments in, c

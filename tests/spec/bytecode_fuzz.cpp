@@ -168,7 +168,7 @@ constexpr uint32_t _ARRAY_KINDS = 7;
 constexpr uint32_t _ELEMENT_KINDS = 20;
 constexpr uint32_t _MAP_KINDS = 10;
 constexpr uint32_t _SPAN_KINDS = 9;
-constexpr uint32_t _VECTOR_KINDS = 5;
+constexpr uint32_t _VECTOR_KINDS = 8;
 
 // The block's 32-bit word at byte `offset`, read and written through memcpy, as the block's alignment may not hold.
 static uint32_t _word_at(const uint8_t *block, uint32_t offset)
@@ -1499,6 +1499,20 @@ static bool _has_vector(const bytecode::program_t *program)
             return true;
         }
     }
+    // Or a `math_float` row of 21's (005/09), which kinds 5 to 7 change with no vector in the block.
+    for (uint32_t function = 0; function < bytecode::function_count(program); function++)
+    {
+        bytecode::function_t shown = bytecode::function(program, function);
+        uint32_t words = 0;
+        instruction_t at_hand = {};
+        for (uint32_t at = 0; at < shown.code.count && bytecode::decode(shown.code.data, shown.code.count, at, &at_hand, &words); at += words)
+        {
+            if (bytecode::opcode_info(at_hand.opcode).format == format_t::math_call)
+            {
+                return true;
+            }
+        }
+    }
     return false;
 }
 
@@ -1540,7 +1554,12 @@ static bool _vector_twin(bytecode::opcode_t opcode, bytecode::opcode_t *twin)
 // 4. a `quat`'s or a matrix's row made another's (08-2): a matrix product's or resize's count 3 made 4 or 4 made 3, a
 //    quaternion's product the matrix's of 4 (`quaternion_multiply` made `matrix_multiply`, `quaternion_rotate` made
 //    `matrix_vector`), or a component-wise row's count 9 made 16 or 16 made 9: records of another kind or size,
-//    `reference_record` there.
+//    `reference_record` there;
+// 5. to 7., 21's coded rows (005/09 R17), a `math_float` row's or a `vector_math`'s: its function made one past the
+//    routine's; made `floor`, of one operand, where it took two or three; or, where it takes one, its `c` made nonzero.
+//    `math_code` there for each, but a `vector_math`'s unused `c` or `d`, which is `vector_row`.
+// Kind 0 ranges over every vector row, 21's among them, so an accepted mutant of one runs alike on the two engines by
+// its sources as its code gives them (AQ306).
 // False when the block has nothing of the kind drawn.
 static bool _mutate_vector(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change)
 {
@@ -1563,7 +1582,8 @@ static bool _mutate_vector(const bytecode::program_t *program, uint8_t *block, t
             instruction_t row = {};
             uint32_t words = 0;
             PYCO_SCRIPT_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[index], &row, &words));
-            if (bytecode::opcode_info(row.opcode).format != format_t::vector)
+            bool coded = bytecode::opcode_info(row.opcode).format == format_t::math_call || row.opcode == bytecode::opcode_t::vector_math;
+            if (bytecode::opcode_info(row.opcode).format != format_t::vector && !(kind >= 5 && coded))
             {
                 continue;
             }
@@ -1598,6 +1618,32 @@ static bool _mutate_vector(const bytecode::program_t *program, uint8_t *block, t
             case 2:
                 matches = _vector_twin(row.opcode, &made.opcode);
                 break;
+            case 5:
+            case 6:
+            case 7:
+            {
+                // The function's byte: a `math_float` row's third, a `vector_math`'s fourth.
+                bool of_vector = row.opcode == bytecode::opcode_t::vector_math;
+                uint32_t shift = of_vector ? 24 : 16;
+                uint32_t code = (row.word >> shift) & 0xFF;
+                uint32_t taken = code < core::MATH_FUNCTION_COUNT ? core::math_operands(static_cast<core::math_function_t>(code)) : 0;
+                matches = coded;
+                if (kind == 5)
+                {
+                    made.word = (row.word & ~(0xFFu << shift)) | core::MATH_FUNCTION_COUNT << shift;
+                }
+                else if (kind == 6)
+                {
+                    matches = coded && taken >= 2 && row.c != 0;
+                    made.word = row.word & ~(0xFFu << shift); // floor's code, 0, of one operand
+                }
+                else
+                {
+                    matches = coded && taken == 1;
+                    made.c = 1 + static_cast<uint8_t>(test::below(random, 8));
+                }
+                break;
+            }
             case 4:
             {
                 uint32_t count = bytecode::vector_count_of(row);
@@ -1679,6 +1725,12 @@ static bool _mutate_vector(const bytecode::program_t *program, uint8_t *block, t
     }
     change->expects = true;
     change->expected = kind == 3 ? bytecode::rule_t::reference_read : bytecode::rule_t::reference_record;
+    if (kind >= 5)
+    {
+        // A `vector_math`'s unused operand is its encoding's, `vector_row`; every other is `math_code` (005/09 R17).
+        bool vector = chosen_made.opcode == bytecode::opcode_t::vector_math;
+        change->expected = vector && kind != 5 ? bytecode::rule_t::vector_row : bytecode::rule_t::math_code;
+    }
     change->expects_here = true;
     change->expected_function = chosen_function;
     change->expected_offset = chosen_at;
@@ -5046,8 +5098,9 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     {
         PYCO_SCRIPT_CHECK(context, span_kinds[kind] > 0);
     }
-    printf("pyco-script-spec-tests: the bytecode fuzz's vector mutations (005/08 R11, R12): a destination moved onto a source %u, a count %u, a component %u, a swizzle's other a scalar (AQ276) %u, a quat's or a matrix's row made another's (08-2) %u\n",
-           vector_kinds[0], vector_kinds[1], vector_kinds[2], vector_kinds[3], vector_kinds[4]);
+    printf("pyco-script-spec-tests: the bytecode fuzz's vector mutations (005/08 R11, R12): a destination moved onto a source %u, a count %u, a component %u, a swizzle's other a scalar (AQ276) %u, a quat's or a matrix's row made another's (08-2) %u; "
+           "21's coded rows (005/09 R17): a code past the routine's %u, a code of fewer operands %u, an unused operand nonzero %u\n",
+           vector_kinds[0], vector_kinds[1], vector_kinds[2], vector_kinds[3], vector_kinds[4], vector_kinds[5], vector_kinds[6], vector_kinds[7]);
     for (uint32_t kind = 0; kind < _VECTOR_KINDS && count >= 2000; kind++)
     {
         PYCO_SCRIPT_CHECK(context, vector_kinds[kind] > 0);

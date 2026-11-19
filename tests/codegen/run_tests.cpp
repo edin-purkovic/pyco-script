@@ -23,6 +23,7 @@ static const test::case_t CASES[] = {
     {"distinct_types_run_alike_on_bytecode", distinct_types_run_alike_on_bytecode},
     {"types_holding_arrays_of_themselves_run_alike", types_holding_arrays_of_themselves_run_alike},
     {"vector_programs_run_alike", vector_programs_run_alike},
+    {"math_programs_run_alike", math_programs_run_alike},
     {"a_constant_splat_costs_no_row", a_constant_splat_costs_no_row},
     {"vector_constants_read_in_place_run_alike", vector_constants_read_in_place_run_alike},
     {"constructions_read_through_a_selector_run_alike", constructions_read_through_a_selector_run_alike},

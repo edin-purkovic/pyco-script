@@ -271,6 +271,14 @@ namespace pyco_script
             // component count, in the next byte; then clamp's high bounds' address `d`, or a swizzle's lanes, two bits
             // each, with their count in the fourth byte.
             vector,
+            // 21's `math` (plans/005-data 09 R17), each extended, its registers by its code, which the verifier holds:
+            // `math_call` a written, of the row's float type; b, then the second word's low byte `c` and its second
+            // byte `d`, read as the function takes them, each it does not take zero; the function
+            // (core::math_function_t) the third byte. `integer_division` a written; b and the second word's low byte
+            // `c` read, of one integer type; the function (core::integer_division_t) the second byte, the integer kind
+            // (scalar_kind_t) the third, which the operands' and the result's type is.
+            math_call,
+            integer_division,
         };
 
         enum class page_t : uint8_t
@@ -549,6 +557,60 @@ namespace pyco_script
             return instruction.word >> 24;
         }
 
+        // A `math_call` row's function (core::math_function_t) and its `d`, and an `integer_division` row's function
+        // (core::integer_division_t) and kind (plans/005-data 09 R17), by their bytes of the second word.
+        constexpr uint32_t math_function_of(const instruction_t &instruction)
+        {
+            return (instruction.word >> 16) & 0xFF;
+        }
+
+        constexpr uint8_t math_d_of(const instruction_t &instruction)
+        {
+            return static_cast<uint8_t>(instruction.word >> 8);
+        }
+
+        constexpr uint32_t division_function_of(const instruction_t &instruction)
+        {
+            return (instruction.word >> 8) & 0xFF;
+        }
+
+        constexpr uint32_t division_kind_of(const instruction_t &instruction)
+        {
+            return (instruction.word >> 16) & 0xFF;
+        }
+
+        // An `integer_division` row's traps by its function (09 R17, R5): `div_floor`'s and `div_euclid`'s both, the
+        // remainders' division_by_zero alone, so the IR's operation and the row it runs as trap alike (G3). An unsigned
+        // kind's quotient can't overflow either, which is a narrower set at run time; the IR's operations hold the set
+        // over every type they take, as 03's `/` does, so the set is by the function alone.
+        constexpr uint32_t division_traps(uint32_t function)
+        {
+            return (function & 1) != 0 ? TRAP_DIVISION_BY_ZERO : TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO;
+        }
+
+        // `vector_math`'s function (core::math_function_t, plans/005-data 09 R6), the fourth byte.
+        constexpr uint32_t vector_function_of(const instruction_t &instruction)
+        {
+            return instruction.word >> 24;
+        }
+
+        // How many vectors a row's sources are: `vector_math`'s by its function, 1 to 3; any other's by its `c` and
+        // clamp's `d`. A function code past the routine's is the verifier's to refuse, and counts one here.
+        uint32_t vector_sources_of(const instruction_t &instruction);
+
+        // A vector row's source addresses in order, into `sources`, how many given: b, then c and d as the row takes
+        // them (`vector_math`'s by its function's code, clamp's d). A scalar form's `c` is a value, no address, and
+        // no source here. Every walk of a vector row's operands reads them so, never by its opcode alone (AQ306).
+        uint32_t vector_source_registers(const instruction_t &instruction, uint8_t *sources);
+
+        // Whether a vector row writes a value to `a` (`vector_equal`'s bool, `vector_dot`'s, `vector_length`'s and
+        // `vector_distance`'s float32), its sources b and c alone; every other's `a` is its destination's address,
+        // read.
+        constexpr bool vector_writes_a(opcode_t opcode)
+        {
+            return opcode == opcode_t::vector_equal || opcode == opcode_t::vector_dot || opcode == opcode_t::vector_length || opcode == opcode_t::vector_distance;
+        }
+
         enum class vector_c_t : uint8_t
         {
             none,    // `c` zero: a unary row, a conversion or a swizzle
@@ -633,6 +695,9 @@ namespace pyco_script
                 return {.a = true, .b = true, .c = true, .words = 2, .second = 0xFF, .second_is_c = false, .second_is_d = true};
             case format_t::vector:
                 return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = true, .second_is_d = false};
+            case format_t::math_call:
+            case format_t::integer_division:
+                return {.a = true, .b = true, .c = false, .words = 2, .second = 0x00FFFFFFu, .second_is_c = true, .second_is_d = false};
             case format_t::ab:
             case format_t::return_values:
                 return {.a = true, .b = true, .c = false, .words = 1, .second = 0, .second_is_c = false, .second_is_d = false};

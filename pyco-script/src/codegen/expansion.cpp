@@ -31,10 +31,11 @@ namespace pyco_script
             bool refused;
         };
 
+        // A test, or 21's `radians` or `degrees` (plans/005-data 09 R17), each rewritten here.
         static bool _is_test(ir::opcode_t opcode)
         {
             ir::form_t form = ir::operation_info(opcode).form;
-            return form == ir::form_t::overflow || form == ir::form_t::fits;
+            return form == ir::form_t::overflow || form == ir::form_t::fits || opcode == ir::opcode_t::math_radians || opcode == ir::opcode_t::math_degrees;
         }
 
         static ir::value_t _value(_expansion_t *expansion, const ir::value_row_t &row)
@@ -276,6 +277,18 @@ namespace pyco_script
             _binary(expansion, ir::opcode_t::not_equal, both, _constant(expansion, ir::TYPE_UINT8, 0), ir::TYPE_BOOL, range, result);
         }
 
+        // `radians` and `degrees` (21, 09 R17): one `float_multiply` of x by core's constant, the exact pi/180 or
+        // 180/pi rounded once to x's type, read from core/math.h's own bits so the constant has one source.
+        static void _scaled(_expansion_t *expansion, const ir::instruction_t &row)
+        {
+            ir::value_t operand = expansion->from->operands.data[row.first_operand];
+            ir::type_t type = expansion->from->values.data[row.first_result].type;
+            bool radians = row.opcode == ir::opcode_t::math_radians;
+            uint64_t bits = ir::same(type, ir::TYPE_FLOAT32) ? (radians ? core::RADIANS_PER_DEGREE_FLOAT32 : core::DEGREES_PER_RADIAN_FLOAT32)
+                                                             : (radians ? core::RADIANS_PER_DEGREE_FLOAT64 : core::DEGREES_PER_RADIAN_FLOAT64);
+            _binary(expansion, ir::opcode_t::float_multiply, operand, _constant(expansion, type, bits), type, row.range, ir::value_t{row.first_result});
+        }
+
         bool _has_tests(const ir::function_t *function)
         {
             for (uint32_t index = 0; index < function->instructions.count; index++)
@@ -322,7 +335,11 @@ namespace pyco_script
                     const ir::instruction_t &row = function->instructions.data[index];
                     if (_is_test(row.opcode))
                     {
-                        if (ir::operation_info(row.opcode).form == ir::form_t::overflow)
+                        if (row.opcode == ir::opcode_t::math_radians || row.opcode == ir::opcode_t::math_degrees)
+                        {
+                            _scaled(&expansion, row);
+                        }
+                        else if (ir::operation_info(row.opcode).form == ir::form_t::overflow)
                         {
                             _overflow(&expansion, row);
                         }

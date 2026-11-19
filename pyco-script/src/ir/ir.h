@@ -747,8 +747,13 @@ namespace pyco_script
             swizzle_write, // the target, written at the immediate's lanes, and the source, of the lanes' count
             product,       // the destination and two sources by the product's types (08-2)
             resize,        // the destination, a matrix, and one matrix of the other size (08-2)
+            math,          // `vector_math`: the destination and its function's sources, of its type; the immediate the
+                           // function (core::math_function_t, 09 R15)
+            reduce,        // `vector_dot`, `vector_length`, `vector_distance`: their sources, of one type; a `float`
         };
         vector_shape_t vector_shape(opcode_t opcode);
+        // Whether an operation is one of 21's `math` operations, which the capability `math` covers (09 R15).
+        bool is_math_operation(opcode_t opcode);
         // A product's or a resize's routine (core/vectors.h, 08-2), by its opcode and its first source's type.
         core::product_t vector_product(const program_t *program, opcode_t opcode, type_t first);
         // Whether a vector operation's vectors are of `int`, which traps per component (Q4); a conversion's, its
@@ -885,7 +890,8 @@ namespace pyco_script
         constexpr uint32_t CAPABILITY_STRINGS = 1u << 8;      // a string: a slot or a signature's type that holds one (005/05)
         constexpr uint32_t CAPABILITY_ARRAYS = 1u << 9;       // an array: a slot or a signature's type that holds one (005/06)
         constexpr uint32_t CAPABILITY_MAPS = 1u << 10;        // a map: a slot or a signature's type that holds one (005/07)
-        constexpr uint32_t CAPABILITY_COUNT = 11;
+        constexpr uint32_t CAPABILITY_MATH = 1u << 11;        // one of 21's `math` operations (plans/005-data 09 R15)
+        constexpr uint32_t CAPABILITY_COUNT = 12;
         // Bytecode, the one target built, declares every capability, structs' since stage 01's compiler (005/01 R20's
         // 01-3): a struct's slots are frame memory and references (R17, R19, R22); an enum with payloads' since 03-2's
         // (005/03 R9), its record of its cases' payloads, made and unpacked by `make_case` and `unpack_case`; strings'

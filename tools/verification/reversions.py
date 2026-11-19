@@ -201,6 +201,16 @@ def _stopped_records(directory, prefix):
             kept.write(json.dumps(record) + "\n")
     return list(records.values()), torn
 
+# ctest's framework entries (the rule of 2026-10-27): a failing case fails the run, and a hung one is ended.
+FRAMEWORK_ENTRIES = "^pyco-script-runner-(reports-a-failure|ends-a-case-past-its-limit)$"
+
+# The ctest entries a base runs (AQ297): the framework's, and each entry a row of `entries` is caught by, never ctest
+# whole. A row's catch is judged against its own entries' base alone (CLAUDE.md, 2026-11-18): 005-08-2's trial ran a
+# base of ctest's 67 entries, 541 s, for one row judged by one entry.
+def ctest_entries(entries):
+    patterns = [FRAMEWORK_ENTRIES] + sorted({entry["ctest"] for entry in entries if entry.get("ctest")})
+    return "|".join(f"({pattern})" for pattern in patterns)
+
 def worker_self_test():
     import tempfile
     failures = []
@@ -212,6 +222,10 @@ def worker_self_test():
         failures.append(f"passed on: {passed_on(table)}")
     if caught("NOT RUN: the harness failed in this row: PermissionError: FAIL x TIMED OUT") or not caught("FAIL x pyco-script-ir-tests: 1 failed"):
         failures.append("a row NOT RUN must never be a catch, and a FAIL must be one")
+    # AQ297: a base runs ctest's framework entries and its rows' own entries, each once, never ctest whole.
+    entries = [{"ctest": "pyco-script-fuzzer-hang"}, {"ctest": None}, {}, {"ctest": "pyco-script-fuzzer-hang"}, {"ctest": "pyco-script-generator-one-input"}]
+    if ctest_entries(entries) != f"({FRAMEWORK_ENTRIES})|(pyco-script-fuzzer-hang)|(pyco-script-generator-one-input)" or ctest_entries([{}]) != f"({FRAMEWORK_ENTRIES})":
+        failures.append(f"a base's ctest entries: {ctest_entries(entries)}")
     # 06-2b: the generator's column takes the IR's builder's rows, its passes', codegen's and the VM's, on debug alone.
     column = {("pyco-script/src/ir/builder.cpp", "debug"): True, ("pyco-script/src/ir/passes.cpp", "debug"): True,
               ("pyco-script/src/codegen/structures.cpp", "debug"): True, ("pyco-script/src/vm/vm.cpp", "debug"): True,
@@ -948,12 +962,9 @@ def base(growth, names=SUITES, with_ctest=True, pattern="."):
     shown = " | ".join(suite(name, growth=growth) for name in SUITES if name in names)
     return shown + (" | " + ctest(pattern) if with_ctest else "")
 
-# ctest's framework entries (the rule of 2026-10-27): a failing case fails the run, and a hung one is ended.
-FRAMEWORK_ENTRIES = "^pyco-script-runner-(reports-a-failure|ends-a-case-past-its-limit)$"
-
 # Pass 1's base (AQ257): the suites its rows run, every worker's, and the runner suite, with ctest's framework entries,
-# which the framework rule runs in every base; ctest whole only when a row is caught by its entries (`ctest=`). A base
-# of every suite and all of ctest took 44 min 46 s of 07-1's four trials, whose rows named a few suites and no ctest.
+# which the framework rule runs in every base, and the entries its rows are caught by (`ctest=`, AQ297). A base of every
+# suite and all of ctest took 44 min 46 s of 07-1's four trials, whose rows named a few suites and no ctest.
 def pass1_base_plan():
     here = os.getcwd()
     held_rows, held_carried = list(ROWS), list(CARRIED)
@@ -963,13 +974,13 @@ def pass1_base_plan():
     define_rows()
     chosen = [entry for entry in ROWS if entry["preset"] == "debug" and in_passes(entry)]
     names = sorted({entry["suite"] for entry in chosen} | {"runner"})
-    whole = any(entry.get("ctest") for entry in chosen)
+    pattern = ctest_entries(chosen)
     ROWS.clear()
     CARRIED.clear()
     ROWS.extend(held_rows)
     CARRIED.extend(held_carried)
     os.chdir(here)
-    return names, whole
+    return names, pattern
 
 # Whether a suite has a growth case, by its own listing: `--list` and `--list --without-growth` differ only by its
 # growth cases (AQ149). A listing that fails counts as having one, so pass 2 runs the row: it errs toward a run.
@@ -982,7 +993,7 @@ def has_growth(name, preset="debug"):
     full = listed()
     return not full or len(full) != len(listed("--without-growth"))
 
-ROWS_FILE = os.path.join(HERE, "rows", "rows_005_08_1.py")
+ROWS_FILE = os.path.join(HERE, "rows", "rows_005_09_1.py")
 FUZZ_ITERATIONS = 50000
 
 # Some carried rows files read a tree file as they define their rows (07-1's IV, 09-1's sites): they read it by its
@@ -1143,11 +1154,11 @@ def worker(k, n):
     if not joined(k, "pass1", keys):
         open(os.path.join(scratch, f"pass1_{k}.jsonl"), "w").close()
         return 0
-    names, whole = pass1_base_plan()
+    names, pattern = pass1_base_plan()
     failed = prepare(carry.fixed_root(scratch, f"tree{k}"))
     snapshot("debug")
-    shown = base(growth=False, names=names, pattern="." if whole else FRAMEWORK_ENTRIES)
-    say(f"pass 1 base build: {failed or 'passed'}; base suites without growth, its rows' and the runner ({', '.join(names)}), and ctest's {'entries' if whole else 'framework entries'}: {shown}")
+    shown = base(growth=False, names=names, pattern=pattern)
+    say(f"pass 1 base build: {failed or 'passed'}; base suites without growth, its rows' and the runner ({', '.join(names)}), and ctest's framework entries and its rows' own: {shown}")
     results = open(os.path.join(scratch, f"pass1_{k}.jsonl"), "w")
     if failed or caught(shown):
         say("THE BASE DOES NOT PASS, so this worker runs no row")
@@ -1521,7 +1532,7 @@ def main():
     if second and not failed:
         loaded = load_shown()
         names = sorted({entry["suite"] for entry in second})
-        shown = base(growth=True, names=names, with_ctest=any(entry.get("ctest") for entry in second))
+        shown = base(growth=True, names=names, with_ctest=any(entry.get("ctest") for entry in second), pattern=ctest_entries(second))
         say(f"pass 2 base build: passed; base suites, its rows' alone ({', '.join(names)}): {shown}{loaded}")
     else:
         shown = ""

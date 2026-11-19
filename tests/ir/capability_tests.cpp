@@ -44,9 +44,9 @@ static uint32_t _without(uint32_t capability)
 }
 
 // M3's capabilities, every one but structs' (005/01), an enum with payloads' (005/03), strings' (005/05), arrays'
-// (005/06) and maps' (005/07).
+// (005/06), maps' (005/07) and `math`'s (005/09).
 static const uint32_t M3_CAPABILITIES =
-    ir::CAPABILITIES_BYTECODE & ~(ir::CAPABILITY_STRUCTURES | ir::CAPABILITY_ENUMERATIONS | ir::CAPABILITY_STRINGS | ir::CAPABILITY_ARRAYS | ir::CAPABILITY_MAPS);
+    ir::CAPABILITIES_BYTECODE & ~(ir::CAPABILITY_STRUCTURES | ir::CAPABILITY_ENUMERATIONS | ir::CAPABILITY_STRINGS | ir::CAPABILITY_ARRAYS | ir::CAPABILITY_MAPS | ir::CAPABILITY_MATH);
 
 void capabilities_are_read_from_the_ir(test::context_t *context)
 {
@@ -57,6 +57,10 @@ void capabilities_are_read_from_the_ir(test::context_t *context)
                              "main :: function() int {\n    count := 0\n    while count < 2 {\n        count = wrapping_add(count, 1)\n    }\n    return int(deeper(3)) + count\n}\n";
     PYCO_SCRIPT_CHECK(context, _checks_as(context, everything, ir::CAPABILITIES_BYTECODE, M3_CAPABILITIES, "none", "every capability"));
     PYCO_SCRIPT_CHECK(context, _checks_as(context, "main :: function() int {\n    return 1\n}\n", ir::CAPABILITIES_BYTECODE, 0, "none", "no capability"));
+    // A `math` operation needs `math` (005/09 R15), and a target without it is refused at the call.
+    const char *rounded = "import math\n\nmain :: function() float {\n    return math.floor(2.5)\n}\n";
+    PYCO_SCRIPT_CHECK(context, _checks_as(context, rounded, ir::CAPABILITIES_BYTECODE, ir::CAPABILITY_MATH, "none", "math"));
+    PYCO_SCRIPT_CHECK(context, _checks_as(context, rounded, _without(ir::CAPABILITY_MATH), ir::CAPABILITY_MATH, "math in function 0 at 4:12", "math without it"));
     // Mutual recursion is one component of the call graph; a chain of calls with no cycle is none.
     const char *mutual = "even :: function(n int) bool {\n    if n == 0 {\n        return true\n    }\n    return odd(wrapping_sub(n, 1))\n}\n\n"
                          "odd :: function(n int) bool {\n    if n == 0 {\n        return false\n    }\n    return even(wrapping_sub(n, 1))\n}\n\nmain :: function() bool {\n    return even(4)\n}\n";
@@ -132,7 +136,7 @@ void every_trap_kind_needs_its_capability(test::context_t *context)
         only->opcode = opcode;
         // A call's immediate, 0, is `main` itself.
         uint32_t expected = ((info.traps & trapping) != 0 ? ir::CAPABILITY_TRAPS : 0) | ((info.traps & counting) != 0 ? ir::CAPABILITY_COUNTS : 0) |
-                            (opcode == ir::opcode_t::call ? ir::CAPABILITY_RECURSION : 0);
+                            (opcode == ir::opcode_t::call ? ir::CAPABILITY_RECURSION : 0) | (ir::is_math_operation(opcode) ? ir::CAPABILITY_MATH : 0);
         ir::capabilities_t found = {};
         bool held = ir::check_capabilities(&built.ir, ir::CAPABILITIES_BYTECODE, &found) && found.used == expected && found.lacking == 0;
         if (!held)

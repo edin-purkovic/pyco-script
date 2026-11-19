@@ -2750,7 +2750,8 @@ namespace pyco_script
         }
 
         // A scalar standing for every component of a vector of `type` (15: `min`, `max` and `clamp` take one in place
-        // of any vector argument): the vector made of it, each component stored. A constant's is a program constant
+        // of any vector argument), or of a `quat`'s four (21: `mix`'s `t`, 09 AQ307): the vector made of it, each
+        // component stored. A constant's is a program constant
         // of the vector, copied whole, which codegen reads in place at the optimized level, so it costs no row
         // (005/08 R23: `clamp(color, 0.0, 1.0)` is its row alone).
         static _place_t _splat(_builder_t *builder, type_t type, value_t scalar, source::range_t range)
@@ -2762,7 +2763,7 @@ namespace pyco_script
                 program_t *ir = builder->ir;
                 uint32_t constant = ir->constants.count;
                 core::array_t<uint64_t> leaves = {.allocator = builder->allocator};
-                for (uint32_t index = 0; index < vector_count(ir, type) && !_stopped(builder); index++)
+                for (uint32_t index = 0; index < math_components(ir, type) && !_stopped(builder); index++)
                 {
                     _push(builder, &leaves, row->bits);
                 }
@@ -2773,7 +2774,7 @@ namespace pyco_script
                 return made;
             }
             _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &made, 1); // a whole write first
-            for (uint32_t index = 0; index < vector_count(builder->ir, type) && !_stopped(builder); index++)
+            for (uint32_t index = 0; index < math_components(builder->ir, type) && !_stopped(builder); index++)
             {
                 _store(builder, _field_of(builder, made, index), scalar, range);
             }
@@ -5582,6 +5583,11 @@ namespace pyco_script
             case semantic::built_in_t::checked_neg:
             case semantic::built_in_t::checked_convert:
             case semantic::built_in_t::must:
+#define PYCO_SCRIPT_MATH_FUNCTION(name, shapes, note, half) case semantic::built_in_t::math_##name: // `_math` builds these
+#define PYCO_SCRIPT_MATH_CONSTANT(name, float32_bits, float64_bits)
+#include "../semantic/math.inc"
+#undef PYCO_SCRIPT_MATH_FUNCTION
+#undef PYCO_SCRIPT_MATH_CONSTANT
                 break;
             }
             PYCO_SCRIPT_ASSERT(false, "a scalar function");
@@ -7306,6 +7312,149 @@ namespace pyco_script
             return {{0}, 1, _vector_built_in(builder, node, built_in, suffix).slot, nullptr};
         }
 
+        // ---- 21's `math` (plans/005-data 09 Q10, R15) ---------------------------------------------------------------
+
+        // A scalar's operation, one a function of 09-1's.
+        static opcode_t _math_opcode(semantic::built_in_t built_in)
+        {
+            switch (built_in)
+            {
+            case semantic::built_in_t::math_floor:
+                return opcode_t::math_floor;
+            case semantic::built_in_t::math_ceil:
+                return opcode_t::math_ceil;
+            case semantic::built_in_t::math_trunc:
+                return opcode_t::math_trunc;
+            case semantic::built_in_t::math_round:
+                return opcode_t::math_round;
+            case semantic::built_in_t::math_sqrt:
+                return opcode_t::math_sqrt;
+            case semantic::built_in_t::math_fract:
+                return opcode_t::math_fract;
+            case semantic::built_in_t::math_sign:
+                return opcode_t::math_sign;
+            case semantic::built_in_t::math_radians:
+                return opcode_t::math_radians;
+            case semantic::built_in_t::math_degrees:
+                return opcode_t::math_degrees;
+            case semantic::built_in_t::math_mod:
+                return opcode_t::math_mod;
+            case semantic::built_in_t::math_step:
+                return opcode_t::math_step;
+            case semantic::built_in_t::math_mix:
+                return opcode_t::math_mix;
+            case semantic::built_in_t::math_smoothstep:
+                return opcode_t::math_smoothstep;
+            case semantic::built_in_t::math_div_floor:
+                return opcode_t::div_floor;
+            case semantic::built_in_t::math_mod_floor:
+                return opcode_t::mod_floor;
+            case semantic::built_in_t::math_div_euclid:
+                return opcode_t::div_euclid;
+            case semantic::built_in_t::math_mod_euclid:
+                return opcode_t::mod_euclid;
+            default:
+                break;
+            }
+            PYCO_SCRIPT_ASSERT(false, "a math function of 09-1's on a scalar");
+            return opcode_t::math_floor;
+        }
+
+        // A component-wise function's code, `vector_math`'s immediate.
+        static core::math_function_t _math_function(semantic::built_in_t built_in)
+        {
+            switch (built_in)
+            {
+            case semantic::built_in_t::math_floor:
+                return core::math_function_t::floor;
+            case semantic::built_in_t::math_ceil:
+                return core::math_function_t::ceil;
+            case semantic::built_in_t::math_trunc:
+                return core::math_function_t::trunc;
+            case semantic::built_in_t::math_round:
+                return core::math_function_t::round;
+            case semantic::built_in_t::math_sqrt:
+                return core::math_function_t::sqrt;
+            case semantic::built_in_t::math_fract:
+                return core::math_function_t::fract;
+            case semantic::built_in_t::math_sign:
+                return core::math_function_t::sign;
+            case semantic::built_in_t::math_radians:
+                return core::math_function_t::radians;
+            case semantic::built_in_t::math_degrees:
+                return core::math_function_t::degrees;
+            case semantic::built_in_t::math_mod:
+                return core::math_function_t::mod;
+            case semantic::built_in_t::math_step:
+                return core::math_function_t::step;
+            case semantic::built_in_t::math_mix:
+                return core::math_function_t::mix;
+            case semantic::built_in_t::math_smoothstep:
+                return core::math_function_t::smoothstep;
+            default:
+                break;
+            }
+            PYCO_SCRIPT_ASSERT(false, "a component-wise math function");
+            return core::math_function_t::floor;
+        }
+
+        // A `math` call: on scalars, one operation on its arguments' values; on a float vector or a `quat`, one on
+        // their places, a scalar standing for a vector (U3) made one of its value first, as `clamp`'s bounds are
+        // (`_vector_operand`). Never lowered here: a target maps each operation or lowers it itself (D2).
+        PYCO_SCRIPT_NOINLINE static _values_t _math_values(_builder_t *builder, uint32_t node, semantic::built_in_t built_in, uint32_t suffix)
+        {
+            type_t type = _suffix_type(builder, node, suffix);
+            uint32_t count = _count(builder, suffix);
+            source::range_t range = _range(builder, node);
+            type_t first = _type(builder, _argument_node(builder, _child(builder, suffix, 0)));
+            if (_stopped(builder))
+            {
+                return {{0}, 0, 0, nullptr};
+            }
+            if (math_components(builder->ir, type) == 0 && math_components(builder->ir, first) == 0)
+            {
+                value_t operands[3] = {};
+                for (uint32_t index = 0; index < count && index < 3; index++)
+                {
+                    operands[index] = _value(builder, _argument_node(builder, _child(builder, suffix, index)));
+                }
+                if (_stopped(builder))
+                {
+                    return {operands[0], 1, 0, nullptr};
+                }
+                return {_operation(builder, _math_opcode(built_in), operands, count < 3 ? count : 3, type, range), 1, 0, nullptr};
+            }
+            // The vectors' type: the result's, or a `float` result's arguments'.
+            type_t vector = math_components(builder->ir, type) != 0 ? type : first;
+            _place_t places[4] = {_no_place(builder), _no_place(builder), _no_place(builder), _no_place(builder)};
+            for (uint32_t index = 0; index < count && index < 3 && !_stopped(builder); index++)
+            {
+                places[index + 1] = _vector_operand(builder, _child(builder, suffix, index), vector, _later_changes(builder, suffix, index + 1, count), range);
+            }
+            switch (built_in)
+            {
+            case semantic::built_in_t::math_dot:
+            case semantic::built_in_t::math_length:
+            case semantic::built_in_t::math_distance:
+            {
+                opcode_t opcode = built_in == semantic::built_in_t::math_dot ? opcode_t::vector_dot : built_in == semantic::built_in_t::math_length ? opcode_t::vector_length : opcode_t::vector_distance;
+                uint32_t made = _emit_places(builder, opcode, nullptr, 0, &TYPE_FLOAT32, 1, 0, range, places + 1, count);
+                return {made == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, made).first_result}, 1, 0, nullptr};
+            }
+            case semantic::built_in_t::math_normalize:
+            case semantic::built_in_t::math_cross:
+            {
+                places[0] = _temporary(builder, type);
+                _vector_operation(builder, built_in == semantic::built_in_t::math_normalize ? opcode_t::vector_normalize : opcode_t::vector_cross, places[0], places + 1, count, nullptr, range);
+                return {{0}, 1, places[0].slot, nullptr};
+            }
+            default:
+                places[0] = _temporary(builder, type);
+                _emit_places(builder, opcode_t::vector_math, nullptr, 0, nullptr, 0, static_cast<uint32_t>(_math_function(built_in)), range, places, count + 1);
+                return {{0}, 1, places[0].slot, nullptr};
+            }
+        }
+
         PYCO_SCRIPT_NOINLINE static _values_t _postfix_until(_builder_t *builder, uint32_t node, uint32_t end)
         {
             uint32_t callee = _child(builder, node, 0);
@@ -7488,6 +7637,10 @@ namespace pyco_script
                     built_in == semantic::built_in_t::checked_convert)
                 {
                     return {{0}, 1, _checked(builder, node, built_in, suffix), nullptr};
+                }
+                if (semantic::is_math_function(built_in))
+                {
+                    return _math_values(builder, node, built_in, suffix); // 21's (09)
                 }
                 if (is_vector(builder->ir, _suffix_type(builder, node, suffix)))
                 {

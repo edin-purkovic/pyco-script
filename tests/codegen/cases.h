@@ -25,6 +25,8 @@ void distinct_types_run_alike_on_bytecode(pyco_script::test::context_t *context)
 void types_holding_arrays_of_themselves_run_alike(pyco_script::test::context_t *context);
 // vector_tests.cpp (plans/005-data 08)
 void vector_programs_run_alike(pyco_script::test::context_t *context);
+// math_tests.cpp: 21's `math` on bytecode (plans/005-data 09 R6, R17, AQ306, AQ307).
+void math_programs_run_alike(pyco_script::test::context_t *context);
 void a_constant_splat_costs_no_row(pyco_script::test::context_t *context);
 void vector_constants_read_in_place_run_alike(pyco_script::test::context_t *context);
 void constructions_read_through_a_selector_run_alike(pyco_script::test::context_t *context);

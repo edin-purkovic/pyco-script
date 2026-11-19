@@ -1654,6 +1654,24 @@ namespace pyco_script
             case ir::opcode_t::minimum:
             case ir::opcode_t::maximum:
             case ir::opcode_t::clamp:
+            // 21's `math` on scalars (09 R15): values in, a value out.
+            case ir::opcode_t::math_floor:
+            case ir::opcode_t::math_ceil:
+            case ir::opcode_t::math_trunc:
+            case ir::opcode_t::math_round:
+            case ir::opcode_t::math_sqrt:
+            case ir::opcode_t::math_fract:
+            case ir::opcode_t::math_sign:
+            case ir::opcode_t::math_radians:
+            case ir::opcode_t::math_degrees:
+            case ir::opcode_t::math_mod:
+            case ir::opcode_t::math_step:
+            case ir::opcode_t::math_mix:
+            case ir::opcode_t::math_smoothstep:
+            case ir::opcode_t::div_floor:
+            case ir::opcode_t::mod_floor:
+            case ir::opcode_t::div_euclid:
+            case ir::opcode_t::mod_euclid:
             case ir::opcode_t::wrapping_add:
             case ir::opcode_t::wrapping_subtract:
             case ir::opcode_t::wrapping_multiply:
@@ -1769,6 +1787,10 @@ namespace pyco_script
             case ir::opcode_t::matrix_vector:
             case ir::opcode_t::matrix_multiply:
             case ir::opcode_t::matrix_resize:
+            // 21's `math` on vectors (09 R15): the destination written whole, the sources read whole first.
+            case ir::opcode_t::vector_math:
+            case ir::opcode_t::vector_normalize:
+            case ir::opcode_t::vector_cross:
                 return _slot_effect_t::writes_first;
             case ir::opcode_t::call:
             case ir::opcode_t::store:
@@ -1802,6 +1824,9 @@ namespace pyco_script
             case ir::opcode_t::span_load:
             case ir::opcode_t::span_store:
             case ir::opcode_t::vector_equal: // its two vectors read, a bool its result
+            case ir::opcode_t::vector_dot:   // its vectors read, a `float` its result (09 R15)
+            case ir::opcode_t::vector_length:
+            case ir::opcode_t::vector_distance:
                 return _slot_effect_t::reads; // the span's slot read; a store writes the storage another slot owns
             case ir::opcode_t::move:
                 return _slot_effect_t::moves;

@@ -83,6 +83,60 @@ namespace pyco_script
             {"must", symbol_kind_t::built_in_function, TYPE_NONE, built_in_t::must, feature_t::none, 0},
         };
 
+        // `math`'s names (math.inc): each function a built-in function, each constant an untyped float, every one
+        // exported, so a qualified import reaches it and a selective one lists it (09 Q1).
+        struct _math_row_t
+        {
+            const char *spelling;
+            built_in_t built_in; // a function's; none for a constant
+            uint32_t float32_bits;
+            uint64_t float64_bits;
+        };
+
+        static const _math_row_t MATH[] = {
+#define PYCO_SCRIPT_MATH_FUNCTION(name, shapes, note, half) {#name, built_in_t::math_##name, 0, 0},
+#define PYCO_SCRIPT_MATH_CONSTANT(name, single, double) {#name, built_in_t::none, single, double},
+#include "math.inc"
+#undef PYCO_SCRIPT_MATH_FUNCTION
+#undef PYCO_SCRIPT_MATH_CONSTANT
+        };
+
+        bool _build_math(_checker_t *checker)
+        {
+            checker->math_names.allocator = checker->allocator;
+            if (!core::reserve(&checker->math_names, PYCO_SCRIPT_COUNT_OF(MATH)))
+            {
+                return false;
+            }
+            for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(MATH); index++)
+            {
+                const _math_row_t &row = MATH[index];
+                core::name_t name = {};
+                if (!core::intern(checker->interner, core::text(row.spelling), &name))
+                {
+                    return false;
+                }
+                symbol_row_t made = {.kind = symbol_kind_t::built_in_function, .name = name, .type = TYPE_NONE, .built_in = row.built_in, .flags = SYMBOL_EXPORTED};
+                if (row.built_in == built_in_t::none)
+                {
+                    value_t value = _float_value(checker, core::float32_of(row.float32_bits), core::float64_of(row.float64_bits), {});
+                    if (value._value == 0)
+                    {
+                        return false;
+                    }
+                    made = {.kind = symbol_kind_t::constant, .name = name, .type = TYPE_UNTYPED_FLOAT, .value = value, .flags = SYMBOL_EXPORTED};
+                }
+                symbol_t symbol = _add_symbol(checker, made);
+                if (symbol._value == 0 || !core::insert(&checker->math_names, name, symbol))
+                {
+                    return false;
+                }
+                // A constant's value is given, never resolved from a definition it has not.
+                core::at(&checker->declared, symbol._value).state = _resolution_state_t::resolved;
+            }
+            return true;
+        }
+
         bool _build_universe(_checker_t *checker)
         {
             checker->universe.allocator = checker->allocator;

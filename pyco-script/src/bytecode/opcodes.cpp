@@ -162,7 +162,8 @@ namespace pyco_script
                    format == format_t::trap_message || format == format_t::array_record_at || format == format_t::array_record_put || format == format_t::array_record_push ||
                    format == format_t::array_record_pop || format == format_t::array_split || format == format_t::fixed_record_at || format == format_t::fixed_record_put || format == format_t::fixed_fill || format == format_t::fixed_record_fill ||
                    format == format_t::array_call || format == format_t::fixed_method || format == format_t::array_insert || format == format_t::array_reserve ||
-                   format == format_t::constant_address || format == format_t::element_at || format == format_t::map_method || format == format_t::vector;
+                   format == format_t::constant_address || format == format_t::element_at || format == format_t::map_method || format == format_t::vector ||
+                   format == format_t::math_call || format == format_t::integer_division;
         }
 
         static constexpr _pages_t _layout()
@@ -292,10 +293,41 @@ namespace pyco_script
             case opcode_t::swizzle_read:
             case opcode_t::swizzle_write:
             case opcode_t::matrix_resize: // its one source (08-2)
+            case opcode_t::vector_normalize:
+            case opcode_t::vector_length:
                 return vector_c_t::none;
             default:
                 return vector_c_t::address;
             }
+        }
+
+        uint32_t vector_sources_of(const instruction_t &instruction)
+        {
+            if (instruction.opcode == opcode_t::vector_math)
+            {
+                uint32_t function = vector_function_of(instruction);
+                return function < core::MATH_FUNCTION_COUNT ? core::math_operands(static_cast<core::math_function_t>(function)) : 1;
+            }
+            bool clamp = instruction.opcode == opcode_t::vector_clamp || instruction.opcode == opcode_t::ivector_clamp;
+            return 1 + (vector_c_of(instruction.opcode) == vector_c_t::address ? 1 : 0) + (clamp ? 1 : 0);
+        }
+
+        uint32_t vector_source_registers(const instruction_t &instruction, uint8_t *sources)
+        {
+            bool math = instruction.opcode == opcode_t::vector_math;
+            uint32_t taken = vector_sources_of(instruction);
+            bool clamp = instruction.opcode == opcode_t::vector_clamp || instruction.opcode == opcode_t::ivector_clamp;
+            uint32_t count = 0;
+            sources[count++] = instruction.b;
+            if (math ? taken >= 2 : vector_c_of(instruction.opcode) == vector_c_t::address)
+            {
+                sources[count++] = instruction.c;
+            }
+            if (clamp || (math && taken == 3))
+            {
+                sources[count++] = vector_d_of(instruction);
+            }
+            return count;
         }
 
         retains_t retained_of(const instruction_t &instruction)
@@ -304,6 +336,8 @@ namespace pyco_script
             {
             // Rows of registers, branches and the frame's own fields: no place's bytes copied.
             case format_t::vector: // a vector's components, uncounted (plans/005-data 08 R1)
+            case format_t::math_call:
+            case format_t::integer_division:
             case format_t::abc:
             case format_t::abc_count:
             case format_t::abcd:
@@ -529,10 +563,33 @@ namespace pyco_script
             registers->clobber = -1;
             switch (opcode_info(instruction.opcode).format)
             {
+            case format_t::math_call:
+            {
+                // `a` written; b, c and d read as its function takes them, by its code (09 R17).
+                registers->writes[registers->write_count++] = instruction.a;
+                uint32_t function = math_function_of(instruction);
+                uint32_t operands = function < core::MATH_FUNCTION_COUNT ? core::math_operands(static_cast<core::math_function_t>(function)) : 1;
+                registers->reads[registers->read_count++] = instruction.b;
+                if (operands >= 2)
+                {
+                    registers->reads[registers->read_count++] = instruction.c;
+                }
+                if (operands >= 3)
+                {
+                    registers->reads[registers->read_count++] = math_d_of(instruction);
+                }
+                break;
+            }
+            case format_t::integer_division:
+                registers->writes[registers->write_count++] = instruction.a;
+                registers->reads[registers->read_count++] = instruction.b;
+                registers->reads[registers->read_count++] = instruction.c;
+                break;
             case format_t::vector:
-                // Its destination's address read, or `vector_equal`'s bool written; its sources' addresses, a scalar
-                // form's value and clamp's `d` read (plans/005-data 08 R23).
-                if (instruction.opcode == opcode_t::vector_equal)
+                // Its destination's address read, or `vector_equal`'s bool and `vector_dot`'s and `vector_length`'s
+                // float32 written; its sources' addresses, a scalar form's value and a third source's `d` read
+                // (plans/005-data 08 R23, 09 R6).
+                if (vector_writes_a(instruction.opcode))
                 {
                     registers->writes[registers->write_count++] = instruction.a;
                 }
@@ -540,14 +597,18 @@ namespace pyco_script
                 {
                     registers->reads[registers->read_count++] = instruction.a;
                 }
-                registers->reads[registers->read_count++] = instruction.b;
-                if (vector_c_of(instruction.opcode) != vector_c_t::none)
                 {
-                    registers->reads[registers->read_count++] = instruction.c;
-                }
-                if (instruction.opcode == opcode_t::vector_clamp || instruction.opcode == opcode_t::ivector_clamp)
-                {
-                    registers->reads[registers->read_count++] = vector_d_of(instruction);
+                    // The sources by vector_source_registers, and a scalar form's value `c` beside them.
+                    uint8_t sources[3] = {};
+                    uint32_t count = vector_source_registers(instruction, sources);
+                    for (uint32_t source = 0; source < count; source++)
+                    {
+                        registers->reads[registers->read_count++] = sources[source];
+                    }
+                    if (vector_c_of(instruction.opcode) == vector_c_t::scalar)
+                    {
+                        registers->reads[registers->read_count++] = instruction.c;
+                    }
                 }
                 break;
             case format_t::abcd:

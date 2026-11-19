@@ -323,6 +323,21 @@ namespace pyco_script
 
         // ---- the built-in functions ---------------------------------------------------------------------------------
 
+        // The math operations are math_function_t's, in its order.
+        static_assert(static_cast<uint32_t>(operation_t::math_floor) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::floor), "math_floor is math_function_t's floor");
+        static_assert(static_cast<uint32_t>(operation_t::math_ceil) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::ceil), "math_ceil is math_function_t's ceil");
+        static_assert(static_cast<uint32_t>(operation_t::math_trunc) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::trunc), "math_trunc is math_function_t's trunc");
+        static_assert(static_cast<uint32_t>(operation_t::math_round) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::round), "math_round is math_function_t's round");
+        static_assert(static_cast<uint32_t>(operation_t::math_sqrt) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::sqrt), "math_sqrt is math_function_t's sqrt");
+        static_assert(static_cast<uint32_t>(operation_t::math_fract) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::fract), "math_fract is math_function_t's fract");
+        static_assert(static_cast<uint32_t>(operation_t::math_sign) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::sign), "math_sign is math_function_t's sign");
+        static_assert(static_cast<uint32_t>(operation_t::math_radians) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::radians), "math_radians is math_function_t's radians");
+        static_assert(static_cast<uint32_t>(operation_t::math_degrees) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::degrees), "math_degrees is math_function_t's degrees");
+        static_assert(static_cast<uint32_t>(operation_t::math_mod) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::mod), "math_mod is math_function_t's mod");
+        static_assert(static_cast<uint32_t>(operation_t::math_step) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::step), "math_step is math_function_t's step");
+        static_assert(static_cast<uint32_t>(operation_t::math_mix) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::mix), "math_mix is math_function_t's mix");
+        static_assert(static_cast<uint32_t>(operation_t::math_smoothstep) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::smoothstep), "math_smoothstep is math_function_t's smoothstep");
+
         template <typename T>
         struct _function_t
         {
@@ -356,8 +371,37 @@ namespace pyco_script
                     case operation_t::absolute:
                         trap = absolute(first, &value);
                         break;
-                    default:
+                    case operation_t::div_floor:
+                    case operation_t::mod_floor:
+                    case operation_t::div_euclid:
+                    case operation_t::mod_euclid:
                         if constexpr (scalar_traits_t<T>::is_integer)
+                        {
+                            uint32_t function = static_cast<uint32_t>(operation) - static_cast<uint32_t>(operation_t::div_floor);
+                            trap = integer_division(static_cast<integer_division_t>(function), first, from_bits<T>(operands.data[1]), &value);
+                        }
+                        else
+                        {
+                            PYCO_SCRIPT_ASSERT(false, "an integer division of integers");
+                        }
+                        break;
+                    default:
+                        if (operation >= operation_t::math_floor && operation <= operation_t::math_smoothstep)
+                        {
+                            if constexpr (!scalar_traits_t<T>::is_integer)
+                            {
+                                math_function_t function = static_cast<math_function_t>(static_cast<uint32_t>(operation) - static_cast<uint32_t>(operation_t::math_floor));
+                                uint32_t count = math_operands(function);
+                                T second = count >= 2 ? from_bits<T>(operands.data[1]) : T(0);
+                                T third = count >= 3 ? from_bits<T>(operands.data[2]) : T(0);
+                                value = math_scalar(function, first, second, third);
+                            }
+                            else
+                            {
+                                PYCO_SCRIPT_ASSERT(false, "a math function of floats");
+                            }
+                        }
+                        else if constexpr (scalar_traits_t<T>::is_integer)
                         {
                             value = _integer_function(operation, first, operands, other);
                         }
@@ -529,6 +573,23 @@ namespace pyco_script
             case operation_t::saturating_negate:
             case operation_t::rotate_left:
             case operation_t::rotate_right:
+            case operation_t::math_floor:
+            case operation_t::math_ceil:
+            case operation_t::math_trunc:
+            case operation_t::math_round:
+            case operation_t::math_sqrt:
+            case operation_t::math_fract:
+            case operation_t::math_sign:
+            case operation_t::math_radians:
+            case operation_t::math_degrees:
+            case operation_t::math_mod:
+            case operation_t::math_step:
+            case operation_t::math_mix:
+            case operation_t::math_smoothstep:
+            case operation_t::div_floor:
+            case operation_t::mod_floor:
+            case operation_t::div_euclid:
+            case operation_t::mod_euclid:
                 PYCO_SCRIPT_ASSERT(operands.count >= 1, "a function's operands");
                 return _by_kind<_function_t>(kind, scalar_trap_t::none, operation, operands, other, result);
             case operation_t::convert:

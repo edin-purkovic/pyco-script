@@ -158,7 +158,9 @@ void the_table_traps_as_the_evaluator_does(test::context_t *context)
             bool integer_vector = info.format == format_t::vector && opcode != bytecode::opcode_t::vector_to_ivector && (info.traps & ~(bytecode::TRAP_INTEGER_OVERFLOW | bytecode::TRAP_DIVISION_BY_ZERO)) == 0 &&
                                   (info.traps == 0 || info.name.data[0] == 'i');
             bool converted = opcode == bytecode::opcode_t::vector_to_ivector && info.traps == bytecode::TRAP_CONVERSION_OUT_OF_RANGE;
-            PYCO_SCRIPT_CHECK(context, control || string || integer_vector || converted || info.traps == 0);
+            // 21's integer divisions by their code (005/09 R17): core's evaluator of each, the union of its traps.
+            bool divided = opcode == bytecode::opcode_t::integer_division && info.traps == (bytecode::TRAP_INTEGER_OVERFLOW | bytecode::TRAP_DIVISION_BY_ZERO);
+            PYCO_SCRIPT_CHECK(context, control || string || integer_vector || converted || divided || info.traps == 0);
             continue;
         }
         _trap_check_t check = {.random = random, .reported = 0, .foreign = false, .evaluations = 0};
@@ -225,7 +227,10 @@ static void _agree(void *user_data, const ir_pair_t &pair)
         return;
     }
     agreement->chosen[static_cast<uint32_t>(pair.row)] = true;
-    agreement->traps[static_cast<uint32_t>(pair.opcode)] |= bytecode::opcode_info(pair.row).traps;
+    // A division's by its code (005/09 R17), any other row's by the table.
+    bool division = pair.row == bytecode::opcode_t::integer_division;
+    uint32_t function = static_cast<uint32_t>(pair.opcode) - static_cast<uint32_t>(ir::opcode_t::div_floor);
+    agreement->traps[static_cast<uint32_t>(pair.opcode)] |= division ? bytecode::division_traps(function) : bytecode::opcode_info(pair.row).traps;
 }
 
 void the_table_agrees_with_the_irs(test::context_t *context)
@@ -289,7 +294,7 @@ void the_pages_hold_their_rows(test::context_t *context)
                         info.format == format_t::fixed_record_put || info.format == format_t::fixed_fill || info.format == format_t::fixed_record_fill || info.format == format_t::array_call ||
                         info.format == format_t::array_insert || info.format == format_t::array_reserve || info.format == format_t::fixed_method ||
                         info.format == format_t::constant_address || info.format == format_t::element_at || info.format == format_t::map_method ||
-                        info.format == format_t::vector);
+                        info.format == format_t::vector || info.format == format_t::math_call || info.format == format_t::integer_division);
     }
     PYCO_SCRIPT_CHECK(context, held);
     PYCO_SCRIPT_CHECK(context, counts[0] == bytecode::page_count(bytecode::page_t::primary) && counts[1] == bytecode::page_count(bytecode::page_t::extended));

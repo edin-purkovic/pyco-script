@@ -182,6 +182,35 @@ static instruction_t _load(uint8_t to, type_t type, uint32_t word)
 }
 
 // A value row of operands `type`: its parameters, the row's into the register past them, and that returned.
+// 21's coded rows (plans/005-data 09 R17): `math_float32` and `math_float64` with each function's code and the operands
+// it takes, the others register 0; `integer_division` with each division of each integer kind; each against the
+// evaluator, so a wrong wiring of the operands, the code or the kind shows (R17's case).
+static void _coded_rows(_rows_t *rows, const bytecode::opcode_info_t &info, opcode_t opcode)
+{
+    if (info.format == format_t::math_call)
+    {
+        type_t type = opcode == opcode_t::math_float32 ? type_t::float32 : type_t::float64;
+        for (uint32_t function = 0; function < core::MATH_FUNCTION_COUNT; function++)
+        {
+            uint32_t taken = core::math_operands(static_cast<core::math_function_t>(function));
+            const type_t parameters[3] = {type, type, type};
+            uint32_t word = (taken == 3 ? 2u << 8 : 0u) | function << 16;
+            const instruction_t code[2] = {_instruction(opcode, static_cast<uint8_t>(taken), 0, taken >= 2 ? 1 : 0, 0, word), _return(static_cast<uint8_t>(taken))};
+            _run(rows, info.name.data, parameters, taken, type, taken + 1, {code, 2}, {});
+        }
+        return;
+    }
+    for (uint32_t kind = static_cast<uint32_t>(type_t::int8); kind <= static_cast<uint32_t>(type_t::uint64); kind++)
+    {
+        for (uint32_t function = 0; function < 4; function++)
+        {
+            const type_t parameters[2] = {static_cast<type_t>(kind), static_cast<type_t>(kind)};
+            const instruction_t code[2] = {_instruction(opcode, 2, 0, 1, 0, function << 8 | kind << 16), _return(2)};
+            _run(rows, info.name.data, parameters, 2, static_cast<type_t>(kind), 3, {code, 2}, {});
+        }
+    }
+}
+
 static void _value_row(_rows_t *rows, const bytecode::opcode_info_t &info, opcode_t opcode, type_t type)
 {
     const char *row = info.name.data;
@@ -366,6 +395,11 @@ void every_row_runs_as_the_evaluator_runs_it(test::context_t *context)
             {
                 _load_row(&rows, info, opcode, static_cast<type_t>(type));
             }
+            value_rows++;
+            break;
+        case format_t::math_call:
+        case format_t::integer_division:
+            _coded_rows(&rows, info, opcode);
             value_rows++;
             break;
         case format_t::jump:

@@ -122,6 +122,29 @@ static const _row_t _ROWS[] = {
     {operation_t::bit_cast, kind_t::uint32, kind_t::float32, 1, {0x3F800000}, scalar_trap_t::none, 0x3F800000},
     {operation_t::bit_cast, kind_t::int32, kind_t::uint32, 1, {0x80000000}, scalar_trap_t::none, _signed(INT32_MIN)},
     {operation_t::bit_cast, kind_t::float64, kind_t::int64, 1, {_MINUS_ONE}, scalar_trap_t::none, _MINUS_ONE},
+    // 21's `math` (005/09 R15), each worked from 21's text: floor(-1.5), ceil(-1.5), trunc(-1.5) in float64,
+    // round(2.5), sqrt(4.0), fract(-1.25), sign(-0.0) its own bits, radians(180.0) pi rounded, degrees(1.0) in float64
+    // the constant, mod(-7.5, 2.0), step(1.0, 0.5), mix(10.0, 20.0, 0.25), smoothstep(0.0, 1.0, 0.5); 21's integer
+    // example, and the two traps (R5): the smallest int32 floor-divided by -1, and a remainder by zero.
+    {operation_t::math_floor, kind_t::float32, kind_t::float32, 1, {0xBFC00000}, scalar_trap_t::none, 0xC0000000},
+    {operation_t::math_ceil, kind_t::float32, kind_t::float32, 1, {0xBFC00000}, scalar_trap_t::none, 0xBF800000},
+    {operation_t::math_trunc, kind_t::float64, kind_t::float64, 1, {0xBFF8000000000000}, scalar_trap_t::none, 0xBFF0000000000000},
+    {operation_t::math_round, kind_t::float32, kind_t::float32, 1, {0x40200000}, scalar_trap_t::none, 0x40400000},
+    {operation_t::math_sqrt, kind_t::float32, kind_t::float32, 1, {0x40800000}, scalar_trap_t::none, 0x40000000},
+    {operation_t::math_fract, kind_t::float32, kind_t::float32, 1, {0xBFA00000}, scalar_trap_t::none, 0x3F400000},
+    {operation_t::math_sign, kind_t::float32, kind_t::float32, 1, {0x80000000}, scalar_trap_t::none, 0x80000000},
+    {operation_t::math_radians, kind_t::float32, kind_t::float32, 1, {0x43340000}, scalar_trap_t::none, 0x40490FDB},
+    {operation_t::math_degrees, kind_t::float64, kind_t::float64, 1, {0x3FF0000000000000}, scalar_trap_t::none, 0x404CA5DC1A63C1F8},
+    {operation_t::math_mod, kind_t::float32, kind_t::float32, 2, {0xC0F00000, 0x40000000}, scalar_trap_t::none, 0x3F000000},
+    {operation_t::math_step, kind_t::float32, kind_t::float32, 2, {0x3F800000, 0x3F000000}, scalar_trap_t::none, 0x00000000},
+    {operation_t::math_mix, kind_t::float32, kind_t::float32, 3, {0x41200000, 0x41A00000, 0x3E800000}, scalar_trap_t::none, 0x41480000},
+    {operation_t::math_smoothstep, kind_t::float32, kind_t::float32, 3, {0x00000000, 0x3F800000, 0x3F000000}, scalar_trap_t::none, 0x3F000000},
+    {operation_t::div_floor, kind_t::int32, kind_t::int32, 2, {_signed(-7), 2}, scalar_trap_t::none, _signed(-4)},
+    {operation_t::mod_floor, kind_t::int32, kind_t::int32, 2, {_signed(-7), 2}, scalar_trap_t::none, 1},
+    {operation_t::div_euclid, kind_t::int32, kind_t::int32, 2, {_signed(-7), _signed(-2)}, scalar_trap_t::none, 4},
+    {operation_t::mod_euclid, kind_t::int32, kind_t::int32, 2, {_signed(-7), _signed(-2)}, scalar_trap_t::none, 1},
+    {operation_t::div_floor, kind_t::int32, kind_t::int32, 2, {_signed(INT32_MIN), _MINUS_ONE}, scalar_trap_t::integer_overflow, 0},
+    {operation_t::mod_euclid, kind_t::int32, kind_t::int32, 2, {5, 0}, scalar_trap_t::division_by_zero, 0},
 };
 // clang-format on
 

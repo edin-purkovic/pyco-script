@@ -29,6 +29,13 @@
 # builds are the repository's own: build/sanitize, build/release and build/fuzz, as the presets left them.
 # `processes:N` above `limit:N` is refused, since such a group could never start. `self-test` checks the gate's room
 # and the groups' split, and exits 0 when they hold.
+# The limit (AQ284): each claim is made at the gate's long-limit when one is written (`gate.py long-limit N`), else at
+# `limit:N`, and each run of a group's processes starts as many as that limit allows, at most `processes:N`; so a run is
+# raised or lowered without a restart.
+# The hold now (gate.py, AQ305): a process fuzz_run.py ended at the hold's end mark exits ENDED_AT_THE_HOLD with no
+# verdict, and its run is started again whole, the same index and seed, once its claim is given again, that is once the
+# hold is lifted; its log is the rerun's. A run is a function of its seed and its binary (003/10 R17), so the rerun runs
+# the inputs the ended run had begun. `self-test` holds that with planted starts.
 # `scale:N` divides every count by N, the same processes each running a share: after a stage's commit the long fuzzes
 # run at about a third of their size, `scale:3`, and at full size at a milestone's end (CLAUDE.md, the user's amendment
 # of 2026-11-04, evening).
@@ -36,12 +43,32 @@
 # [limit:N] [scale:N] [owed:<file>], or `self-test`, from a tree at carry.ROOT_LENGTH characters (AQ76; below).
 # Logs go to <scratch directory>/long (start.log, one per process); the watchdog's list of logs in flight is
 # <scratch directory>/runs_in_flight.txt.
+import contextlib
 import fcntl
 import os, re, subprocess, sys, threading, time
 
 # A group's processes, the indices given, in runs of `size`.
 def runs_of(indices, size):
     return [indices[first:first + size] for first in range(0, len(indices), size)]
+
+# A run of processes, each `(k, seed)`, to its end, each again with its own seed while it ends at the hold (AQ305):
+# `start(k, seed)` claims its slot and starts it, `finish(k, process)` waits and gives the slot back, giving its exit
+# status; `together`, a lock held while a run's processes are started, so they claim their slots together. Returns how
+# many runs were ended at the hold.
+ENDED_AT_THE_HOLD = 3
+
+def run_whole(pairs, start, finish, say, together=None):
+    ended = 0
+    while pairs:
+        with together or contextlib.nullcontext():
+            running = [(k, seed, start(k, seed)) for k, seed in pairs]
+        pairs = []
+        for k, seed, process in running:
+            if finish(k, process) == ENDED_AT_THE_HOLD:
+                ended += 1
+                say(f"process {k} ended at the hold: rerun whole with seed {seed} once the hold is lifted")
+                pairs.append((k, seed))
+    return ended
 
 # The owed list's text as {(preset, case): [k, ...]}, or a SystemExit naming its first line that is not one.
 def owed_of(text, processes_of):
@@ -57,6 +84,82 @@ def owed_of(text, processes_of):
             owed[(parts[0], parts[1])].append(int(parts[2]))
     return {key: sorted(value) for key, value in owed.items()}
 
+# coverage_long_runs.sh's hold now (AQ305), on a planted tree: its script and the gate beside a binary that sleeps 6 s
+# and ends clean (its corpus written, 0 failed). Its blocks target's four processes at limit 1; the hold now set while
+# the first runs, lifted once its log says it ended. The first must end once and rerun with its seed, all four end
+# clean, the run end, and nothing of the binary be left. About a minute; `self-test coverage-hold`.
+def coverage_hold_self_test():
+    import shutil, tempfile
+    here = os.path.dirname(os.path.abspath(__file__))
+    work = tempfile.mkdtemp(prefix="coverage_hold_self_test_")
+    tools = os.path.join(work, "tools", "verification")
+    os.makedirs(tools)
+    for name in ("coverage_long_runs.sh", "gate.py"):
+        shutil.copy(os.path.join(here, name), tools)
+    binary = os.path.join(work, "build", "fuzz", "bin", "pyco-script-spec-tests")
+    os.makedirs(os.path.dirname(binary))
+    open(binary + ".c", "w").write("#include <stdio.h>\n#include <string.h>\n#include <unistd.h>\n"
+                                   "int main(int count, char **arguments) {\n    const char *corpus = 0; int merge = 0;\n"
+                                   "    for (int k = 1; k < count; k++) {\n"
+                                   "        if (strncmp(arguments[k], \"--fuzz-corpus=\", 14) == 0) corpus = arguments[k] + 14;\n"
+                                   "        if (strncmp(arguments[k], \"--fuzz-merge=\", 13) == 0) merge = 1;\n    }\n"
+                                   "    if (!merge) sleep(6);\n    if (corpus) { FILE *f = fopen(corpus, \"w\"); if (f) { fputs(\"x\", f); fclose(f); } }\n"
+                                   "    printf(\"pyco-script-spec-tests: 1 cases, 1 checks, 0 failed\\n\");\n    return 0;\n}\n")
+    failures = []
+    if subprocess.run(["cc", "-o", binary, binary + ".c"], capture_output=True).returncode != 0:
+        failures.append("the planted binary did not build")
+    else:
+        environment = dict(os.environ, PYCO_SCRIPT_GATE=os.path.join(work, "gate"), PYCO_SCRIPT_GATE_ROOTS=work, PYCO_SCRIPT_GATE_TOTAL="2", LONG_RUN_LIMIT="1", TARGETS="blocks")
+        logs = os.path.join(work, "logs")
+        # The planted gate's first reading two minutes old, so its first claim does not wait the minute a fresh gate's
+        # swap reading takes.
+        os.makedirs(os.path.join(work, "gate"))
+        open(os.path.join(work, "gate", "readings.txt"), "w").write(f"{time.time() - 120:.0f} 1 999999.00\n")
+        gate_command = [sys.executable, "-I", os.path.join(tools, "gate.py")]
+        run = subprocess.Popen(["bash", os.path.join(tools, "coverage_long_runs.sh"), logs, "10", "10", os.path.join(work, "flight.txt")], env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        step = os.path.join(logs, "step2.log")
+        def logged(text, seconds):
+            deadline = time.time() + seconds
+            while time.time() < deadline:
+                if os.path.exists(step) and text in open(step).read():
+                    return True
+                time.sleep(0.5)
+            return False
+        if not logged("blocks_1: seed", 30):
+            failures.append("the first process did not start")
+        time.sleep(2)
+        subprocess.run(gate_command + ["hold", "now"], env=environment, check=True)
+        if not logged("ended at the hold", 30):
+            failures.append("the first process was not ended at the hold within 30 s")
+        subprocess.run(gate_command + ["unhold"], env=environment, check=True)
+        try:
+            run.wait(timeout=180)
+        except subprocess.TimeoutExpired:
+            failures.append("the run did not end within 180 s")
+            os.killpg(run.pid, 9)
+        text = open(step).read() if os.path.exists(step) else ""
+        seeds = re.findall(r"blocks_1: seed (\d+)", text)
+        ended_lines = re.findall(r"blocks_1: ended at the hold .* seed (\d+)", text)
+        if len(ended_lines) != 1 or not seeds or ended_lines[0] != seeds[0]:
+            failures.append(f"blocks_1 must end at the hold once, naming its seed: {ended_lines} against {seeds}")
+        if len(re.findall(r"blocks_[1-4]: ended;", text)) != 4:
+            failures.append("all four processes must end clean, with one verdict each")
+        if failures:
+            print("long_fuzzes self-test coverage-hold: its log:\n" + text)
+        if "RUN ENDED" not in text:
+            failures.append("the run must end")
+        if subprocess.run(["pgrep", "-f", binary], capture_output=True).returncode == 0:
+            failures.append("a process of the planted binary was left")
+            subprocess.run(["pkill", "-9", "-f", binary])
+    shutil.rmtree(work, ignore_errors=True)
+    for failure in failures:
+        print(f"long_fuzzes self-test coverage-hold: FAILED: {failure}")
+    print("long_fuzzes self-test coverage-hold: " + ("passed" if not failures else f"{len(failures)} failed"))
+    return 1 if failures else 0
+
+if __name__ == "__main__" and sys.argv[1:] == ["self-test", "coverage-hold"]:
+    sys.exit(coverage_hold_self_test())
+
 if __name__ == "__main__" and sys.argv[1:] == ["self-test"]:
     failures = []
     if [len(run) for run in runs_of(list(range(16)), 2)] != [2] * 8 or [len(run) for run in runs_of(list(range(4)), 1)] != [1] * 4 or sum(runs_of(list(range(5)), 2), []) != list(range(5)) or runs_of([1, 2, 3, 15], 1) != [[1], [2], [3], [15]]:
@@ -70,6 +173,15 @@ if __name__ == "__main__" and sys.argv[1:] == ["self-test"]:
             failures.append(f"the owed line {bad!r} must be refused")
         except SystemExit:
             pass
+    # The hold now: process 1 of a run of two ends at the hold once, then passes on the same seed; process 0 passes.
+    started, said, exits = [], [], {(0, 11): [0], (1, 12): [ENDED_AT_THE_HOLD, 0]}
+    def start(k, seed):
+        started.append((k, seed))
+        return (k, seed)
+    def finish(k, process):
+        return exits[process].pop(0)
+    if run_whole([(0, 11), (1, 12)], start, finish, said.append) != 1 or started != [(0, 11), (1, 12), (1, 12)] or len(said) != 1 or "seed 12" not in said[0]:
+        failures.append(f"a process ended at the hold must rerun once, alone, with its seed: started {started}, said {said}")
     for failure in failures:
         print(f"long_fuzzes self-test: FAILED: {failure}")
     print("long_fuzzes self-test: " + ("passed" if not failures else f"{len(failures)} failed"))
@@ -148,22 +260,26 @@ def group(preset, suite, case, count, limit, size=4):
         return
     paths = {k: os.path.join(LOGS, f"{preset}_{case}_{k}.log") for k in indices}
     passed = 0
-    for run in runs_of(indices, PROCESSES):
-        claims = []
-        running_now = []
-        with order:
-            for k in run:
-                processes.wait_while_paused(S, say)
-                claims.append(gate.acquire(f"long fuzz {preset} {case} {k}", "long-fuzz", LIMIT, os.getpid(), say))
-                flight(add=[paths[k]])
-                seed = int.from_bytes(os.urandom(4), "little")
-                say(f"{preset} {case}: process {k} of {size}, {count} inputs, seed {seed}, begins; {memory()}")
-                running_now.append(subprocess.Popen([sys.executable, "-I", RUNNER, preset, suite, case, str(count), str(limit), paths[k], f"--seed={seed}"], stdin=subprocess.DEVNULL))
-        for process in running_now:
-            process.wait()
-        for claim in claims:
-            gate.release(claim)
-        flight(remove=[paths[k] for k in run])
+    claims = {}
+    def start(k, seed):
+        processes.wait_while_paused(S, say)
+        claims[k] = gate.acquire(f"long fuzz {preset} {case} {k}", "long-fuzz", gate.long_limit(LIMIT), os.getpid(), say)
+        flight(add=[paths[k]])
+        say(f"{preset} {case}: process {k} of {size}, {count} inputs, seed {seed}, begins; {memory()}")
+        return subprocess.Popen([sys.executable, "-I", RUNNER, preset, suite, case, str(count), str(limit), paths[k], f"--seed={seed}"], stdin=subprocess.DEVNULL)
+    def finish(k, process):
+        status = process.wait()
+        gate.release(claims.pop(k))
+        flight(remove=[paths[k]])
+        return status
+    def said(line):
+        say(f"{preset} {case}: {line}")
+    remaining = list(indices)
+    while remaining:
+        # As many at once as the limit now allows (AQ284), so a run lowered to 1 never waits on its own claim.
+        width = max(1, min(PROCESSES, gate.long_limit(LIMIT)))
+        run, remaining = remaining[:width], remaining[width:]
+        run_whole([(k, int.from_bytes(os.urandom(4), "little")) for k in run], start, finish, said, together=order)
     for k, path in sorted(paths.items()):
         text = open(path, encoding="utf-8", errors="replace").read()
         # Its end, not its start: the summary and the peak memory (AQ91), any failure, a stop, a hang or a limit, lldb's

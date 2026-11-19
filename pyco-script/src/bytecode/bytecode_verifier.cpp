@@ -2199,6 +2199,28 @@ namespace pyco_script
                 }
                 break;
             }
+            case format_t::math_call:
+            {
+                // A function the routine has, and every operand it does not take register 0 (09 R17).
+                uint32_t function = math_function_of(instruction);
+                uint32_t operands = function < core::MATH_FUNCTION_COUNT ? core::math_operands(static_cast<core::math_function_t>(function)) : 0;
+                if (operands == 0 || (operands < 2 && instruction.c != 0) || (operands < 3 && math_d_of(instruction) != 0))
+                {
+                    return _rejected(verifier, rule_t::math_code, index, at);
+                }
+                break;
+            }
+            case format_t::integer_division:
+            {
+                // One of the four functions, of an integer kind (09 R17).
+                uint32_t kind = division_kind_of(instruction);
+                if (division_function_of(instruction) > static_cast<uint32_t>(core::integer_division_t::mod_euclid) || kind < static_cast<uint32_t>(type_t::int8) ||
+                    kind > static_cast<uint32_t>(type_t::uint64))
+                {
+                    return _rejected(verifier, rule_t::math_code, index, at);
+                }
+                break;
+            }
             case format_t::frame_load:
             case format_t::frame_store:
             {
@@ -2836,7 +2858,9 @@ namespace pyco_script
             }
             if (format == format_t::vector)
             {
-                return instruction.opcode == opcode_t::vector_equal; // its bool; every other writes through `a` (005/08)
+                // `vector_equal`'s bool, `vector_dot`'s, `vector_length`'s and `vector_distance`'s float32; every other
+                // writes through `a` (005/08, 09 R6).
+                return vector_writes_a(instruction.opcode);
             }
             if (format == format_t::map_at || format == format_t::map_method)
             {
@@ -2873,6 +2897,8 @@ namespace pyco_script
             case format_t::array_at:
             case format_t::array_pop:
             case format_t::fixed_at:
+            case format_t::math_call:
+            case format_t::integer_division:
                 return true;
             default:
                 return false;
@@ -2901,7 +2927,8 @@ namespace pyco_script
             }
             if (!_writes_value(instruction) || info.format == format_t::string_call || info.format == format_t::a_type_immediate || info.format == format_t::a_type_constant || info.format == format_t::frame_load || info.format == format_t::through_load ||
                 info.format == format_t::address_of || info.format == format_t::constant_address || info.format == format_t::array_at || info.format == format_t::array_pop || info.format == format_t::fixed_at ||
-                info.format == format_t::array_call || info.format == format_t::fixed_method || info.format == format_t::map_at || info.format == format_t::map_method || _one_type(info.result, &type))
+                info.format == format_t::array_call || info.format == format_t::fixed_method || info.format == format_t::map_at || info.format == format_t::map_method ||
+                info.format == format_t::integer_division || _one_type(info.result, &type))
             {
                 return 0;
             }
@@ -2964,6 +2991,17 @@ namespace pyco_script
                 }
                 *result = type_set(removes ? static_cast<type_t>(array_method_type(instruction)) : type_t::boolean);
                 return _writes_value(instruction);
+            }
+            if (info.format == format_t::integer_division)
+            {
+                // Its kind's, which its reads are held to (09 R17).
+                uint32_t kind = division_kind_of(instruction);
+                if (kind < static_cast<uint32_t>(type_t::int8) || kind > static_cast<uint32_t>(type_t::uint64))
+                {
+                    return false;
+                }
+                *result = type_set(static_cast<type_t>(kind));
+                return true;
             }
             if (instruction.opcode == opcode_t::map_key_at || instruction.opcode == opcode_t::map_value_at)
             {
@@ -4565,8 +4603,74 @@ namespace pyco_script
         // a matrix's records in the rows that take them, `+ -`, a scalar's `*` and `/`, `-` and `==`, of 4, 9 or 16
         // components, and a `quat` as a swizzle's lanes, a read's source or a write's target (AQ288); a product's and
         // a resize's by `_product_records` (08-2).
+        // 21's `math` on vectors (plans/005-data 09 R6, R17): `vector_math`'s function one the routine has, its sources
+        // b, then c and the third byte's d as the function takes them, each it does not take register 0; `vector_dot`,
+        // `vector_length` and `vector_distance` a float32 written to `a`, their sources b and c as they take them;
+        // `vector_normalize` and `vector_cross` a destination; n 2 to 4, `vector_cross`'s 3, a `quat`'s 4 where the
+        // row takes one (`vector_math`'s `mix`, `vector_normalize`, `vector_dot`); every place a reference to a record
+        // of float32 components of that count, the destination's mutable and no program constant's.
+        static bool _check_vector_math_reads(_verifier_t *verifier, uint32_t index, uint32_t at, const instruction_t &instruction, const _state_t *frame)
+        {
+            const _function_record_t &record = verifier->records[index];
+            opcode_t opcode = instruction.opcode;
+            bool math = opcode == opcode_t::vector_math;
+            uint32_t function = vector_function_of(instruction);
+            uint32_t sources = vector_sources_of(instruction);
+            bool uses_c = math ? sources >= 2 : vector_c_of(opcode) == vector_c_t::address;
+            bool uses_d = math && sources == 3;
+            uint32_t count = vector_count_of(instruction);
+            if (math ? function >= core::MATH_FUNCTION_COUNT : function != 0)
+            {
+                return _rejected(verifier, rule_t::math_code, index, at);
+            }
+            if ((!uses_c && instruction.c != 0) || (!uses_d && vector_d_of(instruction) != 0) || count < 2 || count > 4 || (opcode == opcode_t::vector_cross && count != 3))
+            {
+                return _rejected(verifier, rule_t::vector_row, index, at);
+            }
+            bool writes = vector_writes_a(opcode);
+            uint8_t addresses[4] = {};
+            uint32_t address_count = 0;
+            if (!writes)
+            {
+                addresses[address_count++] = instruction.a;
+            }
+            addresses[address_count++] = instruction.b;
+            if (uses_c)
+            {
+                addresses[address_count++] = instruction.c;
+            }
+            if (uses_d)
+            {
+                addresses[address_count++] = vector_d_of(instruction);
+            }
+            bool quaternion_row = (math && function == static_cast<uint32_t>(core::math_function_t::mix)) || opcode == opcode_t::vector_normalize || opcode == opcode_t::vector_dot;
+            for (uint32_t which = 0; which < address_count; which++)
+            {
+                _state_t state = frame[addresses[which]];
+                bool destination = !writes && which == 0;
+                if (!_is_reference(state) || (destination && (!_is_mutable(state) || _is_constant_target(verifier, record, state))))
+                {
+                    return _rejected(verifier, rule_t::reference_read, index, at);
+                }
+                uint32_t held = _target_record(verifier, record, state);
+                uint32_t component = 0;
+                uint32_t components = _components_of(verifier, held, &component);
+                bool kind = _is_vector(verifier, held) || (quaternion_row && _is_quaternion(verifier, held));
+                if (!kind || components != count || component != static_cast<uint32_t>(type_t::float32))
+                {
+                    return _rejected(verifier, rule_t::reference_record, index, at);
+                }
+            }
+            return true;
+        }
+
         static bool _check_vector_reads(_verifier_t *verifier, uint32_t index, uint32_t at, const instruction_t &instruction, const _state_t *frame)
         {
+            if (instruction.opcode == opcode_t::vector_math || instruction.opcode == opcode_t::vector_normalize || instruction.opcode == opcode_t::vector_cross ||
+                instruction.opcode == opcode_t::vector_dot || instruction.opcode == opcode_t::vector_length || instruction.opcode == opcode_t::vector_distance)
+            {
+                return _check_vector_math_reads(verifier, index, at, instruction, frame);
+            }
             const _function_record_t &record = verifier->records[index];
             opcode_t opcode = instruction.opcode;
             bool equal = opcode == opcode_t::vector_equal;
@@ -4814,6 +4918,11 @@ namespace pyco_script
                 type_set_t set = _set_of(state);
                 type_class_t type_class = info.format == format_t::abc_count && read == 1 ? type_class_t::integer : info.operands;
                 if (!set_in_class(type_class, set))
+                {
+                    return _rejected(verifier, rule_t::operand_type, index, at);
+                }
+                // An integer division's operands are of its kind (09 R17).
+                if (info.format == format_t::integer_division && !set_within(set, static_cast<type_t>(division_kind_of(instruction))))
                 {
                     return _rejected(verifier, rule_t::operand_type, index, at);
                 }
@@ -5209,9 +5318,11 @@ namespace pyco_script
                         {
                             // A vector's row (005/08 R12): each source's slot read, a swizzle's written target too (a
                             // part of it written); the destination written whole, but a field's, whose slot is read.
+                            // A row that writes a value to `a` (`vector_equal`'s, and 09's `vector_dot`'s,
+                            // `vector_length`'s and `vector_distance`'s) has no destination; its sources, and every
+                            // row's, by vector_source_registers, `vector_math`'s by its code (AQ306).
                             opcode_t opcode = instruction.opcode;
-                            bool equal = opcode == opcode_t::vector_equal;
-                            if (!equal)
+                            if (!vector_writes_a(opcode))
                             {
                                 bool whole = opcode != opcode_t::swizzle_write && !_is_field_target(record, frame[instruction.a]);
                                 if (whole)
@@ -5223,21 +5334,11 @@ namespace pyco_script
                                     reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
                                 }
                             }
-                            else
+                            uint8_t sources[3] = {};
+                            uint32_t source_count = vector_source_registers(instruction, sources);
+                            for (uint32_t source = 0; source < source_count; source++)
                             {
-                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]); // the left
-                            }
-                            if (!equal)
-                            {
-                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
-                            }
-                            if (vector_c_of(opcode) == vector_c_t::address)
-                            {
-                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.c]);
-                            }
-                            if (opcode == opcode_t::vector_clamp || opcode == opcode_t::ivector_clamp)
-                            {
-                                reads[read_count++] = _state_slot(verifier, record, frame[vector_d_of(instruction)]);
+                                reads[read_count++] = _state_slot(verifier, record, frame[sources[source]]);
                             }
                             break;
                         }

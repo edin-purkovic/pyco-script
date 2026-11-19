@@ -236,6 +236,15 @@ static instruction_t _sample(opcode_t opcode)
         instruction.c = 254;
         instruction.word = 0xABCDEF00;
         break;
+    // 21's coded rows (005/09 R17): `c` the second word's low byte, `d` and the function above it, or the function
+    // and the kind; the fourth byte zero.
+    case format_t::math_call:
+    case format_t::integer_division:
+        instruction.a = 5;
+        instruction.b = 6;
+        instruction.c = 253;
+        instruction.word = 0x00A1B200;
+        break;
     // A map's primary rows (005/07): a, b and c in the first word, the map's record above the second word's low byte,
     // a scalar part's type in it.
     case format_t::map_at:
@@ -408,6 +417,9 @@ static _layout_t _layout(opcode_t opcode)
         return {true, true, false, 2, UINT32_MAX}; // the method or flags, or `c`, and what is above them (005/06-2c, 07)
     case format_t::vector:
         return {true, true, false, 2, UINT32_MAX}; // `c`, n, and `d` or a swizzle's lanes and count above it (005/08)
+    case format_t::math_call:
+    case format_t::integer_division:
+        return {true, true, false, 2, 0x00FFFFFF}; // `c`, then `d` and the function, or the function and the kind (005/09)
     case format_t::map_at:
         return {true, true, true, 2, UINT32_MAX}; // the map's record above a scalar part's type or 0 (005/07)
     }
@@ -619,9 +631,25 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         {{.opcode = opcode_t::ivector_clamp, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8 | 4u << 16}, "1234", "", -1},
         {{.opcode = opcode_t::swizzle_read, .a = 1, .b = 2, .c = 0, .d = 0, .word = 0x1Bu << 16 | 3u << 24}, "12", "", -1},
         {{.opcode = opcode_t::swizzle_write, .a = 1, .b = 2, .c = 0, .d = 0, .word = 0x1Bu << 16 | 3u << 24}, "12", "", -1},
+        // 21's vector rows (005/09 R6, R17): `vector_math`'s sources by its function's code, a third one's `d`;
+        // `vector_dot`'s, `vector_length`'s and `vector_distance`'s `a` a float written.
+        {{.opcode = opcode_t::vector_math, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3u << 8 | 0u << 24}, "12", "", -1},
+        {{.opcode = opcode_t::vector_math, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8 | 9u << 24}, "123", "", -1},
+        {{.opcode = opcode_t::vector_math, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8 | 4u << 16 | 11u << 24}, "1234", "", -1},
+        {{.opcode = opcode_t::vector_normalize, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3u << 8}, "12", "", -1},
+        {{.opcode = opcode_t::vector_cross, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8}, "123", "", -1},
+        {{.opcode = opcode_t::vector_dot, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8}, "23", "1", -1},
+        {{.opcode = opcode_t::vector_length, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3u << 8}, "2", "1", -1},
+        {{.opcode = opcode_t::vector_distance, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8}, "23", "1", -1},
+        // The coded rows (005/09 R17): `a` written; b, then c and the second byte's `d` as the function's code takes
+        // them; a division's b and c.
+        {{.opcode = opcode_t::math_float32, .a = 1, .b = 2, .c = 0, .d = 0, .word = 5u << 16}, "2", "1", -1},
+        {{.opcode = opcode_t::math_float64, .a = 1, .b = 2, .c = 3, .d = 0, .word = 9u << 16}, "23", "1", -1},
+        {{.opcode = opcode_t::math_float32, .a = 1, .b = 2, .c = 3, .d = 0, .word = 4u << 8 | 12u << 16}, "234", "1", -1},
+        {{.opcode = opcode_t::integer_division, .a = 1, .b = 2, .c = 3, .d = 0, .word = 1u << 8 | 3u << 16}, "23", "1", -1},
     };
-    // A slot for each format, the last a vector's (005/08).
-    constexpr uint32_t FORMATS = static_cast<uint32_t>(format_t::vector) + 1;
+    // A slot for each format, the last a coded row's (005/09).
+    constexpr uint32_t FORMATS = static_cast<uint32_t>(format_t::integer_division) + 1;
     bytecode::registers_t registers = {};
     uint32_t reads[FORMATS] = {};
     uint32_t writes[FORMATS] = {};
@@ -642,7 +670,7 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         // A call's and a return's registers are by their counts, an `array_call`'s by its method and a fixed method's,
         // a map's and a vector's by its row: each held by its own rows above.
         if (format == format_t::extended || format == format_t::call || format == format_t::return_values || format == format_t::array_call || format == format_t::fixed_method || format == format_t::map_at ||
-            format == format_t::map_method || format == format_t::vector)
+            format == format_t::map_method || format == format_t::vector || format == format_t::math_call)
         {
             continue;
         }

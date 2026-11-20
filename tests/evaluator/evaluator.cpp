@@ -6229,7 +6229,7 @@ namespace pyco_script
             }
             // The scalars: `repeat`'s count in c, a padding's width in c and fill in d, each an int32's register.
             uint8_t scalars[2] = {bytecode::built_in_third(instruction), bytecode::built_in_fourth(instruction)};
-            uint32_t scalar_count = bytecode::built_in_third_is_reference(built_in) ? 0 : bytes;
+            uint32_t scalar_count = bytecode::built_in_third_is_reference(built_in) ? 0 : bytecode::built_in_registers(built_in);
             for (uint32_t index = 0; index < scalar_count; index++)
             {
                 uint8_t shadow = shadows[scalars[index]];
@@ -6276,8 +6276,66 @@ namespace pyco_script
             {
                 fits = record.kind == bytecode::record_kind_t::array && record.fields.data[0] == static_cast<uint32_t>(bytecode::type_t::uint8);
             }
+            else if (code == core::strings_function_t::parse_int || code == core::strings_function_t::parse_float)
+            {
+                // A `?T` of its `T`, an integer type for `parse_int`, `float32` or `float64` for `parse_float` (10-2).
+                uint32_t type = bytecode::built_in_type_of(instruction);
+                bool kind = code == core::strings_function_t::parse_int ? type < bytecode::TYPE_COUNT && bytecode::is_integer(static_cast<bytecode::type_t>(type))
+                                                                         : type == static_cast<uint32_t>(bytecode::type_t::float32) || type == static_cast<uint32_t>(bytecode::type_t::float64);
+                if (!_assumed(machine, assumption_t::operands, kind))
+                {
+                    return true;
+                }
+                bytecode::record_t payload = record.kind == bytecode::record_kind_t::optional ? bytecode::record(program, _payload_of(machine, target.record)) : bytecode::record_t{};
+                fits = record.kind == bytecode::record_kind_t::optional && payload.fields.count == 1 && payload.fields.data[0] == type;
+            }
             if (!_assumed(machine, assumption_t::memory, live && fits && (*target.written != 0 || !target.field)))
             {
+                return true;
+            }
+            if (code == core::strings_function_t::parse_int || code == core::strings_function_t::parse_float)
+            {
+                // Core's parser of 22's grammars, paid as a scan of its text (AQ201), and the `?T` written whole: its
+                // value's bytes at 0, its presence after, none's value zero.
+                _text_t *text = nullptr;
+                if (!_text_of(machine, words[0], &text))
+                {
+                    return true;
+                }
+                core::string_view_t view = {.data = reinterpret_cast<const char *>(_bytes_of(text)), .length = _length_of(text)};
+                if (!_pay(machine, unpaid_class_t::searched, view.length))
+                {
+                    return false;
+                }
+                bytecode::type_t type = static_cast<bytecode::type_t>(bytecode::built_in_type_of(instruction));
+                bytecode::layout_t scalar = bytecode::scalar_layout(type);
+                uint64_t bits = 0;
+                bool parsed = false;
+                if (type == bytecode::type_t::float32)
+                {
+                    float32_t value = 0;
+                    parsed = core::parse_float32(view, &value);
+                    uint32_t narrow = 0;
+                    memcpy(&narrow, &value, sizeof(narrow));
+                    bits = narrow;
+                }
+                else if (type == bytecode::type_t::float64)
+                {
+                    float64_t value = 0;
+                    parsed = core::parse_float64(view, &value);
+                    memcpy(&bits, &value, sizeof(bits));
+                }
+                else
+                {
+                    parsed = core::parse_integer(view, bytecode::is_signed(type), static_cast<uint32_t>(8 * scalar.size), &bits);
+                }
+                memset(target.bytes, 0, _record_size(machine, target.record));
+                if (parsed)
+                {
+                    memcpy(target.bytes, &bits, static_cast<size_t>(scalar.size));
+                }
+                target.bytes[_presence_of(machine, target.record)] = parsed ? 1 : 0;
+                *target.written = 1;
                 return true;
             }
             uint64_t old = 0;
@@ -6392,6 +6450,8 @@ namespace pyco_script
                 break;
             case core::strings_function_t::from_bytes:
             case core::strings_function_t::to_bytes:
+            case core::strings_function_t::parse_int:
+            case core::strings_function_t::parse_float:
                 break; // above
             }
             if (trap != core::text_trap_t::none)
@@ -7811,6 +7871,9 @@ namespace pyco_script
             case bytecode::built_in_t::from_bytes:
             case bytecode::built_in_t::to_bytes:
                 return unpaid_t::allocation; // 22's, paid by their bytes (005-data 10)
+            case bytecode::built_in_t::parse_int:
+            case bytecode::built_in_t::parse_float:
+                return unpaid_t::text; // a scan of the text, no allocation (10-2)
             }
             return unpaid_t::unlisted;
         }

@@ -8,6 +8,9 @@
 #   by their formats below.
 # - **the step row keeps `steps` in a register:** its handler bumps a register by one and stores nothing to the
 #   stack, so no body has taken the count's address (vm.cpp, at `steps`' declaration).
+# - **_execute starts on a 64-byte boundary** (AQ340): its address in the object is 0 mod 64 and its section's alignment
+#   at least 64, so the link keeps it; `--linked <binary>` holds the same of the symbol in a linked runner. Where the
+#   link put it moved every handler's alignment at 10-2 with no handler's instruction changed.
 # It prints a third figure and fails on none: the dispatches that load the next word through a copy of pc (AQ195), the
 # register allocator's choice, which costs mandelbrot 13% and which no source line was found to move.
 # It reads the object's disassembly (llvm-objdump) and the `_PRIMARY` table's words, the handlers' offsets in
@@ -22,7 +25,7 @@
 # a copy of pc fails, so a change that moves the allocator back (AQ272: 9 of 452 at dd85112, 245 of 465 at aefc7c7)
 # fails before a cut rather than a kernel after a commit.
 # Usage: python3 -I dispatch_check.py --stamp=<stamp> [--copied-most=N] <vm.cpp.o> <opcodes.inc>;
-# --write-stamp <vm.cpp.o> <stamp>; --self-test.
+# --linked <binary> (the alignment alone, in a binary that links the VM); --write-stamp <vm.cpp.o> <stamp>; --self-test.
 import hashlib
 import os
 import re
@@ -33,6 +36,8 @@ import tempfile
 
 # The formats whose body is a `goto` into shared code (vm.cpp's PYCO_SCRIPT_VM_BODY_* of one line).
 EXEMPT_FORMATS = {"switch_table", "call", "return_values", "trap"}
+# _execute's start (vm.cpp's PYCO_SCRIPT_VM_EXECUTE_ALIGNED, AQ340): a cache line.
+EXECUTE_ALIGNMENT = 64
 
 
 def _run(arguments):
@@ -73,6 +78,39 @@ def _code(path):
         if match:
             code[int(match.group(1), 16)] = match.group(2).strip()
     return code, start
+
+
+def _section_alignment(path, address):
+    """The alignment in bytes of the object's section that holds the address (`align 2^N` in otool's load commands)."""
+    commands = _run(["otool", "-l", path]).split("\n")
+    for index, line in enumerate(commands):
+        if line.strip().startswith("sectname"):
+            fields = dict(item.split()[:2] for item in commands[index:index + 8] if len(item.split()) >= 2)
+            start, size = int(fields["addr"], 16), int(fields["size"], 16)
+            if start <= address < start + size:
+                return 1 << int(fields["align"].split("^")[1])
+    raise SystemExit("dispatch_check: no section holds _execute")
+
+
+def _linked_start(path):
+    """_execute's address in a linked binary, or None when its symbol is not there."""
+    match = re.search(r"^([0-9a-f]+) t \S*vmL8_executeE\S*$", _run(["xcrun", "llvm-nm", path]), re.M)
+    return int(match.group(1), 16) if match else None
+
+
+def alignment(start, section, linked):
+    """The violations of _execute's alignment, as lines: its start in the object, its section's alignment, and, when a
+    linked binary was given, its start there (None when that binary has no _execute)."""
+    problems = []
+    if start is not None and start % EXECUTE_ALIGNMENT:
+        problems.append(f"_execute starts at 0x{start:x} in the object, {start % EXECUTE_ALIGNMENT} past a {EXECUTE_ALIGNMENT}-byte boundary (AQ340)")
+    if section is not None and section < EXECUTE_ALIGNMENT:
+        problems.append(f"_execute's section is aligned to {section} bytes, so the link may move it off {EXECUTE_ALIGNMENT} (AQ340)")
+    if linked == "absent":
+        problems.append("the linked binary holds no _execute, so its start was not checked (AQ340)")
+    elif linked is not None and linked % EXECUTE_ALIGNMENT:
+        problems.append(f"_execute starts at 0x{linked:x} in the linked binary, {linked % EXECUTE_ALIGNMENT} past a {EXECUTE_ALIGNMENT}-byte boundary (AQ340)")
+    return problems
 
 
 def handlers(path, rows):
@@ -232,6 +270,15 @@ def _stamp_test():
     return held
 
 
+def _alignment_test():
+    """_execute's alignment: held at 0 mod 64 in a section of 64 or more; each of the start in the object, the section,
+    the start in a linked binary (10-2's 0x10004bae8) and a binary with no _execute refused alone."""
+    held = not alignment(0x5c0, 64, 0x10004bac0) and not alignment(0x5c0, 128, None)
+    for shape in ((0x594, 64, 0x10004bac0), (0x5c0, 4, 0x10004bac0), (0x5c0, 64, 0x10004bae8), (0x5c0, 64, "absent")):
+        held = held and len(alignment(*shape)) == 1
+    return held
+
+
 def self_test():
     """Each rule on handlers given, so no object decides whether the check works: the good shape passes, and each shape
     a rule refuses fails by that rule alone."""
@@ -253,12 +300,15 @@ def self_test():
     if not _stamp_test():
         print("dispatch_check: self-test: the stamp did not hold an unchanged object and refuse a changed file")
         held = False
+    if not _alignment_test():
+        print("dispatch_check: self-test: _execute's alignment was not held at 64, or a start or section off it not refused")
+        held = False
     for name, shape in shapes.items():
         found = check(shape, exempt)
         if len(found) != 1:
             print(f"dispatch_check: self-test: {name}: {len(found)} problems, not 1")
             held = False
-    print(f"dispatch_check: self-test {'passed' if held else 'FAILED'}: the good shape and {len(shapes)} refused, and the stamp")
+    print(f"dispatch_check: self-test {'passed' if held else 'FAILED'}: the good shape and {len(shapes)} refused, the stamp and _execute's alignment")
     return held
 
 
@@ -268,6 +318,18 @@ def main(arguments):
     if arguments[:1] == ["--write-stamp"]:
         write_stamp(arguments[1], arguments[2])
         return 0
+    if arguments[:1] == ["--linked"]:
+        kind = _run(["file", arguments[1]])
+        if "Mach-O" not in kind or "arm64" not in kind:
+            print(f"dispatch_check: {arguments[1]} is no Mach-O arm64 binary, so nothing was checked: FAILED")
+            return 1
+        start = _linked_start(arguments[1])
+        problems = alignment(None, None, "absent" if start is None else start)
+        for problem in problems:
+            print(f"dispatch_check: {problem}")
+        print(f"dispatch_check: _execute in {os.path.basename(arguments[1])} at {'none' if start is None else hex(start)}: "
+              f"{'held' if not problems else 'NOT HELD'} ({EXECUTE_ALIGNMENT}-byte boundary, AQ340)")
+        return 0 if not problems and self_test() else 1
     stamps = [argument[len("--stamp="):] for argument in arguments if argument.startswith("--stamp=")]
     bounds = [int(argument[len("--copied-most="):]) for argument in arguments if argument.startswith("--copied-most=")]
     arguments = [argument for argument in arguments if not argument.startswith(("--stamp=", "--copied-most="))]
@@ -284,14 +346,17 @@ def main(arguments):
     exempt = {name for name, is_exempt in rows if is_exempt}
     found = handlers(path, rows)
     problems = check(found, exempt)
+    _code_found, start = _code(path)
+    problems += alignment(start, _section_alignment(path, start), None)
     checked = sum(1 for name in found if name and name not in exempt)
     loads, copied = copied_dispatches(path)
     if bounds and copied > bounds[0]:
         problems.append(f"{copied} of {loads} dispatches through a copy of pc, past the bound {bounds[0]} (08 R20)")
     for problem in problems:
         print(f"dispatch_check: {problem}")
-    print(f"dispatch_check: {checked} primary rows' handlers, each its own dispatch, and the step row's "
-          f"count in a register: {'held' if not problems else 'NOT HELD'}; {copied} of {loads} dispatches through a copy "
+    print(f"dispatch_check: {checked} primary rows' handlers, each its own dispatch, the step row's "
+          f"count in a register, and _execute at 0x{start:x}, its section {_section_alignment(path, start)}-aligned: "
+          f"{'held' if not problems else 'NOT HELD'}; {copied} of {loads} dispatches through a copy "
           f"of pc (AQ195, {'at most ' + str(bounds[0]) + ', a rule' if bounds else 'not a rule'})")
     return 0 if not problems and self_test() else 1
 

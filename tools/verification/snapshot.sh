@@ -85,6 +85,10 @@ _dispatch() {
         figure="$figure; $out_of_line"
         [ -z "$past" ] || [ "$past" = "?" ] || past=$((past + ${out_past:-0}))
     fi
+    # _execute's start (AQ340), where the check gives it (a HEAD before AQ340 does not).
+    local aligned
+    aligned=$(grep -oE '_execute at 0x[0-9a-f]+, its section [0-9]+-aligned' "$3_check_$4.log" | head -1)
+    [ -z "$aligned" ] || figure="$figure; $aligned"
     if [ "$4" = release ] && [ -z "$handlers" ] && grep -q 'pyco-script-handler-check' "$3_check_$4.log"; then
         past="?"
     fi

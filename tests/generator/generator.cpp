@@ -165,7 +165,7 @@ namespace pyco_script
                                                        "map reads", "map loops", "map reference loops", "map bindings", "map writes through this",
                                                        "bound indexes", "span calls", "span writes", "lent passed over", "hidden passed over",
                                                        "vector calls", "integer vector calls", "vectors of two", "vectors of three", "vectors of four",
-                                                       "quaternion calls", "matrices of three", "matrices of four", "strings calls"};
+                                                       "quaternion calls", "matrices of three", "matrices of four", "strings calls", "strings parses"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -1137,8 +1137,43 @@ namespace pyco_script
         }
 
         // An untyped module constant beside a typed operand, when the file has one of the kind; else an expression.
+        // 22's numbers from text (005-data 10-2, R8): `(strings.parse_int[T](text) ?? literal)`, or `parse_float`'s,
+        // its text a literal near its grammar's edges, refused or not, or one time in three a local's own text form,
+        // `"{v}"`, the round trip. In the root's file outside a twin alone, as the other `strings` calls are. True when
+        // it reads a local.
+        static bool _parsed(_state_t *state, type_t type)
+        {
+            static const char *const INTEGER_TEXTS[] = {"\"\"", "\"-0\"", "\"+7\"", "\"007\"", "\"-1\"", "\"128\"", "\"256\"", "\" 1\"", "\"1_0\"", "\"0x10\"", "\"99999999999999999999\""};
+            static const char *const FLOAT_TEXTS[] = {"\"\"", "\".5\"", "\"5.\"", "\"1e5\"", "\"-0\"", "\"inf\"", "\"-nan\"", "\"Infinity\"", "\"1e-50\"", "\"1e400\"", "\"0x1p3\"", "\"+.5e-3\""};
+            _count(state, construct_t::strings_parse);
+            bool is_float = ir::is_float(type);
+            _write(state, is_float ? "(strings.parse_float[" : "(strings.parse_int[");
+            _write(state, _type_name(state, type));
+            _write(state, "](");
+            _variable_t variable = {};
+            bool local = _below(state, 3) == 0 && _pick_variable(state, type, false, &variable);
+            if (local)
+            {
+                _write(state, "\"{");
+                _write_name(state, "v_", variable.number);
+                _write(state, "}\"");
+            }
+            else
+            {
+                _write(state, is_float ? FLOAT_TEXTS[_below(state, PYCO_SCRIPT_COUNT_OF(FLOAT_TEXTS))] : INTEGER_TEXTS[_below(state, PYCO_SCRIPT_COUNT_OF(INTEGER_TEXTS))]);
+            }
+            _write(state, ") ?? ");
+            _literal(state, type);
+            _write(state, ")");
+            return local;
+        }
+
         static bool _operand(_state_t *state, type_t type, uint32_t depth)
         {
+            if (_has(state, FEATURE_STRINGS) && state->module == 0 && state->twin == _twin_mode_t::none && (ir::is_integer(type) || ir::is_float(type)) && _below(state, 64) == 0)
+            {
+                return _parsed(state, type);
+            }
             if (state->twin == _twin_mode_t::none && _has(state, FEATURE_CONSTANTS) && !ir::same(type, ir::TYPE_BOOL) && _below(state, 4) == 0)
             {
                 bool is_float = ir::is_float(type);

@@ -357,6 +357,8 @@ namespace pyco_script
             matrices_of_four,     // `mat4`
             strings_call,         // a call of 22's `strings` in a string expression, its count, width or fill drawn near
                                   // its edges, a trapping one with FEATURE_TRAPS (005-data 10 R8)
+            strings_parse,        // `parse_int[T]` or `parse_float[T]` in a number's expression, `?? ` a literal, on a
+                                  // text near its grammar's edges or a value's own text form (10-2)
             count,
         };
 

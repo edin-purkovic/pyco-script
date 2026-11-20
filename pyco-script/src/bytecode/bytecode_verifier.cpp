@@ -2320,8 +2320,9 @@ namespace pyco_script
             case format_t::string_call:
             {
                 // A built-in of the table, and the bits it reads: `text` a format's index (R27), a search, `find`,
-                // `repeat` and `join` their third register, a padding its third and fourth (005-data 10 R5), and every
-                // other bit zero.
+                // `repeat` and `join` their third register, a padding its third and fourth (005-data 10 R5), a parser
+                // its `T`, an integer type for `parse_int` and `float32` or `float64` for `parse_float` (10-2), and
+                // every other bit zero.
                 built_in_t built_in = built_in_of(instruction);
                 bool held = static_cast<uint32_t>(built_in) < BUILT_IN_COUNT;
                 if (held && built_in == built_in_t::text)
@@ -2331,6 +2332,11 @@ namespace pyco_script
                 else if (held)
                 {
                     held = (instruction.word >> (8 * (1 + built_in_bytes(built_in)))) == 0;
+                }
+                if (held && (built_in == built_in_t::parse_int || built_in == built_in_t::parse_float))
+                {
+                    type_t parsed = static_cast<type_t>(built_in_type_of(instruction));
+                    held = built_in == built_in_t::parse_int ? is_scalar(parsed) && is_integer(parsed) : parsed == type_t::float32 || parsed == type_t::float64;
                 }
                 if (!held)
                 {
@@ -3768,15 +3774,22 @@ namespace pyco_script
                    format == format_t::string_slice || format == format_t::string_call || format == format_t::trap_message;
         }
 
-        // Whether a record is a `?int32`'s, which `find` writes: an optional whose payload is a struct of one int32.
-        static bool _is_int32_optional(const _verifier_t *verifier, uint32_t record)
+        // Whether a record is a `?T`'s of a scalar `type`, which a parser writes (10-2): an optional whose payload is
+        // a struct of one field of that type.
+        static bool _is_scalar_optional(const _verifier_t *verifier, uint32_t record, uint32_t type)
         {
-            if (!_is_optional(verifier, record))
+            if (record >= verifier->record_count || !_is_optional(verifier, record))
             {
                 return false;
             }
             uint32_t payload = verifier->record_fields[verifier->record_words[_RECORD_WORDS * record]] - RECORD_BASE;
-            return verifier->record_words[_RECORD_WORDS * payload + 1] == 1 && verifier->record_fields[verifier->record_words[_RECORD_WORDS * payload]] == static_cast<uint32_t>(type_t::int32);
+            return verifier->record_words[_RECORD_WORDS * payload + 1] == 1 && verifier->record_fields[verifier->record_words[_RECORD_WORDS * payload]] == type;
+        }
+
+        // Whether a record is a `?int32`'s, which `find` writes.
+        static bool _is_int32_optional(const _verifier_t *verifier, uint32_t record)
+        {
+            return _is_scalar_optional(verifier, record, static_cast<uint32_t>(type_t::int32));
         }
 
         // What a `text` write's value is (R27): its format's form's scalar type, or RECORD_BASE plus its record.
@@ -4091,12 +4104,12 @@ namespace pyco_script
                     {
                         references[reference_count++] = built_in_third(instruction);
                     }
-                    else if (built_in_bytes(built_in) >= 1)
+                    else if (built_in_registers(built_in) >= 1)
                     {
                         values[value_count] = built_in_third(instruction);
                         value_types[value_count++] = static_cast<uint8_t>(type_t::int32);
                     }
-                    if (built_in_bytes(built_in) == 2)
+                    if (built_in_registers(built_in) == 2)
                     {
                         values[value_count] = built_in_fourth(instruction);
                         value_types[value_count++] = static_cast<uint8_t>(type_t::int32);
@@ -4365,12 +4378,16 @@ namespace pyco_script
                 case format_t::string_call:
                 {
                     // `find`'s first a `?int32`'s, `text`'s second its form's record, `join`'s second a []string's,
-                    // `from_bytes`' a `?string`'s and a []uint8's, `to_bytes`' a []uint8's and a string's, and every
-                    // other a string's (005-data 10 R5).
+                    // `from_bytes`' a `?string`'s and a []uint8's, `to_bytes`' a []uint8's and a string's, a parser's
+                    // first a `?T`'s of its `T` (10-2), and every other a string's (005-data 10 R5).
                     built_in_t built_in = built_in_of(instruction);
                     if (built_in == built_in_t::find && reference == 0)
                     {
                         fits = _is_int32_optional(verifier, held);
+                    }
+                    else if ((built_in == built_in_t::parse_int || built_in == built_in_t::parse_float) && reference == 0)
+                    {
+                        fits = _is_scalar_optional(verifier, held, built_in_type_of(instruction));
                     }
                     else if (built_in == built_in_t::join && reference == 1)
                     {

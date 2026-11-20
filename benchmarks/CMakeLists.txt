@@ -91,3 +91,13 @@ foreach(name fib fib_iterative tak loops primes collatz hash mandelbrot appended
 endforeach()
 add_test(NAME pyco-script-benchmark-boundary COMMAND pyco-script-benchmark-tests the_boundary_is_timed)
 add_test(NAME pyco-script-benchmark-self-test COMMAND pyco-script-benchmark-tests the_runner_reports_a_wrong_benchmark)
+
+# _execute on its 64-byte boundary in the runner the windows time (AQ340, tools/verification/dispatch_check.py
+# --linked): the object's start is held by the dispatch check, and this holds that the link kept it. dev and release,
+# as the dispatch check's entry.
+if(NOT PYCO_SCRIPT_VM_SWITCH_DISPATCH AND NOT MSVC AND CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo)$")
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME pyco-script-execute-aligned
+        COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/dispatch_check.py" --linked
+            "$<TARGET_FILE:pyco-script-benchmark-tests>")
+endif()

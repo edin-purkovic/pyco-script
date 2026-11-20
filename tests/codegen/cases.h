@@ -27,6 +27,11 @@ void types_holding_arrays_of_themselves_run_alike(pyco_script::test::context_t *
 void vector_programs_run_alike(pyco_script::test::context_t *context);
 // math_tests.cpp: 21's `math` on bytecode (plans/005-data 09 R6, R17, AQ306, AQ307).
 void math_programs_run_alike(pyco_script::test::context_t *context);
+// strings_tests.cpp: 22's numbers from text through the language on every engine (plans/005-data 10 R6, R7, R8).
+void parsed_numbers_round_trip_on_every_engine(pyco_script::test::context_t *context);
+void the_parsers_hold_22s_tables_on_every_engine(pyco_script::test::context_t *context);
+// dispatch_tests.cpp: the rows the coverage run's fuzzes may miss, each named and dispatched (AQ330, 005-data 10-2).
+void the_rows_the_fuzzes_miss_are_dispatched(pyco_script::test::context_t *context);
 void a_constant_splat_costs_no_row(pyco_script::test::context_t *context);
 void vector_constants_read_in_place_run_alike(pyco_script::test::context_t *context);
 void constructions_read_through_a_selector_run_alike(pyco_script::test::context_t *context);

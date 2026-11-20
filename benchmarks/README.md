@@ -41,10 +41,13 @@ gets.
   on AQ137, 2026-11-10). A warning is a finding to explain or fix before that stage's commit. A stage whose figures
   moved past their spread, either way, records its own baseline, a `--benchmark` run's own output on its frozen bytes
   on `release`, and keeps the earlier ones as their stages' records: `m3-baseline.txt` (M3, 11-2),
-  `005-05-baseline.txt` (stage 05's, after AQ137 took fib and tak 26% and 27% below M3's) and `005-06-baseline.txt`
-  (stage 06's, 501a854's release build, from R40's timed round 2; 005/06 R48). It is taken by
+  `005-05-baseline.txt` (stage 05's, after AQ137 took fib and tak 26% and 27% below M3's), `005-06-baseline.txt`
+  (stage 06's, 501a854's release build, from R40's timed round 2; 005/06 R48) and `005-10-baseline.txt` (stage 10's,
+  005-10-2b's release build with `_execute` on a 64-byte boundary, AQ329 and AQ340), the newest. It is taken by
   `tools/verification/baseline.sh`, which writes the file as git stores it, with no carriage return (AQ150), and its
-  one-file manifest.
+  one-file manifest. One launch is one draw (AQ331, 005-10): it launches the runner five times whole and ten more for
+  `fib_iterative` alone, and `baseline_lines.py` writes each kernel's lines from its median launch by its optimized
+  least time, `fib_iterative`'s of fifteen, whose least time has two levels (005-10, the ruling on its window).
 - **The other runtimes,** by hand only: `bash benchmarks/other/run.sh` runs fib, loops and mandelbrot on what macOS
   ships: JavaScriptCore with its JIT off and on, `/usr/bin/python3` and `/usr/bin/ruby`. Each result is held to the
   C++ reference's. Nothing is installed, and nothing is linked into Pyco Script.

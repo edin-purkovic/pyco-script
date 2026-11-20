@@ -351,6 +351,10 @@ static const char *const _HARD_CASES[] = {
     "1E10",                                            // data: upper-case exponent
     "4.940656458412465441765687928682213723651e-324",  // long denormal
     "2.225073858507201136057409796709131975934819546351645e-308",
+    "+.5e-3",                                          // data: a `+`, no integer digit, a signed exponent (10 R6)
+    // float32's tie between 1 and 1 + 2^-23, 1 + 2^-24, plus 10^-34: through float64 it is the tie, then 1.0; straight
+    // from the decimal it is 1 + 2^-23 (10 R6: the double rounding the direct route avoids).
+    "1.0000000596046447753906250000000001",
 };
 
 void float_parse_hard_cases_are_exact(test::context_t *context)
@@ -407,6 +411,48 @@ void float_parse_long_digit_strings_are_exact(test::context_t *context)
     text[length++] = '1';
     text[length] = 0;
     PYCO_SCRIPT_CHECK(context, _parse_is_exact(text)); // just above: the smallest denormal
+    // float32's (10 R6): its tie between 2^24 and 2^24 + 2, 16777217, with 400 zeros after the point, then a 0 (the
+    // tie: to the even) or a 1 (above it).
+    length = snprintf(text, sizeof(text), "16777217.");
+    for (int index = 0; index < 400; index++)
+    {
+        text[length++] = '0';
+    }
+    text[length++] = '0';
+    text[length] = 0;
+    PYCO_SCRIPT_CHECK(context, _parse_is_exact(text));
+    float32_t narrow = 0;
+    PYCO_SCRIPT_CHECK(context, core::parse_float32(core::text(text), &narrow) && narrow == 16777216.0f);
+    text[length - 1] = '1';
+    PYCO_SCRIPT_CHECK(context, _parse_is_exact(text));
+    PYCO_SCRIPT_CHECK(context, core::parse_float32(core::text(text), &narrow) && narrow == 16777218.0f);
+    // float32's least subnormal's half, 2^-150 = 5^150 * 10^-150, written out: exactly halfway, down to zero; with a
+    // 1 after it, the least subnormal, 2^-149.
+    _reference_set(&half, 1);
+    _reference_times_power(&half, 5, 150);
+    count = 0;
+    while (half.count)
+    {
+        digits[count++] = static_cast<char>('0' + _reference_divide(&half, 10));
+    }
+    length = snprintf(text, sizeof(text), "0.");
+    for (int index = 0; index < 150 - static_cast<int>(count); index++)
+    {
+        text[length++] = '0';
+    }
+    for (uint32_t index = count; index-- > 0;)
+    {
+        text[length++] = digits[index];
+    }
+    text[length] = 0;
+    PYCO_SCRIPT_CHECK(context, _parse_is_exact(text));
+    PYCO_SCRIPT_CHECK(context, core::parse_float32(core::text(text), &narrow) && _bits(narrow) == 0);
+    text[length++] = '1';
+    text[length] = 0;
+    PYCO_SCRIPT_CHECK(context, _parse_is_exact(text));
+    PYCO_SCRIPT_CHECK(context, core::parse_float32(core::text(text), &narrow) && _bits(narrow) == 1);
+    // The double rounding's text (above, in _HARD_CASES), by its bits: 1 + 2^-23, not 1.0.
+    PYCO_SCRIPT_CHECK(context, core::parse_float32(core::text("1.0000000596046447753906250000000001"), &narrow) && _bits(narrow) == 0x3F800001u);
 }
 
 void float_parse_matches_the_reference_at_random(test::context_t *context)
@@ -440,7 +486,7 @@ void float_parse_matches_the_reference_at_random(test::context_t *context)
 
 void float_parse_refuses_what_is_not_a_number(test::context_t *context)
 {
-    const char *const refused[] = {"", "+", "-", ".", "e5", "1e", "1e+", "1_000.0", "0x1p3", " 1", "1 ", "1.2.3", "infinity", "NaN", "1e5x"};
+    const char *const refused[] = {"", "+", "-", ".", "e5", "1e", "1e+", "1_000.0", "0x1p3", " 1", "1 ", "1.2.3", "infinity", "NaN", "1e5x", "1.0f", "INF", "Infinity", "1\n", "+-1"};
     bool all = true;
     for (const char *text : refused)
     {
@@ -453,6 +499,28 @@ void float_parse_refuses_what_is_not_a_number(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, core::parse_float64(core::text("nan"), &value) && value != value);
     float32_t narrow = 0;
     PYCO_SCRIPT_CHECK(context, core::parse_float32(core::text("+inf"), &narrow) && narrow > 3.4e38f);
+    // 10 R6: under half the least subnormal is a zero with the text's sign, in both types.
+    PYCO_SCRIPT_CHECK(context, core::parse_float64(core::text("-1e-400"), &value) && _bits(value) == (uint64_t{1} << 63));
+    PYCO_SCRIPT_CHECK(context, core::parse_float32(core::text("-1e-50"), &narrow) && _bits(narrow) == 0x80000000u);
+    PYCO_SCRIPT_CHECK(context, core::parse_float32(core::text("1e-50"), &narrow) && _bits(narrow) == 0);
+    // An exponent of thousands of digits saturates: an infinity above, a zero below, each with the text's sign.
+    char text[2100];
+    int length = snprintf(text, sizeof(text), "1e");
+    for (int index = 0; index < 2000; index++)
+    {
+        text[length++] = index == 0 ? '1' : '0';
+    }
+    text[length] = 0;
+    PYCO_SCRIPT_CHECK(context, core::parse_float64(core::text(text), &value) && value > 1.7976931348623157e308);
+    PYCO_SCRIPT_CHECK(context, core::parse_float32(core::text(text), &narrow) && narrow > 3.4e38f);
+    length = snprintf(text, sizeof(text), "-1e-");
+    for (int index = 0; index < 2000; index++)
+    {
+        text[length++] = index == 0 ? '1' : '0';
+    }
+    text[length] = 0;
+    PYCO_SCRIPT_CHECK(context, core::parse_float64(core::text(text), &value) && _bits(value) == (uint64_t{1} << 63));
+    PYCO_SCRIPT_CHECK(context, core::parse_float32(core::text(text), &narrow) && _bits(narrow) == 0x80000000u);
 }
 
 // ---- cases: shortest digits -----------------------------------------------------------------------------------------
@@ -938,13 +1006,29 @@ void integer_parse_holds_every_width(test::context_t *context)
     // Data, not source: leading zeros and a `+`; no `_`, prefixes or spaces.
     PYCO_SCRIPT_CHECK(context, core::parse_integer(core::text("007"), true, 32, &value) && value == 7);
     PYCO_SCRIPT_CHECK(context, core::parse_integer(core::text("+42"), true, 32, &value) && value == 42);
-    const char *const refused[] = {"", "-", "+", "1_000", "0x10", " 1", "1 ", "1.0", "--1"};
+    // 10 R6: a newline, two signs, and digits that are not ASCII's: an Arabic-Indic one (U+0661) and a full-width
+    // one (U+FF11).
+    const char *const refused[] = {"", "-", "+", "1_000", "0x10", " 1", "1 ", "1.0", "--1", "1\n", "+-1", "1.", "\xD9\xA1", "\xEF\xBC\x91"};
     bool none = true;
     for (const char *text : refused)
     {
-        none = none && !core::parse_integer(core::text(text), true, 64, &value);
+        none = none && !core::parse_integer(core::text(text), true, 64, &value) && !core::parse_integer(core::text(text), false, 8, &value);
     }
     PYCO_SCRIPT_CHECK(context, none);
+    // `-0` and `+0` are 0 in every width, signed and unsigned (U1).
+    bool zeros = true;
+    const uint32_t widths[] = {8, 16, 32, 64};
+    for (uint32_t width : widths)
+    {
+        for (uint32_t is_signed = 0; is_signed < 2; is_signed++)
+        {
+            value = 9;
+            zeros = zeros && core::parse_integer(core::text("-0"), is_signed == 1, width, &value) && value == 0;
+            value = 9;
+            zeros = zeros && core::parse_integer(core::text("+0"), is_signed == 1, width, &value) && value == 0;
+        }
+    }
+    PYCO_SCRIPT_CHECK(context, zeros);
 }
 
 void integer_literals_scan_as_01_writes_them(test::context_t *context)

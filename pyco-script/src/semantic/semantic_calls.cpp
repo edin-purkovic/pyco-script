@@ -2296,7 +2296,7 @@ namespace pyco_script
         }
 
         // A call's arguments by the function's signature (E0505, E0506), and its result: `?T` of its type argument
-        // `target` for a parser. The parsers are 10-2's, so a call of one ends `unsupported` (R9).
+        // `target` for a parser.
         PYCO_SCRIPT_NOINLINE static _operand_t _strings_call(_checker_t *checker, const _context_t &context, built_in_t built_in, type_t target, uint32_t arguments, source::range_t call)
         {
             const _strings_row_t &row = _strings_row(built_in);
@@ -2332,10 +2332,9 @@ namespace pyco_script
                 result = _array_type(checker, TYPE_UINT8);
                 break;
             case 'T':
-                // `?T` of the type argument; numbers from text are 10-2's (R9), so the call, checked whole, ends here.
+                // `?T` of the type argument (22: numbers from text), `none` for a text its grammar refuses.
                 result = _optional_type(checker, target);
-                _unsupported(checker, feature_t::strings_module, context.file, call);
-                return ERROR_OPERAND;
+                break;
             default:
                 break;
             }

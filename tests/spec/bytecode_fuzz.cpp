@@ -143,11 +143,12 @@ struct _change_t
     bool expects;            // an aimed mutation's: the verifier must reject it by `expected` (AQ39)
     bool rejects;            // an aimed mutation's: the verifier must reject it, by the first rule its change reaches
     bool entry_moved;        // a swap's: an instruction's debug entry moved with it
+    bool on_node;            // an optional constant's mutation's: its constant holds a reference, a node or zeros (AQ336)
     bytecode::rule_t expected;
     uint32_t enum_kind;     // an enum's mutation's: which of the five, from 1 (005/03 C10)
     uint32_t optional_kind; // an optional's mutation's: which of the five, from 1 (005/04 R10)
     uint32_t string_kind;   // a string's mutation's: which of the six, from 1 (005/05 R10, 06 R41)
-    uint32_t text_kind;     // a text form's mutation's: which of the nine, from 1 (005/05 R27)
+    uint32_t text_kind;     // a text form's mutation's: which of the eleven, from 1 (005/05 R27, 10-2 R10)
     uint32_t array_kind;    // an array's mutation's: which of the seven, from 1 (005/06 R15, R41, R25)
     uint32_t element_kind;  // an element reference's mutation's: which of the seventeen, from 1 (005/06 R43)
     uint32_t map_kind;      // a map's mutation's: which of the ten, from 1 (005/07 Q18, AQ255, AQ262)
@@ -163,7 +164,7 @@ struct _change_t
 constexpr uint32_t _ENUM_KINDS = 5;
 constexpr uint32_t _OPTIONAL_KINDS = 5;
 constexpr uint32_t _STRING_KINDS = 6;
-constexpr uint32_t _TEXT_KINDS = 9;
+constexpr uint32_t _TEXT_KINDS = 11;
 constexpr uint32_t _ARRAY_KINDS = 7;
 constexpr uint32_t _ELEMENT_KINDS = 20;
 constexpr uint32_t _MAP_KINDS = 10;
@@ -662,6 +663,47 @@ static bool _pick_into_optional(const bytecode::verified_program_t *verified, te
     return found > 0;
 }
 
+// Where a constant's record offset `at` is among its stored bytes (06 R36): the offset less every reference's bytes
+// before it, a node's its record's size and a zero run's its length; UINT32_MAX when a reference covers it or it is
+// past the stored bytes (AQ336: a node took a `?holder`'s payload, and the record offset fell past the block).
+static uint32_t _stored_offset(const bytecode::verified_program_t *verified, const bytecode::memory_constant_t &constant, uint32_t at)
+{
+    uint64_t before = 0;
+    for (uint32_t index = 0; index + 2 < constant.references.count; index += 3)
+    {
+        const uint32_t *reference = constant.references.data + index;
+        uint64_t size = reference[1] == bytecode::MEMORY_CONSTANT_ZERO ? reference[2] : bytecode::record_layout(verified, reference[2]).size;
+        if (at >= reference[0] && at < reference[0] + size)
+        {
+            return UINT32_MAX;
+        }
+        before += reference[0] < at ? size : 0;
+    }
+    return at - before < constant.bytes.count ? static_cast<uint32_t>(at - before) : UINT32_MAX;
+}
+
+// Whether a constant's value, its record's bytes before `presence`, is not all zero: a stored byte not zero, or a node
+// (never all zero, 06 R36) among them.
+static bool _valued(const bytecode::verified_program_t *verified, const bytecode::memory_constant_t &constant, uint32_t presence)
+{
+    for (uint32_t index = 0; index + 2 < constant.references.count; index += 3)
+    {
+        if (constant.references.data[index + 1] != bytecode::MEMORY_CONSTANT_ZERO && constant.references.data[index] < presence)
+        {
+            return true;
+        }
+    }
+    for (uint32_t at = 0; at < presence; at++)
+    {
+        uint32_t stored = _stored_offset(verified, constant, at);
+        if (stored != UINT32_MAX && constant.bytes.data[stored] != 0)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 // An optional's mutation (plans/005-data 04 R10), one of five, each refused, as R5 rules: a constant's presence 2, or
 // an empty constant given a value (memory_constant); a frame load of an optional slot's presence made a store
 // (memory_access); a `make_case` of an optional's `some` naming another record as its payload (record_index, or
@@ -682,7 +724,9 @@ static bool _mutate_optional(const bytecode::verified_program_t *verified, uint8
     case 1:
     {
         // A constant of an optional at random: its presence 2, or, for an empty one with a value, its value's first
-        // byte set; a present one made empty, its value then not zero, where its value has a byte not zero.
+        // byte set; a present one made empty, its value then not zero, where its value has a byte not zero. Each byte
+        // at its stored offset (06 R36, AQ336), so a constant whose payload is a node is aimed at too; one whose byte a
+        // reference covers is passed over.
         uint32_t found = 0;
         uint32_t chosen = UINT32_MAX;
         for (uint32_t index = 0; index < bytecode::memory_constant_count(program); index++)
@@ -693,12 +737,13 @@ static bool _mutate_optional(const bytecode::verified_program_t *verified, uint8
                 continue;
             }
             uint32_t presence = bytecode::presence_offset(verified, constant.record);
-            bool valued = false;
-            for (uint32_t at = 0; at < presence; at++)
+            uint32_t held_at = _stored_offset(verified, constant, presence);
+            if (held_at == UINT32_MAX)
             {
-                valued = valued || constant.bytes.data[at] != 0;
+                continue;
             }
-            bool fits = kind == 0 || (constant.bytes.data[presence] == 0 ? presence > 0 : valued);
+            bool empty = constant.bytes.data[held_at] == 0;
+            bool fits = kind == 0 || (empty ? presence > 0 && _stored_offset(verified, constant, 0) != UINT32_MAX : _valued(verified, constant, presence));
             if (fits && test::below(random, ++found) == 0)
             {
                 chosen = index;
@@ -709,21 +754,21 @@ static bool _mutate_optional(const bytecode::verified_program_t *verified, uint8
             return false;
         }
         bytecode::memory_constant_t constant = bytecode::memory_constant(program, chosen);
-        uint32_t presence = bytecode::presence_offset(verified, constant.record);
-        uint32_t at = static_cast<uint32_t>(constant.bytes.data - program->block);
-        uint32_t aligned = (at + presence) & ~3u;
-        uint32_t index = (at + presence) & 3u;
+        change->on_node = constant.references.count > 0;
+        uint32_t base = static_cast<uint32_t>(constant.bytes.data - program->block);
+        uint32_t presence = base + _stored_offset(verified, constant, bytecode::presence_offset(verified, constant.record));
         if (kind == 0)
         {
-            _set_byte(block, aligned, index, 2, change);
+            _set_byte(block, presence & ~3u, presence & 3u, 2, change);
         }
-        else if (constant.bytes.data[presence] == 0)
+        else if (block[presence] == 0)
         {
-            _set_byte(block, at & ~3u, at & 3u, 1, change);
+            uint32_t value = base + _stored_offset(verified, constant, 0);
+            _set_byte(block, value & ~3u, value & 3u, 1, change);
         }
         else
         {
-            _set_byte(block, aligned, index, 0, change);
+            _set_byte(block, presence & ~3u, presence & 3u, 0, change);
         }
         change->expects = true;
         change->expected = bytecode::rule_t::memory_constant;
@@ -1379,7 +1424,10 @@ static bool _mutate_span(const bytecode::program_t *program, uint8_t *block, tes
                 loaded = rows[back].opcode == bytecode::opcode_t::address_of && rows[back].a == row.a ? back : (rows[back].opcode == bytecode::opcode_t::call ? index : UINT32_MAX);
             }
             loaded = loaded == index ? UINT32_MAX : loaded;
-            bool reloaded = make && index + 2 < count && rows[index + 1].opcode == bytecode::opcode_t::address_of && rows[index + 2].opcode == bytecode::opcode_t::call;
+            // The slot reloaded into the make's own register, which the call then passes (AQ336: reloaded into another,
+            // a jump or a second make in its place leaves the call's argument register as it was, argument_reference
+            // first).
+            bool reloaded = make && index + 2 < count && rows[index + 1].opcode == bytecode::opcode_t::address_of && rows[index + 1].a == row.a && rows[index + 2].opcode == bytecode::opcode_t::call;
             bool matches = false;
             uint32_t other = 0;
             instruction_t made = {};
@@ -1547,8 +1595,9 @@ static bool _vector_twin(bytecode::opcode_t opcode, bytecode::opcode_t *twin)
 //    reads a row's sources whole before it writes, so a mutant the verifier accepts runs alike on the VM and the
 //    evaluator;
 // 1. its count made another of 2 to 4: a vector of another size, or past its slot's end, `reference_record` there (a
-//    product's or a resize's left, whose count its opcode fixes, 08-2);
-// 2. its float row made the integer one, or the integer the float: a slot of another record, `reference_record` there;
+//    product's, a resize's or a cross product's left, whose count its opcode fixes, 08-2, AQ336);
+// 2. its float row made the integer one, or the integer the float, at a vector's count, 2 to 4: a slot of another
+//    record, `reference_record` there;
 // 3. a swizzle's other address made the register a scalar row wrote last before it, in its straight run with no call:
 //    `reference_read` there (AQ276: its record was read before it was held to a reference);
 // 4. a `quat`'s or a matrix's row made another's (08-2): a matrix product's or resize's count 3 made 4 or 4 made 3, a
@@ -1612,9 +1661,10 @@ static bool _mutate_vector(const bytecode::program_t *program, uint8_t *block, t
             {
                 uint32_t count = bytecode::vector_count_of(row);
                 uint32_t other = 2 + (count - 2 + 1 + test::below(random, 2)) % 3;
-                // Not a product's or a resize's, whose count its opcode fixes, so another is its encoding's (08-2).
+                // Not a product's, a resize's or a cross product's, whose count its opcode fixes, so another is its
+                // encoding's (08-2; AQ336: `vector_cross` made 2 met vector_row first).
                 bool product = row.opcode == bytecode::opcode_t::quaternion_multiply || row.opcode == bytecode::opcode_t::quaternion_rotate || row.opcode == bytecode::opcode_t::matrix_vector ||
-                               row.opcode == bytecode::opcode_t::matrix_multiply || row.opcode == bytecode::opcode_t::matrix_resize;
+                               row.opcode == bytecode::opcode_t::matrix_multiply || row.opcode == bytecode::opcode_t::matrix_resize || row.opcode == bytecode::opcode_t::vector_cross;
                 matches = !swizzle && !product && !matrix && count >= 2 && count <= 4;
                 made.word = (row.word & ~0xFF00u) | other << 8;
                 break;
@@ -1634,7 +1684,9 @@ static bool _mutate_vector(const bytecode::program_t *program, uint8_t *block, t
                 break;
             }
             case 2:
-                matches = _vector_twin(row.opcode, &made.opcode);
+                // A vector's count alone, 2 to 4: a matrix's component-wise row, of 9 or 16, has no integer twin, and
+                // made one it meets vector_row first (AQ336).
+                matches = _vector_twin(row.opcode, &made.opcode) && bytecode::vector_count_of(row) <= 4;
                 break;
             case 5:
             case 6:
@@ -2574,7 +2626,9 @@ static bool _mutate_text(const bytecode::program_t *program, uint8_t *block, tes
         break;
     }
     // A `string_call`'s second word: its built-in past the table's (any row's, 22's among them, 005-data 10 R5), a text
-    // write's format past the formats, or a method's or a `strings` function's stray bit.
+    // write's format past the formats, or a method's or a `strings` function's stray bit; or a parser's `T` (10-2,
+    // R10): a type outside its kind, `built_in`, or another type of its kind than its destination's `?T`'s,
+    // `reference_record`.
     instruction_t instruction = {};
     for (uint32_t function = 0; function < bytecode::function_count(program); function++)
     {
@@ -2585,7 +2639,8 @@ static bool _mutate_text(const bytecode::program_t *program, uint8_t *block, tes
         {
             bool text = at_hand.opcode == bytecode::opcode_t::string_call && bytecode::built_in_of(at_hand) == bytecode::built_in_t::text;
             bool method = at_hand.opcode == bytecode::opcode_t::string_call && !text;
-            if ((kind == 8 ? method : kind == 6 ? text || method : text) && test::below(random, ++found) == 0)
+            bool parser = method && (bytecode::built_in_of(at_hand) == bytecode::built_in_t::parse_int || bytecode::built_in_of(at_hand) == bytecode::built_in_t::parse_float);
+            if ((kind == 9 || kind == 10 ? parser : kind == 8 ? method : kind == 6 ? text || method : text) && test::below(random, ++found) == 0)
             {
                 offset = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(shown.code.data + at + 1) - program->block);
                 instruction = at_hand;
@@ -2601,8 +2656,24 @@ static bool _mutate_text(const bytecode::program_t *program, uint8_t *block, tes
     // kind 8's methods take it: `text` reads three bytes, so its shift would be 32 (005-10-1, UBSan on sanitize).
     uint32_t stray = kind == 8 ? 1u << (8 * (1 + bytecode::built_in_bytes(bytecode::built_in_of(instruction)))) : 0;
     uint32_t word = kind == 6 ? (instruction.word & ~0xFFu) | bytecode::BUILT_IN_COUNT : kind == 7 ? static_cast<uint32_t>(bytecode::built_in_t::text) | bytecode::text_format_count(program) << 8 : instruction.word | stray;
-    _set_word(block, offset, word, change);
     change->expected = bytecode::rule_t::built_in;
+    if (kind == 9 || kind == 10)
+    {
+        // Kind 9: `parse_int`'s T a float64, `parse_float`'s an int32. Kind 10: the next integer type in its table's
+        // order, wrapping, or the other float type.
+        bool integer = bytecode::built_in_of(instruction) == bytecode::built_in_t::parse_int;
+        uint32_t held = bytecode::built_in_type_of(instruction);
+        uint32_t other = static_cast<uint32_t>(integer ? bytecode::type_t::float64 : bytecode::type_t::int32);
+        if (kind == 10)
+        {
+            uint32_t first = static_cast<uint32_t>(bytecode::type_t::int8);
+            uint32_t last = static_cast<uint32_t>(bytecode::type_t::uint64);
+            other = integer ? (held >= last ? first : held + 1) : (held == static_cast<uint32_t>(bytecode::type_t::float32) ? static_cast<uint32_t>(bytecode::type_t::float64) : static_cast<uint32_t>(bytecode::type_t::float32));
+            change->expected = bytecode::rule_t::reference_record;
+        }
+        word = (instruction.word & ~0xFF00u) | other << 8;
+    }
+    _set_word(block, offset, word, change);
     return true;
 }
 
@@ -4060,6 +4131,55 @@ static const char *const _OWN_PROGRAMS[] = {
     "    }\n"
     "    return total + others.length() + spare.length()\n"
     "}\n",
+    // AQ336 (005-10-2): an optional whose payload passes CONSTANT_INLINE_BYTES, so its constants hold it as a node (06
+    // R36) and the optional's mutations aim at a presence and a value by their stored offsets; one empty, one present.
+    "holder :: struct { cells [2000][0]int, n int = 4 }\n"
+    "\n"
+    "wrapped :: struct { maybe ?holder, n int = 2 }\n"
+    "\n"
+    "main :: function() (int, bool, int) {\n"
+    "    first := wrapped{}\n"
+    "    second := wrapped { .maybe = holder { .n = 9 } }\n"
+    "    return (second.maybe ?? holder{}).n, first.maybe == none, first.n\n"
+    "}\n",
+    // AQ336: spans made from fields of a span's elements, a make's slot reloaded into another register than the
+    // make's before the call (the optimized code's), which span kinds 1 and 2 pass over.
+    "team :: struct { name string, scores []int }\n"
+    "\n"
+    "total :: function(&values span[int]) int {\n"
+    "    sum := 0\n"
+    "    for value in values {\n"
+    "        sum += value\n"
+    "    }\n"
+    "    return sum\n"
+    "}\n"
+    "\n"
+    "raise :: function(&mutable values span[int]) {\n"
+    "    for &mutable value in values {\n"
+    "        value += 1\n"
+    "    }\n"
+    "}\n"
+    "\n"
+    "best :: function(&teams span[team]) int {\n"
+    "    return total(teams[1].scores) + total(teams[0].scores[1 ..< 3])\n"
+    "}\n"
+    "\n"
+    "main :: function() (int, int, []int) {\n"
+    "    teams := [team { .name = \"a\", .scores = [1, 2, 3] }, team { .name = \"b\", .scores = [10, 20] }]\n"
+    "    grid := [[1, 2], [3, 4, 5]]\n"
+    "    raise(&mutable teams[0].scores[0 ..< 2])\n"
+    "    raise(&mutable grid[1])\n"
+    "    return best(teams), total(teams[0].scores), grid[1]\n"
+    "}\n",
+    // AQ336: a matrix's component-wise rows, of 9 components, which vector kind 2 passes over, and a cross product,
+    // whose count kind 1 leaves.
+    "import math\n"
+    "\n"
+    "main :: function() (mat3, mat3, mat3, vec3) {\n"
+    "    a := mat3(vec3(1.0, 2.0, 3.0), vec3(4.0, 5.0, 6.0), vec3(7.0, 8.0, 10.0))\n"
+    "    b := mat3(vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0))\n"
+    "    return a + b, a - b, a * 2.0, math.cross(vec3(1.0, 2.0, 3.0), vec3(4.0, 5.0, 6.0))\n"
+    "}\n",
 };
 
 // `spread(seed, n)`: 70 int64 values made first and summed last, live through a loop of `n` trips and then two calls,
@@ -4671,6 +4791,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     core::array_t<uint32_t> optionaled = {.allocator = context->allocator};
     core::array_t<uint32_t> enumerated_by[_ENUM_KINDS] = {};
     core::array_t<uint32_t> optionaled_by[_OPTIONAL_KINDS] = {};
+    uint32_t noded = 0; // the probes' optional mutations made on a constant with a reference (AQ336)
     // And those with a string's record, and each string kind's (005/05 R10).
     core::array_t<uint32_t> stringed = {.allocator = context->allocator};
     core::array_t<uint32_t> stringed_by[_STRING_KINDS] = {};
@@ -4855,6 +4976,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
                 probed.optional_kind = enumeration ? 0 : kind - _ENUM_KINDS + 1;
                 PYCO_SCRIPT_REQUIRE(context, _copy(shown->block, shown->size, 0, &scratch));
                 made = enumeration ? _mutate_enumeration(shown, scratch.program.block, &tried, &probed) : _mutate_optional(&blocks.data[index].program, scratch.program.block, &tried, &probed);
+                noded += made && probed.on_node ? 1 : 0;
                 _free_copy(&scratch);
             }
             core::array_t<uint32_t> *by_kind = enumeration ? &enumerated_by[kind] : &optionaled_by[kind - _ENUM_KINDS];
@@ -4904,6 +5026,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     uint32_t moved_indices = 0;  // the switches' indices moved past their functions' tables
     uint32_t enum_kinds[_ENUM_KINDS] = {}; // an enum's mutations by kind (005/03 C10)
     uint32_t optional_kinds[_OPTIONAL_KINDS] = {}; // an optional's by kind (005/04 R10)
+    uint32_t optional_on_nodes = 0;                // of those, made on a constant with a reference (AQ336)
     uint32_t string_kinds[_STRING_KINDS] = {};     // a string's by kind (005/05 R10)
     uint32_t text_kinds[_TEXT_KINDS] = {};         // a text form's by kind (005/05 R27)
     uint32_t array_kinds[_ARRAY_KINDS] = {};       // an array's by kind (005/06 R15)
@@ -4973,6 +5096,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         trapping_pairs += change.trapping_pairs;
         enum_kinds[change.enum_kind > 0 ? change.enum_kind - 1 : 0] += change.mutation == _mutation_t::enumeration && change.enum_kind > 0 ? 1 : 0;
         optional_kinds[change.optional_kind > 0 ? change.optional_kind - 1 : 0] += change.mutation == _mutation_t::optional && change.optional_kind > 0 ? 1 : 0;
+        optional_on_nodes += change.mutation == _mutation_t::optional && change.on_node ? 1 : 0;
         string_kinds[change.string_kind > 0 ? change.string_kind - 1 : 0] += change.mutation == _mutation_t::string && change.string_kind > 0 ? 1 : 0;
         text_kinds[change.text_kind > 0 ? change.text_kind - 1 : 0] += change.mutation == _mutation_t::text && change.text_kind > 0 ? 1 : 0;
         array_kinds[change.array_kind > 0 ? change.array_kind - 1 : 0] += change.mutation == _mutation_t::array && change.array_kind > 0 ? 1 : 0;
@@ -5076,8 +5200,10 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     {
         PYCO_SCRIPT_CHECK(context, enum_kinds[kind] > 0);
     }
-    printf("pyco-script-spec-tests: the bytecode fuzz's optional mutations (005/04 R10): a constant's presence 2 %u, an empty constant given a value or a present one emptied %u, a presence's load made a store %u, a `some` naming another payload %u, a load through a reference into a value made a store %u, drawn from the %u blocks with an optional's record\n",
-           optional_kinds[0], optional_kinds[1], optional_kinds[2], optional_kinds[3], optional_kinds[4], optionaled.count);
+    printf("pyco-script-spec-tests: the bytecode fuzz's optional mutations (005/04 R10): a constant's presence 2 %u, an empty constant given a value or a present one emptied %u, a presence's load made a store %u, a `some` naming another payload %u, a load through a reference into a value made a store %u, drawn from the %u blocks with an optional's record; on a constant with a reference %u, and the probes made one on %u (AQ336)\n",
+           optional_kinds[0], optional_kinds[1], optional_kinds[2], optional_kinds[3], optional_kinds[4], optionaled.count, optional_on_nodes, noded);
+    // AQ336: the corpus holds an optional constant whose payload is a node, and its mutations reach it.
+    PYCO_SCRIPT_CHECK(context, noded > 0);
     for (uint32_t kind = 0; kind < _OPTIONAL_KINDS && count >= 2000; kind++)
     {
         PYCO_SCRIPT_CHECK(context, optional_kinds[kind] > 0);
@@ -5088,8 +5214,8 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     {
         PYCO_SCRIPT_CHECK(context, string_kinds[kind] > 0);
     }
-    printf("pyco-script-spec-tests: the bytecode fuzz's text mutations (005/05 R27): a form's kind %u, a name's byte %u, a form's operand %u, a form's children %u, a child's form %u, a format's flags %u, a text write's built-in %u, its format %u, a method's stray bit %u\n",
-           text_kinds[0], text_kinds[1], text_kinds[2], text_kinds[3], text_kinds[4], text_kinds[5], text_kinds[6], text_kinds[7], text_kinds[8]);
+    printf("pyco-script-spec-tests: the bytecode fuzz's text mutations (005/05 R27): a form's kind %u, a name's byte %u, a form's operand %u, a form's children %u, a child's form %u, a format's flags %u, a text write's built-in %u, its format %u, a method's stray bit %u, a parser's T of no kind %u, a parser's T not its destination's %u\n",
+           text_kinds[0], text_kinds[1], text_kinds[2], text_kinds[3], text_kinds[4], text_kinds[5], text_kinds[6], text_kinds[7], text_kinds[8], text_kinds[9], text_kinds[10]);
     for (uint32_t kind = 0; kind < _TEXT_KINDS && count >= 2000; kind++)
     {
         PYCO_SCRIPT_CHECK(context, text_kinds[kind] > 0);

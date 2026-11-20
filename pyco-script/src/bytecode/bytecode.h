@@ -534,6 +534,8 @@ namespace pyco_script
         //   pad_right    as `pad_left`
         //   from_bytes   a: a `?string`; b: a reference to a []uint8
         //   to_bytes     a: a []uint8; b: a reference to a string
+        //   parse_int    a: a `?T`; b: a reference to a string; T: an integer type_t, the second word's second byte
+        //   parse_float  as `parse_int`, T `float32` or `float64`
         enum class built_in_t : uint8_t
         {
             text = 0,
@@ -550,9 +552,11 @@ namespace pyco_script
             pad_right,
             from_bytes,
             to_bytes,
+            parse_int,
+            parse_float,
         };
 
-        constexpr uint32_t BUILT_IN_COUNT = 14;
+        constexpr uint32_t BUILT_IN_COUNT = 16;
 
         // A built-in's name, as the disassembler and the coverage run's counts write it: "trim", "pad_left".
         core::string_view_t built_in_name(built_in_t built_in);
@@ -696,9 +700,15 @@ namespace pyco_script
             return static_cast<uint8_t>(instruction.word >> 16);
         }
 
+        // A parser's `T`, its result's scalar type_t: the second word's second byte (10-2).
+        constexpr uint32_t built_in_type_of(const instruction_t &instruction)
+        {
+            return (instruction.word >> 8) & 0xFF;
+        }
+
         // How many of a built-in's second word's bytes past its code it reads: `text` all three (its format), a search
-        // and `find`, `repeat` and `join` one (`c`), a padding two (`c` and `d`), and `trim` and the rest none; every
-        // other bit is zero.
+        // and `find`, `repeat` and `join` one (`c`), a padding two (`c` and `d`), a parser one (its `T`), and `trim`
+        // and the rest none; every other bit is zero.
         constexpr uint32_t built_in_bytes(built_in_t built_in)
         {
             switch (built_in)
@@ -711,6 +721,8 @@ namespace pyco_script
             case built_in_t::find:
             case built_in_t::repeat:
             case built_in_t::join:
+            case built_in_t::parse_int:
+            case built_in_t::parse_float:
                 return 1;
             case built_in_t::pad_left:
             case built_in_t::pad_right:
@@ -723,6 +735,13 @@ namespace pyco_script
                 return 0;
             }
             return 0;
+        }
+
+        // How many of those bytes are registers, `c` and then `d`: `text`'s format and a parser's `T` are none, so
+        // every walk of a built-in's registers reads this, never built_in_bytes.
+        constexpr uint32_t built_in_registers(built_in_t built_in)
+        {
+            return built_in == built_in_t::text || built_in == built_in_t::parse_int || built_in == built_in_t::parse_float ? 0 : built_in_bytes(built_in);
         }
 
         // A `text` row's format: the second word's upper 24 bits.

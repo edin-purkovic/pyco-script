@@ -7540,8 +7540,8 @@ namespace pyco_script
             return {{0}, 1, places[0].slot, nullptr};
         }
 
-        // A `strings` function's code (core::strings_function_t), by its built-in: 10-1's eight; the parsers are
-        // 10-2's, which the checker ends `unsupported` until then (R9).
+        // A `strings` function's code (core::strings_function_t), by its built-in; a parser's `T` is its result's,
+        // the `?T` it is built into.
         static core::strings_function_t _strings_function(semantic::built_in_t built_in)
         {
             switch (built_in)
@@ -7562,8 +7562,12 @@ namespace pyco_script
                 return core::strings_function_t::from_bytes;
             case semantic::built_in_t::strings_to_bytes:
                 return core::strings_function_t::to_bytes;
+            case semantic::built_in_t::strings_parse_int:
+                return core::strings_function_t::parse_int;
+            case semantic::built_in_t::strings_parse_float:
+                return core::strings_function_t::parse_float;
             default:
-                PYCO_SCRIPT_ASSERT(false, "a strings function 10-1 builds");
+                PYCO_SCRIPT_ASSERT(false, "a strings function (semantic::is_strings_function)");
                 return core::strings_function_t::to_upper;
             }
         }

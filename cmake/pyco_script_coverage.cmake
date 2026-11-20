@@ -20,7 +20,9 @@
 # the profiles merged and the library's coverage printed, a line per module of pyco-script/src, lines and branches, with
 # the bytecode fuzz's rejections by rule (AQ71), the verifier's rules no mutant broke and the VM's rows no run
 # dispatched, named, and the run's time. The library alone is instrumented, so the figures are its.
-# They are printed, never asserted (R5): a fuzz that fails fails the run, and nothing else does. DEBUGGER runs each
+# They are printed, never asserted (R5), but for the rows: a fuzz that fails fails the run, and so does a row of the
+# table, a `string_call` built-in or a parser's type no process dispatched (AQ330, 005-10-2), since the runs below
+# include the cases that name each row the fuzzes' draws may miss. DEBUGGER runs each
 # process under lldb, the codes tool's too, as every run of a program of ours is (AQ118, pyco_script_lldb.cmake), so a
 # crash stops in the debugger and writes no crash report. Every
 # program of the preset is linked with the profile runtime, the codes tool too, so each is given its profile's path: one
@@ -45,7 +47,11 @@ set(runs
     # The coverage-guided fuzzer's targets (plans/003 10 R20), plain mutators here, which has no coverage hooks.
     "pyco-script-spec-tests|sources_fuzzed_by_coverage blocks_fuzzed_by_coverage|"
     "pyco-script-generator-tests|generated_programs_run_alike|--iterations=5000"
-    "pyco-script-api-tests|api_operations_fuzzed|")
+    "pyco-script-api-tests|api_operations_fuzzed|"
+    # AQ330 (005-10-2): the cases that name the rows no fuzz is sure to draw, each dispatched on the VM, and every
+    # parser by each type of its kind (R10), so a row undispatched fails the run instead of moving with the draws.
+    "pyco-script-vm-tests|every_row_runs_as_the_evaluator_runs_it|"
+    "pyco-script-codegen-tests|the_rows_the_fuzzes_miss_are_dispatched parsed_numbers_round_trip_on_every_engine|")
 
 set(index 0)
 set(binaries "")
@@ -175,10 +181,14 @@ string(APPEND report "pyco_script coverage: the verifier's rejections by rule: $
 string(APPEND report "pyco_script coverage: the verifier's rules no mutant broke: ${unbroken}\n")
 
 pyco_script_lldb_run(run TIMEOUT 600 STDOUT "${WORK}/codes-report.txt" ENVIRONMENT "LLVM_PROFILE_FILE=${WORK}/codes.profraw" COMMAND "${CODES}" ${code_files})
-if(NOT run_RESULT STREQUAL "0")
-    message(FATAL_ERROR "pyco_script coverage: pyco-script-coverage-codes failed (${run_RESULT}): ${run_OUTPUT}")
+set(codes "")
+if(EXISTS "${WORK}/codes-report.txt")
+    file(READ "${WORK}/codes-report.txt" codes)
 endif()
-file(READ "${WORK}/codes-report.txt" codes)
+# AQ330: the tool fails on a row, a built-in or a parser's type no process dispatched, its names in its report.
+if(NOT run_RESULT STREQUAL "0")
+    message(FATAL_ERROR "pyco_script coverage: pyco-script-coverage-codes failed (${run_RESULT}):\n${codes}${run_OUTPUT}")
+endif()
 string(APPEND report "${codes}")
 
 string(TIMESTAMP ended "%s" UTC)

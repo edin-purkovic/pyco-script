@@ -739,12 +739,13 @@ namespace pyco_script
                     registers->reads[registers->read_count++] = instruction.a;
                 }
                 registers->reads[registers->read_count++] = instruction.b;
-                // A second string's reference, or `repeat`'s count and a padding's width and fill (R5).
-                if (built_in_of(instruction) != built_in_t::text && built_in_bytes(built_in_of(instruction)) >= 1)
+                // A second string's reference, or `repeat`'s count and a padding's width and fill (R5); a parser's `T`
+                // is no register (built_in_registers).
+                if (built_in_registers(built_in_of(instruction)) >= 1)
                 {
                     registers->reads[registers->read_count++] = built_in_third(instruction);
                 }
-                if (built_in_of(instruction) != built_in_t::text && built_in_bytes(built_in_of(instruction)) == 2)
+                if (built_in_registers(built_in_of(instruction)) == 2)
                 {
                     registers->reads[registers->read_count++] = built_in_fourth(instruction);
                 }
@@ -916,7 +917,7 @@ namespace pyco_script
         }
         core::string_view_t built_in_name(built_in_t built_in)
         {
-            static const char *const NAMES[] = {"text", "contains", "starts_with", "ends_with", "find", "trim", "to_upper", "to_lower", "repeat", "join", "pad_left", "pad_right", "from_bytes", "to_bytes"};
+            static const char *const NAMES[] = {"text", "contains", "starts_with", "ends_with", "find", "trim", "to_upper", "to_lower", "repeat", "join", "pad_left", "pad_right", "from_bytes", "to_bytes", "parse_int", "parse_float"};
             static_assert(PYCO_SCRIPT_COUNT_OF(NAMES) == BUILT_IN_COUNT, "a name for every built-in");
             uint32_t index = static_cast<uint32_t>(built_in);
             return index < BUILT_IN_COUNT ? core::text(NAMES[index]) : core::string_view_t{};

@@ -96,8 +96,6 @@
 20-the-host.md#entry-points a1056ded3b7fa85f generics
 20-the-host.md#entry-points 806eccb6eeb46c17 annotations
 20-the-host.md#batches 4a37fd620129453c host_modules
-22-strings.md#numbers-from-text 6aea85f4efa754e8 strings_module
-22-strings.md#numbers-from-text 6b9eea07687af190 strings_module
 23-coroutines.md#async-functions 7d928d71eb00d6ed host_modules
 23-coroutines.md#async-functions e5719ed5dc62ddff host_modules
 23-coroutines.md#async-functions 1ed0226e0332ff07 host_modules

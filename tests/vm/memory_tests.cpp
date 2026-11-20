@@ -756,7 +756,7 @@ void appends_in_a_loop_scale_linearly(test::context_t *context)
 namespace
 {
     // 22's functions' phases (005-data 10, Deliverables' cost): each its own script function of `n`.
-    constexpr uint32_t _STRINGS_PHASES = 5;
+    constexpr uint32_t _STRINGS_PHASES = 7;
 
     struct _strings_scaled_t
     {
@@ -792,20 +792,27 @@ void strings_functions_scale_linearly(test::context_t *context)
 {
     // 005-data 10 (the cost): each of 22's functions linear in its text and its result, by core's routines on the
     // VM: `repeat`; the case change; `join` over `n / 4` parts; a padding by a three-byte fill counting the text's code
-    // points; and the bytes and back, 05's one UTF-8 check among them. Each phase's text is made by `repeat`, linear
-    // itself, so a cost put back in any function fails its phase's ladder.
+    // points; and the bytes and back, 05's one UTF-8 check among them. 10-2's parsers (Q4): `parse_int` of n leading
+    // zeros, read in one scan, and `parse_float` of n significant digits, whose exact comparison reads a bounded number
+    // of them and folds the rest into one bit. Each phase's text is made by `repeat`, linear itself, so a cost put back
+    // in any function fails its phase's ladder.
     const char *text = "import strings\n\n"
                        "repeated :: function(n int) int {\n    return strings.repeat(\"ab\", n).length()\n}\n\n"
                        "cased :: function(n int) int {\n    return strings.to_upper(strings.repeat(\"ab\", n)).length()\n}\n\n"
                        "joined :: function(n int) int {\n    return strings.join(strings.repeat(\"abcd,\", n / 4).split(\",\"), \"--\").length()\n}\n\n"
                        "padded :: function(n int) int {\n    return strings.pad_left(strings.repeat(\"\xC3\xA9\", n), 2 * n, 0x20AC).length()\n}\n\n"
                        "bytes :: function(n int) int {\n    return (strings.from_bytes(strings.to_bytes(strings.repeat(\"\xC3\xA9\", n))) ?? \"\").length()\n}\n\n"
-                       "main :: function() int {\n    return repeated(1) + cased(1) + joined(1) + padded(1) + bytes(1)\n}\n";
+                       "parsed_int :: function(n int) int {\n    return strings.parse_int[int](strings.repeat(\"0\", n) + \"7\") ?? 0\n}\n\n"
+                       "parsed_float :: function(n int) int {\n    return if (strings.parse_float[float64](strings.repeat(\"1\", n)) ?? 0.0) > 0.0 then 1 else 0\n}\n\n"
+                       "main :: function() int {\n    return repeated(1) + cased(1) + joined(1) + padded(1) + bytes(1) + parsed_int(1) + parsed_float(1)\n}\n";
     built_program_t built = {};
     bytecode::verified_program_t program = {};
     PYCO_SCRIPT_REQUIRE(context, generate_text(context, text, true, false, &built, &program));
-    const char *const names[_STRINGS_PHASES] = {"strings.repeat", "strings.to_upper", "strings.join of n / 4 parts", "strings.pad_left by a three-byte fill", "strings.from_bytes(strings.to_bytes(text))"};
-    _strings_scaled_t scaled = {.program = &program, .functions = {function_named(&program, "repeated"), function_named(&program, "cased"), function_named(&program, "joined"), function_named(&program, "padded"), function_named(&program, "bytes")}};
+    const char *const names[_STRINGS_PHASES] = {"strings.repeat", "strings.to_upper", "strings.join of n / 4 parts", "strings.pad_left by a three-byte fill", "strings.from_bytes(strings.to_bytes(text))",
+                                                "strings.parse_int[int] of leading zeros", "strings.parse_float[float64] of n digits"};
+    _strings_scaled_t scaled = {.program = &program,
+                                .functions = {function_named(&program, "repeated"), function_named(&program, "cased"), function_named(&program, "joined"), function_named(&program, "padded"),
+                                              function_named(&program, "bytes"), function_named(&program, "parsed_int"), function_named(&program, "parsed_float")}};
     bool named = true;
     for (uint32_t phase = 0; phase < _STRINGS_PHASES; phase++)
     {

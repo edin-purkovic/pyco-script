@@ -1717,10 +1717,18 @@ namespace pyco_script
                     }
                     return text < pattern ? text : pattern;
                 }
+            case unpaid_t::allocation:
+                // A parser allocates nothing and scans its text (10-2), as `trim` does; the rest pay by their bytes.
+                if (form == ir::form_t::strings_call && (row.immediate == static_cast<uint32_t>(core::strings_function_t::parse_int) || row.immediate == static_cast<uint32_t>(core::strings_function_t::parse_float)))
+                {
+                    uint64_t scanned = _length(*_leaf(machine, frame, row, 1));
+                    *kind = unpaid_class_t::searched;
+                    return scanned;
+                }
+                return 0;
             case unpaid_t::unlisted:
             case unpaid_t::constant:
             case unpaid_t::step:
-            case unpaid_t::allocation:
                 return 0;
             }
             return 0;
@@ -3498,6 +3506,36 @@ namespace pyco_script
                 destination[_field_leaf(program, optional, ir::OPTIONAL_PRESENCE)] = valid ? 1 : 0;
                 return true;
             }
+            if (code == core::strings_function_t::parse_int || code == core::strings_function_t::parse_float)
+            {
+                // The `?T` by core's parser of 22's grammars (10-2), its value's canonical bits, none's value 0.
+                ir::type_t optional = _access_type(machine, *frame, row, 0);
+                ir::type_t type = ir::optional_value(program, optional);
+                core::string_view_t text = _view(source);
+                uint64_t bits = 0;
+                bool parsed = false;
+                if (ir::same(type, ir::TYPE_FLOAT32))
+                {
+                    float32_t value = 0;
+                    parsed = core::parse_float32(text, &value);
+                    uint32_t narrow = 0;
+                    memcpy(&narrow, &value, sizeof(narrow));
+                    bits = narrow;
+                }
+                else if (ir::same(type, ir::TYPE_FLOAT64))
+                {
+                    float64_t value = 0;
+                    parsed = core::parse_float64(text, &value);
+                    memcpy(&bits, &value, sizeof(bits));
+                }
+                else
+                {
+                    parsed = core::parse_integer(text, ir::is_signed(type), ir::bit_width(type), &bits);
+                }
+                destination[_field_leaf(program, optional, ir::OPTIONAL_PAYLOAD)] = parsed ? bits : 0;
+                destination[_field_leaf(program, optional, ir::OPTIONAL_PRESENCE)] = parsed ? 1 : 0;
+                return true;
+            }
             if (code == core::strings_function_t::to_bytes)
             {
                 core::string_view_t text = _view(source);
@@ -3558,6 +3596,8 @@ namespace pyco_script
             }
             case core::strings_function_t::from_bytes:
             case core::strings_function_t::to_bytes:
+            case core::strings_function_t::parse_int:
+            case core::strings_function_t::parse_float:
                 break; // above
             }
             if (trap != core::text_trap_t::none)

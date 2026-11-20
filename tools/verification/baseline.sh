@@ -5,10 +5,15 @@
 # other run. The runner's own lines become the baseline under a header, written as git stores it: lldb ends the
 # program's lines with a carriage return, which .gitattributes takes off at a commit, so a file kept with them would
 # hash unlike its committed blob (AQ150). The baseline alone is hashed into the manifest. It refuses to start unless
-# memory pressure is at level 1 (CLAUDE.md, the second amendment of 2026-11-03).
+# memory pressure is at level 1 (CLAUDE.md, the second amendment of 2026-11-03), and it runs under a claim of the gate's
+# `timed` group, which is made at level 1 alone whatever the gate's ceiling (AQ343), given back at its end.
+# AQ331: one launch is one draw, so the runner is launched five times whole and ten more times for fib_iterative alone,
+# and baseline_lines.py writes each kernel's lines from its median launch by its optimized least time: every kernel's
+# of five, fib_iterative's of fifteen (the ruling of 2026-11-20 on its two levels).
 # Usage: bash tools/verification/baseline.sh <frozen tree> <earlier baseline, relative to it> <baseline to write>
 #        <manifest to write> <scratch directory> <what it is, for the header>
-# The scratch directory holds the copied binary, the run's output and the progress log, baseline.log, RUN ENDED last.
+# The scratch directory holds the copied binary, each launch's output (whole_<k>.out, fib_iterative_<k>.out) and the
+# progress log, baseline.log, RUN ENDED last.
 set -u
 TREE=$1
 AGAINST=$2
@@ -24,23 +29,54 @@ if [ "$level" != 1 ]; then
     say "NOT STARTED: memory pressure level $level, not 1; RUN ENDED"
     exit 1
 fi
+HERE=$(cd "$(dirname "$0")" && pwd)
+claim=$(python3 -I "$HERE/gate.py" acquire "baseline.sh: $WHAT" timed 1 $$ "$LOG") || { say "NOT STARTED: the gate failed; RUN ENDED"; exit 1; }
+trap 'python3 -I "$HERE/gate.py" release "$claim"' EXIT
 B=$W/pyco-script-benchmark-tests
 cp "$TREE/build/release/bin/pyco-script-benchmark-tests" "$B" || exit 1
 say "RUN BEGINS the baseline, alone; pressure $level, swap $(sysctl -n vm.swapusage | awk '{print $6}'), free $(vm_stat | awk '/Pages free/ {print $3}'), load $(sysctl -n vm.loadavg)"
 cd "$TREE" || exit 1
-perl -e 'alarm 900; exec @ARGV' lldb --batch -o "process launch -X false" -k "bt 6" -k quit -- "$B" --benchmark --against="$AGAINST" < /dev/null > "$W/run.out" 2>&1
-say "the run: $(grep -E 'exited with status|stop reason' "$W/run.out" | tail -1)"
-pkill -9 -f "^$B" 2>/dev/null && say "killed a leftover $B"
+# One launch under lldb, its output to $1, then any process of the copy left behind ended by its path.
+launch() {
+    local out=$1
+    shift
+    perl -e 'alarm 900; exec @ARGV' lldb --batch -o "process launch -X false" -k "bt 6" -k quit -- "$B" "$@" < /dev/null > "$out" 2>&1
+    say "$(basename "$out"): $(grep -E 'exited with status|stop reason' "$out" | tail -1); fib_iterative $(tr -d '\r' < "$out" | grep -oE 'fib_iterative\(.*Pyco Script optimized [0-9.]+/[0-9.]+ ms' | grep -oE 'optimized [0-9.]+/[0-9.]+ ms')"
+    pkill -9 -f "^$B" 2>/dev/null && say "killed a leftover $B"
+}
+outputs=()
+for k in 1 2 3 4 5; do
+    launch "$W/whole_$k.out" --benchmark --against="$AGAINST"
+    outputs+=("$W/whole_$k.out")
+done
+for k in 6 7 8 9 10 11 12 13 14 15; do
+    launch "$W/fib_iterative_$k.out" --benchmark fib_iterative_is_benchmarked
+    outputs+=("$W/fib_iterative_$k.out")
+done
 {
     echo "# A recorded baseline (benchmarks/README.md, \"The newest baseline\"): \`pyco-script-benchmark-tests --benchmark"
     echo "# --against=$AGAINST\`, its own output on release, alone on the machine: $WHAT, $(date '+%F')."
+    echo "# Each kernel's lines are its median launch's by its optimized least time, of five whole launches, and"
+    echo "# fib_iterative's of fifteen, ten of it alone (AQ331, tools/verification/baseline_lines.py); the rest the first's."
     echo "# Set a later run beside it: \`--benchmark --against=<this file>\`."
-    grep -E '^pyco-script-benchmark-tests: ' "$W/run.out" | tr -d '\r'
+    python3 -I "$HERE/baseline_lines.py" "${outputs[@]}" 2> "$W/judged.txt"
 } > "$OUT"
+say "judged: $(tr '\n' ';' < "$W/judged.txt")"
+# AQ337: recorded only when every launch exited 0, every kernel was judged by five launches and fib_iterative by
+# fifteen; else the file is kept aside, never left to be taken for a baseline.
+statuses=$(for out in "${outputs[@]}"; do grep -oE 'exited with status = -?[0-9]+' "$out" | tail -1 | grep -oE -- '-?[0-9]+$' || echo none; done)
+clean=$(echo "$statuses" | grep -cx 0)
+short=$(grep -E '^judged: ' "$W/judged.txt" | awk '{if (($2 == "fib_iterative" && $4 != 15) || ($2 != "fib_iterative" && $4 != 5)) print $2 "(" $4 ")"}' | tr '\n' ' ')
+if [ "$clean" != "${#outputs[@]}" ] || [ -n "$short" ] || ! grep -q '^judged: fib_iterative by 15 ' "$W/judged.txt"; then
+    mv "$OUT" "$W/not-recorded.txt"
+    say "NOT RECORDED (AQ337): $clean of ${#outputs[@]} launches exited with status 0; kernels judged by other than five, fib_iterative by other than fifteen: ${short:-none}; the lines kept at $W/not-recorded.txt"
+    say "RUN ENDED the baseline; load $(sysctl -n vm.loadavg)"
+    exit 1
+fi
 if grep -q $'\r' "$OUT"; then
     say "THE BASELINE HOLDS A CARRIAGE RETURN"
     exit 1
 fi
 (cd "$(dirname "$OUT")" && shasum -a 256 "$(basename "$OUT")") > "$MANIFEST"
-say "the baseline: $(grep -c '^pyco' "$OUT") lines; $(grep -E 'cases, .* failed' "$W/run.out" | tail -1); $(grep -E 'benchmarks compared' "$W/run.out" | tail -1)"
+say "the baseline: $(grep -c '^pyco' "$OUT") lines; the whole launches' ends: $(grep -hE 'cases, .* failed' "$W"/whole_*.out | tr -d '\r' | tr '\n' ';')"
 say "RUN ENDED the baseline; load $(sysctl -n vm.loadavg)"

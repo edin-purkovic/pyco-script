@@ -645,6 +645,18 @@ namespace pyco_script
                 core::string_view_t name = bytecode::built_in_name(static_cast<bytecode::built_in_t>(code));
                 fprintf(file, "string_call.%.*s %llu\n", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(built_ins.data[code]));
             }
+            // Each parser's by each `T` of its kind, as `string_call.parse_int.int8` (10-2, R10).
+            core::view_t<const uint64_t> parses = vm::parse_counts();
+            for (uint32_t at = 0; at < parses.count; at++)
+            {
+                bool floats = at >= bytecode::TYPE_COUNT;
+                bytecode::type_t type = static_cast<bytecode::type_t>(at % bytecode::TYPE_COUNT);
+                if (floats ? bytecode::is_float(type) : bytecode::is_integer(type))
+                {
+                    core::string_view_t name = bytecode::type_name(type);
+                    fprintf(file, "string_call.%s.%.*s %llu\n", floats ? "parse_float" : "parse_int", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(parses.data[at]));
+                }
+            }
             fclose(file);
         }
 #endif

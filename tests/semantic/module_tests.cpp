@@ -367,9 +367,9 @@ void imports_reach_constants_across_modules(test::context_t *context)
 
 void unsupported_modules_end_the_compilation(test::context_t *context)
 {
-    // An import of a host module (M5) ends the compilation `unsupported`, the names it binds quiet, and so does a call
-    // of `strings`' parsers (10-2's); the status names the first in path and source order, an import before the
-    // definitions below it.
+    // An import of a host module (M5) ends the compilation `unsupported`, the names it binds quiet, and so does a
+    // `strings` call in a constant expression (V15's compile-time call); the status names the first in path and source
+    // order, an import before the definitions below it.
     struct case_t
     {
         program_file_t files[3];
@@ -378,7 +378,7 @@ void unsupported_modules_end_the_compilation(test::context_t *context)
     };
     const case_t CASES[] = {
         {{{"main.pyco", "import test\n\nX :: test.value\n"}}, 1, "host_modules"},
-        {{{"main.pyco", "import strings\n\nmain :: function() ?int {\n    return strings.parse_int[int](\"1\")\n}\n"}}, 1, "strings_module"},
+        {{{"main.pyco", "import strings\n\nX :: strings.parse_int[int](\"1\")\n"}}, 1, "compile_time_calls"},
         {{{"main.pyco", "import test\n\npoint :: struct { x int }\n"}}, 1, "host_modules"},
         {{{"main.pyco", "import shapes\n\ndrawable :: interface { area :: function() int }\n"}, {"shapes.pyco", "import math\n"}}, 2, "interfaces"},
     };

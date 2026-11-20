@@ -11,7 +11,7 @@
 // - `result` is its result's type: `s` a `string`, `o` a `?string`, `B` a `[]uint8`, `T` a `?T` of its type argument.
 // - `signature` is how 22 writes it, the note of an argument of the wrong type (E0506).
 
-// Numbers from text (22), 10-2's: a call ends `unsupported` with strings_module until then (R9).
+// Numbers from text (22).
 PYCO_SCRIPT_STRINGS_FUNCTION(parse_int, "I", "s", "T", "parse_int[T](text string) ?T, T an integer type")
 PYCO_SCRIPT_STRINGS_FUNCTION(parse_float, "F", "s", "T", "parse_float[T](text string) ?T, T `float32` or `float64`")
 // Case, repeating, joining and padding (22).

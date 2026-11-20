@@ -1224,10 +1224,12 @@ void the_verifier_holds_a_strings_function_to_its_places(test::context_t *contex
     // 005-data 10 R5: every `strings_call` as built verifies; then each rule refuses one change of a function's code:
     // past the table's; `to_upper`'s made `to_bytes`'s, its string no []uint8; `from_bytes`' made `to_bytes`'s, its
     // `?string` no []uint8; `to_bytes`' made `from_bytes`', its []uint8 no `?string`; `join`'s made `to_upper`'s,
-    // three places for two; and `repeat`'s made a padding's, one operand for two.
-    static const char TEXT[] = "import strings\n\nmain :: function() (string, ?string) {\n    bytes := strings.to_bytes(\"hi\")\n"
+    // three places for two; and `repeat`'s made a padding's, one operand for two. 10-2's parsers: `parse_int`'s made
+    // `parse_float`'s, its `?int` no float's; `parse_float`'s made `parse_int`'s, its `?float64` no integer's;
+    // `to_upper`'s made `parse_int`'s, its string no `?T`; `parse_int`'s made `to_upper`'s, its `?int` no string.
+    static const char TEXT[] = "import strings\n\nmain :: function() (string, ?string, ?int, ?float64) {\n    bytes := strings.to_bytes(\"hi\")\n"
                                "    text := strings.to_upper(\"a\") + strings.repeat(\"b\", 2) + strings.join([\"c\", \"d\"], \",\") + strings.pad_left(\"e\", 3, '.')\n"
-                               "    return text, strings.from_bytes(bytes)\n}\n";
+                               "    return text, strings.from_bytes(bytes), strings.parse_int[int](\"7\"), strings.parse_float[float64](\".5\")\n}\n";
     const char *types = "a strings function's destination, sources or operands are not of its signature's types, or it writes into an optional or an enum";
     const char *counts = "it has another number of operands, results, accesses or edges than its form";
     struct trial_t
@@ -1244,6 +1246,10 @@ void the_verifier_holds_a_strings_function_to_its_places(test::context_t *contex
         {core::strings_function_t::to_bytes, static_cast<uint32_t>(core::strings_function_t::from_bytes), types},
         {core::strings_function_t::join, static_cast<uint32_t>(core::strings_function_t::to_upper), counts},
         {core::strings_function_t::repeat, static_cast<uint32_t>(core::strings_function_t::pad_left), counts},
+        {core::strings_function_t::parse_int, static_cast<uint32_t>(core::strings_function_t::parse_float), types},
+        {core::strings_function_t::parse_float, static_cast<uint32_t>(core::strings_function_t::parse_int), types},
+        {core::strings_function_t::to_upper, static_cast<uint32_t>(core::strings_function_t::parse_int), types},
+        {core::strings_function_t::parse_int, static_cast<uint32_t>(core::strings_function_t::to_upper), types},
     };
     for (uint32_t trial = 0; trial < PYCO_SCRIPT_COUNT_OF(TRIALS); trial++)
     {

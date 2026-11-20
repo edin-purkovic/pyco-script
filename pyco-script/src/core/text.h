@@ -89,9 +89,11 @@ namespace pyco_script
             pad_right,
             from_bytes,
             to_bytes,
+            parse_int,   // its `T` the result's `?T`'s (numbers.h's parse_integer)
+            parse_float, // `float32` or `float64` (parse_float32, parse_float64)
         };
 
-        constexpr uint32_t STRINGS_FUNCTION_COUNT = 8;
+        constexpr uint32_t STRINGS_FUNCTION_COUNT = 10;
 
         enum class text_trap_t : uint32_t
         {

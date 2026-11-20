@@ -1937,6 +1937,15 @@ namespace pyco_script
                 case core::strings_function_t::to_bytes:
                     held = is_array(program, destination) && same(array_element(program, destination), TYPE_UINT8) && is_string(program, source);
                     break;
+                case core::strings_function_t::parse_int:
+                case core::strings_function_t::parse_float:
+                {
+                    // A `?T` of an integer type, or of `float32` or `float64` (10-2), from a string.
+                    type_t value = is_optional(program, destination) ? optional_value(program, destination) : TYPE_NONE;
+                    bool fits = code == core::strings_function_t::parse_int ? is_integer(value) : same(value, TYPE_FLOAT32) || same(value, TYPE_FLOAT64);
+                    held = fits && is_string(program, source);
+                    break;
+                }
                 }
                 for (uint32_t index = 0; index < row.operand_count; index++)
                 {

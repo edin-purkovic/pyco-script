@@ -506,7 +506,7 @@ namespace pyco_script
                 }
                 {
                     // 10's methods and 22's functions by name, and the registers past `b` the built-in reads: a second
-                    // string's, a count's, or a width's and a fill's (005-data 10 R5).
+                    // string's, a count's, or a width's and a fill's (005-data 10 R5); a parser's `T` by its name.
                     uint32_t built_in = static_cast<uint32_t>(built_in_of(instruction));
                     if (built_in >= BUILT_IN_COUNT)
                     {
@@ -515,12 +515,17 @@ namespace pyco_script
                         return;
                     }
                     _text(disassembly, built_in_name(built_in_of(instruction)));
-                    if (built_in_bytes(built_in_of(instruction)) >= 1)
+                    if (built_in_of(instruction) == built_in_t::parse_int || built_in_of(instruction) == built_in_t::parse_float)
+                    {
+                        _text(disassembly, core::text(" "));
+                        _text(disassembly, built_in_type_of(instruction) < TYPE_COUNT ? type_name(static_cast<type_t>(built_in_type_of(instruction))) : core::text("?"));
+                    }
+                    if (built_in_registers(built_in_of(instruction)) >= 1)
                     {
                         _text(disassembly, core::text(" "));
                         _register(disassembly, built_in_third(instruction));
                     }
-                    if (built_in_bytes(built_in_of(instruction)) == 2)
+                    if (built_in_registers(built_in_of(instruction)) == 2)
                     {
                         _text(disassembly, core::text(", "));
                         _register(disassembly, built_in_fourth(instruction));

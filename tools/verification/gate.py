@@ -13,9 +13,14 @@
 #   however many; a test binary under another of the same owner, as a suite starts itself for a case, is that one's
 #   (AQ165: a table worker's suite and its child counted two under one claim). A claim whose holder is gone (its pid
 #   dead, or reused: the start time differs) is dropped.
-# - **The pressure:** a claim is made only at memory pressure level 1, with swap not grown since a reading at least a
-#   minute old (CLAUDE.md, the second amendment of 2026-11-03). Every acquire records its reading, so a start soon after
-#   another waits for no new minute.
+# - **The pressure:** a claim is made only at a memory pressure level within the gate's ceiling, with swap not grown
+#   since a reading at least a minute old (CLAUDE.md, the second amendment of 2026-11-03). Every acquire records its
+#   reading, so a start soon after another waits for no new minute.
+# - **The ceiling** `<gate>/ceiling` (AQ343, the user's word of 2026-11-20, CLAUDE.md at 169808f): the highest level a
+#   claim is made at, read at every poll, `ceiling 2` or `ceiling clear` (1, the default). Level 4 is above any ceiling
+#   it takes. A claim of a group that records a number (TIMED_GROUPS: a benchmark window, baseline.sh, a bound's
+#   calibration) asks for level 1 whatever the ceiling, and a claim made above 1 says its level in its line, so a run
+#   that then fails only by a load mark or a growth ratio is rerun at level 1 before it counts.
 # - **One reading, then the claim:** the room, the level and the swap are read in the one locked section that writes the
 #   claim, so no other start can fall between the reading and the launch (AQ159: long_fuzzes.py read its room, then
 #   slept a minute for the swap, then launched, and twice made three).
@@ -42,12 +47,13 @@
 #   raised to 2 when that work stops, or lowered back, without a restart. `long-limit N` writes it, refused above what
 #   pyco-script's total leaves beside the claims of ours outside `long-fuzz` held as it is asked; `long-limit clear`
 #   removes it.
-# The gate's directory is PYCO_SCRIPT_GATE, else DIRECTORY below; PYCO_SCRIPT_GATE_TOTAL and PYCO_SCRIPT_GATE_ROOTS
-# (colon-separated, in ROOTS' place, so a run of ours elsewhere changes no count it expects) are for the self-test.
+# The gate's directory is PYCO_SCRIPT_GATE, else DIRECTORY below; PYCO_SCRIPT_GATE_TOTAL, PYCO_SCRIPT_GATE_ROOTS
+# (colon-separated, in ROOTS' place, so a run of ours elsewhere changes no count it expects) and PYCO_SCRIPT_GATE_LEVEL
+# (the pressure level read) are for the self-test.
 # Usage: python3 -I tools/verification/gate.py acquire <what> <group> <limit> <holder pid> [<log>]: waits, each wait
 #   said to the log (or stderr), then prints the claim's path; `release <claim>`; `used`: the count and what makes it;
 #   `pause`, `unpause`, `hold`, `hold now`, `unhold`, `ends`; `total <N>` or `total clear` (the total every claimant
-#   reads); `long-limit <N>` or `clear`, `long-limit-of <default>`
+#   reads); `ceiling <N>` or `ceiling clear` (1 or 2, AQ343); `long-limit <N>` or `clear`, `long-limit-of <default>`
 #   (the limit now, printed); `self-test`: plants test binaries, builds, compiles and
 #   development runs, held and not, and prints `gate self-test: passed` and exits 0, or names each failure and exits 1.
 import fcntl, json, os, re, signal, subprocess, sys, tempfile, time
@@ -75,6 +81,26 @@ def _total():
     except OSError:
         pass
     return int(os.environ.get("PYCO_SCRIPT_GATE_TOTAL", "2"))
+
+# The groups whose runs record a number (AQ343): their claims are made at level 1 alone, whatever the ceiling.
+TIMED_GROUPS = {"timed"}
+
+# The highest pressure level a claim is made at: the gate's `ceiling` file when it holds 1 or 2, else 1 (AQ343).
+def _ceiling():
+    try:
+        written = open(os.path.join(_gate(), "ceiling")).read().split()
+        if written and written[0] in ("1", "2"):
+            return int(written[0])
+    except OSError:
+        pass
+    return 1
+
+# Whether a claim of `group` may be made at pressure `level` (sysctl's figure, as a string): within the ceiling, and at
+# 1 alone for a group that records a number.
+def _level_admits(level, group):
+    if not level.isdigit():
+        return False
+    return int(level) <= (1 if group in TIMED_GROUPS else _ceiling())
 
 def _roots():
     given = [root.rstrip("/") + "/" for root in os.environ.get("PYCO_SCRIPT_GATE_ROOTS", "").split(":") if root]
@@ -130,7 +156,9 @@ def _claims():
         found.append(claim)
     return found
 
-# The live claims, the stale ones removed (under the lock).
+# The live claims, the stale ones removed (under the lock). A claim made within another (AQ334, `within` its path) is
+# that claim while it lives, so it is left out: it counts once, toward its group's limit and the total alike, and the
+# processes under its holder belong to the outer claim's holder, their nearest ancestor that holds one.
 def _live():
     live = []
     for claim in _claims():
@@ -141,7 +169,19 @@ def _live():
                 os.remove(claim["path"])
             except FileNotFoundError:
                 pass
-    return live
+    paths = {claim["path"] for claim in live}
+    return [claim for claim in live if claim.get("within") not in paths]
+
+# AQ334: the claim of `group` that a strict ancestor of `holder` holds, its nearest, or None. A run that claims under
+# its own run's claim of the same group (gated.sh around snapshot.sh, whose builds claim through gated.sh again) is
+# that run, so it is made at once, never waiting on its parent. The holder itself is no ancestor: long_fuzzes.py holds
+# one claim a process under its own pid, each counted.
+def _outer_claim(holder, group, live, table):
+    for ancestor in _ancestors(holder, table)[1:]:
+        for claim in live:
+            if claim["holder"] == ancestor and claim["group"] == group:
+                return claim
+    return None
 
 # The heavy runs in use: (count, the words saying what makes it).
 def count(live):
@@ -193,7 +233,9 @@ class _locked:
         self.file.close()
 
 def pressure():
-    level = subprocess.run(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"], capture_output=True, text=True).stdout.strip()
+    # PYCO_SCRIPT_GATE_LEVEL stands for the machine's level in the self-test's own runs (gated.sh's case), so its
+    # verdict is the gate's and not the machine's (AQ343: at level 2 the case had waited out its 30 s).
+    level = os.environ.get("PYCO_SCRIPT_GATE_LEVEL") or subprocess.run(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"], capture_output=True, text=True).stdout.strip()
     used = re.search(r"used = ([0-9.]+)M", subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True).stdout)
     return level, float(used.group(1)) if used else 0.0
 
@@ -328,6 +370,15 @@ def _acquire(what, group, limit, holder, say, stop, read, sleep, clock, mine):
             return None
         with _locked():
             live = _live()
+            outer = _outer_claim(holder, group, live, _processes())
+            if outer is not None:
+                folder = os.path.join(_gate(), "claims")
+                path = os.path.join(folder, f"{group}-{holder}-{int(clock() * 1000)}.json")
+                with open(path + ".new", "w") as out:
+                    json.dump({"what": what, "group": group, "holder": holder, "started": started, "made": clock(), "within": outer["path"]}, out)
+                os.replace(path + ".new", path)
+                say(f"gate: {what} claims within its run's claim, {outer['what']} (holder {outer['holder']}), counted once (AQ334)")
+                return path
             used, said = count(live)
             level, swap = read()
             now = clock()
@@ -341,8 +392,8 @@ def _acquire(what, group, limit, holder, say, stop, read, sleep, clock, mine):
                 reason = refused
             elif ahead:
                 reason = f"{'a waiter of another group' if ahead[0]['group'] != group else 'an earlier waiter'} goes first: {ahead[0]['what']}"
-            elif level != "1":
-                reason = f"memory pressure level {level}"
+            elif not _level_admits(level, group):
+                reason = f"memory pressure level {level}, above {'1, a timed claim' if group in TIMED_GROUPS else f'the ceiling {_ceiling()}'}"
             elif not earlier:
                 reason = "no swap reading a minute old yet"
             elif swap > earlier[-1][2]:
@@ -353,7 +404,8 @@ def _acquire(what, group, limit, holder, say, stop, read, sleep, clock, mine):
                 with open(path + ".new", "w") as out:
                     json.dump({"what": what, "group": group, "holder": holder, "started": started, "made": now}, out)
                 os.replace(path + ".new", path)
-                say(f"gate: {what} claims its slot beside {used} of {_total()} ({'; '.join(said) or 'nothing'}); pressure level 1, swap {swap:.0f} MB")
+                above = f", above 1 by the ceiling {_ceiling()} (AQ343): a failure by a load mark or a growth ratio reruns at level 1" if level != "1" else ""
+                say(f"gate: {what} claims its slot beside {used} of {_total()} ({'; '.join(said) or 'nothing'}); pressure level {level}{above}, swap {swap:.0f} MB")
                 return path
             # Registered at its first wait, its poll's time kept, so the waiters behind it see it alive (AQ268).
             if mine[0] is None:
@@ -542,6 +594,27 @@ def self_test():
         # A dead holder's claims are dropped.
         stop(holder)
         expect(0, "a dead holder's claims are dropped")
+        # AQ334: a claim of its group under a strict ancestor's claim is made at once and counted once; one of another
+        # group under it counts as its own.
+        outer = start(["/bin/sh", "-c", "sleep 60 & wait"])
+        inner = int(subprocess.run(["pgrep", "-P", str(outer.pid)], capture_output=True, text=True).stdout.split()[0])
+        held_by_outer = quick("a run that claims", "dev", 1, outer.pid)
+        if held_by_outer is None:
+            failures.append(f"the outer claim must be made: {said[-2:]}")
+        expect(1, "the outer claim")
+        within = quick("a claim within it", "dev", 1, inner, rounds=1)
+        if within is None:
+            failures.append(f"a claim of its group under an ancestor's claim must be made at once: {said[-2:]}")
+        expect(1, "a claim within its run's claim counts once")
+        other_group = quick("another group's under it", "long-fuzz", 1, inner, rounds=1)
+        if other_group is None:
+            failures.append(f"another group's claim under it must fit beside the one: {said[-2:]}")
+        expect(2, "another group's claim under it counts as its own")
+        for made in (within, other_group, held_by_outer):
+            if made is not None:
+                os.remove(made)
+        stop(outer)
+        expect(0, "the nested runs ended")
         # The room is read in the locked section that writes the claim, not before a wait: two test binaries started
         # after an acquire began, while it waited for its minute's reading, hold the claim back.
         holder = start(["/bin/sh", "-c", "sleep 60"])
@@ -560,6 +633,24 @@ def self_test():
         level[0] = "2"
         if quick("a claim at level 2", "dev", 2, holder.pid) is not None:
             failures.append("a claim must not be made at pressure level 2")
+        # The ceiling (AQ343): at 2 a claim is made at level 2 and says so; level 4 is refused; a timed claim is not.
+        open(os.path.join(_gate(), "ceiling"), "w").write("2\n")
+        said.clear()
+        at_two = quick("a claim at level 2 under the ceiling 2", "dev", 2, holder.pid)
+        if at_two is None:
+            failures.append(f"a claim must be made at level 2 under the ceiling 2: {said[-2:]}")
+        else:
+            if not any("pressure level 2, above 1 by the ceiling 2" in line for line in said):
+                failures.append(f"a claim at level 2 must say its level: {said[-1:]}")
+            os.remove(at_two)
+        timed = quick("a timed claim at level 2 under the ceiling 2", "timed", 1, holder.pid)
+        if timed is not None:
+            failures.append("a claim that records a number must not be made at level 2, whatever the ceiling")
+            os.remove(timed)
+        level[0] = "4"
+        if quick("a claim at level 4 under the ceiling 2", "dev", 2, holder.pid) is not None:
+            failures.append("a claim must not be made at pressure level 4")
+        os.remove(os.path.join(_gate(), "ceiling"))
         level[0] = "1"
         advance(120)
         swap[0] = 900.0
@@ -653,7 +744,7 @@ def self_test():
         if made is not None:
             os.remove(made)
         log = os.path.join(work, "dev.log")
-        env = dict(os.environ)
+        env = dict(os.environ, PYCO_SCRIPT_GATE_LEVEL="1")
         clock[0] = time.time()
         _record(_readings(), (time.time() - 120, "1", 1e9))
         gated = start(["bash", os.path.join(HERE, "gated.sh"), log, "a planted development suite", "dev", "1", test, "--seed=4"], env=env)
@@ -715,6 +806,19 @@ def main(arguments):
             return 2
         open(os.path.join(_gate(), "total"), "w").write(arguments[1] + "\n")
         return 0
+    if len(arguments) == 2 and arguments[0] == "ceiling":
+        os.makedirs(_gate(), exist_ok=True)
+        if arguments[1] == "clear":
+            try:
+                os.remove(os.path.join(_gate(), "ceiling"))
+            except FileNotFoundError:
+                pass
+            return 0
+        if arguments[1] not in ("1", "2"):
+            print("gate: ceiling takes 1 or 2, or clear (AQ343: level 4 is never admitted)")
+            return 2
+        open(os.path.join(_gate(), "ceiling"), "w").write(arguments[1] + "\n")
+        return 0
     if arguments == ["pause"]:
         os.makedirs(_gate(), exist_ok=True)
         open(os.path.join(_gate(), "pause"), "w").close()
@@ -759,7 +863,7 @@ def main(arguments):
         except FileNotFoundError:
             pass
         return 0
-    sys.stderr.write("usage: gate.py acquire <what> <group> <limit> <holder pid> [<log>] | release <claim> | used | held <group> | pause | unpause | hold | hold now | unhold | ends | long-limit <N>|clear | long-limit-of <default> | self-test\n")
+    sys.stderr.write("usage: gate.py acquire <what> <group> <limit> <holder pid> [<log>] | release <claim> | used | held <group> | ceiling <N>|clear | pause | unpause | hold | hold now | unhold | ends | long-limit <N>|clear | long-limit-of <default> | self-test\n")
     return 2
 
 if __name__ == "__main__":

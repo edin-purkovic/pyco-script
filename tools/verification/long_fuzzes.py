@@ -5,7 +5,9 @@
 # - `standing`: the five standing fuzzes on sanitize, each 500,000 on fresh seeds (checker, IR, bytecode, generator,
 #   API): four processes of 125,000, the generator sixteen of 31,250, four at a time (AQ77: ASan's stack depot and
 #   quarantine grow its processes about 18 KB an input, so 31,250 keeps each near 1.1 GB, with full stacks);
-# - `release`: R3's seven on release, each a fixed 2,000,000 as four processes of 500,000;
+# - `release`: R3's seven on release, each a fixed 2,000,000 as four processes of 500,000, the generator's as sixteen
+#   of 125,000 (AQ335, 005-10-2: a hold ends a process part way and reruns it whole, and its four at scale 3 took 32 to
+#   54 minutes each, so two holds cost 19 minutes; sixteen take about ten at scale 3, as sanitize's sixteen do);
 # - `long`: then the coverage targets' long runs (coverage_long_runs.sh: blocks 4 x 54,000,000, then sources
 #   4 x 3,150,000, one target at a time, at the bounds compiled in, tests/spec/cases.h).
 # Every process takes its slot through pyco-script's one gate (gate.py, AQ159), group `long-fuzz` at `limit:N`, before
@@ -213,7 +215,7 @@ if LIMIT < 1 or LIMIT > 2 or PROCESSES < 1 or PROCESSES > LIMIT:
     raise SystemExit(f"long_fuzzes.py: processes:{PROCESSES} can't start within limit:{LIMIT}, nor limit:{LIMIT} within pyco-script's two")
 OWED_PATH = next((argument[5:] for argument in sys.argv[2:] if argument.startswith("owed:")), None)
 GROUP_SIZES = {("sanitize", case): 16 if case == "generated_programs_run_alike" else 4 for _, case in STANDING}
-GROUP_SIZES.update({("release", case): 4 for _, case in RELEASE})
+GROUP_SIZES.update({("release", case): 16 if case == "generated_programs_run_alike" else 4 for _, case in RELEASE})
 OWED = owed_of(open(OWED_PATH).read(), GROUP_SIZES) if OWED_PATH else None
 SCALE = next((int(argument[6:]) for argument in sys.argv[2:] if argument.startswith("scale:")), 1)
 start = open(os.path.join(LOGS, "start.log"), "a")
@@ -303,7 +305,7 @@ def main():
     if "standing" in which:
         threads += [threading.Thread(target=group, args=("sanitize", suite, case) + ((31250 // SCALE, 3600, 16) if case == "generated_programs_run_alike" else (125000 // SCALE, 3600))) for suite, case in STANDING]
     if "release" in which:
-        threads += [threading.Thread(target=group, args=("release", suite, case, 500000 // SCALE, 7200)) for suite, case in RELEASE]
+        threads += [threading.Thread(target=group, args=("release", suite, case) + ((125000 // SCALE, 7200, 16) if case == "generated_programs_run_alike" else (500000 // SCALE, 7200))) for suite, case in RELEASE]
     for thread in threads:
         thread.start()
         time.sleep(1)

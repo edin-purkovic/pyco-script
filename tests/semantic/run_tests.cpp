@@ -341,7 +341,7 @@ static const test::case_t CASES[] = {
     {"the_strings_module_is_reached_by_its_imports", the_strings_module_is_reached_by_its_imports},
     {"the_strings_functions_take_their_signatures", the_strings_functions_take_their_signatures},
     {"the_strings_type_arguments_take_their_forms", the_strings_type_arguments_take_their_forms},
-    {"strings_values_and_parsers_end_unsupported", strings_values_and_parsers_end_unsupported},
+    {"strings_values_end_unsupported", strings_values_end_unsupported},
     {"conversions_cover_every_pair", conversions_cover_every_pair},
     {"strings_give_their_bytes_and_characters", strings_give_their_bytes_and_characters},
     {"joined_strings_stay_below_their_limit", joined_strings_stay_below_their_limit},

@@ -569,6 +569,9 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         {{.opcode = opcode_t::string_call, .a = 1, .b = 2, .c = 0, .d = 0, .word = static_cast<uint32_t>(bytecode::built_in_t::pad_right) | 4u << 8 | 5u << 16}, "1245", "", -1},
         {{.opcode = opcode_t::string_call, .a = 1, .b = 2, .c = 0, .d = 0, .word = static_cast<uint32_t>(bytecode::built_in_t::from_bytes)}, "12", "", -1},
         {{.opcode = opcode_t::string_call, .a = 1, .b = 2, .c = 0, .d = 0, .word = static_cast<uint32_t>(bytecode::built_in_t::to_bytes)}, "12", "", -1},
+        // 10-2's parsers: `T` in the second byte is a type, no register (built_in_registers).
+        {{.opcode = opcode_t::string_call, .a = 1, .b = 2, .c = 0, .d = 0, .word = static_cast<uint32_t>(bytecode::built_in_t::parse_int) | static_cast<uint32_t>(bytecode::type_t::uint64) << 8}, "12", "", -1},
+        {{.opcode = opcode_t::string_call, .a = 1, .b = 2, .c = 0, .d = 0, .word = static_cast<uint32_t>(bytecode::built_in_t::parse_float) | static_cast<uint32_t>(bytecode::type_t::float64) << 8}, "12", "", -1},
         // A trap's message (R28): its trap no register, its message's reference read.
         {{.opcode = opcode_t::trap_message, .a = 5, .b = 2, .c = 0, .d = 0, .word = 0}, "2", "", -1},
         // An array's rows (plans/005-data 06): an element's type and a record are no register; every reference is

@@ -24,6 +24,17 @@
 #error "PYCO_SCRIPT_VM_SWITCH_DISPATCH must be defined to 0 or 1 by the build (CMakeLists.txt)"
 #endif
 
+// _execute starts on a 64-byte boundary, a cache line, so every handler's offset in it is fixed by its own code alone:
+// where the link places it, which any function linked ahead of it moves, then moves no branch target inside it.
+// (plans/005-data 10, AQ340: 10-2's parsers grew the code linked ahead of _execute, which then started 56 bytes later
+// with its handlers' instructions unchanged.) dispatch_check.py holds it, in the object and in the benchmark runner.
+// MSVC has no alignment for one function, so there it is none.
+#if defined(_MSC_VER)
+#define PYCO_SCRIPT_VM_EXECUTE_ALIGNED
+#else
+#define PYCO_SCRIPT_VM_EXECUTE_ALIGNED __attribute__((aligned(64)))
+#endif
+
 namespace pyco_script
 {
     namespace vm
@@ -2043,6 +2054,44 @@ namespace pyco_script
             return bytecode::trap_t::none;
         }
 
+        // `parse_int[T]` and `parse_float[T]` (10-2): `a`'s `?T` written whole by core's parser of 22's grammars, its
+        // value at 0 and its presence after it, none's value zero; `T` is the second word's second byte.
+        static bytecode::trap_t _strings_parse(uint32_t second, uint8_t *to, uint64_t source)
+        {
+            bytecode::type_t type = static_cast<bytecode::type_t>((second >> 8) & 0xFF);
+            core::string_view_t text = _text_view(source);
+            bytecode::layout_t scalar = bytecode::scalar_layout(type);
+            uint64_t bits = 0;
+            bool parsed = false;
+            if (type == bytecode::type_t::float32)
+            {
+                float32_t value = 0;
+                parsed = core::parse_float32(text, &value);
+                uint32_t narrow = 0;
+                memcpy(&narrow, &value, sizeof(narrow));
+                bits = narrow;
+            }
+            else if (type == bytecode::type_t::float64)
+            {
+                float64_t value = 0;
+                parsed = core::parse_float64(text, &value);
+                memcpy(&bits, &value, sizeof(bits));
+            }
+            else
+            {
+                parsed = core::parse_integer(text, bytecode::is_signed(type), static_cast<uint32_t>(8 * scalar.size), &bits);
+            }
+            uint64_t presence = 0;
+            bytecode::layout_t optional = bytecode::lay_out_optional(scalar, &presence);
+            memset(to, 0, static_cast<size_t>(optional.size));
+            if (parsed)
+            {
+                memcpy(to, &bits, static_cast<size_t>(scalar.size)); // its low bytes: the value in its type's width
+            }
+            to[presence] = parsed ? 1 : 0;
+            return bytecode::trap_t::none;
+        }
+
         // A `string_call` of one of 22's functions, out of `_execute` (R18, R5): its result planned by core's routine,
         // its trap decided before a byte is written, then made in the run's memory and written by core, and a's slot
         // written whole, what it held released after the sources were read, since a may be b's. A result equal to its
@@ -2057,6 +2106,10 @@ namespace pyco_script
             if (function == core::strings_function_t::from_bytes || function == core::strings_function_t::to_bytes)
             {
                 return _strings_bytes(context, function, to, source);
+            }
+            if (function == core::strings_function_t::parse_int || function == core::strings_function_t::parse_float)
+            {
+                return _strings_parse(second, to, source);
             }
             core::string_view_t text = _text_view(source);
             core::text_trap_t trap = core::text_trap_t::none;
@@ -2099,6 +2152,8 @@ namespace pyco_script
                 break;
             case core::strings_function_t::from_bytes:
             case core::strings_function_t::to_bytes:
+            case core::strings_function_t::parse_int:
+            case core::strings_function_t::parse_float:
                 break; // above
             }
             if (trap != core::text_trap_t::none)
@@ -2137,6 +2192,8 @@ namespace pyco_script
                     break;
                 case core::strings_function_t::from_bytes:
                 case core::strings_function_t::to_bytes:
+                case core::strings_function_t::parse_int:
+                case core::strings_function_t::parse_float:
                     break;
                 }
             }
@@ -2153,10 +2210,17 @@ namespace pyco_script
 #if PYCO_SCRIPT_COVERAGE
         // Each `string_call` built-in's runs, in the coverage preset alone (005-data 10 R5), as the rows' are below.
         static uint64_t _built_in_counts[bytecode::BUILT_IN_COUNT];
+        // Each parser's runs by its `T` (10-2, R10).
+        static uint64_t _parse_counts[2 * bytecode::TYPE_COUNT];
 
         core::view_t<const uint64_t> built_in_counts()
         {
             return {.data = _built_in_counts, .count = PYCO_SCRIPT_COUNT_OF(_built_in_counts)};
+        }
+
+        core::view_t<const uint64_t> parse_counts()
+        {
+            return {.data = _parse_counts, .count = PYCO_SCRIPT_COUNT_OF(_parse_counts)};
         }
 #endif
 
@@ -2165,6 +2229,11 @@ namespace pyco_script
             bytecode::built_in_t built_in = static_cast<bytecode::built_in_t>(second & 0xFF);
 #if PYCO_SCRIPT_COVERAGE
             PYCO_SCRIPT_UNUSED(core::add_relaxed(&_built_in_counts[static_cast<uint32_t>(built_in)], uint64_t{1}));
+            if ((built_in == bytecode::built_in_t::parse_int || built_in == bytecode::built_in_t::parse_float) && ((second >> 8) & 0xFF) < bytecode::TYPE_COUNT)
+            {
+                uint32_t parsed = (built_in == bytecode::built_in_t::parse_float ? bytecode::TYPE_COUNT : 0) + ((second >> 8) & 0xFF);
+                PYCO_SCRIPT_UNUSED(core::add_relaxed(&_parse_counts[parsed], uint64_t{1}));
+            }
 #endif
             uint8_t c = static_cast<uint8_t>(second >> 8);
             switch (built_in)
@@ -2219,6 +2288,8 @@ namespace pyco_script
             case bytecode::built_in_t::pad_right:
             case bytecode::built_in_t::from_bytes:
             case bytecode::built_in_t::to_bytes:
+            case bytecode::built_in_t::parse_int:
+            case bytecode::built_in_t::parse_float:
                 return _strings_call(context, second, registers, a, b); // 22's (005-data 10 R5), never inlined here
             }
             PYCO_SCRIPT_ASSERT(false, "a built-in of the table (005/05 R27)");
@@ -4244,9 +4315,11 @@ namespace pyco_script
                 }
                 else if constexpr (F == format_t::string_call)
                 {
-                    // The built-in's: `text` a format of the program's above its byte, the others their third register.
+                    // The built-in's: `text` a format of the program's above its byte, the others the registers they
+                    // read past `b` (built_in_registers: a parser's `T` is none, 10-2).
                     bool text = (pc[1] & 0xFFu) == static_cast<uint32_t>(bytecode::built_in_t::text);
-                    PYCO_SCRIPT_ASSERT(a < frame && b < frame && (text || (pc[1] >> 8 & 0xFFu) < frame), "registers inside the frame (005/05 R6)");
+                    uint32_t read = (pc[1] & 0xFFu) < bytecode::BUILT_IN_COUNT ? bytecode::built_in_registers(static_cast<bytecode::built_in_t>(pc[1] & 0xFFu)) : 0;
+                    PYCO_SCRIPT_ASSERT(a < frame && b < frame && (read < 1 || (pc[1] >> 8 & 0xFFu) < frame) && (read < 2 || (pc[1] >> 16 & 0xFFu) < frame), "registers inside the frame (005/05 R6)");
                     PYCO_SCRIPT_ASSERT((pc[1] & 0xFFu) < bytecode::BUILT_IN_COUNT && (!text || (pc[1] >> 8) < bytecode::text_format_count(net.program)), "a built-in and a format of the program's (005/05 R27)");
                 }
                 else if constexpr (F == format_t::string_slice)
@@ -5433,7 +5506,7 @@ namespace pyco_script
 #undef PYCO_SCRIPT_VM_VECTOR_CASE_extended
 
         // The run of the entry frame the context's first record holds, its registers set, to its return or a trap.
-        static ran_t _execute(context_t *context, const bytecode::program_t *program, uint64_t *results)
+        PYCO_SCRIPT_VM_EXECUTE_ALIGNED static ran_t _execute(context_t *context, const bytecode::program_t *program, uint64_t *results)
         {
 #if !PYCO_SCRIPT_VM_SWITCH_DISPATCH
             // Each page's handlers by code: its rows in the table's order (R3's codes, bytecode::code_of).

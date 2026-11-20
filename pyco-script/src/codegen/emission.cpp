@@ -1733,7 +1733,7 @@ namespace pyco_script
             {
                 // 22's functions (005-data 10 R5): `string_call`'s built-ins, writing `a`'s slot whole from `b`'s place
                 // and `join`'s separator's in `c`, or `repeat`'s count in `c`, or a padding's width in `c` and fill in
-                // `d`.
+                // `d`; a parser's `T`, its `?T`'s value's type, in `c`'s byte (10-2).
                 core::strings_function_t code = static_cast<core::strings_function_t>(row.immediate);
                 uint32_t source = state->access_feeds.data[row.first_access + 1];
                 uint32_t third = code == core::strings_function_t::join ? state->access_feeds.data[row.first_access + 2] : (row.operand_count > 0 ? _feed(state, row, 0) : _NONE);
@@ -1741,6 +1741,12 @@ namespace pyco_script
                 uint32_t word = static_cast<uint32_t>(bytecode::strings_built_in(code));
                 word |= third != _NONE ? uint32_t{_register(state, third)} << 8 : 0;
                 word |= fourth != _NONE ? uint32_t{_register(state, fourth)} << 16 : 0;
+                if (code == core::strings_function_t::parse_int || code == core::strings_function_t::parse_float)
+                {
+                    uint32_t leaf = 0;
+                    ir::type_t optional = ir::access_type(state->ir, function, access, &leaf);
+                    word |= static_cast<uint32_t>(type_of(ir::optional_value(state->ir, optional))) << 8;
+                }
                 if (!_put(state, {.opcode = bytecode::opcode_t::string_call, .a = _register(state, feed), .b = _register(state, source), .c = 0, .d = 0, .word = word}, row.range))
                 {
                     return false;

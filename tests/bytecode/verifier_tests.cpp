@@ -2223,6 +2223,39 @@ static void _strings_source_a_value(bytecode::program_t *program)
     _strings_register(program, 32, 2, 7);
 }
 
+// 10-2's parser at 48, `parse_int` of s1 as an int32 into s7's `?int32`, its word at 49: `T` of the other kind, the
+// other parser's, a stray bit above `T`, `built_in`; a `T` its `?T` is not of, a string's slot, a []string's source,
+// `reference_record`.
+static void _strings_parse_int_of_a_float(bytecode::program_t *program)
+{
+    _code(program, 0)[49] = static_cast<uint32_t>(bytecode::built_in_t::parse_int) | static_cast<uint32_t>(bytecode::type_t::float64) << 8;
+}
+
+static void _strings_parse_float_of_an_int(bytecode::program_t *program)
+{
+    _code(program, 0)[49] = static_cast<uint32_t>(bytecode::built_in_t::parse_float) | static_cast<uint32_t>(bytecode::type_t::int32) << 8;
+}
+
+static void _strings_parse_with_a_stray_bit(bytecode::program_t *program)
+{
+    _code(program, 0)[49] |= 1u << 16;
+}
+
+static void _strings_parse_into_another_t(bytecode::program_t *program)
+{
+    _code(program, 0)[49] = static_cast<uint32_t>(bytecode::built_in_t::parse_int) | static_cast<uint32_t>(bytecode::type_t::int64) << 8;
+}
+
+static void _strings_parse_into_a_string(bytecode::program_t *program)
+{
+    _strings_register(program, 48, 1, 0);
+}
+
+static void _strings_parse_of_parts(bytecode::program_t *program)
+{
+    _strings_register(program, 48, 2, 3);
+}
+
 // s6's address made constant 3's, the program's `[]uint8`, and its zeroing made a string's of s0, so `to_bytes` writes
 // a constant.
 static void _strings_into_a_constant(bytecode::program_t *program)
@@ -2253,6 +2286,12 @@ static const _rule_case_t STRINGS_CASES[] = {
     {"a padding's fill an int64", bytecode::rule_t::operand_type, 0, 38, false, _strings_fill_an_int64},
     {"to_upper's source a value", bytecode::rule_t::reference_read, 0, 32, false, _strings_source_a_value},
     {"to_bytes into a program constant's", bytecode::rule_t::reference_mutable, 0, 42, false, _strings_into_a_constant},
+    {"parse_int's T a float64 (10-2)", bytecode::rule_t::built_in, 0, 48, false, _strings_parse_int_of_a_float},
+    {"parse_float's T an int32 (10-2)", bytecode::rule_t::built_in, 0, 48, false, _strings_parse_float_of_an_int},
+    {"parse_int with a stray bit above its T (10-2)", bytecode::rule_t::built_in, 0, 48, false, _strings_parse_with_a_stray_bit},
+    {"parse_int's T not its ?T's (10-2)", bytecode::rule_t::reference_record, 0, 48, false, _strings_parse_into_another_t},
+    {"parse_int into a string's slot (10-2)", bytecode::rule_t::reference_record, 0, 48, false, _strings_parse_into_a_string},
+    {"parse_int of a []string (10-2)", bytecode::rule_t::reference_record, 0, 48, false, _strings_parse_of_parts},
 };
 
 static const _rule_case_t TEXT_CASES[] = {

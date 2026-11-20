@@ -143,6 +143,9 @@ namespace pyco_script
         core::view_t<const uint64_t> code_counts();
         // And each `string_call` built-in's, by bytecode::built_in_t (005-data 10 R5).
         core::view_t<const uint64_t> built_in_counts();
+        // And each parser's by its `T` (10-2, R10): `parse_int`'s at its type_t, then `parse_float`'s at TYPE_COUNT
+        // plus its type_t.
+        core::view_t<const uint64_t> parse_counts();
 #endif
 
         enum class ran_t : uint32_t

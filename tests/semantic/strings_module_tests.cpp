@@ -2,7 +2,7 @@
 // module with no file, reached by a qualified and a selective import; 17's and 02's rules on it (E0202, E1705, E1713,
 // E1715, E0201, W1701); each function checked as the script function of its signature (U3: E0505, E0506); a type
 // argument's forms (E1401, E1405, E1403, an alias its type, a distinct type refused, U5); a function as a value, a
-// call in a constant expression, and 10-2's parsers `unsupported`.
+// call in a constant expression `unsupported`; the parsers' `?T` (10-2).
 
 #include "cases.h"
 #include "programs.h"
@@ -48,6 +48,14 @@ void the_strings_functions_take_their_signatures(test::context_t *context)
                                "    text := strings.to_upper(strings.to_lower(\"Ab\")) + strings.repeat(\"x\", 3) + strings.join(parts, \", \") + strings.pad_left(\"7\", 3, '0') + strings.pad_right(\"n\", 2, '.')\n"
                                "    return text, strings.from_bytes(bytes), bytes\n}\n",
              ""),
+        // 10-2: each parser's `?T` of its type argument, an alias its type (U5), held as any `?T` is.
+        _one("the parsers", "import strings\n\ncount :: int\n\nmain :: function() (?int, ?count, ?uint8, ?float32, ?float64) {\n"
+                            "    return strings.parse_int[int](\"42\"), strings.parse_int[count](\"-0\"), strings.parse_int[uint8](\"255\"), strings.parse_float[float32](\".5\"), strings.parse_float[float64](\"1e-1\")\n}\n",
+             ""),
+        _one("a parser's int8 returned as an int", "import strings\n\nmain :: function() int {\n    return strings.parse_int[int8](\"7\") ?? 0\n}\n",
+             "E0316 main.pyco:4 `strings.parse_int[int8](\"7\") ?? 0`\n"),
+        _one("a number for a parser's text", "import strings\n\nmain :: function() ?int {\n    return strings.parse_int[int](5)\n}\n",
+             "E0506 main.pyco:4 `5`\n  note `strings.parse_int[T](text string) ?T, T an integer type`\n"),
         _one("a count of another integer type", "import strings\n\nmain :: function() string {\n    count := int64(2)\n    return strings.repeat(\"a\", count)\n}\n",
              "E0506 main.pyco:5 `count`\n  note `strings.repeat(text string, count int) string`\n"),
         _one("a string for a count", "import strings\n\nmain :: function() string {\n    return strings.repeat(\"a\", \"2\")\n}\n",
@@ -89,10 +97,10 @@ void the_strings_type_arguments_take_their_forms(test::context_t *context)
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }
 
-void strings_values_and_parsers_end_unsupported(test::context_t *context)
+void strings_values_end_unsupported(test::context_t *context)
 {
-    // A `strings` function used as a value (12, M4b) and a call in a constant expression (18, V15) each end the
-    // compilation `unsupported`, as `math`'s do; a parser, an alias of an integer type its `T` (U5), is 10-2's (R9).
+    // A `strings` function used as a value (12, M4b) and a call in a constant expression (18, V15), a parser's
+    // included, each end the compilation `unsupported`, as `math`'s do.
     struct case_t
     {
         const char *text;
@@ -101,9 +109,7 @@ void strings_values_and_parsers_end_unsupported(test::context_t *context)
     const case_t CASES[] = {
         {"import strings\n\nmain :: function() int {\n    joined := strings.join\n    return 0\n}\n", "function_values"},
         {"import strings\n\nWIDE :: strings.repeat(\"a\", 2)\n\nmain :: function() string {\n    return WIDE\n}\n", "compile_time_calls"},
-        {"import strings\n\nmain :: function() ?int {\n    return strings.parse_int[int](\"42\")\n}\n", "strings_module"},
-        {"import strings\n\ncount :: int\n\nmain :: function() ?int {\n    return strings.parse_int[count](\"42\")\n}\n", "strings_module"},
-        {"import strings\n\nmain :: function() ?float64 {\n    return strings.parse_float[float64](\"1e-1\")\n}\n", "strings_module"},
+        {"import strings\n\nLIMIT :: strings.parse_int[int](\"42\") ?? 0\n\nmain :: function() int {\n    return LIMIT\n}\n", "compile_time_calls"},
     };
     for (const case_t &one : CASES)
     {

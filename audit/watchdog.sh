@@ -1,10 +1,13 @@
 #!/bin/bash
 # audit/watchdog.sh: one look for stuck work, for either session's periodic check (CLAUDE.md, "Nothing waits on stuck
 # work"). Prints one line per problem, then a summary line; exits 1 when it found a problem.
-#   watchdog.sh [--kill] [--limit SECONDS] [--quiet-minutes N] [LOG...]
+#   watchdog.sh [--kill] [--limit SECONDS] [--long DIRECTORY SECONDS]... [--quiet-minutes N] [LOG...]
 # - an orphan: a Pyco test binary, lldb or debugserver of this project whose parent is launchd, so no runner reads it.
 #   With --kill it is killed;
-# - a long run: a Pyco test binary running past --limit seconds (default 600), whatever its parent;
+# - a long run: a Pyco test binary running past --limit seconds (default 600), whatever its parent. A binary
+#   whose command names a --long DIRECTORY (a long fuzz's scratch directory) is held to that directory's SECONDS,
+#   its driver's own bound, so a long fuzz's process within its rate is not reported (2026-11-20: twice, at 972 s
+#   and 633 s, of processes that take 13 to 54 minutes);
 # - a quiet log: each LOG given (a run's progress log, named in its RUN BEGINS) not written for --quiet-minutes
 #   (default 15) and not ended. A log ends with a line holding "RUN ENDED".
 # Only processes whose command names this project's tree or its sessions' scratchpads are looked at.
@@ -12,10 +15,13 @@ kill_orphans=0
 limit=600
 quiet=15
 logs=()
+long_directories=()
+long_limits=()
 while [ $# -gt 0 ]; do
     case "$1" in
     --kill) kill_orphans=1 ;;
     --limit) limit=$2; shift ;;
+    --long) long_directories+=("$2"); long_limits+=("$3"); shift 2 ;;
     --quiet-minutes) quiet=$2; shift ;;
     *) logs+=("$1") ;;
     esac
@@ -45,9 +51,17 @@ while read -r pid ppid etime command; do
         else
             echo "ORPHAN pid $pid ($name, ran ${age}s): ${command:0:160}"
         fi
-    elif [ "$age" -gt "$limit" ] && [[ "$name" == pyco-* ]]; then
-        problems=$((problems + 1))
-        echo "LONG RUN pid $pid ($name, ${age}s > ${limit}s, parent $ppid): ${command:0:160}"
+    else
+        held=$limit
+        for index in "${!long_directories[@]}"; do
+            case "$command" in
+            *"${long_directories[$index]}"*) held=${long_limits[$index]} ;;
+            esac
+        done
+        if [ "$age" -gt "$held" ] && [[ "$name" == pyco-* ]]; then
+            problems=$((problems + 1))
+            echo "LONG RUN pid $pid ($name, ${age}s > ${held}s, parent $ppid): ${command:0:160}"
+        fi
     fi
 done < <(ps -axo pid=,ppid=,etime=,command=)
 now=$(date +%s)

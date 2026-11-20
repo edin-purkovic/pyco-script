@@ -14,7 +14,8 @@ import os, signal, subprocess, sys, time
 
 sys.dont_write_bytecode = True  # no __pycache__ in the tree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import gate  # noqa: E402
+import installed_gate  # noqa: E402
+gate = installed_gate.load()  # the installed gate (AQ338), else this tree's
 import processes  # noqa: E402
 
 ENDED_AT_THE_HOLD = 3
@@ -30,7 +31,7 @@ if sys.argv[1:] == ["--self-test"]:
     work = tempfile.mkdtemp(prefix="fuzz_run_self_test_")
     tools = os.path.join(work, "tools", "verification")
     os.makedirs(tools)
-    for name in ("fuzz_run.py", "gate.py", "processes.py", "lldb_verdict.sh"):
+    for name in ("fuzz_run.py", "gate.py", "installed_gate.py", "processes.py", "lldb_verdict.sh"):
         shutil.copy(os.path.join(here, name), tools)
     os.makedirs(os.path.join(work, "build", "release", "bin"))
     planted = os.path.join(work, "build", "release", "bin", "pyco-script-spec-tests")

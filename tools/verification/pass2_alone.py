@@ -25,7 +25,8 @@ import time
 sys.dont_write_bytecode = True  # no __pycache__ in the tree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import carry  # noqa: E402
-import gate  # noqa: E402
+import installed_gate  # noqa: E402
+gate = installed_gate.load()  # the installed gate (AQ338), else this tree's
 import processes  # noqa: E402
 
 tree, scratch, seed = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), sys.argv[3]

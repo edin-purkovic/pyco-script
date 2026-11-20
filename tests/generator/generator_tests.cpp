@@ -5,6 +5,9 @@
 #include "cases.h"
 
 #include "differential/differential.h"
+#if PYCO_SCRIPT_COVERAGE
+#include <pyco-script/src/vm/vm.h>
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -442,6 +445,97 @@ static int _by_ratio(const void *first, const void *second)
 
 bool work_ratios_measure = false;
 
+#if PYCO_SCRIPT_COVERAGE
+// 005/11 R4: each row's, built-in's and parser type's count of the programs that dispatched it, counted inside this
+// process as the coverage run's counts are (test.cpp, PYCO_SCRIPT_CODE_COUNTS), by the counts' growth over each input.
+// Its names are the counts file's: a row's, `string_call.<built-in>`, `string_call.parse_int.<T>`.
+struct _program_counts_t
+{
+    core::array_t<uint64_t> before; // the process's counts as the input began: rows, built-ins, parsers
+    core::array_t<uint64_t> programs;
+    uint32_t inputs;
+};
+
+// The process's counts, rows then built-ins then parsers, into `into`.
+static bool _all_counts(core::array_t<uint64_t> *into)
+{
+    core::view_t<const uint64_t> parts[3] = {vm::code_counts(), vm::built_in_counts(), vm::parse_counts()};
+    core::clear(into);
+    for (uint32_t part = 0; part < 3; part++)
+    {
+        for (uint32_t at = 0; at < parts[part].count; at++)
+        {
+            if (!core::push(into, parts[part].data[at]))
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Counts one input: each count that grew since `before` was taken, a program more.
+static bool _count_program(_program_counts_t *counts)
+{
+    core::array_t<uint64_t> now = {.allocator = counts->before.allocator};
+    bool kept = _all_counts(&now) && (counts->programs.count == now.count || core::resize(&counts->programs, now.count));
+    for (uint32_t at = 0; kept && at < now.count && at < counts->before.count; at++)
+    {
+        counts->programs.data[at] += now.data[at] > counts->before.data[at] ? 1 : 0;
+    }
+    counts->inputs++;
+    core::destroy(&now);
+    return kept;
+}
+
+// Writes `<PYCO_SCRIPT_CODE_COUNTS>.programs`: a line `programs N`, then a line per name with its programs, in the
+// counts file's names. Nothing when the variable is not set.
+static bool _write_program_counts(const _program_counts_t *counts)
+{
+    const char *path = getenv("PYCO_SCRIPT_CODE_COUNTS");
+    if (!path)
+    {
+        return true;
+    }
+    char named[1024];
+    snprintf(named, sizeof(named), "%s.programs", path);
+    FILE *file = fopen(named, "w");
+    if (!file)
+    {
+        return false;
+    }
+    fprintf(file, "programs %u\n", counts->inputs);
+    uint32_t rows = vm::code_counts().count;
+    uint32_t built_ins = vm::built_in_counts().count;
+    for (uint32_t at = 0; at < counts->programs.count; at++)
+    {
+        uint64_t programs = counts->programs.data[at];
+        if (at < rows)
+        {
+            core::string_view_t name = bytecode::opcode_info(static_cast<bytecode::opcode_t>(at)).name;
+            fprintf(file, "%.*s %llu\n", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(programs));
+        }
+        else if (at < rows + built_ins)
+        {
+            core::string_view_t name = bytecode::built_in_name(static_cast<bytecode::built_in_t>(at - rows));
+            fprintf(file, "string_call.%.*s %llu\n", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(programs));
+        }
+        else
+        {
+            uint32_t parse = at - rows - built_ins;
+            bool floats = parse >= bytecode::TYPE_COUNT;
+            bytecode::type_t type = static_cast<bytecode::type_t>(parse % bytecode::TYPE_COUNT);
+            if (floats ? bytecode::is_float(type) : bytecode::is_integer(type))
+            {
+                core::string_view_t name = bytecode::type_name(type);
+                fprintf(file, "string_call.%s.%.*s %llu\n", floats ? "parse_float" : "parse_int", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(programs));
+            }
+        }
+    }
+    return fclose(file) == 0;
+}
+#endif
+
 void generated_programs_run_alike(test::context_t *context)
 {
     // R1-R3, R10: generated programs, each under a mask drawn for it, judged by the oracle; a failure printed with its
@@ -461,6 +555,9 @@ void generated_programs_run_alike(test::context_t *context)
     differential::set_work_ratios(work_ratios_measure ? &ratios : nullptr);
     double ratio_most = 0;
     uint32_t ratio_input = UINT32_MAX;
+#if PYCO_SCRIPT_COVERAGE
+    _program_counts_t program_counts = {.before = {.allocator = context->allocator}, .programs = {.allocator = context->allocator}, .inputs = 0};
+#endif
     for (uint32_t input = 0; input < count && sound; input++)
     {
         // Each input is 8 bytes of the run's sequence, which fuzz_one turns into a program and judges.
@@ -473,6 +570,9 @@ void generated_programs_run_alike(test::context_t *context)
         memcpy(data, &word, sizeof(word));
         generator::program_t program = {};
         oracle_report_t report = {};
+#if PYCO_SCRIPT_COVERAGE
+        PYCO_SCRIPT_REQUIRE(context, _all_counts(&program_counts.before));
+#endif
         uint64_t started = test::thread_nanoseconds(clock);
         PYCO_SCRIPT_REQUIRE(context, fuzz_one(context->allocator, data, sizeof(data), &program, &report));
         // The planted slow input (cases.h): the processor spun past the bound, as a hang spins.
@@ -529,9 +629,17 @@ void generated_programs_run_alike(test::context_t *context)
             ratio_input = input;
         }
         _add(&census, &program, &report, taken);
+#if PYCO_SCRIPT_COVERAGE
+        PYCO_SCRIPT_REQUIRE(context, _count_program(&program_counts));
+#endif
         destroy(&report);
         generator::destroy(&program);
     }
+#if PYCO_SCRIPT_COVERAGE
+    PYCO_SCRIPT_CHECK(context, _write_program_counts(&program_counts));
+    core::destroy(&program_counts.before);
+    core::destroy(&program_counts.programs);
+#endif
     test::release_thread_clock(clock);
     differential::set_work_ratios(nullptr);
     _print_census("pyco-script-generator-tests", &census);
@@ -825,6 +933,128 @@ void the_drawn_seeds_write_every_production(test::context_t *context)
     core::destroy(&before);
     core::destroy(&after);
     _every_production(context, most_seed, 400);
+}
+
+// 005/11 R3 (AQ321): every construct of the census written over CENSUS_SEEDS seeds drawn from the run's seed, each
+// CENSUS_PROGRAMS programs drawn as generated_programs_run_alike draws its inputs (8 bytes of the seed's sequence,
+// made a program by fuzz_one's FNV-1a), generation alone. The constructs are required over the seeds together; each
+// one's least count on a seed is printed, the least of all first, so a construct grown thin is seen before a seed
+// draws none of it. No seed is held to a figure: the generator's draws move with each production added.
+void the_census_holds_over_drawn_seeds(test::context_t *context)
+{
+    test::random_t seeds = {.state = test::seed(context)};
+    uint64_t totals[generator::CONSTRUCT_COUNT] = {};
+    uint64_t least[generator::CONSTRUCT_COUNT];
+    for (uint32_t index = 0; index < generator::CONSTRUCT_COUNT; index++)
+    {
+        least[index] = UINT64_MAX;
+    }
+    for (uint32_t which = 0; which < CENSUS_SEEDS; which++)
+    {
+        test::random_t random = {.state = test::next(&seeds)};
+        uint64_t counts[generator::CONSTRUCT_COUNT] = {};
+        for (uint32_t input = 0; input < CENSUS_PROGRAMS; input++)
+        {
+            uint64_t word = test::next(&random);
+            uint8_t data[sizeof(word)];
+            memcpy(data, &word, sizeof(word));
+            uint64_t drawn = 0xCBF29CE484222325ull;
+            for (uint32_t at = 0; at < sizeof(data); at++)
+            {
+                drawn = (drawn ^ data[at]) * 0x100000001B3ull;
+            }
+            test::random_t program_random = {.state = drawn};
+            generator::program_t program = {.allocator = context->allocator};
+            PYCO_SCRIPT_REQUIRE(context, generator::generate(&program_random, generator::DEFAULT_OPTIONS, &program));
+            for (uint32_t index = 0; index < generator::CONSTRUCT_COUNT; index++)
+            {
+                counts[index] += program.constructs[index];
+            }
+            generator::destroy(&program);
+        }
+        for (uint32_t index = 0; index < generator::CONSTRUCT_COUNT; index++)
+        {
+            totals[index] += counts[index];
+            least[index] = counts[index] < least[index] ? counts[index] : least[index];
+        }
+    }
+    uint32_t thinnest = 0;
+    for (uint32_t index = 0; index < generator::CONSTRUCT_COUNT; index++)
+    {
+        thinnest = least[index] < least[thinnest] ? index : thinnest;
+        if (totals[index] == 0)
+        {
+            core::string_view_t name = generator::construct_name(static_cast<generator::construct_t>(index));
+            printf("pyco-script-generator-tests: no program of %u seeds drew %.*s\n", CENSUS_SEEDS, static_cast<int>(name.length), name.data);
+        }
+        PYCO_SCRIPT_CHECK(context, totals[index] > 0);
+    }
+    core::string_view_t name = generator::construct_name(static_cast<generator::construct_t>(thinnest));
+    printf("pyco-script-generator-tests: the census over %u seeds of %u programs from %llu: the least a seed drew, %llu of %.*s; each construct's least:", CENSUS_SEEDS, CENSUS_PROGRAMS,
+           static_cast<unsigned long long>(test::seed(context)), static_cast<unsigned long long>(least[thinnest]), static_cast<int>(name.length), name.data);
+    for (uint32_t index = 0; index < generator::CONSTRUCT_COUNT; index++)
+    {
+        core::string_view_t each = generator::construct_name(static_cast<generator::construct_t>(index));
+        printf("%s %.*s %llu", index == 0 ? "" : ",", static_cast<int>(each.length), each.data, static_cast<unsigned long long>(least[index]));
+    }
+    printf("\n");
+}
+
+const char *chapter_path = nullptr;
+
+// 005/11 R7: a seed's programs of one file, drawn as generated_programs_run_alike draws its inputs (`--seed=N`, its
+// count `--iterations=N`, 500 by default), written as a chapter the bytecode fuzz reads by `--corpus=<directory>`: a
+// heading, then each program in a ```pyco block of its own. A program that imports a module of its own is left out,
+// since a chapter's block is one file. Its form is checked (no program holds a fence line, so each block ends where
+// its program does) and the chapter written to `--chapter=<path>` when given.
+void the_programs_written_as_a_chapter(test::context_t *context)
+{
+    uint64_t seed = test::seed(context);
+    test::random_t random = {.state = seed};
+    uint32_t count = test::iterations(context, 500);
+    core::string_builder_t chapter = {.bytes = {.allocator = context->allocator}};
+    char heading[160];
+    snprintf(heading, sizeof(heading), "# Generated programs: seed %llu's of one file, one block each\n\n", static_cast<unsigned long long>(seed));
+    PYCO_SCRIPT_REQUIRE(context, core::append(&chapter, core::text(heading)));
+    uint32_t written = 0;
+    for (uint32_t input = 0; input < count; input++)
+    {
+        uint64_t word = test::next(&random);
+        uint8_t data[sizeof(word)];
+        memcpy(data, &word, sizeof(word));
+        uint64_t drawn = 0xCBF29CE484222325ull;
+        for (uint32_t at = 0; at < sizeof(data); at++)
+        {
+            drawn = (drawn ^ data[at]) * 0x100000001B3ull;
+        }
+        test::random_t program_random = {.state = drawn};
+        generator::program_t program = {.allocator = context->allocator};
+        PYCO_SCRIPT_REQUIRE(context, generator::generate(&program_random, generator::DEFAULT_OPTIONS, &program));
+        if (program.files.count == 1)
+        {
+            core::string_view_t text = generator::text(&program, 0);
+            bool fenced = false;
+            for (uint32_t at = 0; at + 3 <= text.length && !fenced; at++)
+            {
+                fenced = (at == 0 || text.data[at - 1] == '\n') && memcmp(text.data + at, "```", 3) == 0;
+            }
+            PYCO_SCRIPT_CHECK(context, !fenced);
+            bool ended = text.length > 0 && text.data[text.length - 1] == '\n';
+            PYCO_SCRIPT_REQUIRE(context, core::append(&chapter, core::text("```pyco\n")) && core::append(&chapter, text) && core::append(&chapter, core::text(ended ? "```\n\n" : "\n```\n\n")));
+            written++;
+        }
+        generator::destroy(&program);
+    }
+    printf("pyco-script-generator-tests: a chapter of seed %llu's programs: %u of %u of one file%s%s\n", static_cast<unsigned long long>(seed), written, count, chapter_path ? ", written to " : "", chapter_path ? chapter_path : "");
+    PYCO_SCRIPT_CHECK(context, written > 0);
+    if (chapter_path != nullptr)
+    {
+        FILE *file = fopen(chapter_path, "wb");
+        bool wrote = file != nullptr && fwrite(chapter.bytes.data, 1, chapter.bytes.count, file) == chapter.bytes.count;
+        wrote = file != nullptr && fclose(file) == 0 && wrote;
+        PYCO_SCRIPT_CHECK(context, wrote);
+    }
+    core::destroy(&chapter.bytes);
 }
 
 void every_production_compiles(test::context_t *context)

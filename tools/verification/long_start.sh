@@ -23,7 +23,7 @@ if [ "${1:-}" = --self-test ]; then
     plant() {
         local repository=$1 fail=$2
         mkdir -p "$repository/tools/verification"
-        cp "$HERE"/{long_start.sh,gated.sh,gate.py,carry.py,compare_code.py} "$repository/tools/verification/"
+        cp "$HERE"/{long_start.sh,gated.sh,gate.py,installed_gate.py,carry.py,compare_code.py} "$repository/tools/verification/"
         printf 'import sys\nsys.exit(1)\n' > "$repository/tools/verification/long_fuzzes.py"
         printf '{"version": 3, "configurePresets": [%s]}\n' \
             '{"name": "sanitize", "binaryDir": "${sourceDir}/build/sanitize"}, {"name": "release", "binaryDir": "${sourceDir}/build/release"}, {"name": "fuzz", "binaryDir": "${sourceDir}/build/fuzz"}' \

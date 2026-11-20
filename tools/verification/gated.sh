@@ -14,7 +14,8 @@ WHAT=$2
 GROUP=$3
 LIMIT=$4
 shift 4
-GATE=$(dirname "$0")/gate.py
+# The installed gate (AQ338), else this tree's.
+GATE=$(python3 -I "$(dirname "$0")/installed_gate.py")
 claim=$(python3 -I "$GATE" acquire "$WHAT" "$GROUP" "$LIMIT" $$ "$LOG") || { echo "$(date '+%F %T') NOT STARTED: $WHAT: the gate failed" >> "$LOG"; exit 1; }
 trap 'python3 -I "$GATE" release "$claim"' EXIT
 echo "$(date '+%F %T') begins: $WHAT; level $(sysctl -n kern.memorystatus_vm_pressure_level), swap $(sysctl -n vm.swapusage | awk '{print $6}')" >> "$LOG"

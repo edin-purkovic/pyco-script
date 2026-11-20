@@ -18,6 +18,12 @@ extern uint32_t planted_slow_input;
 // written most often array reference loops (157), bound indexes (143) and lent passed over (122).
 constexpr uint32_t PRODUCTIONS_BOUND = 1100;
 // `--production-needs=N`: every_production_compiles measures N seeds' needs instead of judging (AQ292).
+// the_census_holds_over_drawn_seeds's draw (005/11 R3): its seeds, each the census's own run of its programs, so the
+// figures are the ones generated_programs_run_alike's census gives a seed, without judging a program.
+constexpr uint32_t CENSUS_SEEDS = 6;
+constexpr uint32_t CENSUS_PROGRAMS = 500;
+// `--chapter=<path>` (005/11 R7): where the_programs_written_as_a_chapter writes its chapter, or nullptr.
+extern const char *chapter_path;
 extern uint32_t production_needs_seeds;
 // `--work-ratios`: generated_programs_run_alike gives AQ293's measure, every VM run's ratio over its evaluator's run.
 extern bool work_ratios_measure;
@@ -60,3 +66,5 @@ void the_oracle_reports_each_fault(pyco_script::test::context_t *context);
 void a_refused_message_copy_ends_as_its_trap(pyco_script::test::context_t *context);
 void a_hosted_run_is_held_to_the_oracle(pyco_script::test::context_t *context);
 void the_drawn_seeds_write_every_production(pyco_script::test::context_t *context);
+void the_census_holds_over_drawn_seeds(pyco_script::test::context_t *context);
+void the_programs_written_as_a_chapter(pyco_script::test::context_t *context);

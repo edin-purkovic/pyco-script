@@ -21,19 +21,38 @@
 #   it stops, starting no other preset: a half's own checks with its new rows run alone, as `rows:` alone keeps a stage's
 #   last half's meaning (the table and every preset).
 # The scratch directory holds verify.log, the table's trees, builds and log (table/), the presets' logs
-# (presets/checks/ and presets/rest/), and the watchdog's list of logs in flight (runs_in_flight.txt).
+# (presets/checks/, and the other presets' two halves, presets/rest/ and presets/rest-b/, with presets/alone.log),
+# and the watchdog's list of logs in flight (runs_in_flight.txt).
+# AQ339: the other presets run in two halves at once (fuzz, the longest, in one; the rest in the other), each half's
+# presets holding the `presets` group at limit 2, so beside the table one runs and once it ends two do, within
+# pyco-script's two slots. A suite either half failed while sharing by a load mark or a growth ratio alone
+# (presets.sh's rerun_alone.txt) runs again alone once both halves end, and counts by that run.
+# Every preset records its suites' entries and verdicts (presets_carry.py), merged at the end into presets/store.json,
+# which a later verification gives as PRESETS_CARRY=<store> to carry each suite whose code is the same (11 R13).
 # pyco-script's heavy runs in use, by its one gate (gate.py, AQ159), which every driver, the table's workers and
 # development work take their slots through: its count and what makes it.
 in_use() {
-    python3 -I "$TOOLS/gate.py" used
+    python3 -I "$(python3 -I "$TOOLS/installed_gate.py")" used
 }
-# Whether the other presets' log shows its four suite-running presets' ctest passed, coverage's entry passed, no
-# suite's verdict FAILED and the run ended: `yes` or `no` (AQ299's false pass: since AQ258 ctest leaves out the whole
-# runs of the suites run above, so a suite's FAILED verdict there reached no judgement, as release's core did at 2b).
+# Whether the other presets' logs, its halves' (AQ339), show the four suite-running presets' ctest passed, coverage's
+# entry passed, every run ended, and no suite's verdict FAILED but those run again alone and passed there (the first
+# argument, presets/alone.log: a line `<preset> <suite> <verdict>` a run): `yes` or `no` (AQ299's false pass: since
+# AQ258 ctest leaves out the whole runs of the suites run above, so a suite's FAILED verdict there reached no judgement,
+# as release's core did at 2b).
 rest_passed() {
-    local log=$1
-    if [ "$(grep -cE '^[0-9-]+ [0-9:]+   ctest: 100% tests passed, 0 tests failed out of [0-9]+ ?$' "$log" 2>/dev/null)" = 4 ] && ! grep -qE '^[0-9-]+ [0-9:]+   [a-z-]+: FAILED' "$log" 2>/dev/null &&
-        grep -qE '^[0-9-]+ [0-9:]+   coverage: 100% tests passed, 0 tests failed out of 1$' "$log" 2>/dev/null && tail -1 "$log" 2>/dev/null | grep -qE '^[0-9-]+ [0-9:]+ RUN ENDED$'; then
+    local alone=$1 ctests=0 failed=0 coverage=no ended=yes log count reran other
+    shift
+    for log in "$@"; do
+        count=$(grep -cE '^[0-9-]+ [0-9:]+   ctest: 100% tests passed, 0 tests failed out of [0-9]+ ?$' "$log" 2>/dev/null)
+        ctests=$((ctests + ${count:-0}))
+        count=$(grep -cE '^[0-9-]+ [0-9:]+   [a-z-]+: FAILED' "$log" 2>/dev/null)
+        failed=$((failed + ${count:-0}))
+        grep -qE '^[0-9-]+ [0-9:]+   coverage: 100% tests passed, 0 tests failed out of 1$' "$log" 2>/dev/null && coverage=yes
+        tail -1 "$log" 2>/dev/null | grep -qE '^[0-9-]+ [0-9:]+ RUN ENDED$' || ended=no
+    done
+    reran=$(grep -cE '^[a-z-]+ [a-z-]+ passed' "$alone" 2>/dev/null)
+    other=$(grep -cvE '^[a-z-]+ [a-z-]+ passed' "$alone" 2>/dev/null)
+    if [ "$ctests" = 4 ] && [ "$coverage" = yes ] && [ "$ended" = yes ] && [ "$failed" = "${reran:-0}" ] && [ "${other:-0}" = 0 ]; then
         echo yes
     else
         echo no
@@ -114,9 +133,20 @@ if [ "${1:-}" = self-test ]; then
     # verdict among them does not, though every ctest line passes.
     coverage='2026-11-05 04:30:00   coverage: 100% tests passed, 0 tests failed out of 1'
     printf '%s\n%s\n%s\n%s\n%s\n2026-11-05 04:31:00 RUN ENDED\n' "$pass" "$pass" "$pass" "$pass" "$coverage" > $D/rest
-    [ "$(rest_passed $D/rest)" = yes ] || { echo "verify self-test: FAILED: the other presets with four ctest lines, coverage's and RUN ENDED must pass"; failed=1; }
+    [ "$(rest_passed $D/none $D/rest)" = yes ] || { echo "verify self-test: FAILED: the other presets with four ctest lines, coverage's and RUN ENDED must pass"; failed=1; }
     printf '2026-11-05 04:00:00   core: FAILED (exit 1, stops 0, summary 1): FAIL a_case\n%s\n%s\n%s\n%s\n%s\n2026-11-05 04:31:00 RUN ENDED\n' "$pass" "$pass" "$pass" "$pass" "$coverage" > $D/rest
-    [ "$(rest_passed $D/rest)" = no ] || { echo "verify self-test: FAILED: the other presets with a suite's FAILED verdict must not pass"; failed=1; }
+    [ "$(rest_passed $D/none $D/rest)" = no ] || { echo "verify self-test: FAILED: the other presets with a suite's FAILED verdict must not pass"; failed=1; }
+    # AQ339: two halves' logs together; a FAILED suite run again alone and passed there counts as passed, and one that
+    # failed alone too, or a half that did not end, does not.
+    printf '%s\n%s\n%s\n%s\n2026-11-05 04:31:00 RUN ENDED\n' "$pass" "$pass" "$pass" "$coverage" > $D/half_a
+    printf '2026-11-05 04:00:00   core: FAILED (exit 1, stops 0, summary 1): FAIL a_case: past its 60 s limit\n%s\n2026-11-05 04:33:00 RUN ENDED\n' "$pass" > $D/half_b
+    echo 'fuzz core passed' > $D/alone
+    [ "$(rest_passed $D/alone $D/half_a $D/half_b)" = yes ] || { echo "verify self-test: FAILED: two halves whose one FAILED suite passed alone must pass"; failed=1; }
+    echo 'fuzz core FAILED (exit 1, stops 0, summary 1)' > $D/alone
+    [ "$(rest_passed $D/alone $D/half_a $D/half_b)" = no ] || { echo "verify self-test: FAILED: a suite that failed alone too must not pass"; failed=1; }
+    echo 'fuzz core passed' > $D/alone
+    head -1 $D/half_b > $D/half_c
+    [ "$(rest_passed $D/alone $D/half_a $D/half_c)" = no ] || { echo "verify self-test: FAILED: a half that did not end must not pass"; failed=1; }
     # AQ148 (b): 100 rows, a base build of 8 minutes, 10 rows in 2 minutes: 90 left at 12 s are 18 minutes, worth a
     # worker; with 90 done in the same pace's time, 10 left are 2 minutes, not worth one; pass 1 ended is the columns'.
     { echo '2026-11-10 12:00:00 pass 1 begins: 100 rows'; echo '2026-11-10 12:08:00 [worker 0] pass 1 base build: passed'
@@ -144,6 +174,8 @@ L=$V/verify.log
 T=$V/table/reversions.log
 P1=$V/presets/checks/presets.log
 P2=$V/presets/rest/presets.log
+P2B=$V/presets/rest-b/presets.log
+ALONE=$V/presets/alone.log
 FLIGHT=$V/runs_in_flight.txt
 say() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> $L; }
 # Our crash reports alone, by our binaries' exact names: other projects' pyco-* binaries write reports there too
@@ -151,7 +183,8 @@ say() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> $L; }
 ours() {
     ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -cE '^pyco-script-(runner|core|source|diagnostics|syntax|semantic|ir|bytecode|codegen|spec|vm|api|generator|benchmark|fuzzer|coverage-codes|dependency-check|column-check|config-override-check|float-tables)(-tests|-tests-switch)?-[0-9]{4}-'
 }
-mkdir -p $V/table $V/presets/checks $V/presets/rest
+mkdir -p $V/table $V/presets/checks $V/presets/rest $V/presets/rest-b
+source "$TOOLS/lldb_verdict.sh"
 with_table=$([ $# -gt 0 ] && echo yes || echo no)
 # AQ173: `checks+rows:<keys>` is the table's `rows:<keys>` with no other preset after the checks.
 mode="${1:-}"
@@ -185,7 +218,7 @@ else
     echo $P1 > $FLIGHT
 fi
 say "the checks: the debug preset from empty, then sanitize, every suite and ctest (presets/checks/presets.log), through the gate; in use before them: $(in_use); our footprint $(ours_footprint)"
-PRESETS="debug sanitize" bash $TOOLS/presets.sh $V/presets/checks "$TITLE: the checks" > $V/presets/checks/stdout.log 2>&1
+PRESETS="debug sanitize" PRESETS_STORE=$V/presets/checks/store.json bash $TOOLS/presets.sh $V/presets/checks "$TITLE: the checks" > $V/presets/checks/stdout.log 2>&1
 # The presets driver stamps its lines through a process of its own, which may still be writing when it exits
 # (003-10-3-3b): wait for its last line.
 for second in $(seq 1 60); do
@@ -212,7 +245,7 @@ if [ $with_table = no ]; then
     exit 0
 fi
 # AQ148 (b): the checks' slot goes to the other presets first; the table's held worker joins only after them (below).
-printf '%s\n%s\n' $T $P2 > $FLIGHT
+printf '%s\n%s\n%s\n' $T $P2 $P2B > $FLIGHT
 # The other presets take their slots through the gate, preset by preset, beside the table's workers and any other heavy
 # run of ours (AQ88: they had waited on the long fuzzes' end at 02-1, when the table's end had freed a slot two hours
 # before; AQ159: one count for every run of ours).
@@ -221,8 +254,18 @@ printf '%s\n%s\n' $T $P2 > $FLIGHT
         say "no other preset: checks+rows: (AQ173)"
         exit 0
     fi
-    say "the other presets begin, through the gate; in use before them: $(in_use); our footprint $(ours_footprint)"
-    PRESETS="$REST" bash $TOOLS/presets.sh $V/presets/rest "$TITLE: the other presets, beside the table" > $V/presets/rest/stdout.log 2>&1
+    REST_A=$(echo $REST | tr ' ' '\n' | grep -vx fuzz | tr '\n' ' ')
+    REST_B=$(echo $REST | tr ' ' '\n' | grep -x fuzz | tr '\n' ' ')
+    say "the other presets begin in two halves at once (AQ339), ${REST_A}and ${REST_B:-nothing}, through the gate; in use before them: $(in_use); our footprint $(ours_footprint)"
+    PRESETS="$REST_A" PRESETS_LIMIT=2 PRESETS_SHARED=1 PRESETS_STORE=$V/presets/rest/store.json bash $TOOLS/presets.sh $V/presets/rest "$TITLE: the other presets (${REST_A% }), beside the table" > $V/presets/rest/stdout.log 2>&1 &
+    half_a=$!
+    half_b=""
+    if [ -n "$REST_B" ]; then
+        PRESETS="$REST_B" PRESETS_LIMIT=2 PRESETS_SHARED=1 PRESETS_STORE=$V/presets/rest-b/store.json bash $TOOLS/presets.sh $V/presets/rest-b "$TITLE: the other presets (${REST_B% }), beside the table" > $V/presets/rest-b/stdout.log 2>&1 &
+        half_b=$!
+    fi
+    wait $half_a
+    [ -n "$half_b" ] && wait $half_b
     # Their slot to the table's held worker, when the table still has work a second worker can shorten (AQ148 (b)).
     case "$(second_worker $T)" in
         yes) touch $V/table/join_1; say "join_1 made after the presets: pass 1's rows left outlast a base build; in use: $(in_use); our footprint $(ours_footprint)";;
@@ -258,14 +301,41 @@ if [ -z "$REST" ]; then
     [ "$clean" = yes ]
     exit $?
 fi
-for second in $(seq 1 60); do
-    tail -1 $P2 | grep -qE '^[0-9-]+ [0-9:]+ RUN ENDED$' && break
-    sleep 1
+halves=$P2
+[ -s $P2B ] && halves="$P2 $P2B"
+for log in $halves; do
+    for second in $(seq 1 60); do
+        tail -1 $log | grep -qE '^[0-9-]+ [0-9:]+ RUN ENDED$' && break
+        sleep 1
+    done
 done
-passed=$(cat $P1 $P2 | grep -cE '^[0-9-]+ [0-9:]+   ctest: 100% tests passed, 0 tests failed out of [0-9]+ ?$')
-suites_failed=$(grep -cE '^[0-9-]+ [0-9:]+   [a-z-]+: FAILED' $P2)
-say "the presets: $passed of 6 presets' ctest passed, $suites_failed suite verdicts FAILED in the other presets; $(grep -E '  coverage: (100%|pyco_script coverage: the library|pyco-script-coverage-codes)|crash reports after' $P2 | sed 's/^[0-9-]* [0-9:]* //' | tr '\n' ';')"
-if [ "$passed" != "6" ] || [ "$(rest_passed $P2)" != yes ]; then
+# AQ339: each suite a half failed while sharing by a load mark or a growth ratio alone, run again alone now that
+# both halves have ended, through the gate; its verdict a line of presets/alone.log.
+: > $ALONE
+for list in $V/presets/rest/rerun_alone.txt $V/presets/rest-b/rerun_alone.txt; do
+    [ -s "$list" ] || continue
+    while read -r preset suite; do
+        binary=$TREE/build/$preset/bin/pyco-script-$suite-tests
+        bash $TOOLS/gated.sh $V/presets/alone-gate.log "$preset's $suite suite alone (AQ339)" presets 1 perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 1200 lldb --batch -o "process launch -X false" -k "bt 6" -k quit -- "$binary" --case-times < /dev/null > $V/presets/alone-$preset-$suite.log 2>&1
+        pkill -9 -f "^$binary" 2>/dev/null
+        echo "$preset $suite $(lldb_verdict $V/presets/alone-$preset-$suite.log pyco-script-$suite-tests)" >> $ALONE
+        say "AQ339: $preset's $suite suite, failed while sharing by a load mark or a growth ratio alone, run alone: $(tail -1 $ALONE)"
+    done < "$list"
+done
+# The presets' stores as one, for a later run's PRESETS_CARRY (11 R13).
+python3 -I - $V/presets/store.json $V/presets/checks/store.json $V/presets/rest/store.json $V/presets/rest-b/store.json <<'PYTHON'
+import json, os, sys
+merged = {}
+for path in sys.argv[2:]:
+    if os.path.exists(path):
+        merged.update(json.load(open(path)))
+json.dump(merged, open(sys.argv[1], "w"))
+PYTHON
+say "the presets' store: $V/presets/store.json, $(python3 -I -c "import json, sys; print(len(json.load(open(sys.argv[1]))))" $V/presets/store.json) suites"
+passed=$(cat $P1 $halves | grep -cE '^[0-9-]+ [0-9:]+   ctest: 100% tests passed, 0 tests failed out of [0-9]+ ?$')
+suites_failed=$(cat $halves | grep -cE '^[0-9-]+ [0-9:]+   [a-z-]+: FAILED')
+say "the presets: $passed of 6 presets' ctest passed, $suites_failed suite verdicts FAILED in the other presets, $(grep -c . $ALONE) run again alone; $(cat $halves | grep -E '  coverage: (100%|pyco_script coverage: the library|pyco-script-coverage-codes)|crash reports after' | sed 's/^[0-9-]* [0-9:]* //' | tr '\n' ';')"
+if [ "$passed" != "6" ] || [ "$(rest_passed $ALONE $halves)" != yes ]; then
     say "the presets did not all pass"
     clean=no
 fi

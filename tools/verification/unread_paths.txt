@@ -1,0 +1,13 @@
+# tools/verification/unread_paths.txt (AQ344 (f)): the paths no build, suite or ctest entry reads, as globs from the
+# repository's root, so a cut that changes only these carries its predecessor's results by the two manifests
+# (manifest_carry.py). That tool also refuses any of them that a CMake file, a preset or a source of the tests or the
+# benchmarks names outside a comment: dispatch_check.py, rule_check.py and the other tools ctest runs are refused by it.
+docs/claude/*
+audit/*
+snapshots/*
+benchmarks/README.md
+benchmarks/*-baseline.txt
+tools/verification/*.py
+tools/verification/*.sh
+tools/verification/rows/*
+tools/verification/*.txt

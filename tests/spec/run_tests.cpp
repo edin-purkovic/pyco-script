@@ -398,6 +398,7 @@ static const test::case_t CASES[] = {
     {"compilations_are_the_same_under_any_map_seed", compilations_are_the_same_under_any_map_seed},
     {"ir_survives_mutated_programs", ir_survives_mutated_programs},
     {"bytecode_survives_mutated_programs", bytecode_survives_mutated_programs},
+    {"a_constant_byte_is_placed_by_its_stored_form", a_constant_byte_is_placed_by_its_stored_form},
     {"sources_fuzzed_by_coverage", sources_fuzzed_by_coverage},
     {"a_cost_shape_reaching_no_run_is_caught", a_cost_shape_reaching_no_run_is_caught},
     {"the_source_budget_falls_with_size", the_source_budget_falls_with_size},
@@ -417,7 +418,11 @@ int main(int argument_count, char **arguments)
     int32_t count = 0;
     for (int32_t index = 0; index < argument_count && count < 63; index++)
     {
-        if (index == 0 || !coverage_option(arguments[0], arguments[index]))
+        if (index > 0 && strncmp(arguments[index], "--corpus=", 9) == 0)
+        {
+            set_corpus_directory(arguments[index] + 9);
+        }
+        else if (index == 0 || !coverage_option(arguments[0], arguments[index]))
         {
             passed[count++] = arguments[index];
         }

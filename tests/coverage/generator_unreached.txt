@@ -1,0 +1,4 @@
+# tests/coverage/generator_unreached.txt (005/11 R4): each name the generator's programs dispatch in fewer than
+# 5 of the standing seed's 5,000 in the coverage run, with why, as `<name> <reason>`. pyco-script-coverage-codes
+# fails on such a name not listed here; a row leaves this list only by a decision.
+trap_message a trap with a message ends its program, so only a planted `must(x, message)`, failed `assert(c, message)` or failed result's `must` runs it; the VM suite's every_row_runs_as_the_evaluator_runs_it dispatches it in every coverage run (AQ330)

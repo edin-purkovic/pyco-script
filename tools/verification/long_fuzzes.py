@@ -96,7 +96,7 @@ def coverage_hold_self_test():
     work = tempfile.mkdtemp(prefix="coverage_hold_self_test_")
     tools = os.path.join(work, "tools", "verification")
     os.makedirs(tools)
-    for name in ("coverage_long_runs.sh", "gate.py"):
+    for name in ("coverage_long_runs.sh", "gate.py", "installed_gate.py"):
         shutil.copy(os.path.join(here, name), tools)
     binary = os.path.join(work, "build", "fuzz", "bin", "pyco-script-spec-tests")
     os.makedirs(os.path.dirname(binary))
@@ -193,7 +193,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.dont_write_bytecode = True  # no __pycache__ in the tree
 sys.path.insert(0, HERE)
 import carry  # noqa: E402
-import gate  # noqa: E402
+import installed_gate  # noqa: E402
+gate = installed_gate.load()  # the installed gate (AQ338), else this tree's
 import processes  # noqa: E402
 
 # The builds' tree at carry.ROOT_LENGTH characters (AQ76): a long fuzz's result carries by its binaries' objects, and a
@@ -254,6 +255,26 @@ def flight(add=(), remove=()):
 
 # The threads take the gate one at a time, so a run of a group's processes claims its slots together.
 order = threading.Lock()
+chapter_lock = threading.Lock()
+# The standing seed's (005/11 R7): the bytecode fuzz's long runs take its one-file programs as a chapter of their corpus.
+STANDING_SEED = 20261027
+
+def write_chapter(preset, directory):
+    # The chapter, written once a preset by its own build's generator (`--chapter=`), under the claim of the bytecode
+    # fuzz's first process, before any of them reads it.
+    path = os.path.join(directory, "standing.md")
+    with chapter_lock:
+        if os.path.exists(path):
+            return
+        os.makedirs(directory, exist_ok=True)
+        binary = os.path.join(TREE, "build", preset, "bin", "pyco-script-generator-tests")
+        output = os.path.join(directory, "written.out")
+        with open(output, "w") as out:
+            subprocess.run(["perl", "-e", "alarm 300; exec @ARGV", "lldb", "--batch", "-o", "process launch -X false", "-k", "bt 6", "-k", "quit", "--", binary, f"--seed={STANDING_SEED}", f"--chapter={path}"],
+                           stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+        subprocess.run(["pkill", "-9", "-f", f"^{binary} --seed={STANDING_SEED} --chapter="], capture_output=True)
+        written = next((line.strip() for line in open(output, encoding="utf-8", errors="replace") if "a chapter of seed" in line), "NOT WRITTEN")
+        say(f"{preset}: the standing seed's chapter for the bytecode fuzz's corpus (005/11 R7): {written}")
 
 def group(preset, suite, case, count, limit, size=4):
     # The group's `size` processes, or those owed, PROCESSES at a time, each through the gate.
@@ -263,12 +284,16 @@ def group(preset, suite, case, count, limit, size=4):
     paths = {k: os.path.join(LOGS, f"{preset}_{case}_{k}.log") for k in indices}
     passed = 0
     claims = {}
+    chapters = os.path.join(LOGS, f"chapter_{preset}")
+    extra = [f"--corpus={chapters}"] if case == "bytecode_survives_mutated_programs" else []
     def start(k, seed):
         processes.wait_while_paused(S, say)
         claims[k] = gate.acquire(f"long fuzz {preset} {case} {k}", "long-fuzz", gate.long_limit(LIMIT), os.getpid(), say)
+        if extra:
+            write_chapter(preset, chapters)
         flight(add=[paths[k]])
         say(f"{preset} {case}: process {k} of {size}, {count} inputs, seed {seed}, begins; {memory()}")
-        return subprocess.Popen([sys.executable, "-I", RUNNER, preset, suite, case, str(count), str(limit), paths[k], f"--seed={seed}"], stdin=subprocess.DEVNULL)
+        return subprocess.Popen([sys.executable, "-I", RUNNER, preset, suite, case, str(count), str(limit), paths[k], f"--seed={seed}"] + extra, stdin=subprocess.DEVNULL)
     def finish(k, process):
         status = process.wait()
         gate.release(claims.pop(k))

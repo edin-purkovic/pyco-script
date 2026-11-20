@@ -153,11 +153,18 @@ static bool _runs_alike(const allocator_t *allocator, const ir::program_t *ir, u
 }
 
 // The ladder (R1): the run again under a budget one below its own steps, at them and one above, and a recursion
-// limit one below its depth, at it and one above, each on every engine alike.
-static bool _ladder(const allocator_t *allocator, const ir::program_t *ir, uint32_t entry, const bytecode::verified_program_t *program, uint64_t steps, uint32_t deepest, oracle_report_t *report, oracle_fault_t fault)
+// limit one below its depth, at it and one above, each on every engine alike. A run the budget ended (005/11 R8) has
+// no edge at its steps, which are the budget: its rungs there would each run the whole budget again and give the trap
+// the run gave. It takes instead one budget in the lower half of its steps, drawn from `drawn` (the program's own
+// bytes, so `--input=K` repeats it); its recursion rungs stand.
+static bool _ladder(const allocator_t *allocator, const ir::program_t *ir, uint32_t entry, const bytecode::verified_program_t *program, uint64_t steps, uint32_t deepest, bool budget_ended, uint64_t drawn, oracle_report_t *report,
+                    oracle_fault_t fault)
 {
     bool alike = true;
-    for (uint64_t budget = steps > 1 ? steps - 1 : 1; budget <= steps + 1 && alike; budget++)
+    uint64_t half = steps / 2 > 0 ? steps / 2 : 1;
+    uint64_t lowest = budget_ended ? 1 + drawn % half : steps > 1 ? steps - 1 : 1;
+    uint64_t highest = budget_ended ? lowest : steps + 1;
+    for (uint64_t budget = lowest; budget <= highest && alike; budget++)
     {
         alike = _runs_alike(allocator, ir, entry, program, {.recursion_limit = LIMITS.recursion_limit, .step_budget = budget}, report, fault);
     }
@@ -276,7 +283,13 @@ static bool _level(const allocator_t *allocator, const generator::program_t *pro
             uint32_t frame = bytecode::function(bytecode::program(&generated), function).frame_size;
             report->frame_most = frame > report->frame_most ? frame : report->frame_most;
         }
-        going = _within_bounds(allocator, built, &generated, level, report) && _ladder(allocator, &built->ir, entry, &generated, expected->steps, expected->deepest, report, fault);
+        // The draw for a budget-ended run's one rung: FNV-1a over the program's files.
+        uint64_t drawn = 0xCBF29CE484222325ull;
+        for (uint32_t at = 0; at < program->bytes.count; at++)
+        {
+            drawn = (drawn ^ static_cast<uint8_t>(program->bytes.data[at])) * 0x100000001B3ull;
+        }
+        going = _within_bounds(allocator, built, &generated, level, report) && _ladder(allocator, &built->ir, entry, &generated, expected->steps, expected->deepest, expected->trap == ir::trap_t::budget_exhausted, drawn, report, fault);
     }
     bytecode::destroy(&generated);
     core::destroy(&difference.bytes);

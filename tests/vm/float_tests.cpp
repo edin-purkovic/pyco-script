@@ -82,3 +82,64 @@ void entries_run_in_pycos_float_environment(test::context_t *context)
     bytecode::destroy(&program);
     destroy(&built);
 }
+
+// 005/11 R12 (03-scalars-and-operators.md: a `float64` converted to `float32` past its range at run time gives an
+// infinity of the same sign and never traps): `float(x)` of a parameter, so the row is `convert_float64_to_float32`
+// run on the VM at O0 and optimized, never a constant the checker folds (E0309's). The largest finite float32 stays
+// itself, and a value past it by less than half its last step rounds back to it.
+void a_float64_past_float32s_range_narrows_to_an_infinity(test::context_t *context)
+{
+    static const char NARROW[] = "narrow :: function(x float64) float {\n    return float(x)\n}\n\nmain :: function() int {\n    return 0\n}\n";
+    struct
+    {
+        float64_t value;
+        uint64_t bits; // the float32 result's
+    } const CASES[] = {
+        {1.0e300, 0x7F800000},
+        {-1.0e300, 0xFF800000},
+        {3.5e38, 0x7F800000},
+        {-3.5e38, 0xFF800000},
+        {1.7976931348623157e308, 0x7F800000},
+        {-1.7976931348623157e308, 0xFF800000},
+        {3.4028234663852886e38, 0x7F7FFFFF},
+        {3.4028235e38, 0x7F7FFFFF},
+        {-3.4028234663852886e38, 0xFF7FFFFF},
+    };
+    for (uint32_t optimized = 0; optimized < 2; optimized++)
+    {
+        built_program_t built = {};
+        bytecode::verified_program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, generate_text(context, NARROW, optimized != 0, false, &built, &program));
+        uint32_t narrow = function_named(&program, "narrow");
+        PYCO_SCRIPT_REQUIRE(context, narrow != UINT32_MAX);
+        bool narrowed = false;
+        bytecode::function_t function = bytecode::function(bytecode::program(&program), narrow);
+        for (uint32_t at = 0, words = 0; at < function.code.count && !narrowed; at += words)
+        {
+            bytecode::instruction_t instruction = {};
+            words = 0;
+            if (!bytecode::decode(function.code.data, function.code.count, at, &instruction, &words) || words == 0)
+            {
+                break;
+            }
+            narrowed = instruction.opcode == bytecode::opcode_t::convert_float64_to_float32;
+        }
+        PYCO_SCRIPT_CHECK(context, narrowed);
+        vm::context_t machine = {};
+        PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+        for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(CASES); index++)
+        {
+            const uint64_t argument[1] = {core::to_bits<float64_t>(CASES[index].value)};
+            uint64_t result = 0;
+            vm::ran_t ran = vm::run(&machine, &program, narrow, {argument, 1}, &result);
+            if (ran != vm::ran_t::returned || result != CASES[index].bits)
+            {
+                printf("a float64 narrowed: %.17g gave 0x%08llX, not 0x%08llX (%s)\n", CASES[index].value, static_cast<unsigned long long>(result), static_cast<unsigned long long>(CASES[index].bits), optimized != 0 ? "optimized" : "O0");
+            }
+            PYCO_SCRIPT_CHECK(context, ran == vm::ran_t::returned && result == CASES[index].bits);
+        }
+        vm::destroy(&machine);
+        bytecode::destroy(&program);
+        destroy(&built);
+    }
+}

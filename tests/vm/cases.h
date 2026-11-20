@@ -122,6 +122,8 @@ void an_entry_is_timed(pyco_script::test::context_t *context);
 
 // float_tests.cpp: each entry in Pyco Script's float environment, whatever the host's, and the host's back after it.
 void entries_run_in_pycos_float_environment(pyco_script::test::context_t *context);
+// And a float64 past float32's range narrowed at run time: an infinity of its sign, never a trap (005/11 R12).
+void a_float64_past_float32s_range_narrows_to_an_infinity(pyco_script::test::context_t *context);
 
 // assert_tests.cpp: what `--deliberate-<what>` runs, a verified block changed in place so the VM's debug net traps:
 // `unknown-code`, `unknown-extended-code`, `noncanonical-immediate` or `noncanonical-result`. Returns only in a build

@@ -4,7 +4,13 @@
 # time limit and --case-times, the VM suite's figures, the parser's, the checker's, the builder's and codegen's stacks
 # at the nesting limit, then ctest. debug, dev, release, sanitize, then debug-switch (plans/003 09 R1), which runs the
 # suites linking vm::run, from nm, and their ctest entries, then fuzz (plans/003 10 R16), then coverage's one entry.
-# One preset at a time, alone (CLAUDE.md: they time things).
+# One preset at a time, alone (CLAUDE.md: they time things); or, as verify.sh runs the other presets in two halves at
+# once (AQ339), PRESETS_LIMIT=2 lets the `presets` group hold two slots, and PRESETS_SHARED=1 marks a suite that failed
+# while sharing by a load mark or a growth ratio alone: its `<preset> <suite>` goes to rerun_alone.txt in the log
+# directory, and verify.sh runs it alone before it counts (CLAUDE.md, the second amendment of 2026-11-03).
+# PRESETS_CARRY=<store> carries a suite whose code is the same as at the store's passed run (presets_carry.py, AQ72's
+# comparison: plans/005-data 12's "Narrowed", 11 R13), its line `<suite>: CARRIED from <label> (...): passed`, and
+# PRESETS_STORE=<store> records each suite's entry and verdict, so the next presets run may carry from this one.
 # Usage: bash tools/verification/presets.sh <log directory> <title> [suite argument...], e.g. --case-seconds=0.
 # SUITES="api ..." runs those suites alone, without the stacks, and CTEST_REGEX limits ctest to its entries.
 # PRESETS="debug" or PRESETS="dev ... coverage" runs those presets alone, in the order above (verify.sh's two parts:
@@ -55,7 +61,7 @@ chosen=" ${PRESETS:-debug dev release sanitize debug-switch fuzz coverage} "
 echo "RUN BEGINS: the presets,$chosen$TITLE, this log; $(tail -1 "$LOGS/preflight.log"); suites given --case-times ${extra[*]:-}"
 echo "crash reports before: $(ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -cE '^pyco-script-(runner|core|source|diagnostics|syntax|semantic|ir|bytecode|codegen|spec|vm|api|generator|benchmark|fuzzer|coverage-codes|dependency-check|column-check|config-override-check|float-tables)(-tests|-tests-switch)?-[0-9]{4}-')"
 # The gate's slot for the preset running, the claim's path while one is held; the gate's waits go to presets.log.
-GATE=$PWD/tools/verification/gate.py
+GATE=$(python3 -I "$PWD/tools/verification/installed_gate.py")  # the installed gate (AQ338), else the tree's
 claim=""
 give() {
     [ -n "$claim" ] && python3 -I "$GATE" release "$claim"
@@ -63,9 +69,22 @@ give() {
 }
 take() {
     give
-    claim=$(python3 -I "$GATE" acquire "the $1 preset" presets 1 $$ "$LOGS/presets.log") || { echo "$1: the gate failed"; exit 1; }
+    claim=$(python3 -I "$GATE" acquire "the $1 preset" presets "${PRESETS_LIMIT:-1}" $$ "$LOGS/presets.log") || { echo "$1: the gate failed"; exit 1; }
 }
 trap give EXIT
+# Whether a suite's log failed by a load mark or a growth ratio alone (AQ339): every FAIL line a time limit or a growth
+# ratio's; or, with none, a stop by SIGALRM or SIGKILL, or no summary and no other stop. A crash or any other FAIL is not.
+load_or_growth_only() {
+    local log=$1 fails
+    fails=$(grep -E '^FAIL ' "$log")
+    if [ -n "$fails" ]; then
+        ! echo "$fails" | grep -qvE 'past its|passed its time limit|TIMED OUT|not linear'
+        return $?
+    fi
+    grep -qE 'stop reason = signal (SIGALRM|SIGKILL)' "$log" && return 0
+    grep -q 'stop reason' "$log" && return 1
+    ! grep -qE 'pyco-script-[a-z-]+-tests: [0-9]+ cases' "$log"
+}
 for preset in debug dev release sanitize debug-switch fuzz; do
     [[ "$chosen" == *" $preset "* ]] || continue
     take "$preset"
@@ -93,9 +112,24 @@ for preset in debug dev release sanitize debug-switch fuzz; do
         echo "  the suites linking vm::run: $suites"
     fi
     for suite in $suites; do
+        if [ -n "${PRESETS_CARRY:-}" ] && carried=$(python3 -I tools/verification/presets_carry.py check "$PRESETS_CARRY" "build/$preset" "$preset" "$suite" --case-times ${extra[@]+"${extra[@]}"}); then
+            echo "  $suite: $carried"
+            if [ -n "${PRESETS_STORE:-}" ]; then
+                python3 -I tools/verification/presets_carry.py record "$PRESETS_STORE" "build/$preset" "$preset" "$suite" passed "$(echo "$carried" | sed -E 's/^CARRIED from (.*) \(alike.*$/\1/')" --case-times ${extra[@]+"${extra[@]}"}
+            fi
+            continue
+        fi
         perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 1200 lldb --batch -o "process launch -X false" -k "bt 6" -k quit -- "build/$preset/bin/pyco-script-$suite-tests" --case-times ${extra[@]+"${extra[@]}"} < /dev/null > "$LOGS/$preset-$suite.log" 2>&1
         line=$(grep -E "^FAIL|pyco-script-$suite-tests: [0-9]+ cases|pyco-script-$suite-tests: peak memory |pyco-script-$suite-tests: 464|stop reason|PYCO_SCRIPT_ASSERT|past its" "$LOGS/$preset-$suite.log" | head -9 | tr '\n' ' ')
-        echo "  $suite: $(lldb_verdict "$LOGS/$preset-$suite.log" "pyco-script-$suite-tests"): $line"
+        verdict=$(lldb_verdict "$LOGS/$preset-$suite.log" "pyco-script-$suite-tests")
+        echo "  $suite: $verdict: $line"
+        if [ -n "${PRESETS_STORE:-}" ]; then
+            python3 -I tools/verification/presets_carry.py record "$PRESETS_STORE" "build/$preset" "$preset" "$suite" "$verdict" "$TITLE" --case-times ${extra[@]+"${extra[@]}"}
+        fi
+        if [ "${PRESETS_SHARED:-}" = 1 ] && [[ "$verdict" == FAILED* ]] && load_or_growth_only "$LOGS/$preset-$suite.log"; then
+            echo "$preset $suite" >> "$LOGS/rerun_alone.txt"
+            echo "  $suite: failed while sharing by a load mark or a growth ratio alone: it reruns alone before it counts (AQ339)"
+        fi
         # A case past half the preset's limit, said by the runner under --case-times (AQ220), repeated here so a
         # half's checks show it before a stage's presets find a case past the whole limit.
         grep 'NEARING ITS LIMIT' "$LOGS/$preset-$suite.log" | sed "s/^/  $suite: /"

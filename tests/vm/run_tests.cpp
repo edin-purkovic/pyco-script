@@ -80,6 +80,7 @@ static const test::case_t CASES[] = {
     {"fib_30_is_timed", fib_30_is_timed},
     {"an_entry_is_timed", an_entry_is_timed},
     {"entries_run_in_pycos_float_environment", entries_run_in_pycos_float_environment},
+    {"a_float64_past_float32s_range_narrows_to_an_infinity", a_float64_past_float32s_range_narrows_to_an_infinity},
     {"step_costs_are_measured_when_asked", step_costs_are_measured_when_asked},
 };
 

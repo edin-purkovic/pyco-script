@@ -240,6 +240,15 @@ if(NOT PYCO_SCRIPT_VM_SWITCH_DISPATCH AND NOT MSVC AND CMAKE_BUILD_TYPE MATCHES 
     endif()
 endif()
 
+# Every rule of the bytecode verifier held (005/11 R5, tools/verification/rule_check.py): expected by an aimed kind of
+# the bytecode fuzz or named by a case of the bytecode suite, read from the sources at each run, so a rule added with
+# neither fails here; and the tool's self-test, a planted rule held by neither refused. Where Python is found.
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND)
+    add_test(NAME pyco-script-rules-held COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/rule_check.py" "${PROJECT_SOURCE_DIR}")
+    add_test(NAME pyco-script-rules-held-self-test COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/rule_check.py" --self-test)
+endif()
+
 # The runner's failure path, end to end: a deliberately failing case must end the real process with exit code 1 and
 # report the case, the file and the line. A script checks it rather than WILL_FAIL, which would pass on any nonzero
 # exit, a usage error or a crash included.
@@ -644,4 +653,7 @@ if(PYCO_SCRIPT_COVERAGE)
             "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
             -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_coverage.cmake")
     set_tests_properties(pyco-script-coverage PROPERTIES TIMEOUT 7200)
+    # R4's check (005/11) on files it plants: a name thin and unlisted fails, listed passes, a short run fails.
+    add_test(NAME pyco-script-coverage-codes-self-test COMMAND pyco-script-coverage-codes --self-test)
+    set_tests_properties(pyco-script-coverage-codes-self-test PROPERTIES ENVIRONMENT "LLVM_PROFILE_FILE=${CMAKE_BINARY_DIR}/coverage-codes-self-test.profraw")
 endif()

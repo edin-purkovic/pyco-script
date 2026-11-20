@@ -54,17 +54,20 @@
 #   said to the log (or stderr), then prints the claim's path; `release <claim>`; `used`: the count and what makes it;
 #   `pause`, `unpause`, `hold`, `hold now`, `unhold`, `ends`; `total <N>` or `total clear` (the total every claimant
 #   reads); `ceiling <N>` or `ceiling clear` (1 or 2, AQ343); `long-limit <N>` or `clear`, `long-limit-of <default>`
-#   (the limit now, printed); `self-test`: plants test binaries, builds, compiles and
+#   (the limit now, printed); `install` (AQ338: this copy's self-test, then the copy installed beside the gate's state,
+#   which every claimant runs through installed_gate.py); `self-test`: plants test binaries, builds, compiles and
 #   development runs, held and not, and prints `gate self-test: passed` and exits 0, or names each failure and exits 1.
-import fcntl, json, os, re, signal, subprocess, sys, tempfile, time
+import fcntl, hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DIRECTORY = "/private/tmp/claude-501/pyco-script-gate"
 # The repository, the scratchpads of the sessions working in it (both share this prefix), and the tree this file is in
-# (a frozen copy's).
+# (a frozen copy's) when it is in one: the copy installed beside the gate's state (AQ338) is in none, and its parent's
+# parent, /private/tmp, holds other projects' runs.
+_TREE = os.path.realpath(os.path.join(HERE, "..", ".."))
 ROOTS = ["/path/to/pyco-script/",
-         "/private/tmp/claude-501/-path-to-pyco-script/",
-         os.path.realpath(os.path.join(HERE, "..", "..")) + "/"]
+         "/private/tmp/claude-501/-path-to-pyco-script/"] + \
+        ([_TREE + "/"] if os.path.exists(os.path.join(_TREE, "tools", "verification", "gated.sh")) else [])
 TEST = re.compile(r"/pyco-script-[a-z-]+-tests(-switch)?$")
 COMPILERS = {"c++", "cc", "clang", "clang++", "ld", "ar", "ranlib", "libtool"}
 
@@ -96,9 +99,10 @@ def _ceiling():
     return 1
 
 # Whether a claim of `group` may be made at pressure `level` (sysctl's figure, as a string): within the ceiling, and at
-# 1 alone for a group that records a number.
+# 1 alone for a group that records a number. The level is one the system gives, 1 or 2 here (AQ344 (c)): any other
+# figure, a 0 or a 3 that no system gives, is refused, never read as within the ceiling.
 def _level_admits(level, group):
-    if not level.isdigit():
+    if level not in ("1", "2"):
         return False
     return int(level) <= (1 if group in TIMED_GROUPS else _ceiling())
 
@@ -234,8 +238,10 @@ class _locked:
 
 def pressure():
     # PYCO_SCRIPT_GATE_LEVEL stands for the machine's level in the self-test's own runs (gated.sh's case), so its
-    # verdict is the gate's and not the machine's (AQ343: at level 2 the case had waited out its 30 s).
-    level = os.environ.get("PYCO_SCRIPT_GATE_LEVEL") or subprocess.run(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"], capture_output=True, text=True).stdout.strip()
+    # verdict is the gate's and not the machine's (AQ343: at level 2 the case had waited out its 30 s); read only in a
+    # gate of its own, never the installed one's directory (AQ344 (b)), so no variable set gets a real claim past it.
+    planted = os.path.realpath(_gate()) != os.path.realpath(DIRECTORY)
+    level = (os.environ.get("PYCO_SCRIPT_GATE_LEVEL") if planted else None) or subprocess.run(["sysctl", "-n", "kern.memorystatus_vm_pressure_level"], capture_output=True, text=True).stdout.strip()
     used = re.search(r"used = ([0-9.]+)M", subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True).stdout)
     return level, float(used.group(1)) if used else 0.0
 
@@ -386,8 +392,10 @@ def _acquire(what, group, limit, holder, say, stop, read, sleep, clock, mine):
             _record(readings, (now, level, swap))
             earlier = [reading for reading in readings if 60 <= now - reading[0] <= 900]
             refused = _refusal(group, limit, live, used, said)
+            # A waiter goes first only when it could claim now, the level included (AQ344 (d)): a timed waiter at level
+            # 2 holds no later claim the level admits back, as one held every other at 15:13 on 2026-11-20.
             ahead = [waiter for waiter in _waiters(now) if _goes_first(waiter, group, mine[0]) and
-                     _refusal(waiter["group"], waiter["limit"], live, used, said) is None]
+                     _refusal(waiter["group"], waiter["limit"], live, used, said) is None and _level_admits(level, waiter["group"])]
             if refused:
                 reason = refused
             elif ahead:
@@ -650,6 +658,29 @@ def self_test():
         level[0] = "4"
         if quick("a claim at level 4 under the ceiling 2", "dev", 2, holder.pid) is not None:
             failures.append("a claim must not be made at pressure level 4")
+        # AQ344 (c): a figure the system does not give is no level within the ceiling.
+        for figure in ("0", "3", ""):
+            level[0] = figure
+            if quick(f"a claim at the figure {figure!r} under the ceiling 2", "dev", 2, holder.pid, rounds=1) is not None:
+                failures.append(f"a claim must not be made at a pressure figure the system does not give, {figure!r}")
+        # AQ344 (d): a timed waiter the level refuses, registered first, goes before no claim the level admits.
+        level[0] = "2"
+        folder = os.path.join(_gate(), "waiters")
+        os.makedirs(folder, exist_ok=True)
+        planted_waiter = os.path.join(folder, f"{int(clock[0] * 1000) - 5000:016d}-{holder.pid}-1.json")
+        json.dump({"what": "a timed waiter at level 2", "group": "timed", "limit": 1, "holder": holder.pid, "started": _started(holder.pid), "polled": clock[0]}, open(planted_waiter, "w"))
+        said.clear()
+        behind = quick("a claim behind a timed waiter at level 2", "dev", 2, holder.pid, rounds=1)
+        if behind is None:
+            failures.append(f"a timed waiter the level refuses must not hold back a claim it admits: {said[-1:]}")
+        else:
+            os.remove(behind)
+        os.remove(planted_waiter)
+        # AQ344 (a): swap grown is refused at level 2 under the ceiling too, as at 1.
+        advance(120)
+        swap[0] += 100.0
+        if quick("a claim at level 2 with swap grown", "dev", 2, holder.pid, rounds=1) is not None:
+            failures.append("a claim must not be made at level 2 while swap grew, whatever the ceiling")
         os.remove(os.path.join(_gate(), "ceiling"))
         level[0] = "1"
         advance(120)
@@ -776,9 +807,37 @@ def self_test():
     print("gate self-test: " + ("passed" if not failures else f"{len(failures)} failed"))
     return 1 if failures else 0
 
+# AQ338: the gate every claimant runs is one installed copy, `<gate>/gate.py` beside the gate's state, so a run started on
+# older bytes is judged by the newest rules and not its own tree's (005-10-2: stage 09's long fuzzes, on 3391357's gate,
+# took a slot ahead of the whole cut's waiters). `install`, from a tree's copy, runs that copy's self-test and installs it
+# once it passes, recording its sha256 and source in `<gate>/installed`; installed_gate.py gives every claimant its path.
+def install():
+    source = os.path.abspath(__file__)
+    if os.path.realpath(HERE) == os.path.realpath(_gate()):
+        print("gate: install runs from a tree's copy, never the installed one")
+        return 1
+    test = subprocess.run([sys.executable, "-I", source, "self-test"], capture_output=True, text=True)
+    if test.returncode != 0 or "gate self-test: passed" not in test.stdout:
+        print(test.stdout[-2000:] + test.stderr[-1000:])
+        print(f"gate: {source} not installed: its self-test did not pass")
+        return 1
+    os.makedirs(_gate(), exist_ok=True)
+    target = os.path.join(_gate(), "gate.py")
+    with _locked():
+        shutil.copyfile(source, target + ".new")
+        os.replace(target + ".new", target)
+        digest = hashlib.sha256(open(target, "rb").read()).hexdigest()
+        with open(os.path.join(_gate(), "installed.new"), "w") as out:
+            out.write(f"{digest} {source} {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+        os.replace(os.path.join(_gate(), "installed.new"), os.path.join(_gate(), "installed"))
+    print(f"gate: installed {target} from {source}, sha256 {digest}, its self-test passed")
+    return 0
+
 def main(arguments):
     if arguments == ["self-test"]:
         return self_test()
+    if arguments == ["install"]:
+        return install()
     if len(arguments) in (5, 6) and arguments[0] == "acquire":
         path = acquire(arguments[1], arguments[2], int(arguments[3]), int(arguments[4]), _say_to(arguments[5] if len(arguments) == 6 else None))
         print(path)
@@ -863,7 +922,7 @@ def main(arguments):
         except FileNotFoundError:
             pass
         return 0
-    sys.stderr.write("usage: gate.py acquire <what> <group> <limit> <holder pid> [<log>] | release <claim> | used | held <group> | ceiling <N>|clear | pause | unpause | hold | hold now | unhold | ends | long-limit <N>|clear | long-limit-of <default> | self-test\n")
+    sys.stderr.write("usage: gate.py acquire <what> <group> <limit> <holder pid> [<log>] | release <claim> | used | install | held <group> | ceiling <N>|clear | pause | unpause | hold | hold now | unhold | ends | long-limit <N>|clear | long-limit-of <default> | self-test\n")
     return 2
 
 if __name__ == "__main__":

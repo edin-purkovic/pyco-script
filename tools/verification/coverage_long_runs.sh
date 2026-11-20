@@ -31,7 +31,7 @@ BLOCK_INPUTS=$2
 SOURCE_INPUTS=$3
 FLIGHT=$4
 LOG=$W/step2.log
-GATE=$TREE/tools/verification/gate.py
+GATE=$(python3 -I "$TREE/tools/verification/installed_gate.py")  # the installed gate (AQ338), else the tree's
 LIMIT=${LONG_RUN_LIMIT:-1}
 # The two targets one after the other, four processes each (CLAUDE.md, the amendment of 2026-10-28: swap grew during
 # 10-3-3's shared long fuzzes, so the next shared run uses fewer processes): with no TARGETS given, this script runs

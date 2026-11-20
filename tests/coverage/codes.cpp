@@ -6,16 +6,31 @@
 // that no process dispatched, after naming them: the coverage run's suites name a case for each row the fuzzes may
 // miss, so a row undispatched is a case lost or a row no program reaches, never a draw of the generator's.
 //
-//   pyco-script-coverage-codes <counts file>...
+// With `--programs=<file>` (005/11 R4), the generator's own reach: each name's count of the generated programs that
+// dispatched it, counted inside its process (generator_tests.cpp, `<counts file>.programs`). It fails when that run
+// had fewer than GENERATED_PROGRAMS_LEAST programs, and on a name fewer than REACHED_LEAST programs dispatched unless
+// `--unreached=<file>` lists it with its reason (a line `<name> <reason>`, `#` a comment), and on a listed name that
+// names nothing; it prints the names under THIN_UNDER as thin, and each listed name with its count and reason.
+//
+//   pyco-script-coverage-codes [--programs=<file> --unreached=<file>] <counts file>...
+//   pyco-script-coverage-codes --self-test   (R4's check on files it plants: a thin name unlisted fails, listed passes)
 
 #include <pyco-script/src/bytecode/bytecode.h>
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 using namespace pyco_script;
 
 constexpr uint32_t _ROWS_MOST = 512; // two pages of 256 codes
+// R4's figures (the auditor's ruling on 005-11's reading): the run the reading found 22 rows at none over (3,000
+// programs of six seeds' 500), the floor under which a name fails unless listed, and the line under which it is thin.
+constexpr uint32_t GENERATED_PROGRAMS_LEAST = 3000;
+constexpr uint64_t REACHED_LEAST = 5;
+constexpr uint64_t THIN_UNDER = 10;
+constexpr uint32_t _LISTED_MOST = 512;
 
 // The row of the table named `name`; false when none is.
 static bool _row_named(const char *name, uint32_t *row)
@@ -115,18 +130,204 @@ static bool _add_file(const char *path, uint64_t *counts, uint64_t *built_ins, u
     return kept;
 }
 
+// Whether `name` is a row's, a built-in's or a parser type's, as a counts file names them.
+static bool _known(const char *name)
+{
+    uint32_t found = 0;
+    return _parse_named(name, &found) || _built_in_named(name, &found) || _row_named(name, &found);
+}
+
+// The names `--unreached=` lists, each with its reason.
+struct _listed_t
+{
+    char name[128];
+    char reason[256];
+    bool seen; // in the programs file
+};
+
+// R4: the generator's programs file against the list; false when the run fails it, each failure printed.
+static bool _generator_reach(const char *programs_path, const char *unreached_path)
+{
+    static _listed_t listed[_LISTED_MOST];
+    uint32_t listed_count = 0;
+    bool whole = true;
+    FILE *file = fopen(unreached_path, "r");
+    if (!file)
+    {
+        printf("pyco-script-coverage-codes: FAILED: %s cannot be read\n", unreached_path);
+        return false;
+    }
+    char line[512];
+    while (fgets(line, sizeof(line), file))
+    {
+        char name[128];
+        int consumed = 0;
+        if (line[0] == '#' || sscanf(line, "%127s %n", name, &consumed) != 1)
+        {
+            continue;
+        }
+        if (listed_count == _LISTED_MOST || !_known(name))
+        {
+            printf("pyco-script-coverage-codes: FAILED: %s lists %s, %s\n", unreached_path, name, listed_count == _LISTED_MOST ? "past the most it may" : "which names no row, built-in or parser's type");
+            whole = false;
+            continue;
+        }
+        _listed_t *entry = &listed[listed_count++];
+        snprintf(entry->name, sizeof(entry->name), "%s", name);
+        snprintf(entry->reason, sizeof(entry->reason), "%s", line + consumed);
+        entry->reason[strcspn(entry->reason, "\n")] = 0;
+        entry->seen = false;
+    }
+    fclose(file);
+    file = fopen(programs_path, "r");
+    unsigned long long programs = 0;
+    if (!file || !fgets(line, sizeof(line), file) || sscanf(line, "programs %llu", &programs) != 1)
+    {
+        printf("pyco-script-coverage-codes: FAILED: %s cannot be read as the generator's programs\n", programs_path);
+        if (file)
+        {
+            fclose(file);
+        }
+        return false;
+    }
+    if (programs < GENERATED_PROGRAMS_LEAST)
+    {
+        printf("pyco-script-coverage-codes: FAILED: the generator's run gave %llu programs, under the %u R4 counts over\n", programs, GENERATED_PROGRAMS_LEAST);
+        whole = false;
+    }
+    uint32_t names = 0;
+    uint32_t short_of = 0;
+    printf("pyco-script-coverage-codes: the generator's thin names (under %llu of its %llu programs):", static_cast<unsigned long long>(THIN_UNDER), programs);
+    while (fgets(line, sizeof(line), file))
+    {
+        char name[128];
+        unsigned long long count = 0;
+        if (sscanf(line, "%127s %llu", name, &count) != 2 || !_known(name))
+        {
+            printf("\npyco-script-coverage-codes: FAILED: %s: a line naming no row of the table: %s", programs_path, line);
+            whole = false;
+            continue;
+        }
+        names++;
+        _listed_t *entry = nullptr;
+        for (uint32_t at = 0; at < listed_count && entry == nullptr; at++)
+        {
+            entry = strcmp(listed[at].name, name) == 0 ? &listed[at] : nullptr;
+        }
+        if (entry != nullptr)
+        {
+            entry->seen = true;
+        }
+        if (count < THIN_UNDER)
+        {
+            printf(" %s %llu%s", name, count, entry != nullptr ? " (listed)" : count < REACHED_LEAST ? " (UNLISTED)" : "");
+        }
+        short_of += count < REACHED_LEAST && entry == nullptr ? 1 : 0;
+    }
+    fclose(file);
+    printf("\n");
+    for (uint32_t at = 0; at < listed_count; at++)
+    {
+        printf("pyco-script-coverage-codes: listed: %s: %s%s\n", listed[at].name, listed[at].reason, listed[at].seen ? "" : " (not in the programs file)");
+    }
+    if (short_of > 0)
+    {
+        printf("pyco-script-coverage-codes: FAILED: %u name(s) dispatched by fewer than %llu of the generator's programs and not listed (R4)\n", short_of, static_cast<unsigned long long>(REACHED_LEAST));
+    }
+    printf("pyco-script-coverage-codes: the generator's %llu programs over %u names: %u listed, %u short of %llu unlisted\n", programs, names, listed_count, short_of, static_cast<unsigned long long>(REACHED_LEAST));
+    return whole && short_of == 0 && names > 0;
+}
+
+// Writes `text` to `path`; false when it can't.
+static bool _plant(const char *path, const char *text)
+{
+    FILE *file = fopen(path, "w");
+    bool written = file != nullptr && fputs(text, file) >= 0;
+    return file != nullptr && fclose(file) == 0 && written;
+}
+
+// `--self-test` (R4): a programs file of 3,000 programs, `add_int8` at 2 and `add_int16` at 9, against a list that
+// holds neither (fails), one that holds add_int8 (passes, add_int16 thin but over the floor), and a run of 100 programs
+// (fails); and a list naming no row (fails). Its files go to TMPDIR, removed after.
+static int _self_test()
+{
+    const char *directory = getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";
+    char programs[1024];
+    char few[1024];
+    char empty[1024];
+    char listed[1024];
+    char wrong[1024];
+    snprintf(programs, sizeof(programs), "%s/pyco-script-coverage-codes-programs-%d.txt", directory, static_cast<int>(getpid()));
+    snprintf(few, sizeof(few), "%s/pyco-script-coverage-codes-few-%d.txt", directory, static_cast<int>(getpid()));
+    snprintf(empty, sizeof(empty), "%s/pyco-script-coverage-codes-empty-%d.txt", directory, static_cast<int>(getpid()));
+    snprintf(listed, sizeof(listed), "%s/pyco-script-coverage-codes-listed-%d.txt", directory, static_cast<int>(getpid()));
+    snprintf(wrong, sizeof(wrong), "%s/pyco-script-coverage-codes-wrong-%d.txt", directory, static_cast<int>(getpid()));
+    bool planted = _plant(programs, "programs 3000\nadd_int8 2\nadd_int16 9\nadd_int32 400\n") && _plant(few, "programs 100\nadd_int32 100\n") && _plant(empty, "# nothing listed\n") &&
+                   _plant(listed, "add_int8 a reason\n") && _plant(wrong, "no_such_row a reason\n");
+    int failed = planted ? 0 : 1;
+    if (planted && _generator_reach(programs, empty))
+    {
+        printf("pyco-script-coverage-codes self-test: FAILED: a name at 2 of 3000 programs, unlisted, must fail\n");
+        failed = 1;
+    }
+    if (planted && !_generator_reach(programs, listed))
+    {
+        printf("pyco-script-coverage-codes self-test: FAILED: a name at 2 of 3000 programs, listed, must pass\n");
+        failed = 1;
+    }
+    if (planted && _generator_reach(few, empty))
+    {
+        printf("pyco-script-coverage-codes self-test: FAILED: a run of 100 programs must fail\n");
+        failed = 1;
+    }
+    if (planted && _generator_reach(programs, wrong))
+    {
+        printf("pyco-script-coverage-codes self-test: FAILED: a list naming no row must fail\n");
+        failed = 1;
+    }
+    const char *const made[5] = {programs, few, empty, listed, wrong};
+    for (uint32_t at = 0; at < 5; at++)
+    {
+        remove(made[at]);
+    }
+    printf("pyco-script-coverage-codes self-test: %s\n", failed == 0 ? "passed" : "FAILED");
+    return failed;
+}
+
 int main(int argument_count, char **arguments)
 {
-    uint32_t rows = bytecode::opcode_count();
-    if (argument_count < 2 || rows > _ROWS_MOST)
+    if (argument_count == 2 && strcmp(arguments[1], "--self-test") == 0)
     {
-        fprintf(stderr, "usage: pyco-script-coverage-codes <counts file>...\n");
+        return _self_test();
+    }
+    uint32_t rows = bytecode::opcode_count();
+    const char *programs_path = nullptr;
+    const char *unreached_path = nullptr;
+    int32_t first = 1;
+    for (; first < argument_count && strncmp(arguments[first], "--", 2) == 0; first++)
+    {
+        if (strncmp(arguments[first], "--programs=", strlen("--programs=")) == 0)
+        {
+            programs_path = arguments[first] + strlen("--programs=");
+        }
+        else if (strncmp(arguments[first], "--unreached=", strlen("--unreached=")) == 0)
+        {
+            unreached_path = arguments[first] + strlen("--unreached=");
+        }
+        else
+        {
+            first = argument_count;
+        }
+    }
+    if (first >= argument_count || rows > _ROWS_MOST || (programs_path == nullptr) != (unreached_path == nullptr))
+    {
+        fprintf(stderr, "usage: pyco-script-coverage-codes [--programs=<file> --unreached=<file>] <counts file>...\n");
         return 2;
     }
     uint64_t counts[_ROWS_MOST] = {};
     uint64_t built_ins[bytecode::BUILT_IN_COUNT] = {};
     uint64_t parses[2 * bytecode::TYPE_COUNT] = {};
-    for (int32_t index = 1; index < argument_count; index++)
+    for (int32_t index = first; index < argument_count; index++)
     {
         if (!_add_file(arguments[index], counts, built_ins, parses))
         {
@@ -138,7 +339,7 @@ int main(int argument_count, char **arguments)
     {
         dispatched += counts[row] > 0 ? 1 : 0;
     }
-    printf("pyco-script-coverage-codes: the VM dispatched %u of the table's %u rows, over %d processes\n", dispatched, rows, argument_count - 1);
+    printf("pyco-script-coverage-codes: the VM dispatched %u of the table's %u rows, over %d processes\n", dispatched, rows, argument_count - first);
     printf("pyco-script-coverage-codes: the rows it never dispatched:");
     for (uint32_t row = 0; row < rows; row++)
     {
@@ -192,5 +393,7 @@ int main(int argument_count, char **arguments)
     {
         printf("pyco-script-coverage-codes: FAILED: %u row(s), %u built-in(s) and %u parser type(s) no process dispatched (AQ330)\n", rows - dispatched, bytecode::BUILT_IN_COUNT - ran, kinds - parsed);
     }
-    return whole ? 0 : 3;
+    // R4: the generator's own reach, when its programs file is given.
+    bool reached = programs_path == nullptr || _generator_reach(programs_path, unreached_path);
+    return !whole ? 3 : !reached ? 4 : 0;
 }

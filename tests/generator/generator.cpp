@@ -165,7 +165,10 @@ namespace pyco_script
                                                        "map reads", "map loops", "map reference loops", "map bindings", "map writes through this",
                                                        "bound indexes", "span calls", "span writes", "lent passed over", "hidden passed over",
                                                        "vector calls", "integer vector calls", "vectors of two", "vectors of three", "vectors of four",
-                                                       "quaternion calls", "matrices of three", "matrices of four", "strings calls", "strings parses"};
+                                                       "quaternion calls", "matrices of three", "matrices of four", "strings calls", "strings parses",
+                                                       "vector operations", "vectors held", "nested maps", "maps keyed", "maps listed", "map value references",
+                                                       "float conversions", "fixed references", "fixed scalar fills", "scalar inserts", "struct constants",
+                                                       "enum constants", "method chains", "this calls", "float branches", "integer narrowings"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -372,6 +375,8 @@ namespace pyco_script
             uint32_t matrix_size;       // its matrices' size: 4 where vector_length is, else 3, with no draw (08-2)
             uint32_t counter_number;    // the root's counter, `k_N :: struct { m [int: int] }` and its mutable methods
                                         // (AQ260), with FEATURE_MAPS and FEATURE_STRUCTS, or 0
+            uint32_t reach_number;      // the root's reach family, `r_N` and its parts (005/11 R2), or 0
+            uint32_t reach_parts;       // its parts written, by _REACH_* bit
             uint64_t unbudgeted;        // the wide family's bytes, its declarations' and its statements', outside the budget
             bool kept;                // false once an allocator refused
         };
@@ -2980,13 +2985,14 @@ namespace pyco_script
             state->scope.count = marked;
         }
 
-        // An element's index `at`, one time in two where the root's result functions are a `match` on a result call
-        // whose every arm binds a payload and gives `at`, by `at + (b - b)`, which no value overflows: so a path
+        // An element's index `at`, wherever the root's result functions are (005/11 R3, from one time in two), a
+        // `match` on a result call whose every arm binds a payload and gives `at`, by `at + (b - b)`, which no value
+        // overflows: so a path
         // written through, a store's target or a `&mutable` argument's, holds bindings inside its index (AQ245). One
         // in four wrote 4 to 8 in 400 programs, and seed 12707034999430308501 none, failing the census (005/08-1).
         static void _bound_index(_state_t *state, uint32_t at)
         {
-            if (!_results_here(state) || _spent(state) || _below(state, 2) != 0)
+            if (!_results_here(state) || _spent(state))
             {
                 _write_unsigned(state, at);
                 return;
@@ -3477,6 +3483,32 @@ namespace pyco_script
             static const char *const WRITTEN[5] = {"", "", "yx", "zx", "wy"};
             uint32_t n = state->vector_length;
             uint32_t m = state->cell_length;
+            // A vector held where its layout is a constant's, an optional's or a payload's (005/11 R2): a module
+            // constant of each kind of vector, and an enum whose case holds both.
+            bool constants = _has(state, FEATURE_CONSTANTS);
+            if (constants)
+            {
+                static const char *const PLACES[5] = {"", "", "(1.5, -2.0)", "(1.5, -2.0, 0.25)", "(1.5, -2.0, 0.25, 3.0)"};
+                static const char *const CELLS[5] = {"", "", "(3, -4)", "(3, -4, 5)", "(3, -4, 5, -6)"};
+                _write_name(state, "G_", state->vector_number);
+                _write(state, "_AT :: ");
+                _write_vector_type(state, false, n);
+                _write(state, PLACES[n]);
+                _write_name(state, "\nG_", state->vector_number);
+                _write(state, "_CELL :: ");
+                _write_vector_type(state, true, m);
+                _write(state, CELLS[m]);
+                _write(state, "\n\n");
+            }
+            if (_has(state, FEATURE_ENUMS))
+            {
+                _write_name(state, "g_", state->vector_number);
+                _write(state, "_held :: enum { nothing, at(place ");
+                _write_vector_type(state, false, n);
+                _write(state, ", cell ");
+                _write_vector_type(state, true, m);
+                _write(state, ") }\n\n");
+            }
             // The struct both hold vectors in.
             _write_name(state, "g_", state->vector_number);
             _write(state, "_body :: struct { at ");
@@ -3534,6 +3566,41 @@ namespace pyco_script
             _write_name(state, "g_", state->vector_number);
             _write(state, "_body { .at = f })\n    places := [1: c]\n    places[2] = w\n    total := items.length()\n"
                           "    for item in items {\n        total = total ^ bit_cast[int](item.at.x) ^ bit_cast[int](item.at.y) ^ item.tag\n    }\n");
+            // The operations no other line writes (005/11 R2): `*` and `/` of two vectors and a scalar's `/` by one,
+            // each divisor kept from zero; then the result held in an optional, a payload and beside the constant.
+            _write(state, "    x := a * b + a / (abs(b) + ");
+            _write_vector_type(state, false, n);
+            _write(state, "(1.0)) + s / (abs(a) + ");
+            _write_vector_type(state, false, n);
+            _write(state, "(1.0))\n    total = total ^ bit_cast[int](x.y)\n");
+            if (_has(state, FEATURE_OPTIONALS))
+            {
+                _write(state, "    maybe := ?");
+                _write_vector_type(state, false, n);
+                _write(state, "{}\n    if s > 1.0 {\n        maybe = x\n    }\n    total = total ^ bit_cast[int]((maybe ?? ");
+                if (constants)
+                {
+                    _write_name(state, "G_", state->vector_number);
+                    _write(state, "_AT");
+                }
+                else
+                {
+                    _write(state, "a");
+                }
+                _write(state, ").x)\n");
+            }
+            if (_has(state, FEATURE_ENUMS))
+            {
+                _write_name(state, "    held := g_", state->vector_number);
+                _write(state, "_held.at(x, ");
+                _write_vector_type(state, true, m);
+                _write(state, "(1))\n    match held {\n        .at(place, cell) => total = total ^ bit_cast[int](place.y) ^ cell.x\n        .nothing => total = total ^ 1\n    }\n");
+            }
+            if (constants)
+            {
+                _write_name(state, "    total = total ^ bit_cast[int]((x + G_", state->vector_number);
+                _write(state, "_AT).x)\n");
+            }
             // Its quaternions and matrix from its own values (08-2), so the family draws nothing more.
             _write(state, "    q := quat(vec3(a.x, a.y, s), b.x)\n    r := quat(vec3(b.y, s, c.x), d.y)\n");
             // 21's `math` on its vectors and quaternions (005/09 Q15), each shape once: every component-wise function,
@@ -3592,11 +3659,17 @@ namespace pyco_script
             _write(state, WRITTEN[m]);
             _write(state, " = w.yx + ivec2(1, 2)\n    c.");
             _write(state, WRITTEN[m]);
-            _write(state, " += ivec2(s)\n    seen := [");
+            _write(state, " += ivec2(s)\n    y := c / (s | 1) + (s | 1) / b + c % (s | 1) + (s | 1) % b\n");
+            if (constants)
+            {
+                _write_name(state, "    y += G_", state->vector_number);
+                _write(state, "_CELL\n");
+            }
+            _write(state, "    seen := [");
             _write_vector_type(state, true, m);
             _write(state, ": int]{}\n    seen[c] = 1\n    seen[d] = 2\n    seen[e] = 3\n    _ = seen.remove(w)\n    bodies := [");
             _write_name(state, "g_", state->vector_number);
-            _write(state, "_body { .cell = c }]\n    bodies[0].cell += d\n    bodies[0].cell += bodies[0].cell\n    total := seen.length() ^ (seen[c] ?? 7) ^ (if c == d then 1 else 0)\n"
+            _write(state, "_body { .cell = c }]\n    bodies[0].cell += d\n    bodies[0].cell += bodies[0].cell\n    total := seen.length() ^ (seen[c] ?? 7) ^ (if c == d then 1 else 0) ^ y.x\n"
                           "    for key, value in seen {\n        total = total ^ key.x ^ value\n    }\n"
                           "    return total ^ bodies[0].cell.y ^ w.x ^ e.x ^ h.y ^ abs(min(c, a)).x ^ max(c, e).yx.y ^ ");
             // Each construction read through a selector before it is held (AQ294), as the float function's.
@@ -3606,6 +3679,289 @@ namespace pyco_script
             _write(state, "(e).x) ^ ");
             _write_name(state, "g_", state->vector_number);
             _write(state, "_spot(d).x\n}\n\n");
+            state->unbudgeted += state->out.bytes.count - before;
+        }
+
+        // The reach family (005/11 R2): what no other production writes, each part a function of its own that folds
+        // what it made into an `int`, written at the root where its features are and called only by
+        // `_reach_statement`, outside the budget as the vector family is. Its values come from the call's drawn
+        // arguments, so the conversions and the maps' keys are a run's, never constants the optimizer folds.
+        // - `r_N_maps(s)`, with FEATURE_MAPS and FEATURE_ARRAYS: a map of maps and an array of maps, a map keyed by
+        //   `bool` and one by `r_N_kind`, `keys()` and `values()` walked, and `for k, &mutable list in m` over a map
+        //   of arrays (map_value_element_mutable);
+        // - `r_N_floats(x, y)`, with FEATURE_FLOATS, FEATURE_OPTIONALS and FEATURE_ARRAYS: `checked_convert` and
+        //   `saturating_convert` to every integer width from three `float32` and three `float64` values read from
+        //   arrays, each masked to 0..127 before `int(...)`;
+        // - `r_N_fixed(s)`, with FEATURE_ARRAYS and FEATURE_STRUCTS: a `[260]int` of one constant (fixed_fill's
+        //   scalar source), a `[3]r_N_pair`'s element passed `&mutable` and `&` and a method's receiver, and a scalar
+        //   array's `insert` its guard holds for;
+        // - `r_N_values(s)`, with FEATURE_STRUCTS and FEATURE_CONSTANTS or FEATURE_METHODS: a module constant of
+        //   `r_N_pair` and of `r_N_kind`, a method called on a method call's result, and `this.sum()` calling
+        //   `this.grown(...)` and `this.part()`; and the forms R3 found thin on a seed whose programs held few
+        //   structs with methods: a field passed `&mutable`, a mutable method called, and through `?.` on an
+        //   optional, and a float field made NaN;
+        // - `r_N_math(x, y)`, with FEATURE_MATH and FEATURE_FLOATS: 21's every function of floats, once on the
+        //   `float32` and once on the `float64` (R3), counted as the program's operations, as a production's are.
+        constexpr uint32_t _REACH_MAPS = 1u << 0;
+        constexpr uint32_t _REACH_FLOATS = 1u << 1;
+        constexpr uint32_t _REACH_FIXED = 1u << 2;
+        constexpr uint32_t _REACH_VALUES = 1u << 3;
+        constexpr uint32_t _REACH_MATH = 1u << 4;
+        constexpr uint32_t _REACH_NARROW = 1u << 5;
+        constexpr uint32_t _REACH_TEXT = 1u << 6;
+        // `r_N_math(x, y)`'s functions, each once on a `float32` and once on a `float64` (005/11 R3): one of the
+        // table's many rows each, they were the census's thinnest drawn as productions, 1 to 4 a seed.
+        static const ir::opcode_t _REACH_MATH_OPERATIONS[] = {
+            opcode_t::math_floor, opcode_t::math_ceil, opcode_t::math_trunc, opcode_t::math_round, opcode_t::math_sqrt, opcode_t::math_fract,
+            opcode_t::math_sign, opcode_t::math_radians, opcode_t::math_degrees, opcode_t::math_sin, opcode_t::math_cos, opcode_t::math_tan,
+            opcode_t::math_asin, opcode_t::math_acos, opcode_t::math_atan, opcode_t::math_exp, opcode_t::math_exp2, opcode_t::math_log,
+            opcode_t::math_log2, opcode_t::math_log10, opcode_t::math_mod, opcode_t::math_step, opcode_t::math_atan2, opcode_t::math_pow,
+            opcode_t::math_mix, opcode_t::math_smoothstep};
+
+        static void _write_reach(_state_t *state)
+        {
+            state->reach_number = 0;
+            state->reach_parts = 0;
+            uint32_t parts = 0;
+            parts |= _has(state, FEATURE_MAPS) && _has(state, FEATURE_ARRAYS) ? _REACH_MAPS : 0;
+            parts |= _has(state, FEATURE_FLOATS) && _has(state, FEATURE_OPTIONALS) && _has(state, FEATURE_ARRAYS) ? _REACH_FLOATS : 0;
+            parts |= _has(state, FEATURE_ARRAYS) && _has(state, FEATURE_STRUCTS) ? _REACH_FIXED : 0;
+            parts |= _has(state, FEATURE_STRUCTS) && (_has(state, FEATURE_CONSTANTS) || _has(state, FEATURE_METHODS)) ? _REACH_VALUES : 0;
+            parts |= _has(state, FEATURE_MATH) && _has(state, FEATURE_FLOATS) ? _REACH_MATH : 0;
+            parts |= _has(state, FEATURE_OPTIONALS) && _has(state, FEATURE_ARRAYS) ? _REACH_NARROW : 0;
+            parts |= _has(state, FEATURE_STRINGS) ? _REACH_TEXT : 0;
+            if (parts == 0)
+            {
+                return;
+            }
+            uint64_t before = state->out.bytes.count;
+            uint32_t r = _name(state);
+            state->reach_number = r;
+            state->reach_parts = parts;
+            bool constants = (parts & _REACH_VALUES) != 0 && _has(state, FEATURE_CONSTANTS);
+            bool methods = _has(state, FEATURE_STRUCTS) && _has(state, FEATURE_METHODS);
+            if ((parts & _REACH_MAPS) != 0 || constants)
+            {
+                _write_name(state, "r_", r);
+                _write(state, "_kind :: enum { low, mid = 5, high }\n\n");
+            }
+            bool floats = _has(state, FEATURE_FLOATS);
+            if ((parts & (_REACH_FIXED | _REACH_VALUES)) != 0)
+            {
+                _write_name(state, "r_", r);
+                _write(state, floats ? "_pair :: struct { a int = 3, b int32, c float = 1.5 }\n\n" : "_pair :: struct { a int = 3, b int32 }\n\n");
+            }
+            if (constants)
+            {
+                _write_name(state, "R_", r);
+                _write_name(state, "_PAIR :: r_", r);
+                _write(state, "_pair { .a = 9, .b = int32(-2) }\n");
+                _write_name(state, "R_", r);
+                _write_name(state, "_KIND :: r_", r);
+                _write(state, "_kind.mid\n\n");
+            }
+            if (methods)
+            {
+                _write_name(state, "r_", r);
+                _write_name(state, "_pair.grown :: function(n int) r_", r);
+                _write_name(state, "_pair {\n    return r_", r);
+                _write(state, "_pair { .a = this.a ^ n, .b = this.b }\n}\n\n");
+                _write_name(state, "r_", r);
+                _write(state, "_pair.part :: function() int {\n    return int(this.b)\n}\n\n");
+                _write_name(state, "r_", r);
+                _write(state, "_pair.sum :: function() int {\n    return this.grown(2).a ^ this.part()\n}\n\n");
+                _write_name(state, "r_", r);
+                _write(state, "_pair.bump :: mutable function(n int) {\n    this.a = this.a ^ n\n}\n\n");
+            }
+            if ((parts & _REACH_MAPS) != 0)
+            {
+                _write_name(state, "r_", r);
+                _write(state, "_maps :: function(s int) int {\n    grid := [int: [int: int]]{}\n    grid[1] = [2: s, 3: s ^ 1]\n"
+                              "    inner := grid[1] ?? [int: int]{}\n    inner[4] = s ^ 5\n    grid[s & 7] = inner\n"
+                              "    layers := [[1: s], [int: int]{}]\n    layers.push([s & 3: 2])\n    layers[1] = [5: 6]\n"
+                              "    flags := [true: s, false: 2]\n    flags[s > 3] = 9\n");
+                _write_name(state, "    kinds := [r_", r);
+                _write_name(state, "_kind.low: 1, r_", r);
+                _write_name(state, "_kind.high: s]\n    kinds[r_", r);
+                _write(state, "_kind.mid] = 3\n    lists := [1: [s], 2: []int{}]\n    for key, &mutable list in lists {\n        list.push(key)\n    }\n"
+                              "    for key, list in lists {\n        inner[key] = list.length()\n    }\n    for key, &list in lists {\n        inner[key ^ 8] = list.length()\n    }\n"
+                              "    total := 0\n    for key in grid.keys() {\n        total = total ^ key\n    }\n"
+                              "    for inside in grid.values() {\n        total = total ^ inside.length()\n    }\n"
+                              "    for key in kinds.keys() {\n        total = total ^ int(key)\n    }\n"
+                              "    for value in flags.values() {\n        total = total ^ value\n    }\n"
+                              "    for layer in layers {\n        total = total ^ layer.length()\n    }\n"
+                              "    return total ^ (lists[1] ?? []int{}).length() ^ (grid[s & 7] ?? [int: int]{}).length() ^ (kinds[r_");
+                _write_unsigned(state, r);
+                _write(state, "_kind.mid] ?? 0)\n}\n\n");
+            }
+            if ((parts & _REACH_FLOATS) != 0)
+            {
+                static const char *const WIDTHS[8] = {"int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64"};
+                _write_name(state, "r_", r);
+                _write(state, "_floats :: function(x float32, y float64) int {\n    singles := [x, x * 300.0, -x - 1.5]\n"
+                              "    doubles := [y, y * 70000.0, -y - 1.5]\n    total := 0\n");
+                for (uint32_t kind = 0; kind < 2; kind++)
+                {
+                    _write(state, kind == 0 ? "    for v in singles {\n" : "    for v in doubles {\n");
+                    // Each comparison a branch fused with it (R4): `<` and `<=` jump on their true edge under `||`,
+                    // `==` and `!=` on either.
+                    _write(state, "        if v < 1.0 || total > 4096 {\n            total = total ^ 1\n        }\n"
+                                  "        if v <= 2.0 || total > 8192 {\n            total = total ^ 2\n        }\n"
+                                  "        if v == 0.5 {\n            total = total ^ 4\n        }\n"
+                                  "        if v != 1.5 {\n            total = total ^ 8\n        }\n");
+                    // Its bits as the unsigned integer of its width (R4: bit_cast_float32_to_uint32 was 2 of 5,000).
+                    _write(state, kind == 0 ? "        total = total ^ int(bit_cast[uint32](v) & uint32(127))\n" : "        total = total ^ int(bit_cast[uint64](v) & uint64(127))\n");
+                    for (uint32_t width = 0; width < 8; width++)
+                    {
+                        _write(state, "        total = total ^ int((checked_convert[");
+                        _write(state, WIDTHS[width]);
+                        _write(state, "](v) ?? ");
+                        _write(state, WIDTHS[width]);
+                        _write(state, "(1)) & ");
+                        _write(state, WIDTHS[width]);
+                        _write(state, "(127)) ^ int(saturating_convert[");
+                        _write(state, WIDTHS[width]);
+                        _write(state, "](v) & ");
+                        _write(state, WIDTHS[width]);
+                        _write(state, "(127))\n");
+                    }
+                    _write(state, "    }\n");
+                }
+                _write(state, "    return total\n}\n\n");
+            }
+            if ((parts & _REACH_FIXED) != 0)
+            {
+                _write_name(state, "r_", r);
+                _write(state, "_filled :: function() [260]int {\n    return [7");
+                for (uint32_t at = 1; at < 260; at++)
+                {
+                    _write(state, ", 7");
+                }
+                _write(state, "]\n}\n\n");
+                _write_name(state, "r_", r);
+                _write_name(state, "_lift :: function(&mutable held r_", r);
+                _write(state, "_pair, n int) {\n    held.a = held.a ^ n\n}\n\n");
+                _write_name(state, "r_", r);
+                _write_name(state, "_read :: function(&held r_", r);
+                _write(state, "_pair) int {\n    return held.a\n}\n\n");
+                _write_name(state, "r_", r);
+                _write_name(state, "_fixed :: function(s int) int {\n    filled := r_", r);
+                _write_name(state, "_filled()\n    rows := [3]r_", r);
+                _write_name(state, "_pair{}\n    r_", r);
+                _write_name(state, "_lift(&mutable rows[s & 1], s)\n    total := filled[s & 255] ^ r_", r);
+                _write(state, "_read(rows[1]) ^ rows[2].a\n");
+                _write(state, methods ? "    total = total ^ rows[0].part()\n" : "");
+                _write(state, "    values := [s, 2]\n    values.reserve(4)\n    if values.length() >= 2 {\n        values.insert(1, s ^ 9)\n    }\n"
+                              "    return total ^ values[1] ^ values.length()\n}\n\n");
+            }
+            if ((parts & _REACH_VALUES) != 0)
+            {
+                _write_name(state, "r_", r);
+                _write(state, "_poke :: function(&mutable value int, n int) {\n    value = value ^ n\n}\n\n");
+                _write_name(state, "r_", r);
+                _write(state, "_values :: function(s int) int {\n    held := ");
+                if (constants)
+                {
+                    _write_name(state, "R_", r);
+                    _write(state, "_PAIR\n");
+                }
+                else
+                {
+                    _write_name(state, "r_", r);
+                    _write(state, "_pair { .a = s }\n");
+                }
+                _write(state, "    total := held.a ^ s\n");
+                _write_name(state, "    r_", r);
+                _write(state, "_poke(&mutable held.a, s)\n");
+                _write(state, methods ? "    total = total ^ held.grown(s).grown(1).a ^ held.sum()\n    held.bump(s)\n" : "");
+                if (methods && _has(state, FEATURE_OPTIONALS))
+                {
+                    _write_name(state, "    maybe := ?r_", r);
+                    _write(state, "_pair{}\n    maybe = held\n    maybe?.bump(1)\n    total = total ^ (maybe ?? held).a\n");
+                }
+                // A float field made NaN, so `==` holds the struct unequal to itself.
+                _write(state, floats ? "    held.c = (held.c - held.c) / (held.c - held.c)\n    total = total ^ (if held == held then 1 else 2)\n" : "");
+                if (constants)
+                {
+                    _write_name(state, "    total = total ^ int(R_", r);
+                    _write(state, "_KIND)\n");
+                }
+                _write(state, "    return total\n}\n\n");
+            }
+            if ((parts & _REACH_NARROW) != 0)
+            {
+                static const char *const NARROWER[3] = {"uint8", "uint16", "uint32"};
+                _write_name(state, "r_", r);
+                _write(state, "_narrow :: function(s int) int {\n    wides := [uint64(s & 65535) * 70000, uint64(s & 255), uint64(4000000000)]\n"
+                              "    total := 0\n    for w in wides {\n");
+                for (uint32_t width = 0; width < 3; width++)
+                {
+                    _write(state, "        total = total ^ int((checked_convert[");
+                    _write(state, NARROWER[width]);
+                    _write(state, "](w) ?? ");
+                    _write(state, NARROWER[width]);
+                    _write(state, "(1)) & ");
+                    _write(state, NARROWER[width]);
+                    _write(state, "(127)) ^ int(saturating_convert[");
+                    _write(state, NARROWER[width]);
+                    _write(state, "](w) & ");
+                    _write(state, NARROWER[width]);
+                    _write(state, "(127))\n");
+                }
+                _write(state, "    }\n    return total\n}\n\n");
+            }
+            if ((parts & _REACH_TEXT) != 0)
+            {
+                // 22's parsers, each integer type's and each float type's, on a text made at run time.
+                static const char *const INTEGERS[8] = {"int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64"};
+                _write_name(state, "r_", r);
+                _write(state, "_text :: function(s int) int {\n    total := 0\n");
+                for (uint32_t type = 0; type < 8; type++)
+                {
+                    _write(state, "    total = total ^ int(strings.parse_int[");
+                    _write(state, INTEGERS[type]);
+                    _write(state, "](\"{s & 63}\") ?? ");
+                    _write(state, INTEGERS[type]);
+                    _write(state, "(0))\n");
+                }
+                _write(state, floats ? "    total = total ^ bit_cast[int](strings.parse_float[float32](\"{s & 63}.5\") ?? 0.0)\n"
+                                       "    total = total ^ int(bit_cast[int64](strings.parse_float[float64](\"{s & 63}.25e3\") ?? 0.0) >> 32)\n"
+                                     : "");
+                _write(state, "    return total\n}\n\n");
+            }
+            if ((parts & _REACH_MATH) != 0)
+            {
+                // Each function in _REACH_MATH_OPERATIONS's order, on `x` and then on `y`, summed and folded by bits.
+                static const char *const UNARY[20] = {"floor", "ceil", "trunc", "round", "sqrt", "fract", "sign", "radians", "degrees", "sin",
+                                                      "cos", "tan", "asin", "acos", "atan", "exp", "exp2", "log", "log2", "log10"};
+                _write_name(state, "r_", r);
+                _write(state, "_math :: function(x float32, y float64) int {\n");
+                for (uint32_t kind = 0; kind < 2; kind++)
+                {
+                    const char *v = kind == 0 ? "x" : "y";
+                    _write(state, kind == 0 ? "    a := " : "    b := ");
+                    for (uint32_t at = 0; at < 20; at++)
+                    {
+                        _write(state, at == 0 ? "math." : " + math.");
+                        _write(state, UNARY[at]);
+                        _write(state, "(");
+                        _write(state, v);
+                        _write(state, ")");
+                    }
+                    _write(state, "\n");
+                    _write(state, kind == 0 ? "    a += " : "    b += ");
+                    const char *const BINARY[6][2] = {{"mod(", ", 1.5)"}, {"step(0.5, ", ")"}, {"atan2(", ", 1.5)"}, {"pow(abs(", "), 0.5)"}, {"mix(", ", 2.0, 0.25)"}, {"smoothstep(0.0, 1.0, ", ")"}};
+                    for (uint32_t at = 0; at < 6; at++)
+                    {
+                        _write(state, at == 0 ? "math." : " + math.");
+                        _write(state, BINARY[at][0]);
+                        _write(state, v);
+                        _write(state, BINARY[at][1]);
+                    }
+                    _write(state, "\n");
+                }
+                _write(state, "    return bit_cast[int](a) ^ int(bit_cast[int64](b) >> 32) ^ int(bit_cast[int64](b) & int64(2147483647))\n}\n\n");
+            }
             state->unbudgeted += state->out.bytes.count - before;
         }
 
@@ -4243,10 +4599,10 @@ namespace pyco_script
             {
                 return;
             }
-            // With a local held: a push 3 times in 13, a store, a walk and a method 2 each, a declaration 2, an
-            // assignment 1 and a pop 1.
-            uint32_t draw = held ? _below(state, 13) : 0;
-            uint32_t pick = draw < 2 ? 0 : draw < 5 ? 1 : draw < 7 ? 2 : draw < 8 ? 3 : draw < 10 ? 4 : draw < 11 ? 5 : 6;
+            // With a local held: a push and a store 3 times in 16 each, a walk 4 (005/11 R3, from 2, 2 and 3 in
+            // 13), a method 2, a declaration 2, an assignment 1 and a pop 1.
+            uint32_t draw = held ? _below(state, 16) : 0;
+            uint32_t pick = draw < 2 ? 0 : draw < 5 ? 1 : draw < 8 ? 2 : draw < 9 ? 3 : draw < 13 ? 4 : draw < 14 ? 5 : 6;
             if (pick == 6)
             {
                 _array_method_statement(state, variable, type, element);
@@ -4376,9 +4732,10 @@ namespace pyco_script
             }
             uint32_t label = _label(state);
             uint32_t marked = state->scope.count;
-            // A reference walk one time in three (06-3), `&` or `&mutable` alike, with no positions; its array is out
-            // of scope in the body, which E1101 refuses to name it, and a `&mutable` one's variable is assignable.
-            uint32_t reference = _below(state, 3) == 0 ? 1 + _below(state, 2) : 0;
+            // A reference walk one time in two (06-3; 005/11 R3, from one in three), `&` or `&mutable` alike, with no
+            // positions; its array is out of scope in the body, which E1101 refuses to name it, and a `&mutable` one's
+            // variable is assignable.
+            uint32_t reference = _below(state, 2) == 0 ? 1 + _below(state, 2) : 0;
             bool positions = reference == 0 && _below(state, 3) == 0;
             _write(state, "for ");
             if (positions)
@@ -4486,9 +4843,13 @@ namespace pyco_script
                 {
                     bool fits = production.shape == shape_t::comparison ? ir::same(type, ir::TYPE_BOOL) : production.shape == shape_t::conversion || production.shape == shape_t::deliberate ? !ir::same(type, ir::TYPE_BOOL)
                                                                                                                                                                                              : _serves(production, type);
-                    if (fits && _allowed(state, production) && _below(state, ++count) == 0)
+                    // A `math` function weighs six (005/11 R3): one of the table's many rows each, they were the
+                    // census's thinnest, 1 to 4 a seed on the reading's six.
+                    uint32_t weight = ir::is_math_operation(production.opcode) ? 6 : 1;
+                    if (fits && _allowed(state, production))
                     {
-                        chosen = &production;
+                        count += weight;
+                        chosen = _below(state, count) < weight ? &production : chosen;
                     }
                 }
                 if (!chosen)
@@ -6410,6 +6771,13 @@ namespace pyco_script
             return state->vector_number != 0 && state->module == 0 && state->twin == _twin_mode_t::none;
         }
 
+        // Whether the reach family (005/11 R2) may be called where the generator is: in the root's file, outside a
+        // twin.
+        static bool _reach_here(const _state_t *state)
+        {
+            return state->reach_number != 0 && state->module == 0 && state->twin == _twin_mode_t::none;
+        }
+
         // A vector's arguments: `count` components of `float` expressions (literals without FEATURE_FLOATS), or of
         // `int` ones masked to 0..15; a divisor's kept from zero by `| 1`, or one of them planted zero where traps are,
         // by an expression that varies, so the trap is a run's and never a constant the checker folds.
@@ -6512,6 +6880,127 @@ namespace pyco_script
             }
             _count(state, construct_t::quaternion_call);
             _count(state, state->matrix_size == 4 ? construct_t::matrices_of_four : construct_t::matrices_of_three);
+            _count(state, construct_t::vector_operations);
+            if (_has(state, FEATURE_CONSTANTS) || _has(state, FEATURE_OPTIONALS) || _has(state, FEATURE_ENUMS))
+            {
+                _count(state, construct_t::vector_held);
+            }
+            state->unbudgeted += state->out.bytes.count - before; // outside the budget, as the family is
+            return true;
+        }
+
+        // The reach family's statement (005/11 R2), in a block of its own: each part it has called with drawn
+        // arguments, folded into an `int` local by `^`. False when there is no `int` local to fold into.
+        static bool _reach_statement(_state_t *state)
+        {
+            _variable_t sink = {};
+            if (!_pick_variable(state, ir::TYPE_INT32, true, &sink))
+            {
+                return false;
+            }
+            uint64_t before = state->out.bytes.count;
+            uint32_t parts = state->reach_parts;
+            static const char *const NAMES[7] = {"_maps(", "_floats(", "_fixed(", "_values(", "_math(", "_narrow(", "_text("};
+            _write(state, "{\n");
+            state->indent++;
+            // A store through a bound index where the root's result functions are (AQ245; 005/11 R3: 3 to 4 a seed).
+            if (_results_here(state) && _has(state, FEATURE_ARRAYS))
+            {
+                uint32_t bounds = _name(state);
+                _write_indent(state);
+                _write_name(state, "v_", bounds);
+                _write(state, " := [0, 1]\n");
+                _write_indent(state);
+                _write_name(state, "v_", bounds);
+                _write(state, "[");
+                _bound_index(state, 1);
+                _write(state, "] = 5\n");
+                _write_indent(state);
+                _write_name(state, "v_", sink.number);
+                _write_name(state, " = v_", sink.number);
+                _write_name(state, " ^ v_", bounds);
+                _write(state, "[1]\n");
+            }
+            for (uint32_t part = 0; part < 7; part++)
+            {
+                if ((parts & (1u << part)) == 0)
+                {
+                    continue;
+                }
+                _write_indent(state);
+                _write_name(state, "v_", sink.number);
+                _write_name(state, " = v_", sink.number);
+                _write_name(state, " ^ r_", state->reach_number);
+                _write(state, NAMES[part]);
+                if (part == 1 || part == 4)
+                {
+                    _expression(state, ir::TYPE_FLOAT32, 0);
+                    _write(state, ", ");
+                    _expression(state, ir::TYPE_FLOAT64, 0);
+                }
+                else
+                {
+                    _expression(state, ir::TYPE_INT32, 0);
+                }
+                _write(state, ")\n");
+            }
+            state->indent--;
+            _write_indent(state);
+            _write(state, "}");
+            if ((parts & _REACH_MAPS) != 0)
+            {
+                _count(state, construct_t::map_nested);
+                _count(state, construct_t::map_keyed);
+                _count(state, construct_t::map_listed);
+                _count(state, construct_t::map_value_reference);
+            }
+            if ((parts & _REACH_FLOATS) != 0)
+            {
+                _count(state, construct_t::float_conversion);
+                _count(state, construct_t::float_branch);
+            }
+            if ((parts & _REACH_NARROW) != 0)
+            {
+                _count(state, construct_t::integer_narrowing);
+            }
+            if ((parts & _REACH_TEXT) != 0)
+            {
+                _count(state, construct_t::strings_parse);
+            }
+            if ((parts & _REACH_FIXED) != 0)
+            {
+                _count(state, construct_t::fixed_reference);
+                _count(state, construct_t::fixed_scalar_fill);
+                _count(state, construct_t::scalar_insert);
+            }
+            if ((parts & _REACH_VALUES) != 0 && _has(state, FEATURE_CONSTANTS))
+            {
+                _count(state, construct_t::struct_constant);
+                _count(state, construct_t::enum_constant);
+            }
+            if ((parts & _REACH_VALUES) != 0 && _has(state, FEATURE_METHODS))
+            {
+                _count(state, construct_t::method_chain);
+                _count(state, construct_t::this_call);
+                _count(state, construct_t::method_call);
+                _count(state, construct_t::mutable_method_call);
+                if (_has(state, FEATURE_OPTIONALS))
+                {
+                    _count(state, construct_t::mutable_step);
+                }
+            }
+            if ((parts & _REACH_VALUES) != 0)
+            {
+                _count(state, construct_t::field_reference);
+                if (_has(state, FEATURE_FLOATS))
+                {
+                    _count(state, construct_t::not_a_number);
+                }
+            }
+            for (uint32_t at = 0; (parts & _REACH_MATH) != 0 && at < PYCO_SCRIPT_COUNT_OF(_REACH_MATH_OPERATIONS); at++)
+            {
+                state->program->operations[static_cast<uint32_t>(_REACH_MATH_OPERATIONS[at])] += 2;
+            }
             state->unbudgeted += state->out.bytes.count - before; // outside the budget, as the family is
             return true;
         }
@@ -6901,10 +7390,10 @@ namespace pyco_script
                     _write(state, " ^ ");
                 }
                 uint32_t lent = _lend(state, bound);
-                // A list's push takes, one time in two, another list's pop (AQ270): a draw that passes the bound list
-                // over, lent while its push's argument is written (E0511: `v.push(v.pop())`, GL1's).
+                // A list's push takes another list's pop (AQ270; 005/11 R3, from one time in two): a draw that passes
+                // the bound list over, lent while its push's argument is written (E0511: `v.push(v.pop())`, GL1's).
                 _variable_t popped = {};
-                if (lists && _below(state, 2) == 0 && _pick_variable(state, _ARRAY_INT, true, &popped))
+                if (lists && _pick_variable(state, _ARRAY_INT, true, &popped))
                 {
                     _write(state, "if v_");
                     _write_unsigned(state, popped.number);
@@ -7040,12 +7529,13 @@ namespace pyco_script
                 _count(state, construct_t::map_read);
                 return;
             }
-            // A walk by value, its key and value locals of the loop, its body free to write the walked map; or one time
-            // in three a reference walk (07 R7), `&` or `&mutable` alike, its key by value, its map out of scope in the
-            // body, which E1101 refuses to name it, and a `&mutable` one's value assignable.
+            // A walk by value, its key and value locals of the loop, its body free to write the walked map; or one
+            // time in two (005/11 R3, from one in three) a reference walk (07 R7), `&` or `&mutable` alike, its key
+            // by value, its map out of scope in the body, which E1101 refuses to name it, and a `&mutable` one's
+            // value assignable.
             uint32_t label = _label(state);
             uint32_t marked = state->scope.count;
-            uint32_t reference = _below(state, 3) == 0 ? 1 + _below(state, 2) : 0;
+            uint32_t reference = _below(state, 2) == 0 ? 1 + _below(state, 2) : 0;
             _write(state, "for ");
             _write_name(state, "v_", _declare(state, ir::same(type, _MAP_STRING) ? _STRING : ir::TYPE_INT32, false));
             _write(state, reference == 2 ? ", &mutable " : reference == 1 ? ", &" : ", ");
@@ -7064,20 +7554,22 @@ namespace pyco_script
         {
             _write_indent(state);
             uint32_t first = _here(state);
-            // A string's statement one time in twelve, where they may be written (005/05): a draw of its own, made only
-            // then, so a program without the feature draws as before.
-            bool strings = _strings_here(state) && _below(state, 12) == 0;
-            // An array's likewise (005/06-1).
-            bool arrays = !strings && _arrays_here(state) && _below(state, 6) == 0;
-            // A wide statement one time in twelve, where the wide family is (005/06 R36).
-            bool wide = !strings && !arrays && _wide_here(state) && _below(state, 12) == 0;
-            // A fixed statement likewise, where the fixed family is (005/06-2b).
-            bool fixed = !strings && !arrays && !wide && _fixed_here(state) && _below(state, 12) == 0;
+            // A string's statement one time in eight (005/11 R3, from twelve), where they may be written (005/05): a
+            // draw of its own, made only then, so a program without the feature draws as before.
+            bool strings = _strings_here(state) && _below(state, 8) == 0;
+            // An array's one time in four (005/06-1; 005/11 R3, from six: its loops were 1 a seed).
+            bool arrays = !strings && _arrays_here(state) && _below(state, 4) == 0;
+            // A wide statement one time in six, where the wide family is (005/06 R36; 005/11 R3, from twelve).
+            bool wide = !strings && !arrays && _wide_here(state) && _below(state, 6) == 0;
+            // A fixed statement one time in four, where the fixed family is (005/06-2b; R3, from twelve: its seven
+            // forms were 0 to 3 a seed).
+            bool fixed = !strings && !arrays && !wide && _fixed_here(state) && _below(state, 4) == 0;
             // A tree's likewise, where the tree is (06 R25).
             bool tree = !strings && !arrays && !wide && !fixed && _tree_here(state) && _below(state, 12) == 0;
-            // A map's one time in six, where they may be written (005/07-1), and one in three while a map local is
-            // held, so a map once declared is worked on; drawn last, so a program without the feature draws as before.
-            bool maps = !strings && !arrays && !wide && !fixed && !tree && _maps_here(state) && _below(state, _holds_map(state) ? 3 : 6) == 0;
+            // A map's one time in four, where they may be written (005/07-1), and one in two while a map local is
+            // held (005/11 R3, from six and three), so a map once declared is worked on; drawn last, so a program
+            // without the feature draws as before.
+            bool maps = !strings && !arrays && !wide && !fixed && !tree && _maps_here(state) && _below(state, _holds_map(state) ? 2 : 4) == 0;
             // The counter's one time in twelve, where it is (AQ260); drawn last, so a program without it draws as
             // before.
             bool counter = !strings && !arrays && !wide && !fixed && !tree && !maps && _counter_here(state) && _below(state, 12) == 0;
@@ -7087,7 +7579,10 @@ namespace pyco_script
             // The vector family's one time in twelve, where it is (005/08 Q14); drawn last, so a program without it
             // draws as before.
             bool vectors = !strings && !arrays && !wide && !fixed && !tree && !maps && !counter && !spans && _vectors_here(state) && _below(state, 12) == 0;
-            uint32_t pick = strings || arrays || wide || fixed || tree || maps || counter || spans || vectors ? 0 : _below(state, 20);
+            // The reach family's one time in twelve, where it is (005/11 R2); drawn last, so a program without it
+            // draws as before.
+            bool reach = !strings && !arrays && !wide && !fixed && !tree && !maps && !counter && !spans && !vectors && _reach_here(state) && _below(state, 12) == 0;
+            uint32_t pick = strings || arrays || wide || fixed || tree || maps || counter || spans || vectors || reach ? 0 : _below(state, 20);
             bool deep = depth >= state->options.statement_depth || _spent(state);
             if (strings)
             {
@@ -7115,7 +7610,10 @@ namespace pyco_script
             else if (vectors && _vector_statement(state))
             {
             }
-            else if (wide || fixed || tree || counter || spans || vectors)
+            else if (reach && _reach_statement(state))
+            {
+            }
+            else if (wide || fixed || tree || counter || spans || vectors || reach)
             {
                 _declaration(state, depth);
             }
@@ -7123,7 +7621,16 @@ namespace pyco_script
             {
                 _map_statement(state, depth);
             }
-            else if (pick < 5 || state->scope.count == 0)
+            else if (pick < 4 || state->scope.count == 0)
+            {
+                _declaration(state, depth);
+            }
+            else if (pick == 4 && _has(state, FEATURE_CALLS) && _call_statement(state))
+            {
+                // A call one twentieth more (005/11 R3, from a declaration's): methods, field references and
+                // element arguments were 2 to 3 a seed.
+            }
+            else if (pick < 5)
             {
                 _declaration(state, depth);
             }
@@ -7131,9 +7638,10 @@ namespace pyco_script
             {
                 _assignment(state);
             }
-            else if (pick == 9 && _structures_here(state) && _has(state, FEATURE_CALLS) && _below(state, 2) == 0 && _call_statement(state))
+            else if (pick == 9 && _structures_here(state) && _has(state, FEATURE_CALLS) && _call_statement(state))
             {
-                // A call one swap in two where structs are, so field references are met (005/06-2a).
+                // A call in a swap's place where structs are, so field references are met (005/06-2a; 005/11 R3,
+                // from one swap in two).
             }
             else if (pick < 10)
             {
@@ -7973,6 +8481,7 @@ namespace pyco_script
             _write_counter(state);
             _write_spans(state);
             _write_vectors(state);
+            _write_reach(state);
             _write_enumerations(state);
             if (_has(state, FEATURE_OPTIONALS))
             {
@@ -8076,15 +8585,45 @@ namespace pyco_script
             }
             // An optional local changed by a mutable method's `?.`, where the root has a method that fits: few
             // optional statements are drawn in the root after one, so a run of 400 drew none (005/04 R10).
-            type_t receiver = {};
-            uint32_t method = _optionals_here(state) && state->kept ? _mutable_step_method(state, &receiver) : UINT32_MAX;
-            if (method != UINT32_MAX)
+            // Three times (005/11 R3, from once: mutable optional steps were 0 to 5 a seed).
+            for (uint32_t time = 0; time < 3; time++)
+            {
+                type_t receiver = {};
+                uint32_t method = _optionals_here(state) && state->kept ? _mutable_step_method(state, &receiver) : UINT32_MAX;
+                if (method != UINT32_MAX)
+                {
+                    _write_indent(state);
+                    uint32_t first = _here(state);
+                    _optional_local(state, receiver, method);
+                    _write(state, "\n");
+                    _record(state, first, range_kind_t::statement, {});
+                }
+            }
+            // Each family's statement once, on an `int` local of their own, where the program holds the family
+            // (005/11 R3): drawn at one statement in four to twelve, the fixed family's forms and the trees were 0
+            // to 3 a seed of 500 programs, and a family never called reaches none of its rows.
+            if (state->kept && (_fixed_here(state) || _tree_here(state) || _wide_here(state) || _reach_here(state)))
             {
                 _write_indent(state);
                 uint32_t first = _here(state);
-                _optional_local(state, receiver, method);
-                _write(state, "\n");
+                _write_name(state, "v_", _declare(state, ir::TYPE_INT32, true));
+                _write(state, " := 0\n");
                 _record(state, first, range_kind_t::statement, {});
+                typedef bool (*family_statement_t)(_state_t *);
+                const family_statement_t STATEMENTS[4] = {_fixed_statement, _tree_statement, _wide_statement, _reach_statement};
+                const bool here[4] = {_fixed_here(state), _tree_here(state), _wide_here(state), _reach_here(state)};
+                for (uint32_t family = 0; family < 4 && state->kept; family++)
+                {
+                    if (!here[family])
+                    {
+                        continue;
+                    }
+                    _write_indent(state);
+                    first = _here(state);
+                    PYCO_SCRIPT_UNUSED(STATEMENTS[family](state));
+                    _write(state, "\n");
+                    _record(state, first, range_kind_t::statement, {});
+                }
             }
             if (state->kept)
             {

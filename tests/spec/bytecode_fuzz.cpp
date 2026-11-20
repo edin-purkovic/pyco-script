@@ -84,12 +84,15 @@ enum class _mutation_t : uint32_t
     span,            // a span's: its make undone, doubled or left, its slot read, a writable one made read, its record, its element (07 R27)
     vector,          // a vector row's: its destination moved onto a source, its count, its component, a swizzle's other (08 R11, R12)
     record_kind,     // a record's kind word made another kind, a case's payload's half the time (AQ295)
+    zeroed,          // a run of 2 to 16 bytes made zero, the block's length kept (003/10-3-3; 005/11 R7)
+    replaced,        // a run of 2 to 16 bytes made bytes drawn at random, the block's length kept (005/11 R7)
     count,
 };
 
 static const char *const _MUTATION_NAMES[] = {"a bit", "a byte", "a word", "a register", "an opcode of its format", "an opcode byte", "a target", "a second word", "a record's field", "a section's extent", "a table's word", "a table directory's entry", "a debug entry", "a table's switch", "a load's type", "a trap's code", "a parameter's mode", "a read moved into a call's clobber", "two independent instructions swapped", "a register renamed", "the block cut short", "the block misaligned", "a call duplicated", "a memory section's word", "a memory row's operand", "a field reference's offset or window", "an enum's tag, union, case or case list", "an optional's presence, value, store, payload or write", "a string's word, bytes, move or slot", "a text form's, a format's or a text write's", "an array's length, type, record, word or value", "an element reference's place, mode, record or index",
                                              "a map's length, keys, record, word, cell or value", "a span's make, slot, mode, record or element",
-                                             "a vector row's operands, count or component", "a record's kind made another"};
+                                             "a vector row's operands, count or component", "a record's kind made another", "a run of bytes zeroed",
+                                             "a run of bytes replaced"};
 static_assert(PYCO_SCRIPT_COUNT_OF(_MUTATION_NAMES) == static_cast<uint32_t>(_mutation_t::count), "a name for each mutation");
 
 // The heap, whose blocks are exactly as large as asked for, as ASan sees them.
@@ -426,8 +429,11 @@ static void _set_byte(uint8_t *block, uint32_t offset, uint32_t index, uint32_t 
 // meeting another case's tag (R9's (i)); an enum record's case list with a payload swapped for another record, one
 // listed twice, or one left out (record_case, record_field, record_extent, or what the change reaches). False when the
 // block has nothing of the kind drawn.
-static bool _mutate_enumeration(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change)
+static uint32_t _constant_place(const bytecode::verified_program_t *verified, const bytecode::memory_constant_t &constant, uint32_t at);
+
+static bool _mutate_enumeration(const bytecode::verified_program_t *verified, uint8_t *block, test::random_t *random, _change_t *change)
 {
+    const bytecode::program_t *program = bytecode::program(verified);
     const bytecode::_header_t *header = reinterpret_cast<const bytecode::_header_t *>(program->block);
     uint32_t offset = 0;
     instruction_t instruction = {};
@@ -439,11 +445,12 @@ static bool _mutate_enumeration(const bytecode::program_t *program, uint8_t *blo
         for (uint32_t index = 0; index < bytecode::memory_constant_count(program); index++)
         {
             bytecode::memory_constant_t constant = bytecode::memory_constant(program, index);
-            if (bytecode::record(program, constant.record).kind != bytecode::record_kind_t::enumeration || test::below(random, 2) == 0)
+            // The tag, record offset 0, at its stored place (005/11 R7).
+            uint32_t at = bytecode::record(program, constant.record).kind == bytecode::record_kind_t::enumeration ? _constant_place(verified, constant, 0) : UINT32_MAX;
+            if (at == UINT32_MAX || test::below(random, 2) == 0)
             {
                 continue;
             }
-            uint32_t at = static_cast<uint32_t>(constant.bytes.data - program->block);
             _set_word(block, at, bytecode::record(program, constant.record).fields.count + test::below(random, 3), change);
             change->expects = true;
             change->expected = bytecode::rule_t::memory_constant;
@@ -682,6 +689,26 @@ static uint32_t _stored_offset(const bytecode::verified_program_t *verified, con
     return at - before < constant.bytes.count ? static_cast<uint32_t>(at - before) : UINT32_MAX;
 }
 
+// Whether `offset` of the block is one of a memory constant's stored bytes.
+static bool _within_constant(const bytecode::program_t *program, const bytecode::memory_constant_t &constant, uint32_t offset)
+{
+    uint64_t base = static_cast<uint64_t>(constant.bytes.data - program->block);
+    return offset >= base && offset < base + constant.bytes.count;
+}
+
+// The block offset of a memory constant's byte at record offset `at` (005/11 R7): the one routine every write into a
+// constant's bytes takes its place from, by the stored form (06 R36), never by the record offset; UINT32_MAX when a
+// reference covers the byte or it lies past the stored bytes (AQ336: the optional's mutations wrote by the record
+// offset, which on a `?holder` whose payload is a node fell past the block). Its case plants that write
+// (a_constant_byte_is_placed_by_its_stored_form).
+static uint32_t _constant_place(const bytecode::verified_program_t *verified, const bytecode::memory_constant_t &constant, uint32_t at)
+{
+    const bytecode::program_t *program = bytecode::program(verified);
+    uint32_t stored = _stored_offset(verified, constant, at);
+    uint32_t place = stored == UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(constant.bytes.data - program->block) + stored;
+    return place != UINT32_MAX && _within_constant(program, constant, place) ? place : UINT32_MAX;
+}
+
 // Whether a constant's value, its record's bytes before `presence`, is not all zero: a stored byte not zero, or a node
 // (never all zero, 06 R36) among them.
 static bool _valued(const bytecode::verified_program_t *verified, const bytecode::memory_constant_t &constant, uint32_t presence)
@@ -737,13 +764,13 @@ static bool _mutate_optional(const bytecode::verified_program_t *verified, uint8
                 continue;
             }
             uint32_t presence = bytecode::presence_offset(verified, constant.record);
-            uint32_t held_at = _stored_offset(verified, constant, presence);
+            uint32_t held_at = _constant_place(verified, constant, presence);
             if (held_at == UINT32_MAX)
             {
                 continue;
             }
-            bool empty = constant.bytes.data[held_at] == 0;
-            bool fits = kind == 0 || (empty ? presence > 0 && _stored_offset(verified, constant, 0) != UINT32_MAX : _valued(verified, constant, presence));
+            bool empty = program->block[held_at] == 0;
+            bool fits = kind == 0 || (empty ? presence > 0 && _constant_place(verified, constant, 0) != UINT32_MAX : _valued(verified, constant, presence));
             if (fits && test::below(random, ++found) == 0)
             {
                 chosen = index;
@@ -755,15 +782,14 @@ static bool _mutate_optional(const bytecode::verified_program_t *verified, uint8
         }
         bytecode::memory_constant_t constant = bytecode::memory_constant(program, chosen);
         change->on_node = constant.references.count > 0;
-        uint32_t base = static_cast<uint32_t>(constant.bytes.data - program->block);
-        uint32_t presence = base + _stored_offset(verified, constant, bytecode::presence_offset(verified, constant.record));
+        uint32_t presence = _constant_place(verified, constant, bytecode::presence_offset(verified, constant.record));
         if (kind == 0)
         {
             _set_byte(block, presence & ~3u, presence & 3u, 2, change);
         }
         else if (block[presence] == 0)
         {
-            uint32_t value = base + _stored_offset(verified, constant, 0);
+            uint32_t value = _constant_place(verified, constant, 0);
             _set_byte(block, value & ~3u, value & 3u, 1, change);
         }
         else
@@ -3668,7 +3694,7 @@ static void _mutate(const bytecode::verified_program_t *verified, uint8_t *block
         }
         break;
     case _mutation_t::enumeration:
-        if (_mutate_enumeration(program, block, random, change))
+        if (_mutate_enumeration(verified, block, random, change))
         {
             return;
         }
@@ -3776,6 +3802,21 @@ static void _mutate(const bytecode::verified_program_t *verified, uint8_t *block
         break;
     }
     // The blind ones, and a structured one that found nothing to change.
+    if (change->mutation == _mutation_t::zeroed || change->mutation == _mutation_t::replaced)
+    {
+        // The passes that keep a block's length and its structure's places (003/10-3-3; 005/11 R7): a run of 2 to
+        // 16 bytes made zero, or made bytes drawn at random, in place; the change names the run's first byte.
+        uint32_t length = 2 + test::below(random, 15);
+        uint32_t first = test::below(random, size > length ? size - length + 1 : 1);
+        change->offset = first;
+        change->before = block[first];
+        for (uint32_t at = first; at < first + length && at < size; at++)
+        {
+            block[at] = change->mutation == _mutation_t::zeroed ? 0 : static_cast<uint8_t>(test::next(random));
+        }
+        change->after = block[first];
+        return;
+    }
     if (change->mutation != _mutation_t::byte && change->mutation != _mutation_t::word)
     {
         change->mutation = _mutation_t::bit;
@@ -4725,11 +4766,93 @@ static bool _add_struct_seeds(core::array_t<_corpus_block_t> *blocks)
            _add_seed(blocks, CASE_PINNED_FUNCTIONS, 1, &CASE_PINNED_MEMORY);
 }
 
-static bool _corpus(test::context_t *context, spec::specification_t *specification, core::array_t<_corpus_block_t> *blocks, core::string_builder_t *spread)
+// `--corpus=<directory>` (005/11 R7), or none.
+static const char *_corpus_directory = nullptr;
+
+void set_corpus_directory(const char *directory)
+{
+    _corpus_directory = directory;
+}
+
+// The corpus directory's programs (R7): every `*.md` file there read whole into `text`, then each ```pyco block's
+// lines, its fence lines left out, a program of its own in `programs`, a view into `text`. False when the directory or
+// a file can't be read, or an allocator refused.
+static bool _directory_programs(test::context_t *context, const char *directory, core::array_t<char> *text, core::array_t<core::string_view_t> *programs, uint32_t *chapters)
+{
+    test::file_names_t names = {};
+    if (!test::list_files(context->allocator, directory, ".md", &names))
+    {
+        return false;
+    }
+    bool kept = true;
+    const char *name = names.bytes;
+    for (uint32_t file = 0; file < names.count && kept; file++, name += strlen(name) + 1)
+    {
+        char path[1024];
+        snprintf(path, sizeof(path), "%s/%s", directory, name);
+        FILE *opened = test::open_input(path, "rb");
+        kept = opened != nullptr;
+        for (int byte = opened ? fgetc(opened) : EOF; byte != EOF && kept; byte = fgetc(opened))
+        {
+            kept = core::push(text, static_cast<char>(byte));
+        }
+        kept = kept && core::push(text, '\n');
+        if (opened)
+        {
+            fclose(opened);
+        }
+    }
+    *chapters = names.count;
+    test::destroy(&names);
+    // The blocks, once every file is read, so no view moves with the text.
+    uint32_t first = UINT32_MAX;
+    for (uint32_t at = 0; at < text->count && kept;)
+    {
+        uint32_t end = at;
+        while (end < text->count && text->data[end] != '\n')
+        {
+            end++;
+        }
+        core::string_view_t line = {.data = text->data + at, .length = end - at};
+        bool opening = line.length == 7 && memcmp(line.data, "```pyco", 7) == 0;
+        bool closing = line.length == 3 && memcmp(line.data, "```", 3) == 0;
+        if (first == UINT32_MAX && opening)
+        {
+            first = end + 1;
+        }
+        else if (first != UINT32_MAX && closing)
+        {
+            kept = core::push(programs, core::string_view_t{.data = text->data + first, .length = at - first});
+            first = UINT32_MAX;
+        }
+        at = end + 1;
+    }
+    return kept;
+}
+
+static bool _corpus(test::context_t *context, spec::specification_t *specification, core::array_t<_corpus_block_t> *blocks, core::string_builder_t *spread, core::array_t<char> *directory_text)
 {
     if (!read_docs(context, specification) || specification->examples.count <= 400 || !_write_spread(spread))
     {
         return false;
+    }
+    // The corpus directory's programs, the bytecode fuzz's alone (`directory_text` given), before the fuzz's own, so
+    // those are counted as before.
+    uint32_t first_directory = specification->examples.count;
+    uint32_t directory_programs = 0;
+    if (_corpus_directory != nullptr && directory_text != nullptr)
+    {
+        core::array_t<core::string_view_t> programs = {.allocator = context->allocator};
+        uint32_t chapters = 0;
+        bool read = _directory_programs(context, _corpus_directory, directory_text, &programs, &chapters) && _add_own(specification, programs.data, programs.count);
+        directory_programs = programs.count;
+        printf("pyco-script-spec-tests: the bytecode fuzz's corpus directory %s: %u chapters, %u programs%s\n", _corpus_directory, chapters, programs.count, read ? "" : ", NOT READ");
+        core::destroy(&programs);
+        PYCO_SCRIPT_CHECK(context, read);
+        if (!read)
+        {
+            return false;
+        }
     }
     constexpr uint32_t own_count = PYCO_SCRIPT_COUNT_OF(_OWN_PROGRAMS) + 1;
     core::string_view_t own[own_count] = {};
@@ -4755,7 +4878,96 @@ static bool _corpus(test::context_t *context, spec::specification_t *specificati
         seed_blocks += blocks->data[index].example == _STRUCT_SEED ? 1 : 0;
     }
     PYCO_SCRIPT_CHECK(context, own_blocks == 2 * own_count && seed_blocks == 28);
+    // The directory's programs that gave a block at each level, and each that gave none, named by its first line.
+    if (directory_programs > 0)
+    {
+        uint32_t given = 0;
+        for (uint32_t index = 0; index < blocks->count; index++)
+        {
+            uint32_t example = blocks->data[index].example;
+            given += example >= first_directory && example < first_directory + directory_programs && example != _STRUCT_SEED ? 1 : 0;
+        }
+        printf("pyco-script-spec-tests: the corpus directory's %u programs gave %u blocks at the two levels\n", directory_programs, given);
+        for (uint32_t example = first_directory; example < first_directory + directory_programs; example++)
+        {
+            bool blocked = false;
+            for (uint32_t index = 0; index < blocks->count && !blocked; index++)
+            {
+                blocked = blocks->data[index].example == example;
+            }
+            if (!blocked)
+            {
+                spec::compiled_t compiled = {.allocator = context->allocator};
+                bool compiles = spec::compile(specification, example, &compiled);
+                const char *why = !compiles ? "an allocator refused" : bytecode::program(&compiled.bytecode)->block == nullptr ? "no block: the compile refused it" : "an internal error";
+                core::string_view_t text = specification->examples.data[example].text;
+                uint32_t line = 0;
+                while (line < text.length && text.data[line] != '\n' && line < 80)
+                {
+                    line++;
+                }
+                uint32_t reported = compiles ? diagnostics::count(&compiled.diagnostics) : 0;
+                core::string_view_t first = core::text("none");
+                for (uint32_t at = reported; at > 0; at--)
+                {
+                    diagnostics::diagnostic_t each = diagnostics::diagnostic(&compiled.diagnostics, at - 1);
+                    first = each.severity == diagnostics::severity_t::error ? diagnostics::code_text(each.code) : first;
+                }
+                core::string_view_t internal = compiles ? core::view(&compiled.internal) : core::text("");
+                printf("pyco-script-spec-tests: the corpus directory's program %u gave no block (%s; %u diagnostics, the first error %.*s; unsupported %.*s; ran %d; %.*s): %.*s\n",
+                       example - first_directory, why, reported, static_cast<int>(first.length), first.data, static_cast<int>(compiled.unsupported.length), compiled.unsupported.data, compiled.ran ? 1 : 0,
+                       static_cast<int>(internal.length < 160 ? internal.length : 160), internal.data, static_cast<int>(line), text.data);
+                spec::destroy(&compiled);
+            }
+        }
+    }
     return true;
+}
+
+// 005/11 R7, AQ336's write planted: the fuzz's own `?holder` program (its optional's payload a node past
+// CONSTANT_INLINE_BYTES) compiled at O0, and each optional constant whose stored bytes hold a reference before its
+// presence: the presence byte by the record offset, where AQ336's mutations wrote, lies outside the constant's stored
+// bytes, which _within_constant refuses, while _constant_place gives a stored byte holding the presence, 0 or 1.
+void a_constant_byte_is_placed_by_its_stored_form(test::context_t *context)
+{
+    spec::specification_t specification = {};
+    PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification));
+    core::string_view_t held = {};
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(_OWN_PROGRAMS); index++)
+    {
+        held = strstr(_OWN_PROGRAMS[index], "wrapped :: struct { maybe ?holder") != nullptr ? core::text(_OWN_PROGRAMS[index]) : held;
+    }
+    PYCO_SCRIPT_REQUIRE(context, held.length > 0);
+    uint32_t example = specification.examples.count;
+    PYCO_SCRIPT_REQUIRE(context, _add_own(&specification, &held, 1));
+    spec::compiled_t compiled = {.allocator = context->allocator};
+    PYCO_SCRIPT_REQUIRE(context, spec::compile(&specification, example, &compiled) && bytecode::program(&compiled.bytecode)->block != nullptr);
+    const bytecode::verified_program_t *verified = &compiled.bytecode;
+    const bytecode::program_t *program = bytecode::program(verified);
+    uint32_t planted = 0;
+    for (uint32_t index = 0; index < bytecode::memory_constant_count(program); index++)
+    {
+        bytecode::memory_constant_t constant = bytecode::memory_constant(program, index);
+        uint32_t presence = _is_optional_record(program, constant.record) ? bytecode::presence_offset(verified, constant.record) : 0;
+        bool referenced = false;
+        for (uint32_t at = 0; at + 2 < constant.references.count; at += 3)
+        {
+            referenced = referenced || constant.references.data[at] < presence;
+        }
+        if (!referenced)
+        {
+            continue;
+        }
+        uint32_t by_record = static_cast<uint32_t>(constant.bytes.data - program->block) + presence;
+        uint32_t placed = _constant_place(verified, constant, presence);
+        PYCO_SCRIPT_CHECK(context, !_within_constant(program, constant, by_record));
+        PYCO_SCRIPT_CHECK(context, placed != UINT32_MAX && _within_constant(program, constant, placed) && program->block[placed] <= 1);
+        planted++;
+    }
+    printf("pyco-script-spec-tests: a constant's byte by its record offset refused on %u optional constants with a node before their presence\n", planted);
+    PYCO_SCRIPT_CHECK(context, planted > 0);
+    spec::destroy(&compiled);
+    spec::destroy(&specification);
 }
 
 void bytecode_survives_mutated_programs(test::context_t *context)
@@ -4763,7 +4975,8 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     spec::specification_t specification = {};
     core::array_t<_corpus_block_t> blocks = {.allocator = context->allocator};
     core::string_builder_t spread = {.bytes = {.allocator = context->allocator}};
-    PYCO_SCRIPT_REQUIRE(context, _corpus(context, &specification, &blocks, &spread));
+    core::array_t<char> directory_text = {.allocator = context->allocator};
+    PYCO_SCRIPT_REQUIRE(context, _corpus(context, &specification, &blocks, &spread, &directory_text));
     _print_census(&blocks);
     // The blocks a duplicate is drawn from, so it is made rather than falling back to a bit.
     core::array_t<uint32_t> calling = {.allocator = context->allocator};
@@ -4975,7 +5188,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
                 probed.enum_kind = enumeration ? kind + 1 : 0;
                 probed.optional_kind = enumeration ? 0 : kind - _ENUM_KINDS + 1;
                 PYCO_SCRIPT_REQUIRE(context, _copy(shown->block, shown->size, 0, &scratch));
-                made = enumeration ? _mutate_enumeration(shown, scratch.program.block, &tried, &probed) : _mutate_optional(&blocks.data[index].program, scratch.program.block, &tried, &probed);
+                made = enumeration ? _mutate_enumeration(&blocks.data[index].program, scratch.program.block, &tried, &probed) : _mutate_optional(&blocks.data[index].program, scratch.program.block, &tried, &probed);
                 noded += made && probed.on_node ? 1 : 0;
                 _free_copy(&scratch);
             }
@@ -5292,6 +5505,8 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, applied[static_cast<uint32_t>(_mutation_t::memory_section)] > 0 && applied[static_cast<uint32_t>(_mutation_t::memory_operand)] > 0);
     // AQ295: a record's kind made another, held above none in a run of any size worth a census.
     PYCO_SCRIPT_CHECK(context, count < 2000 || applied[static_cast<uint32_t>(_mutation_t::record_kind)] > 0);
+    // The passes that keep a block's length (005/11 R7), each made in a run of the default's size.
+    PYCO_SCRIPT_CHECK(context, count < 2000 || (applied[static_cast<uint32_t>(_mutation_t::zeroed)] > 0 && applied[static_cast<uint32_t>(_mutation_t::replaced)] > 0));
     core::destroy(&line.bytes);
     core::destroy(&spread.bytes);
     core::destroy(&rejected);
@@ -5347,6 +5562,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     }
     core::destroy(&blocks);
     spec::destroy(&specification);
+    core::destroy(&directory_text);
 }
 
 // ---- the block target (plans/003 10 R18, R20) -----------------------------------------------------------------------
@@ -5826,7 +6042,7 @@ void blocks_fuzzed_by_coverage(test::context_t *context)
     spec::specification_t specification = {};
     core::array_t<_corpus_block_t> blocks = {.allocator = context->allocator};
     core::string_builder_t spread = {.bytes = {.allocator = context->allocator}};
-    PYCO_SCRIPT_REQUIRE(context, _corpus(context, &specification, &blocks, &spread));
+    PYCO_SCRIPT_REQUIRE(context, _corpus(context, &specification, &blocks, &spread, nullptr));
     core::array_t<fuzzer::seed_t> seeds = {.allocator = context->allocator};
     uint32_t largest = 0;
     uint32_t mapped = 0; // the seeds holding a map's record, 09's examples' (005/07 Q18)

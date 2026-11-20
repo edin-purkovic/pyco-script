@@ -142,6 +142,17 @@ OPEN_SITES = {
     ("tests/spec/coverage_runs.cpp", "made = made && fuzzer::write_corpus(written, {&kept, 1});"): "an argument: the reduced input, written",
     ("tests/test/test.cpp", 'FILE *file = path ? fopen(path, "w") : nullptr;'): "the environment: PYCO_SCRIPT_CODE_COUNTS, the coverage preset's counts, written",
     ("tests/coverage/codes.cpp", 'FILE *file = fopen(path, "r");'): "an argument: the coverage run's count files",
+    # 005/11: the bytecode fuzz's corpus directory (R7), the generator's chapter (R7) and its per-program counts (R4),
+    # and the coverage tool's two files (R4): arguments no table's row passes, and the coverage preset's environment.
+    ("tests/spec/bytecode_fuzz.cpp", 'if (!test::list_files(context->allocator, directory, ".md", &names))'): "an argument: --corpus=<directory>'s chapters, which no table's row passes",
+    ("tests/spec/bytecode_fuzz.cpp", 'FILE *opened = test::open_input(path, "rb");'): "an argument: a chapter of --corpus=<directory>, recorded",
+    ("tests/generator/generator_tests.cpp", 'const char *path = getenv("PYCO_SCRIPT_CODE_COUNTS");'): "the environment: PYCO_SCRIPT_CODE_COUNTS, which the carry's fixed environment never sets",
+    ("tests/generator/generator_tests.cpp", 'FILE *file = fopen(named, "w");'): "a writer: the per-program counts beside PYCO_SCRIPT_CODE_COUNTS's file, the coverage preset's",
+    ("tests/generator/generator_tests.cpp", 'FILE *file = fopen(chapter_path, "wb");'): "an argument: --chapter=<path>, written",
+    ("tests/coverage/codes.cpp", 'FILE *file = fopen(unreached_path, "r");'): "an argument: --unreached=<file>, the coverage run's list",
+    ("tests/coverage/codes.cpp", 'file = fopen(programs_path, "r");'): "an argument: --programs=<file>, the generator's per-program counts",
+    ("tests/coverage/codes.cpp", 'FILE *file = fopen(path, "w");'): "a writer: the self-test's planted files in TMPDIR, removed after",
+    ("tests/coverage/codes.cpp", 'const char *directory = getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";'): "the environment: TMPDIR, where the self-test plants its files",
 }
 # A site whose line is written alike more than once in its file, by how many times.
 OPEN_REPEATS = {

@@ -90,6 +90,10 @@ foreach(run IN LISTS runs)
         list(APPEND binaries "${program}")
     endif()
     list(APPEND code_files "${WORK}/codes${index}.txt")
+    # 005/11 R4: the generator's process writes each name's count of the programs that dispatched it beside its counts.
+    if(suite STREQUAL "pyco-script-generator-tests")
+        set(generator_programs "${WORK}/codes${index}.txt.programs")
+    endif()
     math(EXPR index "${index} + 1")
 endforeach()
 
@@ -180,12 +184,16 @@ string(APPEND report "pyco_script coverage: the library: lines ${total_lines_cov
 string(APPEND report "pyco_script coverage: the verifier's rejections by rule: ${rejections}\n")
 string(APPEND report "pyco_script coverage: the verifier's rules no mutant broke: ${unbroken}\n")
 
-pyco_script_lldb_run(run TIMEOUT 600 STDOUT "${WORK}/codes-report.txt" ENVIRONMENT "LLVM_PROFILE_FILE=${WORK}/codes.profraw" COMMAND "${CODES}" ${code_files})
+# R4 (005/11): the generator's own reach, each name it dispatched in fewer than 5 of its programs listed with its
+# reason in tests/coverage/generator_unreached.txt, or the tool fails.
+pyco_script_lldb_run(run TIMEOUT 600 STDOUT "${WORK}/codes-report.txt" ENVIRONMENT "LLVM_PROFILE_FILE=${WORK}/codes.profraw"
+                     COMMAND "${CODES}" "--programs=${generator_programs}" "--unreached=${ROOT}/tests/coverage/generator_unreached.txt" ${code_files})
 set(codes "")
 if(EXISTS "${WORK}/codes-report.txt")
     file(READ "${WORK}/codes-report.txt" codes)
 endif()
-# AQ330: the tool fails on a row, a built-in or a parser's type no process dispatched, its names in its report.
+# AQ330: the tool fails on a row, a built-in or a parser's type no process dispatched, its names in its report; and R4,
+# on a name the generator's programs reached in fewer than 5 and its list does not hold.
 if(NOT run_RESULT STREQUAL "0")
     message(FATAL_ERROR "pyco_script coverage: pyco-script-coverage-codes failed (${run_RESULT}):\n${codes}${run_OUTPUT}")
 endif()

@@ -30,8 +30,9 @@ if [ "$level" != 1 ]; then
     exit 1
 fi
 HERE=$(cd "$(dirname "$0")" && pwd)
-claim=$(python3 -I "$HERE/gate.py" acquire "baseline.sh: $WHAT" timed 1 $$ "$LOG") || { say "NOT STARTED: the gate failed; RUN ENDED"; exit 1; }
-trap 'python3 -I "$HERE/gate.py" release "$claim"' EXIT
+GATE=$(python3 -I "$HERE/installed_gate.py")  # the installed gate (AQ338), else this tree's
+claim=$(python3 -I "$GATE" acquire "baseline.sh: $WHAT" timed 1 $$ "$LOG") || { say "NOT STARTED: the gate failed; RUN ENDED"; exit 1; }
+trap 'python3 -I "$GATE" release "$claim"' EXIT
 B=$W/pyco-script-benchmark-tests
 cp "$TREE/build/release/bin/pyco-script-benchmark-tests" "$B" || exit 1
 say "RUN BEGINS the baseline, alone; pressure $level, swap $(sysctl -n vm.swapusage | awk '{print $6}'), free $(vm_stat | awk '/Pages free/ {print $3}'), load $(sysctl -n vm.loadavg)"

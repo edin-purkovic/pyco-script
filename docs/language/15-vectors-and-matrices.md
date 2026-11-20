@@ -55,8 +55,11 @@ kept apart from positions declares `color :: distinct vec4` ([16](16-type-defini
 
 - **Vectors:** `+ - * /` component by component between two vectors of one type; `*` and `/` between a vector and a
   scalar of its component type, on either side; unary `-`; `==` and `!=`, true when every component is equal. Integer
-  vectors trap with `integer_overflow` and `division_by_zero` per component, as `int` does. Operands of different
-  types are an error (E0301).
+  vectors also have `%`, in every shape `/` has: between two integer vectors of one type, and between one and a
+  scalar of its component type on either side. Each component's remainder is `int`'s
+  ([03](03-scalars-and-operators.md#integers)): it has the sign of the dividend, and the least value `% -1` is 0.
+  Integer vectors trap with `integer_overflow` and `division_by_zero` per component, as `int` does. Operands of
+  different types are an error (E0301).
 - **Quaternions:** `+` and `-` between quaternions, `*` with a float on either side, `/` by one, and unary `-`, each
   component by component; `q * r` is the Hamilton product; `q * v` rotates a `vec3`.
 - **Matrices:** `+` and `-` between two matrices of one size, `*` with a float on either side, `/` by one, and unary

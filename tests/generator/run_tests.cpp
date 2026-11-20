@@ -5,7 +5,8 @@
 // row is here; the cases themselves are in the files cases.h names. `--planted-slow-input=K` runs the fuzz on input K
 // alone, made to spin past the hang bound (cases.h), for the bound's ctest entry;
 // `--production-needs=N` measures every_production_compiles's needs over N seeds (AQ292); `--work-ratios` makes
-// generated_programs_run_alike give AQ293's measure.
+// generated_programs_run_alike give AQ293's measure; `--chapter=<path>` makes the_programs_written_as_a_chapter write
+// its chapter there (005/11 R7), for the bytecode fuzz's `--corpus=`.
 
 #include "cases.h"
 
@@ -33,6 +34,8 @@ static const test::case_t CASES[] = {
     {"a_refused_message_copy_ends_as_its_trap", a_refused_message_copy_ends_as_its_trap},
     {"a_hosted_run_is_held_to_the_oracle", a_hosted_run_is_held_to_the_oracle},
     {"the_drawn_seeds_write_every_production", the_drawn_seeds_write_every_production},
+    {"the_census_holds_over_drawn_seeds", the_census_holds_over_drawn_seeds},
+    {"the_programs_written_as_a_chapter", the_programs_written_as_a_chapter},
 };
 
 int main(int argument_count, char **arguments)
@@ -53,6 +56,11 @@ int main(int argument_count, char **arguments)
         else if (index > 0 && strcmp(arguments[index], "--work-ratios") == 0)
         {
             work_ratios_measure = true;
+        }
+        else if (index > 0 && strncmp(arguments[index], "--chapter=", strlen("--chapter=")) == 0)
+        {
+            chapter_path = arguments[index] + strlen("--chapter=");
+            passed[count++] = "the_programs_written_as_a_chapter";
         }
         else if (index > 0 && strncmp(arguments[index], "--production-needs=", strlen("--production-needs=")) == 0)
         {

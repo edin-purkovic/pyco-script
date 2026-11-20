@@ -1,6 +1,7 @@
 #!/bin/bash
 # tools/verification/snapshot.sh: a snapshot, cut against the HEAD given: every file changed against it and every new
-# one, plans/, CLAUDE.md and .gitignore excluded (the auditor's), as snapshots/<name>.tar, its manifest
+# one, the auditor's files excluded (plans/, CLAUDE.md, .gitignore and audit/; AQ342: a changed audit/watchdog.sh was
+# swept into 005-10-2b's tar) and each one of them changed or new named, as snapshots/<name>.tar, its manifest
 # snapshots/<name>.sha256 and the diff snapshots/<name>.diff; the files deleted against HEAD (none expected) named, their
 # removal in the diff, since a tar holds no deletion; the tar unpacked into a fresh directory and checked against the
 # manifest; and the sources hash, each file of the hashed set in LC_ALL=C order, as the notes give it.
@@ -18,7 +19,8 @@
 # the note before the cut, since the figures go into it.
 # Usage: bash tools/verification/snapshot.sh <name, e.g. 004-00> <the HEAD it is cut against> <scratch directory>
 #   [reading]
-# The scratch directory holds the hash lists, the unpacked copy and the dispatch check's copy and logs.
+# The scratch directory holds the hash lists, the unpacked copy and the dispatch check's copy and logs. A whole cut
+# installs the tree's gate last (gate.py install, AQ338).
 set -u
 export LC_ALL=C
 NAME=$1
@@ -32,9 +34,12 @@ REPO=$PWD
 head=$(git rev-parse HEAD)
 [ "$head" = "$(git rev-parse "$HEAD_GIVEN")" ] || { echo "HEAD is $head, not $HEAD_GIVEN"; exit 1; }
 [ -z "$(git diff --cached --name-only)" ] || { echo "something is staged"; exit 1; }
-changed=$(git diff --name-only --diff-filter=d HEAD -- . ':(exclude)plans' ':(exclude)CLAUDE.md' ':(exclude).gitignore' | sort)
-deleted=$(git diff --name-only --diff-filter=D HEAD -- . ':(exclude)plans' ':(exclude)CLAUDE.md' ':(exclude).gitignore' | sort)
-added=$(git ls-files --others --exclude-standard -- . ':(exclude)plans' ':(exclude)CLAUDE.md' ':(exclude).gitignore' | sort)
+changed=$(git diff --name-only --diff-filter=d HEAD -- . ':(exclude)plans' ':(exclude)CLAUDE.md' ':(exclude).gitignore' ':(exclude)audit' | sort)
+deleted=$(git diff --name-only --diff-filter=D HEAD -- . ':(exclude)plans' ':(exclude)CLAUDE.md' ':(exclude).gitignore' ':(exclude)audit' | sort)
+added=$(git ls-files --others --exclude-standard -- . ':(exclude)plans' ':(exclude)CLAUDE.md' ':(exclude).gitignore' ':(exclude)audit' | sort)
+# The auditor's files changed or new against HEAD, left out of the cut and named (AQ342), so the auditor commits them.
+auditors=$( (git diff --name-only HEAD -- plans CLAUDE.md .gitignore audit; git ls-files --others --exclude-standard -- plans CLAUDE.md .gitignore audit) | sort -u)
+echo "left out, the auditor's: $(echo $auditors | grep . || echo none)"
 files=$(printf '%s\n' $changed $added | sort)
 echo "$(echo "$changed" | grep -c .) changed, $(echo "$added" | grep -c .) new, $(echo "$deleted" | grep -c .) deleted"
 echo "deleted: $(echo $deleted)"
@@ -197,3 +202,8 @@ echo "tar: $(shasum -a 256 snapshots/$NAME.tar | cut -d' ' -f1), $(tar -tf snaps
 echo "manifest: $(shasum -a 256 snapshots/$NAME.sha256 | cut -d' ' -f1)"
 echo "diff: $(wc -l < snapshots/$NAME.diff | tr -d ' ') lines, $(shasum -a 256 snapshots/$NAME.diff | cut -d' ' -f1)"
 echo "head: $head"
+# AQ338: a whole cut installs its gate, the one every claimant then runs (installed_gate.py), once the gate's self-test
+# passes on it; a reading cut installs nothing, its tools not yet held to a verification.
+if [ -z "$READING" ]; then
+    echo "the gate: $(python3 -I tools/verification/gate.py install 2>&1 | tail -1)"
+fi

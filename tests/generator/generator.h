@@ -359,6 +359,25 @@ namespace pyco_script
                                   // its edges, a trapping one with FEATURE_TRAPS (005-data 10 R8)
             strings_parse,        // `parse_int[T]` or `parse_float[T]` in a number's expression, `?? ` a literal, on a
                                   // text near its grammar's edges or a value's own text form (10-2)
+            vector_operations,    // a float vector's `*` and `/` of two vectors and a scalar's `/` by one; an int
+                                  // vector's `/` and `%` by a scalar and a scalar's by it (005/11 R2)
+            vector_held,          // a vector in an optional, in an enum's payload and in a module constant (R2)
+            map_nested,           // a map of maps, and an array of maps (R2)
+            map_keyed,            // a map keyed by `bool`, and one keyed by an enum (R2)
+            map_listed,           // a map's `keys()` and `values()` walked (R2)
+            map_value_reference,  // `for k, &mutable list in m` over a map of arrays (R2)
+            float_conversion,     // `checked_convert` and `saturating_convert` from a `float32` and a `float64` read at
+                                  // run time, to every integer width (R2)
+            fixed_reference,      // a fixed array's record element passed `&` and `&mutable`, and a method's receiver (R2)
+            fixed_scalar_fill,    // a `[260]int` of one constant repeated, past CONSTANT_INLINE_BYTES (R2)
+            scalar_insert,        // a scalar array's `insert` on a local its guard holds for (R2)
+            struct_constant,      // a module constant of a root struct (R2)
+            enum_constant,        // a module constant of an enum (R2)
+            method_chain,         // a method called on a method call's result (R2)
+            this_call,            // `this.f()` inside a method (R2)
+            float_branch,         // a float's `<` and `<=` in an `if` with `||`, and its `==` and `!=`, as fused branches (R4)
+            integer_narrowing,    // `checked_convert` and `saturating_convert` from a `uint64` read at run time to each
+                                  // narrower unsigned width (R4)
             count,
         };
 

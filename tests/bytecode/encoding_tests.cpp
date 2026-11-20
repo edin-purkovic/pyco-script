@@ -641,6 +641,12 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         {{.opcode = opcode_t::vector_dot, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8}, "23", "1", -1},
         {{.opcode = opcode_t::vector_length, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3u << 8}, "2", "1", -1},
         {{.opcode = opcode_t::vector_distance, .a = 1, .b = 2, .c = 3, .d = 0, .word = 3u << 8}, "23", "1", -1},
+        // 21's matrix rows (005/09-4, R26): `matrix_math`'s destination and b, `slerp`'s c, and the third byte's `d`
+        // the angle's or t's float where its code takes one; `matrix_determinant`'s `a` a float written.
+        {{.opcode = opcode_t::matrix_math, .a = 1, .b = 2, .c = 0, .d = 0, .word = 16u << 8 | static_cast<uint32_t>(core::matrix_function_t::translation) << 24}, "12", "", -1},
+        {{.opcode = opcode_t::matrix_math, .a = 1, .b = 2, .c = 0, .d = 0, .word = 4u << 8 | 4u << 16 | static_cast<uint32_t>(core::matrix_function_t::quat_axis_angle) << 24}, "124", "", -1},
+        {{.opcode = opcode_t::matrix_math, .a = 1, .b = 2, .c = 3, .d = 0, .word = 4u << 8 | 4u << 16 | static_cast<uint32_t>(core::matrix_function_t::slerp) << 24}, "1234", "", -1},
+        {{.opcode = opcode_t::matrix_determinant, .a = 1, .b = 2, .c = 0, .d = 0, .word = 9u << 8 | static_cast<uint32_t>(core::matrix_function_t::determinant3) << 24}, "2", "1", -1},
         // The coded rows (005/09 R17): `a` written; b, then c and the second byte's `d` as the function's code takes
         // them; a division's b and c.
         {{.opcode = opcode_t::math_float32, .a = 1, .b = 2, .c = 0, .d = 0, .word = 5u << 16}, "2", "1", -1},

@@ -633,10 +633,39 @@ namespace pyco_script
             return core::scalar_trap_t::none;
         }
 
+        // 21's matrices' and quaternions' functions (09-4, R26): core/math.h's matrix_math on the row's places, the
+        // function in the second word's top byte, `slerp`'s second place c and the angle's or t's float32 in the third
+        // byte's register d (the verifier holds them zero where the function takes none, and they are read harmlessly
+        // then); `matrix_determinant` a float32 written to `a`. Called from `_vector_rows`' case, never inlined into it
+        // (R18, AQ309), so the handler's frame and stack accesses stay its own.
+        template <opcode_t R>
+        PYCO_SCRIPT_NOINLINE static core::scalar_trap_t _matrix_math(uint64_t *registers, uint32_t word, uint32_t second)
+        {
+            core::matrix_function_t function = static_cast<core::matrix_function_t>(second >> 24);
+            const void *b = reinterpret_cast<const void *>(registers[_b(word)]);
+            if constexpr (R == opcode_t::matrix_determinant)
+            {
+                float32_t made = 0.0f;
+                core::matrix_math(function, b, nullptr, 0.0f, &made);
+                registers[_a(word)] = core::to_bits(made);
+            }
+            else
+            {
+                const void *c = reinterpret_cast<const void *>(registers[static_cast<uint8_t>(second)]);
+                float32_t scalar = core::from_bits<float32_t>(registers[static_cast<uint8_t>(second >> 16)]);
+                core::matrix_math(function, b, c, scalar, reinterpret_cast<void *>(registers[_a(word)]));
+            }
+            return core::scalar_trap_t::none;
+        }
+
         template <opcode_t R>
         static inline core::scalar_trap_t _vector_row(uint64_t *registers, uint32_t word, uint32_t second)
         {
-            if constexpr (R == opcode_t::swizzle_read)
+            if constexpr (R == opcode_t::matrix_math || R == opcode_t::matrix_determinant)
+            {
+                return _matrix_math<R>(registers, word, second);
+            }
+            else if constexpr (R == opcode_t::swizzle_read)
             {
                 core::vector_swizzle_read(reinterpret_cast<const void *>(registers[_b(word)]), (second >> 16) & 0xFF, second >> 24, reinterpret_cast<void *>(registers[_a(word)]));
                 return core::scalar_trap_t::none;
@@ -690,6 +719,10 @@ namespace pyco_script
                           R == opcode_t::vector_distance)
             {
                 return _vector_math<R>(registers, word, second); // never in place (R8): compiled, not reached
+            }
+            else if constexpr (R == opcode_t::matrix_math || R == opcode_t::matrix_determinant)
+            {
+                return _matrix_math<R>(registers, word, second); // never in place (R26): compiled, not reached
             }
             switch ((second >> 8) & 0xFF)
             {

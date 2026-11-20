@@ -2507,8 +2507,39 @@ namespace pyco_script
         // floats, so this oracle holds no formula of its own either: `vector_math` by its function, `vector_normalize`
         // and `vector_cross` into the destination, and `vector_dot`, `vector_length` and `vector_distance` to a
         // `float`.
+        // 21's matrix and quaternion functions (09-4, R26) by core::evaluate_matrix on the places' leaves, each a
+        // component's canonical bits, and the angle's or t's: `matrix_math` into its destination, `matrix_determinant`
+        // to a `float`.
+        static void _matrix_math(_machine_t *machine, _frame_t *frame, const ir::instruction_t &row)
+        {
+            const ir::function_t &function = machine->program->functions.data[frame->function];
+            core::matrix_function_t math = static_cast<core::matrix_function_t>(row.immediate);
+            bool determinant = row.opcode == ir::opcode_t::matrix_determinant;
+            uint32_t first_source = determinant ? 0 : 1;
+            uint64_t sources[2][16] = {};
+            memcpy(sources[0], _leaf(machine, *frame, row, first_source), core::matrix_first_count(math) * sizeof(uint64_t));
+            if (core::matrix_second_count(math) != 0)
+            {
+                memcpy(sources[1], _leaf(machine, *frame, row, first_source + 1), core::matrix_second_count(math) * sizeof(uint64_t));
+            }
+            uint64_t scalar = core::matrix_takes_scalar(math) ? _read(machine, *frame, function.operands.data[row.first_operand]) : 0;
+            uint64_t made[16] = {};
+            core::evaluate_matrix(math, sources[0], sources[1], scalar, made);
+            if (determinant)
+            {
+                machine->values.data[frame->base + row.first_result] = made[0];
+                return;
+            }
+            memcpy(_leaf(machine, *frame, row, 0), made, core::matrix_result_count(math) * sizeof(uint64_t));
+        }
+
         static void _vector_math(_machine_t *machine, _frame_t *frame, const ir::instruction_t &row)
         {
+            if (ir::vector_shape(row.opcode) == ir::vector_shape_t::matrix)
+            {
+                _matrix_math(machine, frame, row);
+                return;
+            }
             const ir::program_t *program = machine->program;
             bool reduce = ir::vector_shape(row.opcode) == ir::vector_shape_t::reduce;
             uint32_t first_source = reduce ? 0 : 1;

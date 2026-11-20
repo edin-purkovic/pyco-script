@@ -588,14 +588,16 @@ namespace pyco_script
             return (function & 1) != 0 ? TRAP_DIVISION_BY_ZERO : TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO;
         }
 
-        // `vector_math`'s function (core::math_function_t, plans/005-data 09 R6), the fourth byte.
+        // `vector_math`'s function (core::math_function_t, plans/005-data 09 R6), the fourth byte; `matrix_math`'s and
+        // `matrix_determinant`'s (core::matrix_function_t, 09-4) the same byte.
         constexpr uint32_t vector_function_of(const instruction_t &instruction)
         {
             return instruction.word >> 24;
         }
 
-        // How many vectors a row's sources are: `vector_math`'s by its function, 1 to 3; any other's by its `c` and
-        // clamp's `d`. A function code past the routine's is the verifier's to refuse, and counts one here.
+        // How many vectors a row's sources are: `vector_math`'s by its function, 1 to 3, and `matrix_math`'s, 1 or 2
+        // (`slerp`'s); any other's by its `c` and clamp's `d`. A function code past the routine's is the verifier's to
+        // refuse, and counts one here.
         uint32_t vector_sources_of(const instruction_t &instruction);
 
         // A vector row's source addresses in order, into `sources`, how many given: b, then c and d as the row takes
@@ -603,12 +605,13 @@ namespace pyco_script
         // no source here. Every walk of a vector row's operands reads them so, never by its opcode alone (AQ306).
         uint32_t vector_source_registers(const instruction_t &instruction, uint8_t *sources);
 
-        // Whether a vector row writes a value to `a` (`vector_equal`'s bool, `vector_dot`'s, `vector_length`'s and
-        // `vector_distance`'s float32), its sources b and c alone; every other's `a` is its destination's address,
-        // read.
+        // Whether a vector row writes a value to `a` (`vector_equal`'s bool, `vector_dot`'s, `vector_length`'s,
+        // `vector_distance`'s and `matrix_determinant`'s float32), its sources b and c alone; every other's `a` is its
+        // destination's address, read.
         constexpr bool vector_writes_a(opcode_t opcode)
         {
-            return opcode == opcode_t::vector_equal || opcode == opcode_t::vector_dot || opcode == opcode_t::vector_length || opcode == opcode_t::vector_distance;
+            return opcode == opcode_t::vector_equal || opcode == opcode_t::vector_dot || opcode == opcode_t::vector_length || opcode == opcode_t::vector_distance ||
+                   opcode == opcode_t::matrix_determinant;
         }
 
         enum class vector_c_t : uint8_t

@@ -394,3 +394,269 @@ void the_float32_transcendentals_agree_with_the_auditors_sample(test::context_t 
     }
     PYCO_SCRIPT_CHECK_EQUAL(context, checked, uint32_t{182});
 }
+
+// ---- the matrices' and quaternions' functions (09-4, Q13) ---------------------------------------------------------
+
+using matrix_function_t = core::matrix_function_t;
+
+static void _matrix(matrix_function_t function, const float *first, const float *second, float scalar, float *result)
+{
+    core::matrix_math(function, first, second, scalar, result);
+}
+
+// 21's example, line for line: `determinant(stretch)` 24.0; `translation(vec3(1, 2, 3)) * vec4(0, 0, 0, 1)` the point
+// moved; `transpose(mat3 { .c0 = vec3(1, 2, 3) })`; `quat_axis_angle(vec3(0, 0, 2), PI)` its float32 bits
+// (0x3F800000 for z, 0xB33BBD2E for w, -4.371139e-08, 0.483 ulp from the exact value, R10); `slerp` of the identity
+// with itself. Then conjugate's and scaling's layouts.
+void the_matrix_functions_give_21s_examples(test::context_t *context)
+{
+    const float stretch[9] = {2.0f, 0.0f, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, 4.0f};
+    float made[16] = {};
+    _matrix(matrix_function_t::determinant3, stretch, nullptr, 0.0f, made);
+    PYCO_SCRIPT_CHECK(context, _same(made[0], 0x41C00000u));
+    const float place[3] = {1.0f, 2.0f, 3.0f};
+    _matrix(matrix_function_t::translation, place, nullptr, 0.0f, made);
+    const float origin[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    float moved[4] = {};
+    core::matrix_vector<4>(made, origin, moved);
+    PYCO_SCRIPT_CHECK(context, moved[0] == 1.0f && moved[1] == 2.0f && moved[2] == 3.0f && moved[3] == 1.0f);
+    const float identity_with_c0[9] = {1.0f, 2.0f, 3.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+    _matrix(matrix_function_t::transpose3, identity_with_c0, nullptr, 0.0f, made);
+    const float transposed[9] = {1.0f, 0.0f, 0.0f, 2.0f, 1.0f, 0.0f, 3.0f, 0.0f, 1.0f};
+    PYCO_SCRIPT_CHECK(context, memcmp(made, transposed, sizeof(transposed)) == 0);
+    const float axis[3] = {0.0f, 0.0f, 2.0f};
+    _matrix(matrix_function_t::quat_axis_angle, axis, nullptr, _f(0x40490FDBu), made);
+    PYCO_SCRIPT_CHECK(context, _same(made[0], 0x00000000u) && _same(made[1], 0x00000000u) && _same(made[2], 0x3F800000u) && _same(made[3], 0xB33BBD2Eu));
+    const float identity[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    _matrix(matrix_function_t::slerp, identity, identity, 0.5f, made);
+    PYCO_SCRIPT_CHECK(context, memcmp(made, identity, sizeof(identity)) == 0);
+    const float q[4] = {1.0f, -2.0f, 0.0f, 4.0f};
+    _matrix(matrix_function_t::conjugate, q, nullptr, 0.0f, made);
+    PYCO_SCRIPT_CHECK(context, _same(made[0], 0xBF800000u) && _same(made[1], 0x40000000u) && _same(made[2], 0x80000000u) && _same(made[3], 0x40800000u));
+    _matrix(matrix_function_t::scaling, place, nullptr, 0.0f, made);
+    const float scaled[16] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+    PYCO_SCRIPT_CHECK(context, memcmp(made, scaled, sizeof(scaled)) == 0);
+}
+
+// A determinant by Leibniz's sum over permutations, in exact integers: a second statement of what a determinant is,
+// apart from 21's order, which agrees with it bit for bit wherever every product and sum is exact.
+static int64_t _leibniz(const int64_t *m, uint32_t n)
+{
+    uint32_t permutation[4] = {0, 1, 2, 3};
+    int64_t total = 0;
+    // Heap's algorithm would do; n is 3 or 4, so every arrangement is listed by brute force.
+    for (uint32_t code = 0; code < 256; code++)
+    {
+        uint32_t used = 0;
+        bool distinct = true;
+        for (uint32_t row = 0; row < n; row++)
+        {
+            permutation[row] = (code >> (2 * row)) & 3;
+            distinct = distinct && permutation[row] < n && (used & (1u << permutation[row])) == 0;
+            used |= 1u << (permutation[row] & 3);
+        }
+        if (!distinct || (n == 3 && (code >> 6) != 0))
+        {
+            continue;
+        }
+        int64_t product = 1;
+        uint32_t inversions = 0;
+        for (uint32_t row = 0; row < n; row++)
+        {
+            product *= m[permutation[row] * n + row]; // column permutation[row], component row
+            for (uint32_t later = row + 1; later < n; later++)
+            {
+                inversions += permutation[row] > permutation[later] ? 1 : 0;
+            }
+        }
+        total += inversions % 2 == 0 ? product : -product;
+    }
+    return total;
+}
+
+// A random integer matrix of determinant 1 or -1, entries small: the identity, then elementary column operations
+// (a column plus or minus another) and swaps, so every entry stays under 2^12 and every product and sum of 21's
+// formulas is exact in float32.
+static void _unimodular(test::random_t *random, uint32_t n, int64_t *m)
+{
+    for (uint32_t index = 0; index < n * n; index++)
+    {
+        m[index] = index % (n + 1) == 0 ? 1 : 0;
+    }
+    for (uint32_t step = 0; step < 6; step++)
+    {
+        uint32_t to = static_cast<uint32_t>(test::below(random, n));
+        uint32_t from = static_cast<uint32_t>(test::below(random, n));
+        if (to == from)
+        {
+            for (uint32_t row = 0; row < n; row++)
+            {
+                int64_t kept = m[to * n + row];
+                m[to * n + row] = m[((to + 1) % n) * n + row];
+                m[((to + 1) % n) * n + row] = kept;
+            }
+            continue;
+        }
+        int64_t sign = test::below(random, 2) == 0 ? 1 : -1;
+        bool small = true;
+        for (uint32_t row = 0; row < n; row++)
+        {
+            int64_t next = m[to * n + row] + sign * m[from * n + row];
+            small = small && next < 2048 && next > -2048;
+        }
+        for (uint32_t row = 0; row < n && small; row++)
+        {
+            m[to * n + row] += sign * m[from * n + row];
+        }
+    }
+}
+
+// Q13's exact cases: a determinant agrees with Leibniz's in exact integers; an integer matrix of determinant 1 or -1
+// inverts exactly, its inverse times it the identity to the bit, which holds each of the sixteen cofactors' place and
+// sign; a singular one's inverse is infinities and NaN, no trap.
+void an_integer_matrix_of_determinant_one_inverts_exactly(test::context_t *context)
+{
+    test::random_t random = {test::seed(context)};
+    uint32_t count = test::iterations(context, 200);
+    bool all = true;
+    for (uint32_t index = 0; index < count && all; index++)
+    {
+        uint32_t n = index % 2 == 0 ? 3 : 4;
+        int64_t exact[16] = {};
+        _unimodular(&random, n, exact);
+        float m[16] = {};
+        for (uint32_t at = 0; at < n * n; at++)
+        {
+            m[at] = static_cast<float>(exact[at]);
+        }
+        float determinant = 0.0f;
+        _matrix(n == 3 ? matrix_function_t::determinant3 : matrix_function_t::determinant4, m, nullptr, 0.0f, &determinant);
+        all = determinant == static_cast<float>(_leibniz(exact, n)) && (determinant == 1.0f || determinant == -1.0f);
+        float inverse[16] = {};
+        float product[16] = {};
+        _matrix(n == 3 ? matrix_function_t::inverse3 : matrix_function_t::inverse4, m, nullptr, 0.0f, inverse);
+        if (n == 3)
+        {
+            core::matrix_multiply<3>(inverse, m, product);
+        }
+        else
+        {
+            core::matrix_multiply<4>(inverse, m, product);
+        }
+        for (uint32_t at = 0; at < n * n && all; at++)
+        {
+            all = product[at] == (at % (n + 1) == 0 ? 1.0f : 0.0f);
+        }
+        if (!all)
+        {
+            printf("matrix %u of %u (n %u): determinant %g, Leibniz %lld\n", index, count, n, static_cast<double>(determinant), static_cast<long long>(_leibniz(exact, n)));
+        }
+    }
+    PYCO_SCRIPT_CHECK(context, all);
+    // A singular matrix: r = 1 / 0 = inf, each component a cofactor times inf, infinite or NaN; and no trap.
+    const float singular[16] = {1.0f, 2.0f, 3.0f, 4.0f, 2.0f, 4.0f, 6.0f, 8.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f};
+    float made[16] = {};
+    _matrix(matrix_function_t::inverse4, singular, nullptr, 0.0f, made);
+    bool unbounded = true;
+    for (uint32_t at = 0; at < 16; at++)
+    {
+        unbounded = unbounded && (made[at] != made[at] || made[at] - made[at] != 0.0f);
+    }
+    PYCO_SCRIPT_CHECK(context, unbounded);
+}
+
+// slerp's three branches (Q13): d exactly 0.9995's float32 takes the acos branch, d one float past it the normalized
+// mix; a NaN d makes every component NaN; opposite ends give `a`; t = 0 on the acos branch gives `a` exactly. And a
+// quaternion's inverse: of a zero one every component NaN, of a unit one its conjugate.
+void slerp_takes_its_three_branches(test::context_t *context)
+{
+    const float a[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    float threshold = _f(core::SLERP_THRESHOLD_FLOAT32);
+    float past = _f(core::SLERP_THRESHOLD_FLOAT32 + 1);
+    float made[4] = {};
+    for (uint32_t which = 0; which < 2; which++)
+    {
+        float d = which == 0 ? threshold : past;
+        const float b[4] = {0.03162f, 0.0f, 0.0f, d}; // dot(a, b) is d exactly: every other product is a zero
+        float t = 0.25f;
+        _matrix(matrix_function_t::slerp, a, b, t, made);
+        float expected[4] = {};
+        if (which == 0)
+        {
+            bool decided = false;
+            float angle = core::math_float32(core::math_function_t::acos, d, &decided);
+            float share = core::math_float32(core::math_function_t::sin, angle * t, &decided) / core::math_float32(core::math_function_t::sin, angle, &decided);
+            float rest = core::math_float32(core::math_function_t::cos, angle * t, &decided) - d * share;
+            for (uint32_t index = 0; index < 4; index++)
+            {
+                expected[index] = a[index] * rest + b[index] * share;
+            }
+        }
+        else
+        {
+            for (uint32_t index = 0; index < 4; index++)
+            {
+                expected[index] = core::math_mix(a[index], b[index], t);
+            }
+            core::vector_normalize(4, expected, expected);
+        }
+        PYCO_SCRIPT_CHECK(context, memcmp(made, expected, sizeof(expected)) == 0);
+    }
+    const float nan_b[4] = {0.0f, 0.0f, 0.0f, _f(0x7FC00000u)};
+    _matrix(matrix_function_t::slerp, a, nan_b, 0.5f, made);
+    PYCO_SCRIPT_CHECK(context, made[0] != made[0] && made[1] != made[1] && made[2] != made[2] && made[3] != made[3]);
+    const float opposite[4] = {0.0f, 0.0f, 0.0f, -1.0f};
+    _matrix(matrix_function_t::slerp, a, opposite, 0.75f, made);
+    PYCO_SCRIPT_CHECK(context, memcmp(made, a, sizeof(a)) == 0);
+    const float half_turn[4] = {0.0f, 0.70710677f, 0.0f, 0.70710677f};
+    _matrix(matrix_function_t::slerp, a, half_turn, 0.0f, made);
+    PYCO_SCRIPT_CHECK(context, memcmp(made, a, sizeof(a)) == 0);
+    const float zero[4] = {};
+    _matrix(matrix_function_t::inverse_quaternion, zero, nullptr, 0.0f, made);
+    PYCO_SCRIPT_CHECK(context, made[0] != made[0] && made[1] != made[1] && made[2] != made[2] && made[3] != made[3]);
+    const float unit[4] = {0.0f, 0.6f, 0.0f, 0.8f}; // dot 1 exactly? 0.36 + 0.64 rounds to 1 in float32
+    float inverse[4] = {};
+    float conjugate[4] = {};
+    _matrix(matrix_function_t::inverse_quaternion, unit, nullptr, 0.0f, inverse);
+    _matrix(matrix_function_t::conjugate, unit, nullptr, 0.0f, conjugate);
+    float dot = core::vector_dot(4, unit, unit);
+    PYCO_SCRIPT_CHECK(context, dot != 1.0f || memcmp(inverse, conjugate, sizeof(inverse)) == 0);
+}
+
+// rotation3 and rotation rotate as 15's `q * v` does, to within a few units in the last place (two formulas, not one
+// bit pattern), over random unit quaternions; rotation's fourth row and column are the identity's.
+void a_rotation_matrix_rotates_as_its_quaternion(test::context_t *context)
+{
+    test::random_t random = {test::seed(context)};
+    bool all = true;
+    for (uint32_t index = 0; index < test::iterations(context, 500) && all; index++)
+    {
+        float q[4];
+        for (uint32_t at = 0; at < 4; at++)
+        {
+            q[at] = static_cast<float>(static_cast<int64_t>(test::below(&random, 2001)) - 1000) / 1000.0f;
+        }
+        core::vector_normalize(4, q, q);
+        float v[3] = {1.5f, -0.25f, 2.0f};
+        float by_quaternion[3] = {};
+        core::quaternion_rotate(q, v, by_quaternion);
+        float m3[9] = {};
+        float m4[16] = {};
+        _matrix(matrix_function_t::rotation3, q, nullptr, 0.0f, m3);
+        _matrix(matrix_function_t::rotation4, q, nullptr, 0.0f, m4);
+        float by_matrix[3] = {};
+        core::matrix_vector<3>(m3, v, by_matrix);
+        for (uint32_t at = 0; at < 3; at++)
+        {
+            float difference = by_matrix[at] - by_quaternion[at];
+            all = all && (difference < 1e-5f && difference > -1e-5f);
+            all = all && m4[at * 4 + 3] == 0.0f && m4[12 + at] == 0.0f;
+            for (uint32_t row = 0; row < 3; row++)
+            {
+                all = all && core::bits_of(m4[at * 4 + row]) == core::bits_of(m3[at * 3 + row]);
+            }
+        }
+        all = all && m4[15] == 1.0f;
+    }
+    PYCO_SCRIPT_CHECK(context, all);
+}

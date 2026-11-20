@@ -64,6 +64,7 @@ import atexit, builtins, json, os, random, re, shutil, signal, subprocess, sys, 
 sys.dont_write_bytecode = True  # no __pycache__ in the tree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build_skip  # noqa: E402
+import relink  # noqa: E402  (AQ323)
 import carry  # noqa: E402
 import gate  # noqa: E402
 import processes  # noqa: E402
@@ -420,10 +421,10 @@ def in_passes(entry):
         return True
     return PASS_KEYS is None or entry["key"] in PASS_KEYS
 
-# `reversions.py self-test`: the carry's decision on entries made for it (carry.py), the workers' options, and the
-# groups' kill and the pause file (processes.py), nothing built or run.
+# `reversions.py self-test`: the carry's decision on entries made for it (carry.py), the workers' options, the groups'
+# kill and the pause file (processes.py), and the relink assertion (relink.py, AQ323: make's one-second times).
 if sys.argv[1:] == ["self-test"]:
-    sys.exit(carry.self_test() | worker_self_test() | processes.self_test())
+    sys.exit(carry.self_test() | worker_self_test() | processes.self_test() | (0 if relink.self_test() else 1))
 
 source, scratch = sys.argv[1], sys.argv[2]
 mode = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3].startswith(("worker:", "fuzz:", "generator:", "recorder:")) else "main"
@@ -1016,6 +1017,8 @@ def run_row(entry, growth):
     time.sleep(1)  # make compares times to the second
     for path, text in edited.items():
         open(path, "w", encoding="utf-8").write(text)
+    edited_at = relink.written_at(list(edited))
+    binaries = os.path.join(work, "build", entry["preset"], "bin")
     try:
         suite_target = f"pyco-script-{entry['suite']}-tests"
         if entry.get("ctest"):
@@ -1027,11 +1030,17 @@ def run_row(entry, growth):
             failed = build(None if whole else targets, entry["preset"])
             if failed:
                 return failed
+            stale = relink.stale(binaries, targets, edited_at) if relink.edit_links(list(edited)) else []
+            if stale:
+                return f"BUILD DID NOT RELINK {', '.join(stale)}, so the row is not shown (AQ323)"
             built = "the whole preset" if whole else ", ".join(targets)
             return f"built: {built}; " + ctest(entry["ctest"], entry["preset"])
         failed = build(suite_target, entry["preset"])
         if failed:
             return failed
+        stale = relink.stale(binaries, [suite_target], edited_at) if relink.edit_links(list(edited)) else []
+        if stale:
+            return f"BUILD DID NOT RELINK {', '.join(stale)}, so the row is not shown (AQ323)"
         return carried_run(entry, kind, entry["preset"], entry["suite"], suite_arguments(growth), row_running(entry, growth), originals)
     finally:
         time.sleep(1)
@@ -1115,7 +1124,7 @@ def has_growth(name, preset="debug"):
     full = listed()
     return not full or len(full) != len(listed("--without-growth"))
 
-ROWS_FILE = os.path.join(HERE, "rows", "rows_005_09_3.py")
+ROWS_FILE = os.path.join(HERE, "rows", "rows_005_09_4.py")
 FUZZ_ITERATIONS = 50000
 
 # Some carried rows files read a tree file as they define their rows (07-1's IV, 09-1's sites): they read it by its
@@ -1178,7 +1187,7 @@ def build_row(name, path, old, new, expected, target="pyco-script-dependency-che
 
 # A named row that gave no result (10-3-1b: LAY1, named alone, sat under COL1's gate and ran nothing, which read as
 # silence): every key `rows:` names that no ROW, RETIRED or WITHDRAWN line of this log gives is said NOT RUN, beside
-# EDIT DID NOT APPLY and BUILD FAILED, and counted, and a table with any is not done.
+# EDIT DID NOT APPLY, BUILD FAILED and BUILD DID NOT RELINK (AQ323), and counted, and a table with any is not done.
 def framework_reruns():
     # Every row the framework rule carried in a suite and kind whose sample was caught otherwise, or that had no sample
     # caught as the rule asks, rerun here in the main's tree, from the log every process writes (AQ97); a pass 1 rerun
@@ -1213,7 +1222,7 @@ def framework_reruns():
             result = guarded(runner)
             label = {"pass1": "pass 1", "pass2": "pass 2"}.get(phase, phase) + ("" if preset in ("debug", "sanitize") else f", on {preset}")
             say(f"ROW {entry['name']} ({label}, rerun for the framework): {result}")
-            if phase == "pass1" and not caught(result) and not result.startswith(("EDIT DID NOT APPLY", "BUILD FAILED", "NOT RUN")):
+            if phase == "pass1" and not caught(result) and not result.startswith(("EDIT DID NOT APPLY", "BUILD FAILED", "BUILD DID NOT RELINK", "NOT RUN")):
                 FORCED.add((key, f"pass2@{preset}"))
                 say(f"ROW {entry['name']} (pass 2, rerun for the framework): {guarded(lambda: run_row(entry, growth=True))}")
 
@@ -1638,7 +1647,7 @@ def main():
     growing = {}
     for entry in (entry for entry in ROWS if entry["preset"] == "debug" and in_passes(entry)):
         result = first.get(entry["key"])
-        shown_first = result is not None and not result.startswith(("EDIT DID NOT APPLY", "BUILD FAILED", "NOT RUN"))
+        shown_first = result is not None and not result.startswith(("EDIT DID NOT APPLY", "BUILD FAILED", "BUILD DID NOT RELINK", "NOT RUN"))
         if entry["key"] in COST:
             second.append(entry)
         elif shown_first and not caught(result):
@@ -1879,7 +1888,7 @@ def table_results(directory):
         on = re.match(r"^ \(pass 1, on ([a-z-]+)\): (.*)$", rest)
         kinds = [(" (pass 1): ", f"pass1@{entry['preset']}"), (" (pass 2): ", f"pass2@{entry['preset']}"), (" (fuzz): ", "fuzz@sanitize"), (" (generator): ", "generator@sanitize"), (": ", f"pass2@{entry['preset']}")]
         kind, result = (f"pass1@{on.group(1)}", on.group(2)) if on else next(((kind, rest[len(mark):]) for mark, kind in kinds if rest.startswith(mark)), (None, None))
-        if kind is None or result.startswith(("EDIT DID NOT APPLY", "BUILD FAILED", "A ROW OF SEVERAL EDITS", "CARRIED from", "NOT RUN")):
+        if kind is None or result.startswith(("EDIT DID NOT APPLY", "BUILD FAILED", "BUILD DID NOT RELINK", "A ROW OF SEVERAL EDITS", "CARRIED from", "NOT RUN")):
             continue
         results[(entry["key"], kind)] = result
     return results

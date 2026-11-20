@@ -691,6 +691,26 @@ namespace pyco_script
                 // (plans/005-data 08 R23): its registers by its row, then its count or its lanes.
                 _text(disassembly, core::text(" "));
                 _register(disassembly, instruction.a);
+                if (instruction.opcode == opcode_t::matrix_math || instruction.opcode == opcode_t::matrix_determinant)
+                {
+                    // `matrix_math r1, r2, r3, d r4, function 13` (09-4): its places, its scalar's register, its code.
+                    uint8_t sources[3] = {};
+                    uint32_t count = vector_source_registers(instruction, sources);
+                    for (uint32_t source = 0; source < count; source++)
+                    {
+                        _text(disassembly, core::text(", "));
+                        _register(disassembly, sources[source]);
+                    }
+                    uint32_t function = vector_function_of(instruction);
+                    if (instruction.opcode == opcode_t::matrix_math && function < core::MATRIX_FUNCTION_COUNT && core::matrix_takes_scalar(static_cast<core::matrix_function_t>(function)))
+                    {
+                        _text(disassembly, core::text(", d "));
+                        _register(disassembly, vector_d_of(instruction));
+                    }
+                    _text(disassembly, core::text(", function "));
+                    _unsigned(disassembly, function);
+                    return;
+                }
                 if (instruction.opcode == opcode_t::vector_math)
                 {
                     // `vector_math r1, r2, r3, r4, n 3, function 11`: its sources by its code (005/09).

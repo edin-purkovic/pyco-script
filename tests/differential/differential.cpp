@@ -92,6 +92,12 @@ namespace pyco_script
                     {
                         PYCO_SCRIPT_UNUSED(core::append(difference, core::text(" ")) && core::append_unsigned(difference, bytecode->results.data[index]));
                     }
+                    // Its struct results' scalars too, each area's, so a struct's difference is seen (09-4).
+                    PYCO_SCRIPT_UNUSED(core::append(difference, core::text(", its areas'")));
+                    for (uint32_t index = 0; index < bytecode->area_leaves.count; index++)
+                    {
+                        PYCO_SCRIPT_UNUSED(core::append(difference, core::text(" ")) && core::append_unsigned(difference, bytecode->area_leaves.data[index]));
+                    }
                     return false;
                 }
             }

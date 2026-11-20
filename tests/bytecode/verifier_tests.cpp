@@ -1990,6 +1990,38 @@ static void _vector_math_of_one_with_a_c(bytecode::program_t *program)
     _set_byte(&_code(program, 0)[17], 3, static_cast<uint32_t>(core::math_function_t::floor));
 }
 
+// 21's matrix rows (005/09-4, R26), each made from the base's vec3 row at 16, its `c` zeroed: a `matrix_math` whose
+// function is past the routine's, or a `matrix_determinant` whose function is no determinant, `math_code`; a
+// `matrix_math` whose n is not its function's (translation's 16 given 3), `vector_row`; a `transpose3` over the vec3s,
+// n 9 as it takes, whose records are no `mat3`s, `reference_record`.
+static void _matrix_row(bytecode::program_t *program, opcode_t opcode, core::matrix_function_t function, uint32_t count)
+{
+    _set_byte(&_code(program, 0)[16], 3, _primary_code(opcode));
+    _set_byte(&_code(program, 0)[16], 2, 0);
+    _code(program, 0)[17] = count << 8 | static_cast<uint32_t>(function) << 24;
+}
+
+static void _matrix_math_past_its_functions(bytecode::program_t *program)
+{
+    _matrix_row(program, opcode_t::matrix_math, core::matrix_function_t::transpose3, 9);
+    _set_byte(&_code(program, 0)[17], 3, core::MATRIX_FUNCTION_COUNT);
+}
+
+static void _matrix_determinant_of_no_determinant(bytecode::program_t *program)
+{
+    _matrix_row(program, opcode_t::matrix_determinant, core::matrix_function_t::transpose3, 9);
+}
+
+static void _matrix_math_of_another_count(bytecode::program_t *program)
+{
+    _matrix_row(program, opcode_t::matrix_math, core::matrix_function_t::translation, 3);
+}
+
+static void _matrix_math_over_vectors(bytecode::program_t *program)
+{
+    _matrix_row(program, opcode_t::matrix_math, core::matrix_function_t::transpose3, 9);
+}
+
 // AQ306: the slot walk reads a vector row's sources by vector_source_registers. The base's s2 left unwritten (its
 // `zero` at 12 made s1's again); then a `mix` of s1, s1 and s2 reads s2 as its third source, `d`; and a `vector_dot`
 // into r2, which held s2's reference, is no write of s2, so the load through r4 (made s2's) reads it unwritten.
@@ -2022,6 +2054,10 @@ static const _rule_case_t VECTOR_CASES[] = {
     {"a vector_dot's `a` no destination (AQ306)", bytecode::rule_t::slot_unwritten, 0, 18, false, _vector_dot_over_a_reference},
     {"a vector_math's function past the routine's (005/09)", bytecode::rule_t::math_code, 0, 16, false, _vector_math_past_its_functions},
     {"a vector_math of one source with a c (005/09)", bytecode::rule_t::vector_row, 0, 16, false, _vector_math_of_one_with_a_c},
+    {"a matrix_math's function past the routine's (005/09-4)", bytecode::rule_t::math_code, 0, 16, false, _matrix_math_past_its_functions},
+    {"a matrix_determinant of no determinant (005/09-4)", bytecode::rule_t::math_code, 0, 16, false, _matrix_determinant_of_no_determinant},
+    {"a matrix_math's count not its function's (005/09-4)", bytecode::rule_t::vector_row, 0, 16, false, _matrix_math_of_another_count},
+    {"a matrix_math's transpose over vec3s (005/09-4)", bytecode::rule_t::reference_record, 0, 16, false, _matrix_math_over_vectors},
     {"a vector row's count past 4", bytecode::rule_t::vector_row, 0, 16, false, _vector_count_past_four},
     {"a vector row's count of 1", bytecode::rule_t::vector_row, 0, 16, false, _vector_count_of_one},
     {"a vector row's d where it is no clamp", bytecode::rule_t::vector_row, 0, 16, false, _vector_d_where_no_clamp},
@@ -2038,6 +2074,61 @@ static const _rule_case_t VECTOR_CASES[] = {
     {"a matrix's resize with a c (08-2)", bytecode::rule_t::vector_row, 0, 16, false, _resize_with_a_c},
     {"a quat record of three components (08-2)", bytecode::rule_t::record_field, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _quaternion_of_three},
     {"a matrix record of scalars (08-2)", bytecode::rule_t::record_field, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _matrix_of_scalars},
+};
+
+// AQ325: `_check_matrix_reads`' every rejection on the matrix program (programs.cpp, MATRIX_MEMORY), its
+// `quat_axis_angle` row at word 14: a determinant's code in `matrix_math`, `math_code`; the destination a program
+// constant's (s2's zeroing at 10 made constant 0's address, the row's `a` r2; a `vec3`'s, since a `quat` constant has
+// no place to read, so the destination's mutability is held before its record), `reference_read`; a source no
+// reference (b r3, the float), `reference_read`; the scalar a reference (d r2), `operand_type`; `c` nonzero where the
+// function takes none, `vector_row`; `d` nonzero where it takes none (`conjugate` of s2), `vector_row`.
+static void _matrix_code(bytecode::program_t *program, core::matrix_function_t function)
+{
+    _set_byte(&_code(program, 0)[15], 3, static_cast<uint32_t>(function));
+}
+
+static void _matrix_determinant_in_matrix_math(bytecode::program_t *program)
+{
+    _matrix_code(program, core::matrix_function_t::determinant3);
+}
+
+static void _matrix_into_a_constant(bytecode::program_t *program)
+{
+    uint32_t encoded[2] = {};
+    PYCO_SCRIPT_UNUSED(bytecode::encode({.opcode = opcode_t::constant_address, .a = 2, .b = 0, .c = 0, .d = 0, .word = 0}, encoded));
+    _code(program, 0)[10] = encoded[0];
+    _code(program, 0)[11] = encoded[1];
+    _code(program, 0)[14] = (_code(program, 0)[14] & ~0xFF00u) | 2u << 8;
+}
+
+static void _matrix_from_a_value(bytecode::program_t *program)
+{
+    _code(program, 0)[14] = (_code(program, 0)[14] & ~0xFF0000u) | 3u << 16;
+}
+
+static void _matrix_scalar_a_reference(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[15], 2, 2);
+}
+
+static void _matrix_c_untaken(bytecode::program_t *program)
+{
+    _set_byte(&_code(program, 0)[15], 0, 2);
+}
+
+static void _matrix_d_untaken(bytecode::program_t *program)
+{
+    _matrix_code(program, core::matrix_function_t::conjugate);
+    _code(program, 0)[14] = (_code(program, 0)[14] & ~0xFF0000u) | 2u << 16;
+}
+
+static const _rule_case_t MATRIX_CASES[] = {
+    {"a determinant's code in matrix_math (AQ325)", bytecode::rule_t::math_code, 0, 14, false, _matrix_determinant_in_matrix_math},
+    {"a matrix row's destination a program constant's (AQ325)", bytecode::rule_t::reference_read, 0, 14, false, _matrix_into_a_constant},
+    {"a matrix row's source a float (AQ325)", bytecode::rule_t::reference_read, 0, 14, false, _matrix_from_a_value},
+    {"a matrix row's scalar a reference (AQ325)", bytecode::rule_t::operand_type, 0, 14, false, _matrix_scalar_a_reference},
+    {"a matrix row's c where its function takes none (AQ325)", bytecode::rule_t::vector_row, 0, 14, false, _matrix_c_untaken},
+    {"a matrix row's d where its function takes none (AQ325)", bytecode::rule_t::vector_row, 0, 14, false, _matrix_d_untaken},
 };
 
 static const _rule_case_t TEXT_CASES[] = {
@@ -2486,6 +2577,25 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
     {
         bytecode::program_t program = {};
         PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, VECTOR_FUNCTIONS, 1, rule_case.debug, &program, &VECTOR_MEMORY));
+        bytecode::rejection_t rejection = {};
+        bool twin = bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::accepted;
+        bytecode::program_t view = program;
+        rule_case.patch(&view);
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &view, &rejection);
+        bool named = verified == bytecode::verified_t::rejected && rejection.rule == rule_case.rule && rejection.function == rule_case.function && rejection.offset == rule_case.offset;
+        if (!twin || !named)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: twin %s, verified %u, %.*s at function %u, offset %u\n", rule_case.name, twin ? "accepted" : "not accepted", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, twin && named);
+        bytecode::destroy(&program);
+    }
+    // The matrix program's (AQ325), each breaking its matrix row alone; its own twin accepted, as built.
+    for (const _rule_case_t &rule_case : MATRIX_CASES)
+    {
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, MATRIX_FUNCTIONS, 1, rule_case.debug, &program, &MATRIX_MEMORY));
         bytecode::rejection_t rejection = {};
         bool twin = bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::accepted;
         bytecode::program_t view = program;

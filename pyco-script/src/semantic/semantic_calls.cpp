@@ -738,17 +738,16 @@ namespace pyco_script
 
         // ---- 21's `math` module (plans/005-data 09 Q2, R11 to R14) --------------------------------------------------
 
-        // Each function's closed table of shapes, its note, its half and its spelling, in math.inc's order.
+        // Each function's closed table of shapes, its note and its spelling, in math.inc's order.
         struct _math_shapes_t
         {
             const char *spelling;
             const char *shapes;
             const char *note;
-            uint32_t half;
         };
 
         static const _math_shapes_t _MATH_SHAPES[] = {
-#define PYCO_SCRIPT_MATH_FUNCTION(name, shapes, note, half) {#name, shapes, note, half},
+#define PYCO_SCRIPT_MATH_FUNCTION(name, shapes, note) {#name, shapes, note},
 #define PYCO_SCRIPT_MATH_CONSTANT(name, float32_bits, float64_bits)
 #include "math.inc"
 #undef PYCO_SCRIPT_MATH_FUNCTION
@@ -811,7 +810,7 @@ namespace pyco_script
             case built_in_t::assertion:
             case built_in_t::must:
                 return 1;
-#define PYCO_SCRIPT_MATH_FUNCTION(name, shapes, note, half) case built_in_t::math_##name:
+#define PYCO_SCRIPT_MATH_FUNCTION(name, shapes, note) case built_in_t::math_##name:
 #define PYCO_SCRIPT_MATH_CONSTANT(name, float32_bits, float64_bits)
 #include "math.inc"
 #undef PYCO_SCRIPT_MATH_FUNCTION
@@ -936,9 +935,9 @@ namespace pyco_script
         // the first that fits none E0506 at it, its note the function's shapes, a distinct value's its conversion
         // (R13). Each untyped constant then takes its kind's type (R12: `float` where nothing typed says otherwise;
         // 03's E0304 for an integer constant no float holds exactly), an integer function's constant zero divisor is
-        // E0306 (R14), and a later half's function ends the compilation `unsupported`. A call is never constant
-        // outside the places a constant is required (18), which are M4b's (V15), so nothing is folded.
-        PYCO_SCRIPT_NOINLINE static _operand_t _math_value(_checker_t *checker, const _context_t &context, built_in_t built_in, _operand_t *operands, const uint32_t *nodes, source::range_t call)
+        // E0306 (R14). A call is never constant outside the places a constant is required (18), which are M4b's (V15),
+        // so nothing is folded.
+        PYCO_SCRIPT_NOINLINE static _operand_t _math_value(_checker_t *checker, const _context_t &context, built_in_t built_in, _operand_t *operands, const uint32_t *nodes)
         {
             const type_table_t *types = &checker->model->types;
             const _math_shapes_t &table = _math_shapes(built_in);
@@ -1018,13 +1017,6 @@ namespace pyco_script
             if (integer && operands[1].value._value != 0 && _constant(checker, operands[1].value).bits == 0)
             {
                 diagnostics::report(checker->diagnostics, code_t::e0306, _range(context, nodes[1]));
-                return ERROR_OPERAND;
-            }
-            // 09-2 built the transcendentals on float32 and its vectors, and 09-3 on float64 (R1); the matrices' and
-            // quaternions' functions are 09-4's.
-            if (table.half > 3)
-            {
-                _unsupported(checker, feature_t::math_module, context.file, call);
                 return ERROR_OPERAND;
             }
             return {.type = _math_result(built_in, shapes[chosen], arity, bound[chosen]), .value = {0}};
@@ -1245,7 +1237,7 @@ namespace pyco_script
                 return ERROR_OPERAND;
             }
             // Its type recorded at its arguments, which the IR reads where a selector follows (`min(a, b).y`, AQ294).
-            _operand_t result = is_math_function(built_in) ? _math_value(checker, context, built_in, operands, nodes, call) : _built_in_value(checker, context, built_in, operands, nodes, call);
+            _operand_t result = is_math_function(built_in) ? _math_value(checker, context, built_in, operands, nodes) : _built_in_value(checker, context, built_in, operands, nodes, call);
             if (!same(result.type, TYPE_ERROR) && !same(result.type, TYPE_NONE))
             {
                 _record(context, arguments, result.type, result.value);

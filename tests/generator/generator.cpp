@@ -3456,6 +3456,18 @@ namespace pyco_script
             }
             _write(state, state->matrix_size == 4 ? "    v := vec4(a.x, b.y, s, c.y)\n    m := mat4(v, v * 2.0, v + vec4(1.0), -v)\n"
                                                   : "    v := vec3(a.x, b.y, s)\n    m := mat3(v, v * 2.0, v + vec3(1.0))\n");
+            // 21's matrices' and quaternions' functions (005/09-4, R26), each once on the family's matrix and
+            // quaternions: transpose, determinant and inverse of `m`; rotation of its size; translation, scaling and
+            // rotation as a `mat4` and rotation3 as a `mat3` whatever the size; a `quat`'s inverse, conjugate,
+            // quat_axis_angle and slerp; folded into `total` by their bits.
+            if (_has(state, FEATURE_MATH))
+            {
+                _write(state, "    mm := math.transpose(m) + math.inverse(m) * math.determinant(m)\n");
+                _write(state, state->matrix_size == 4 ? "    mm += math.rotation(q)\n" : "    mm += math.rotation3(q)\n");
+                _write(state, "    mt := math.translation(vec3(v.x, v.y, s)) * math.scaling(vec3(s, v.y, 1.0)) + math.rotation(r)\n    m3 := math.rotation3(r)\n"
+                              "    mp := math.inverse(q) * math.conjugate(r) + math.quat_axis_angle(vec3(v.x, s, 1.0), s) + math.slerp(q, r, s)\n"
+                              "    total = total ^ bit_cast[int](mm.c0.x) ^ bit_cast[int](mt.c3.x) ^ bit_cast[int](m3.c1.y) ^ bit_cast[int](mp.w)\n");
+            }
             // Each construction read through a selector before it is held (AQ294): a conversion, a built-in's result,
             // a swizzle of one, a conversion to the integer vector of `e` (within 0..1, so it never traps) and the
             // distinct type's.

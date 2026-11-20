@@ -813,6 +813,46 @@ const hand_function_t VECTOR_FUNCTIONS[1] = {
      .code = {VECTOR_CODE, PYCO_SCRIPT_COUNT_OF(VECTOR_CODE)}, .name_range = {}, .modes = {}, .slots = {VECTOR_SLOTS, 4}, .memory_size = 45, .counted_first = 0, .counted_count = 0},
 };
 
+// ---- a matrix program (005/09-4, R26, AQ325) ------------------------------------------------------------------
+
+// s0 a `quat` at 0, s1 a `vec3` at 16, s2 a `quat` at 32; each zeroed; r3 0.5; then at word 14 `matrix_math` writes
+// `quat_axis_angle(s1, r3)` into s0, read back through r0. Constant 0 a `vec3` read in place (a `quat` has no place),
+// for a destination made a constant's.
+namespace
+{
+    using bytecode::instruction_t;
+    using bytecode::opcode_t;
+    using bytecode::slot_kind_t;
+    using bytecode::type_t;
+
+    const uint32_t MATRIX_VEC3[] = {static_cast<uint32_t>(type_t::float32), static_cast<uint32_t>(type_t::float32), static_cast<uint32_t>(type_t::float32)};
+    const uint32_t MATRIX_QUAT[] = {static_cast<uint32_t>(type_t::float32), static_cast<uint32_t>(type_t::float32), static_cast<uint32_t>(type_t::float32),
+                                    static_cast<uint32_t>(type_t::float32)};
+    const hand_record_t MATRIX_RECORDS[] = {{{MATRIX_VEC3, 3}, bytecode::record_kind_t::vector}, {{MATRIX_QUAT, 4}, bytecode::record_kind_t::quaternion}, {{nullptr, 0}}};
+    const uint8_t MATRIX_ONES[] = {0, 0, 0x80, 0x3f, 0, 0, 0x80, 0x3f, 0, 0, 0x80, 0x3f};
+    const hand_constant_t MATRIX_CONSTANTS[] = {{0, {MATRIX_ONES, 12}, {}}};
+    const type_t MATRIX_RESULTS[] = {type_t::float32};
+    const bytecode::slot_t MATRIX_SLOTS[] = {{slot_kind_t::memory, 1, 0}, {slot_kind_t::memory, 0, 16}, {slot_kind_t::memory, 1, 32}};
+    const instruction_t MATRIX_CODE[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 16},
+        {.opcode = opcode_t::address_of, .a = 2, .b = 0, .c = 0, .d = 0, .word = 32},
+        {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::zero, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::zero, .a = 2, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::load_immediate, .a = 3, .b = static_cast<uint8_t>(type_t::float32), .c = 0, .d = 0, .word = 0x3f000000u},
+        {.opcode = opcode_t::matrix_math, .a = 0, .b = 1, .c = 0, .d = 0, .word = 4u << 8 | 3u << 16 | static_cast<uint32_t>(core::matrix_function_t::quat_axis_angle) << 24},
+        {.opcode = opcode_t::load_through, .a = 4, .b = 0, .c = static_cast<uint8_t>(type_t::float32), .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 4, .b = 1, .c = 0, .d = 0, .word = 0},
+    };
+} // namespace
+
+const hand_memory_t MATRIX_MEMORY = {.records = {MATRIX_RECORDS, 3}, .constants = {MATRIX_CONSTANTS, 1}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {}, .maps = {}};
+const hand_function_t MATRIX_FUNCTIONS[1] = {
+    {.name = "main", .parameters = {}, .results = {MATRIX_RESULTS, 1}, .write_back_count = 0, .frame_size = 5, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {MATRIX_CODE, PYCO_SCRIPT_COUNT_OF(MATRIX_CODE)}, .name_range = {}, .modes = {}, .slots = {MATRIX_SLOTS, 3}, .memory_size = 48, .counted_first = 0, .counted_count = 0},
+};
+
 // ---- a fixed program (005/06-2b) ------------------------------------------------------------------------------------
 
 // s0 a `[4]int32` at 0, s1 a `point` at 16, s2 a `[3]point` at 24, s3 a `[]int32` at 48, counted. `main`: s0 zeroed, 7

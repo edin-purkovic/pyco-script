@@ -480,7 +480,7 @@ namespace pyco_script
 
         bool is_math_operation(opcode_t opcode)
         {
-            return (opcode >= opcode_t::math_floor && opcode <= opcode_t::mod_euclid) || (opcode >= opcode_t::vector_math && opcode <= opcode_t::vector_distance);
+            return (opcode >= opcode_t::math_floor && opcode <= opcode_t::mod_euclid) || (opcode >= opcode_t::vector_math && opcode <= opcode_t::matrix_determinant);
         }
 
         vector_shape_t vector_shape(opcode_t opcode)
@@ -528,6 +528,9 @@ namespace pyco_script
                 return vector_shape_t::reduce;
             case opcode_t::vector_normalize:
                 return vector_shape_t::unary;
+            case opcode_t::matrix_math:
+            case opcode_t::matrix_determinant:
+                return vector_shape_t::matrix;
             default:
                 return vector_shape_t::binary;
             }

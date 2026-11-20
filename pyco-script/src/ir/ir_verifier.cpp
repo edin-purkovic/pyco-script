@@ -733,8 +733,73 @@ namespace pyco_script
         // vector or a `quat`, its destination of its type; `vector_cross` three `vec3`s; `vector_dot` two float vectors
         // or two `quat`s of one type, `vector_length` one float vector and `vector_distance` two, each with one `float`
         // result.
+        // A place of `count` float32 components as the matrix functions take them: 9 a `mat3`, 16 a `mat4`, 4 a `quat`
+        // and 3 a `vec3`.
+        static bool _matrix_place(const program_t *program, type_t type, uint32_t count)
+        {
+            switch (count)
+            {
+            case 9:
+            case 16:
+                return is_matrix(program, type) && matrix_count(program, type) * matrix_count(program, type) == count;
+            case 4:
+                return is_quaternion(program, type);
+            case 3:
+                return is_vector(program, type) && vector_count(program, type) == 3 && same(vector_component(program, type), TYPE_FLOAT32);
+            default:
+                return false;
+            }
+        }
+
+        // 21's matrix and quaternion functions (09-4, R26): the function a known one, a determinant exactly in
+        // `matrix_determinant`; the accesses `matrix_math`'s destination of the function's result and its sources, each
+        // the type the function takes, or the determinant's matrix and its one `float` result; one `float` operand
+        // exactly where the function takes one.
+        static bool _check_matrix_math(_verifier_t *verifier, uint32_t instruction)
+        {
+            const function_t *function = verifier->function;
+            const program_t *program = verifier->program;
+            const instruction_t &row = function->instructions.data[instruction];
+            if (row.immediate >= core::MATRIX_FUNCTION_COUNT)
+            {
+                return _fail(verifier, row.block, instruction, "a matrix's math function is none the routine has");
+            }
+            core::matrix_function_t math = static_cast<core::matrix_function_t>(row.immediate);
+            bool determinant = core::matrix_result_count(math) == 1;
+            if (determinant != (row.opcode == opcode_t::matrix_determinant))
+            {
+                return _fail(verifier, row.block, instruction, "a matrix's math function is a determinant exactly where its operation is `matrix_determinant`");
+            }
+            uint32_t sources = core::matrix_second_count(math) != 0 ? 2 : 1;
+            uint32_t accesses = sources + (determinant ? 0 : 1);
+            uint32_t operands = core::matrix_takes_scalar(math) ? 1 : 0;
+            if (row.access_count != accesses || row.operand_count != operands || row.result_count != (determinant ? 1u : 0u))
+            {
+                return _fail(verifier, row.block, instruction, "a matrix's math operation has another number of operands, results or accesses than its function");
+            }
+            uint32_t at = 0;
+            bool held = determinant || _matrix_place(program, _access_type(verifier, row, at++), core::matrix_result_count(math));
+            held = held && _matrix_place(program, _access_type(verifier, row, at++), core::matrix_first_count(math));
+            held = held && (sources == 1 || _matrix_place(program, _access_type(verifier, row, at), core::matrix_second_count(math)));
+            held = held && (operands == 0 || same(function->values.data[function->operands.data[row.first_operand]._value].type, TYPE_FLOAT32));
+            held = held && (!determinant || same(function->values.data[row.first_result].type, TYPE_FLOAT32));
+            if (!held)
+            {
+                return _fail(verifier, row.block, instruction, "a matrix's math operation's places, operand or result are not of the types its function holds");
+            }
+            if (!determinant && _enters_optional(verifier, row, 0))
+            {
+                return _fail(verifier, row.block, instruction, "a vector's operation writes into an optional, which only its whole writes do");
+            }
+            return true;
+        }
+
         static bool _check_vector_math(_verifier_t *verifier, uint32_t instruction)
         {
+            if (vector_shape(verifier->function->instructions.data[instruction].opcode) == vector_shape_t::matrix)
+            {
+                return _check_matrix_math(verifier, instruction);
+            }
             const function_t *function = verifier->function;
             const program_t *program = verifier->program;
             const instruction_t &row = function->instructions.data[instruction];
@@ -858,7 +923,8 @@ namespace pyco_script
             case vector_shape_t::resize:
             case vector_shape_t::math:
             case vector_shape_t::reduce:
-                break; // `_check_product`'s and `_check_vector_math`'s, above
+            case vector_shape_t::matrix:
+                break; // `_check_product`'s, `_check_vector_math`'s and `_check_matrix_math`'s, above
             case vector_shape_t::swizzle_read:
             case vector_shape_t::swizzle_write:
             {

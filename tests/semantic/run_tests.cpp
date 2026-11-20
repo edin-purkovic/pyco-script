@@ -337,7 +337,7 @@ static const test::case_t CASES[] = {
     {"quaternions_and_matrices_check_as_15_says", quaternions_and_matrices_check_as_15_says},
     {"the_math_module_is_reached_by_its_imports", the_math_module_is_reached_by_its_imports},
     {"the_math_functions_take_their_shapes", the_math_functions_take_their_shapes},
-    {"later_math_functions_and_values_end_unsupported", later_math_functions_and_values_end_unsupported},
+    {"math_values_and_constant_calls_end_unsupported", math_values_and_constant_calls_end_unsupported},
     {"conversions_cover_every_pair", conversions_cover_every_pair},
     {"strings_give_their_bytes_and_characters", strings_give_their_bytes_and_characters},
     {"joined_strings_stay_below_their_limit", joined_strings_stay_below_their_limit},

@@ -295,6 +295,7 @@ namespace pyco_script
             case opcode_t::matrix_resize: // its one source (08-2)
             case opcode_t::vector_normalize:
             case opcode_t::vector_length:
+            case opcode_t::matrix_determinant: // its one matrix (09-4)
                 return vector_c_t::none;
             default:
                 return vector_c_t::address;
@@ -303,6 +304,11 @@ namespace pyco_script
 
         uint32_t vector_sources_of(const instruction_t &instruction)
         {
+            if (instruction.opcode == opcode_t::matrix_math)
+            {
+                uint32_t function = vector_function_of(instruction);
+                return function < core::MATRIX_FUNCTION_COUNT && core::matrix_second_count(static_cast<core::matrix_function_t>(function)) != 0 ? 2 : 1;
+            }
             if (instruction.opcode == opcode_t::vector_math)
             {
                 uint32_t function = vector_function_of(instruction);
@@ -314,7 +320,7 @@ namespace pyco_script
 
         uint32_t vector_source_registers(const instruction_t &instruction, uint8_t *sources)
         {
-            bool math = instruction.opcode == opcode_t::vector_math;
+            bool math = instruction.opcode == opcode_t::vector_math || instruction.opcode == opcode_t::matrix_math;
             uint32_t taken = vector_sources_of(instruction);
             bool clamp = instruction.opcode == opcode_t::vector_clamp || instruction.opcode == opcode_t::ivector_clamp;
             uint32_t count = 0;
@@ -586,9 +592,9 @@ namespace pyco_script
                 registers->reads[registers->read_count++] = instruction.c;
                 break;
             case format_t::vector:
-                // Its destination's address read, or `vector_equal`'s bool and `vector_dot`'s and `vector_length`'s
-                // float32 written; its sources' addresses, a scalar form's value and a third source's `d` read
-                // (plans/005-data 08 R23, 09 R6).
+                // Its destination's address read, or `vector_equal`'s bool and `vector_dot`'s, `vector_length`'s and
+                // `matrix_determinant`'s float32 written; its sources' addresses, a scalar form's value, a third
+                // source's `d` and `matrix_math`'s scalar `d` read (plans/005-data 08 R23, 09 R6, 09-4).
                 if (vector_writes_a(instruction.opcode))
                 {
                     registers->writes[registers->write_count++] = instruction.a;
@@ -608,6 +614,11 @@ namespace pyco_script
                     if (vector_c_of(instruction.opcode) == vector_c_t::scalar)
                     {
                         registers->reads[registers->read_count++] = instruction.c;
+                    }
+                    if (instruction.opcode == opcode_t::matrix_math && vector_function_of(instruction) < core::MATRIX_FUNCTION_COUNT &&
+                        core::matrix_takes_scalar(static_cast<core::matrix_function_t>(vector_function_of(instruction))))
+                    {
+                        registers->reads[registers->read_count++] = vector_d_of(instruction); // the angle's or t's float32 (09-4)
                     }
                 }
                 break;

@@ -270,6 +270,10 @@ static const test::case_t CASES[] = {
     {"the_vector_functions_follow_their_formulas", the_vector_functions_follow_their_formulas},
     {"math_runs_with_no_fused_operation", math_runs_with_no_fused_operation},
     {"the_float32_transcendentals_agree_with_the_auditors_sample", the_float32_transcendentals_agree_with_the_auditors_sample},
+    {"the_matrix_functions_give_21s_examples", the_matrix_functions_give_21s_examples},
+    {"an_integer_matrix_of_determinant_one_inverts_exactly", an_integer_matrix_of_determinant_one_inverts_exactly},
+    {"slerp_takes_its_three_branches", slerp_takes_its_three_branches},
+    {"a_rotation_matrix_rotates_as_its_quaternion", a_rotation_matrix_rotates_as_its_quaternion},
     {"dominators_hold_on_random_graphs", dominators_hold_on_random_graphs},
 };
 

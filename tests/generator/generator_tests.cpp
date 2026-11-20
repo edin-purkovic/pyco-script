@@ -667,6 +667,24 @@ static uint32_t _production_need(const allocator_t *allocator, uint64_t seed, ge
     return 0;
 }
 
+// The productions and constructs still unwritten after `count` programs of `seed`, by a census of its own (AQ321's
+// check of _production_need).
+static uint32_t _unwritten_after(const allocator_t *allocator, uint64_t seed, generator::options_t options, uint32_t count, bool *made)
+{
+    test::random_t random = {.state = seed};
+    _census_t census = {};
+    *made = true;
+    for (uint32_t input = 0; input < count && *made; input++)
+    {
+        generator::program_t program = {.allocator = allocator};
+        *made = generator::generate(&random, options, &program);
+        oracle_report_t report = {};
+        _add(&census, &program, &report, 0);
+        generator::destroy(&program);
+    }
+    return _unwritten(&census, false, nullptr);
+}
+
 // AQ292's measure (`--production-needs=N`): for N seeds drawn from the case's, `_production_need` to twice
 // PRODUCTIONS_BOUND; then the least, the median and the most, and how often each was the last written.
 static void _measure_production_needs(test::context_t *context, generator::options_t options)
@@ -764,11 +782,11 @@ static void _every_production(test::context_t *context, uint64_t seed, uint32_t 
 }
 
 // AQ292, AQ321: the census reached within PRODUCTIONS_BOUND on every one of 40 seeds drawn from 20261119 (as
-// `--production-needs=40 --seed=20261119` draws them), each need exact (every production and construct written at
-// it), the most and its seed printed; then the most-needing seed's programs compiled and judged as
-// every_production_compiles does. No seed is held to a figure: the generator's draws move with each production added
-// (09-1's and 09-3's math moved the earlier witness from 452 to 229), so the case finds its own. PN1, the fixed 400
-// back in that loop, is caught while the most is over 400 (628 at 09-3).
+// `--production-needs=40 --seed=20261119` draws them), each need exact by a census of its own (every production and
+// construct written at it, not at one fewer), the most and its seed printed; then the most-needing seed's programs
+// compiled and judged as every_production_compiles does. No seed is held to a figure: the generator's draws move with
+// each production added (09-1's and 09-3's math moved the earlier witness from 452 to 229), so the case finds its own.
+// PN1, the fixed 400 back in that loop, is caught while the most is over 400 (628 at 09-3).
 void the_drawn_seeds_write_every_production(test::context_t *context)
 {
     generator::options_t options = generator::DEFAULT_OPTIONS;
@@ -786,17 +804,17 @@ void the_drawn_seeds_write_every_production(test::context_t *context)
         bool made = true;
         uint32_t needed = _production_need(context->allocator, seed, options, PRODUCTIONS_BOUND, before.data, after.data, nullptr, &made);
         PYCO_SCRIPT_REQUIRE(context, made);
-        uint32_t unwritten = 0;
-        for (uint32_t index = 0; index < items; index++)
+        // The need held exact by a census of its own, apart from _production_need's: complete at `needed` programs,
+        // not at one fewer.
+        uint32_t at_need = needed == 0 ? 1 : _unwritten_after(context->allocator, seed, options, needed, &made);
+        uint32_t before_need = needed <= 1 ? 1 : _unwritten_after(context->allocator, seed, options, needed - 1, &made);
+        PYCO_SCRIPT_REQUIRE(context, made);
+        if (needed == 0 || at_need != 0 || before_need == 0)
         {
-            unwritten += after.data[index];
+            printf("pyco-script-generator-tests: seed %llu: need %u; %u unwritten at it, %u at one fewer (the bound %u)\n", static_cast<unsigned long long>(seed), needed,
+                   at_need, before_need, PRODUCTIONS_BOUND);
         }
-        if (needed == 0 || unwritten != 0)
-        {
-            printf("pyco-script-generator-tests: seed %llu: need %u, %u unwritten at it (the bound %u)\n", static_cast<unsigned long long>(seed), needed, unwritten,
-                   PRODUCTIONS_BOUND);
-        }
-        PYCO_SCRIPT_CHECK(context, needed != 0 && unwritten == 0);
+        PYCO_SCRIPT_CHECK(context, needed != 0 && at_need == 0 && before_need != 0);
         if (needed > most)
         {
             most = needed;

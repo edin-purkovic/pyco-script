@@ -1160,6 +1160,51 @@ void the_verifier_holds_a_quaternion_to_mix_alone(test::context_t *context)
     }
 }
 
+void the_verifier_holds_a_matrix_function_to_its_places(test::context_t *context)
+{
+    // 005/09-4 (R26): `matrix_math` and `matrix_determinant` as built verify; then each refused: `quat_axis_angle`'s
+    // code made past the routine's; made `transpose3`'s, whose places are a `mat3`'s, over its `quat` and `vec3`; and
+    // the determinant's code made `transpose3`'s, no determinant in `matrix_determinant`.
+    static const char TEXT[] = "import math\n\nmain :: function() (quat, float) {\n    m := mat3(vec3(2.0, 0.0, 0.0), vec3(0.0, 3.0, 0.0), vec3(0.0, 0.0, 4.0))\n"
+                               "    return math.quat_axis_angle(vec3(0.0, 0.0, 1.0), 0.5), math.determinant(m)\n}\n";
+    static const char *const MESSAGES[4] = {"", "a matrix's math function is none the routine has",
+                                            "a matrix's math operation has another number of operands, results or accesses than its function",
+                                            "a matrix's math function is a determinant exactly where its operation is `matrix_determinant`"};
+    for (uint32_t trial = 0; trial < 4; trial++)
+    {
+        built_program_t built = {};
+        build_text(context->allocator, TEXT, &built);
+        ir::function_t *function = built.built && built.ir.functions.count == 1 ? &built.ir.functions.data[0] : nullptr;
+        uint32_t turn = function != nullptr ? _find(function, ir::opcode_t::matrix_math) : UINT32_MAX;
+        uint32_t determinant = function != nullptr ? _find(function, ir::opcode_t::matrix_determinant) : UINT32_MAX;
+        bool found = turn != UINT32_MAX && determinant != UINT32_MAX;
+        if (found && trial == 1)
+        {
+            function->instructions.data[turn].immediate = core::MATRIX_FUNCTION_COUNT;
+        }
+        if (found && trial == 2)
+        {
+            function->instructions.data[turn].immediate = static_cast<uint32_t>(core::matrix_function_t::transpose3);
+        }
+        if (found && trial == 3)
+        {
+            function->instructions.data[determinant].immediate = static_cast<uint32_t>(core::matrix_function_t::transpose3);
+        }
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        ir::verified_t verified = found ? ir::verify(&built.ir, 0, &message) : ir::verified_t::held;
+        uint32_t at = 0;
+        bool held = found && (trial == 0 ? verified == ir::verified_t::held : verified == ir::verified_t::violated && core::find(core::view(&message), core::text(MESSAGES[trial]), &at));
+        if (!held)
+        {
+            printf("a matrix function, trial %u: found %d, verified %u: %.*s\n", trial, found ? 1 : 0, static_cast<uint32_t>(verified), static_cast<int>(message.bytes.count),
+                   reinterpret_cast<const char *>(message.bytes.data));
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        core::destroy(&message.bytes);
+        destroy(&built);
+    }
+}
+
 // AQ294's program: a construction read through a selector, compiled, and the type the checker recorded at the
 // construction's arguments cleared, as a checker that missed it would leave them. The count cleared.
 static uint32_t _unrecorded_suffix(const allocator_t *allocator, built_program_t *built)

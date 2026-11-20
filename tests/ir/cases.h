@@ -72,6 +72,7 @@ void the_verifier_refuses_a_record_from_its_arrays_holder(pyco_script::test::con
 void the_verifier_holds_a_span_to_its_rows(pyco_script::test::context_t *context);
 void the_verifier_holds_a_quaternion_to_its_rows(pyco_script::test::context_t *context);
 void the_verifier_holds_a_quaternion_to_mix_alone(pyco_script::test::context_t *context);
+void the_verifier_holds_a_matrix_function_to_its_places(pyco_script::test::context_t *context);
 void an_unrecorded_suffix_is_refused(pyco_script::test::context_t *context);
 // `--deliberate-unrecorded-suffix` (AQ294): the builder's assert reached; its ctest entry holds it.
 int deliberate_unrecorded_suffix(void);

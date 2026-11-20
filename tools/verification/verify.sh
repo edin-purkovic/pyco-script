@@ -237,14 +237,15 @@ wait $table
 # starting, as at 10-3-2's first run, whose fix an earlier copy of this driver lacked).
 edits=$(grep -cE ': EDIT DID NOT APPLY \([0-9]+ matches( in [^)]*)?\), so the row is not shown' $T)
 builds=$(grep -cE ': BUILD FAILED, so the row is not shown: ' $T)
+relinks=$(grep -cE ': BUILD DID NOT RELINK [^,]*(, [^,]*)*, so the row is not shown \(AQ323\)' $T)
 unrun=$(grep -cE '^[0-9-]+ [0-9:]+ ROW [A-Za-z0-9]+: NOT RUN ' $T)
 # The harness's own summary lines alone, by their whole form after the timestamp: a row's name can hold the same words
 # (AQ62: DV3's "not carried to its block's successors").
 said=$(grep -E "^[0-9-]+ [0-9:]+ (pass 1 ended: |not in the passes: |carried, not run here: |the fuzz column (ended: |carries)|the generator's column (ended: |carries))" $T | sed 's/^[0-9-]* [0-9:]* //' | tr '\n' ';')
-say "the table: $said EDIT $edits BUILD $builds NOT RUN $unrun; $(tail -1 $T)"
+say "the table: $said EDIT $edits BUILD $builds RELINK $relinks NOT RUN $unrun; $(tail -1 $T)"
 say "$(grep -E '^[0-9-]+ [0-9:]+ catches by load marks alone, to rerun alone \(AQ78\): ' $T | sed 's/^[0-9-]* [0-9:]* //')"
 clean=yes
-if grep -qE '^[0-9-]+ [0-9:]+ (the preflight failed, so the table does not start|the rows do not load|preflight: .*PREFLIGHT FAILED|(\[[a-z]+ [0-9]+\] )?THE (GENERATOR.S |FUZZ.S )?BASE DOES NOT PASS|(fuzz |generator )?worker [0-9]+.s base failed)' $T || ! tail -1 $T | grep -qE '^[0-9-]+ [0-9:]+ RUN ENDED$' || [ "$edits" != "0" ] || [ "$builds" != "0" ] || [ "$unrun" != "0" ]; then
+if grep -qE '^[0-9-]+ [0-9:]+ (the preflight failed, so the table does not start|the rows do not load|preflight: .*PREFLIGHT FAILED|(\[[a-z]+ [0-9]+\] )?THE (GENERATOR.S |FUZZ.S )?BASE DOES NOT PASS|(fuzz |generator )?worker [0-9]+.s base failed)' $T || ! tail -1 $T | grep -qE '^[0-9-]+ [0-9:]+ RUN ENDED$' || [ "$edits" != "0" ] || [ "$builds" != "0" ] || [ "$relinks" != "0" ] || [ "$unrun" != "0" ]; then
     say "the table did not run clean"
     clean=no
 fi

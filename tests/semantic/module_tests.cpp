@@ -367,9 +367,8 @@ void imports_reach_constants_across_modules(test::context_t *context)
 
 void unsupported_modules_end_the_compilation(test::context_t *context)
 {
-    // An import of a host module (M5) or `strings` (M4), and a call of a `math` function a later half of 09 brings,
-    // ends the compilation `unsupported`, the names it binds quiet; the status names the first in path and source
-    // order, an import before the definitions below it.
+    // An import of a host module (M5) or `strings` (M4) ends the compilation `unsupported`, the names it binds quiet;
+    // the status names the first in path and source order, an import before the definitions below it.
     struct case_t
     {
         program_file_t files[3];
@@ -378,8 +377,6 @@ void unsupported_modules_end_the_compilation(test::context_t *context)
     };
     const case_t CASES[] = {
         {{{"main.pyco", "import test\n\nX :: test.value\n"}}, 1, "host_modules"},
-        // A function of 09-4's: a matrix's transpose.
-        {{{"main.pyco", "import math { transpose }\n\nf :: function(m mat3) mat3 {\n    return transpose(m)\n}\n"}}, 1, "math_module"},
         {{{"main.pyco", "import strings\n"}}, 1, "strings_module"},
         {{{"main.pyco", "import test\n\npoint :: struct { x int }\n"}}, 1, "host_modules"},
         {{{"main.pyco", "import shapes\n\ndrawable :: interface { area :: function() int }\n"}, {"shapes.pyco", "import math\n"}}, 2, "interfaces"},

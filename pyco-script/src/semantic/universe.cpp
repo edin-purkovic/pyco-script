@@ -94,7 +94,7 @@ namespace pyco_script
         };
 
         static const _math_row_t MATH[] = {
-#define PYCO_SCRIPT_MATH_FUNCTION(name, shapes, note, half) {#name, built_in_t::math_##name, 0, 0},
+#define PYCO_SCRIPT_MATH_FUNCTION(name, shapes, note) {#name, built_in_t::math_##name, 0, 0},
 #define PYCO_SCRIPT_MATH_CONSTANT(name, single, double) {#name, built_in_t::none, single, double},
 #include "math.inc"
 #undef PYCO_SCRIPT_MATH_FUNCTION

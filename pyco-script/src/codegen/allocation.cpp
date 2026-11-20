@@ -1804,6 +1804,7 @@ namespace pyco_script
             case ir::opcode_t::vector_math:
             case ir::opcode_t::vector_normalize:
             case ir::opcode_t::vector_cross:
+            case ir::opcode_t::matrix_math: // 09-4 (R26)
                 return _slot_effect_t::writes_first;
             case ir::opcode_t::call:
             case ir::opcode_t::store:
@@ -1840,6 +1841,7 @@ namespace pyco_script
             case ir::opcode_t::vector_dot:   // its vectors read, a `float` its result (09 R15)
             case ir::opcode_t::vector_length:
             case ir::opcode_t::vector_distance:
+            case ir::opcode_t::matrix_determinant: // its matrix read, a `float` its result (09-4)
                 return _slot_effect_t::reads; // the span's slot read; a store writes the storage another slot owns
             case ir::opcode_t::move:
                 return _slot_effect_t::moves;

@@ -526,6 +526,422 @@ namespace pyco_script
             memcpy(result, made, sizeof(made));
         }
 
+        // ---- the matrices' and quaternions' functions (21, 09-4, Q13) -----------------------------------------------
+
+        // 21's functions on `mat3`, `mat4` and `quat`, each its written formula on float32 components: every `+`,
+        // `-`, `*` and `/` rounded alone (core/scalars.h's, as vectors.h's products), every sum left to right, in the
+        // order 21 writes. Operands are memory, a matrix its columns and a `quat` `x y z w`, each read whole before the
+        // result is written (08's R11). A singular matrix's inverse is infinities and NaN, as float operations give;
+        // nothing traps.
+        enum class matrix_function_t : uint8_t
+        {
+            transpose3 = 0,     // a `mat3`, a `mat3`
+            transpose4,         // a `mat4`, a `mat4`
+            determinant3,       // a `mat3`, a `float`
+            determinant4,       // a `mat4`, a `float`
+            inverse3,           // a `mat3`, a `mat3`
+            inverse4,           // a `mat4`, a `mat4`
+            inverse_quaternion, // a `quat`, a `quat`
+            translation,        // a `vec3`, a `mat4`
+            scaling,            // a `vec3`, a `mat4`
+            rotation3,          // a `quat`, a `mat3`
+            rotation4,          // a `quat`, a `mat4`
+            quat_axis_angle,    // a `vec3` and a `float`, a `quat`
+            conjugate,          // a `quat`, a `quat`
+            slerp,              // two `quat`s and a `float`, a `quat`
+        };
+        constexpr uint32_t MATRIX_FUNCTION_COUNT = static_cast<uint32_t>(matrix_function_t::slerp) + 1;
+
+        // A function's components: its result's (1 for a determinant), its first operand's and its second's (0 for
+        // none), and whether it takes a scalar last (`quat_axis_angle`'s angle, `slerp`'s t).
+        constexpr uint32_t matrix_result_count(matrix_function_t function)
+        {
+            switch (function)
+            {
+            case matrix_function_t::transpose3:
+            case matrix_function_t::inverse3:
+            case matrix_function_t::rotation3:
+                return 9;
+            case matrix_function_t::transpose4:
+            case matrix_function_t::inverse4:
+            case matrix_function_t::translation:
+            case matrix_function_t::scaling:
+            case matrix_function_t::rotation4:
+                return 16;
+            case matrix_function_t::determinant3:
+            case matrix_function_t::determinant4:
+                return 1;
+            default:
+                return 4;
+            }
+        }
+
+        constexpr uint32_t matrix_first_count(matrix_function_t function)
+        {
+            switch (function)
+            {
+            case matrix_function_t::transpose3:
+            case matrix_function_t::determinant3:
+            case matrix_function_t::inverse3:
+                return 9;
+            case matrix_function_t::transpose4:
+            case matrix_function_t::determinant4:
+            case matrix_function_t::inverse4:
+                return 16;
+            case matrix_function_t::translation:
+            case matrix_function_t::scaling:
+            case matrix_function_t::quat_axis_angle:
+                return 3;
+            default:
+                return 4;
+            }
+        }
+
+        constexpr uint32_t matrix_second_count(matrix_function_t function)
+        {
+            return function == matrix_function_t::slerp ? 4 : 0;
+        }
+
+        constexpr bool matrix_takes_scalar(matrix_function_t function)
+        {
+            return function == matrix_function_t::quat_axis_angle || function == matrix_function_t::slerp;
+        }
+
+        // Rows and columns exchanged.
+        template <uint32_t N>
+        void matrix_transpose(const void *matrix, void *result)
+        {
+            float32_t m[N * N];
+            float32_t made[N * N];
+            memcpy(m, matrix, sizeof(m));
+            for (uint32_t column = 0; column < N; column++)
+            {
+                for (uint32_t row = 0; row < N; row++)
+                {
+                    made[column * N + row] = m[row * N + column];
+                }
+            }
+            memcpy(result, made, sizeof(made));
+        }
+
+        // A `mat3`'s determinant from its columns a, b and c, each three floats: 21's expansion along column 0,
+        // `a.x * (b.y * c.z - c.y * b.z) - a.y * (b.x * c.z - c.x * b.z) + a.z * (b.x * c.y - c.x * b.y)`.
+        inline float32_t _determinant3(const float32_t *a, const float32_t *b, const float32_t *c)
+        {
+            float32_t first = _product(a[0], _difference(_product(b[1], c[2]), _product(c[1], b[2])));
+            float32_t second = _product(a[1], _difference(_product(b[0], c[2]), _product(c[0], b[2])));
+            float32_t third = _product(a[2], _difference(_product(b[0], c[1]), _product(c[0], b[1])));
+            return _sum(_difference(first, second), third);
+        }
+
+        // The `mat3` rule on three of a `mat4`'s columns, each with its component `removed` taken out and the others
+        // kept in order.
+        inline float32_t _minor4(const float32_t *m, uint32_t first, uint32_t second, uint32_t third, uint32_t removed)
+        {
+            const uint32_t columns[3] = {first, second, third};
+            float32_t kept[3][3];
+            for (uint32_t which = 0; which < 3; which++)
+            {
+                uint32_t at = 0;
+                for (uint32_t component = 0; component < 4; component++)
+                {
+                    if (component != removed)
+                    {
+                        kept[which][at++] = m[columns[which] * 4 + component];
+                    }
+                }
+            }
+            return _determinant3(kept[0], kept[1], kept[2]);
+        }
+
+        // 21's `determinant`: a `mat3`'s by the expansion above; a `mat4`'s
+        // `a.x * m0 - a.y * m1 + a.z * m2 - a.w * m3`, summed left to right, `mi` the `mat3` rule on the columns b, c
+        // and d without component i.
+        template <uint32_t N>
+        float32_t matrix_determinant(const void *matrix)
+        {
+            float32_t m[N * N];
+            memcpy(m, matrix, sizeof(m));
+            if constexpr (N == 3)
+            {
+                return _determinant3(m, m + 3, m + 6);
+            }
+            else
+            {
+                float32_t sum = _product(m[0], _minor4(m, 1, 2, 3, 0));
+                sum = _difference(sum, _product(m[1], _minor4(m, 1, 2, 3, 1)));
+                sum = _sum(sum, _product(m[2], _minor4(m, 1, 2, 3, 2)));
+                return _difference(sum, _product(m[3], _minor4(m, 1, 2, 3, 3)));
+            }
+        }
+
+        // 21's `inverse` of a matrix, with `r = 1.0 / determinant(m)`. A `mat3`'s rows are `cross(b, c) * r`,
+        // `cross(c, a) * r` and `cross(a, b) * r`, column j's component i row i's component j. A `mat4`'s column j's
+        // component i is `cofactor(i, j) * r`: the `mat3` rule on the three columns other than column i, in column
+        // order, each without component j, negated when i + j is odd; the sixteen in index order, i then j.
+        template <uint32_t N>
+        void matrix_inverse(const void *matrix, void *result)
+        {
+            float32_t m[N * N];
+            memcpy(m, matrix, sizeof(m));
+            float32_t r = 0.0f;
+            PYCO_SCRIPT_UNUSED(divide(1.0f, matrix_determinant<N>(m), &r));
+            float32_t made[N * N];
+            if constexpr (N == 3)
+            {
+                float32_t rows[3][3];
+                _cross(m + 3, m + 6, rows[0]);
+                _cross(m + 6, m, rows[1]);
+                _cross(m, m + 3, rows[2]);
+                for (uint32_t i = 0; i < 3; i++)
+                {
+                    for (uint32_t j = 0; j < 3; j++)
+                    {
+                        made[j * 3 + i] = _product(rows[i][j], r);
+                    }
+                }
+            }
+            else
+            {
+                for (uint32_t i = 0; i < 4; i++)
+                {
+                    uint32_t others[3];
+                    uint32_t at = 0;
+                    for (uint32_t column = 0; column < 4; column++)
+                    {
+                        if (column != i)
+                        {
+                            others[at++] = column;
+                        }
+                    }
+                    for (uint32_t j = 0; j < 4; j++)
+                    {
+                        float32_t cofactor = _minor4(m, others[0], others[1], others[2], j);
+                        cofactor = (i + j) % 2 == 1 ? -cofactor : cofactor;
+                        made[j * 4 + i] = _product(cofactor, r);
+                    }
+                }
+            }
+            memcpy(result, made, sizeof(made));
+        }
+
+        // 21's `conjugate`: `quat(-q.x, -q.y, -q.z, q.w)`.
+        inline void quaternion_conjugate(const void *quaternion, void *result)
+        {
+            float32_t q[4];
+            memcpy(q, quaternion, sizeof(q));
+            float32_t made[4] = {-q[0], -q[1], -q[2], q[3]};
+            memcpy(result, made, sizeof(made));
+        }
+
+        // A `quat`'s `inverse`: `conjugate(q) * (1.0 / dot(q, q))`, the reciprocal rounded first.
+        inline void quaternion_inverse(const void *quaternion, void *result)
+        {
+            float32_t q[4];
+            memcpy(q, quaternion, sizeof(q));
+            float32_t r = 0.0f;
+            PYCO_SCRIPT_UNUSED(divide(1.0f, vector_dot(4, q, q), &r));
+            float32_t made[4] = {_product(-q[0], r), _product(-q[1], r), _product(-q[2], r), _product(q[3], r)};
+            memcpy(result, made, sizeof(made));
+        }
+
+        // `translation(v)`: the `mat4` identity with v in column 3's xyz; `scaling(v)`: v.x, v.y, v.z and 1.0 on the
+        // diagonal. Copies, so nothing rounds.
+        inline void matrix_translation(const void *vector, void *result)
+        {
+            float32_t v[3];
+            memcpy(v, vector, sizeof(v));
+            float32_t made[16] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, v[0], v[1], v[2], 1.0f};
+            memcpy(result, made, sizeof(made));
+        }
+
+        inline void matrix_scaling(const void *vector, void *result)
+        {
+            float32_t v[3];
+            memcpy(v, vector, sizeof(v));
+            float32_t made[16] = {v[0], 0.0f, 0.0f, 0.0f, 0.0f, v[1], 0.0f, 0.0f, 0.0f, 0.0f, v[2], 0.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+            memcpy(result, made, sizeof(made));
+        }
+
+        // `1.0 - 2.0 * (p * p + q * q)` and `2.0 * (p * q + s * t)` or `2.0 * (p * q - s * t)`, 21's rotation terms.
+        inline float32_t _diagonal(float32_t p, float32_t q)
+        {
+            return _difference(1.0f, _product(2.0f, _sum(_product(p, p), _product(q, q))));
+        }
+
+        inline float32_t _off_diagonal(float32_t p, float32_t q, float32_t s, float32_t t, bool add)
+        {
+            float32_t first = _product(p, q);
+            float32_t second = _product(s, t);
+            return _product(2.0f, add ? _sum(first, second) : _difference(first, second));
+        }
+
+        // 21's `rotation3` and `rotation`: the columns `vec3(1 - 2(y² + z²), 2(xy + wz), 2(xz - wy))`,
+        // `vec3(2(xy - wz), 1 - 2(x² + z²), 2(yz + wx))` and `vec3(2(xz + wy), 2(yz - wx), 1 - 2(x² + y²))`, each
+        // product and sum as 21 writes it; a `mat4` adds the identity's fourth row and column.
+        template <uint32_t N>
+        void matrix_rotation(const void *quaternion, void *result)
+        {
+            float32_t q[4];
+            memcpy(q, quaternion, sizeof(q));
+            float32_t x = q[0];
+            float32_t y = q[1];
+            float32_t z = q[2];
+            float32_t w = q[3];
+            const float32_t columns[3][3] = {
+                {_diagonal(y, z), _off_diagonal(x, y, w, z, true), _off_diagonal(x, z, w, y, false)},
+                {_off_diagonal(x, y, w, z, false), _diagonal(x, z), _off_diagonal(y, z, w, x, true)},
+                {_off_diagonal(x, z, w, y, true), _off_diagonal(y, z, w, x, false), _diagonal(x, y)},
+            };
+            float32_t made[N * N];
+            for (uint32_t column = 0; column < N; column++)
+            {
+                for (uint32_t row = 0; row < N; row++)
+                {
+                    made[column * N + row] = column < 3 && row < 3 ? columns[column][row] : (column == row ? 1.0f : 0.0f);
+                }
+            }
+            memcpy(result, made, sizeof(made));
+        }
+
+        // 21's `quat_axis_angle(axis, angle)`: `quat(n.x * s, n.y * s, n.z * s, cos(angle * 0.5))`, with
+        // `n = normalize(axis)` and `s = sin(angle * 0.5)`, sin and cos float32's correctly rounded ones.
+        inline void quaternion_axis_angle(const void *axis, float32_t angle, void *result)
+        {
+            float32_t n[3];
+            vector_normalize(3, axis, n);
+            float32_t half = _product(angle, 0.5f);
+            bool decided = false;
+            float32_t s = math_float32(math_function_t::sin, half, &decided);
+            float32_t c = math_float32(math_function_t::cos, half, &decided);
+            float32_t made[4] = {_product(n[0], s), _product(n[1], s), _product(n[2], s), c};
+            memcpy(result, made, sizeof(made));
+        }
+
+        // `slerp`'s threshold, 0.9995 rounded to float32 (0x3f7fdf3b, 0.99949998).
+        constexpr uint32_t SLERP_THRESHOLD_FLOAT32 = 0x3f7fdf3bu;
+
+        // 21's `slerp(a, b, t)`, the shorter path: `d = dot(a, b)`; when `d < 0.0`, `b` becomes `b * -1.0` and `d`
+        // `-d`. When `d > 0.9995`, `normalize(mix(a, b, t))`. Otherwise, with `angle = acos(d)`,
+        // `share = sin(angle * t) / sin(angle)` and `rest = cos(angle * t) - d * share`, `a * rest + b * share`. A NaN
+        // `d` fails both comparisons, so acos's NaN makes every component NaN.
+        inline void quaternion_slerp(const void *first, const void *second, float32_t t, void *result)
+        {
+            float32_t a[4];
+            float32_t b[4];
+            memcpy(a, first, sizeof(a));
+            memcpy(b, second, sizeof(b));
+            float32_t d = vector_dot(4, a, b);
+            if (d < 0.0f)
+            {
+                for (uint32_t index = 0; index < 4; index++)
+                {
+                    b[index] = _product(b[index], -1.0f);
+                }
+                d = -d;
+            }
+            float32_t made[4];
+            if (d > float32_of(SLERP_THRESHOLD_FLOAT32))
+            {
+                for (uint32_t index = 0; index < 4; index++)
+                {
+                    made[index] = math_mix(a[index], b[index], t);
+                }
+                vector_normalize(4, made, made);
+            }
+            else
+            {
+                bool decided = false;
+                float32_t angle = math_float32(math_function_t::acos, d, &decided);
+                float32_t share = 0.0f;
+                PYCO_SCRIPT_UNUSED(divide(math_float32(math_function_t::sin, _product(angle, t), &decided), math_float32(math_function_t::sin, angle, &decided), &share));
+                float32_t rest = _difference(math_float32(math_function_t::cos, _product(angle, t), &decided), _product(d, share));
+                for (uint32_t index = 0; index < 4; index++)
+                {
+                    made[index] = _sum(_product(a[index], rest), _product(b[index], share));
+                }
+            }
+            memcpy(result, made, sizeof(made));
+        }
+
+        // A function by its code, on memory: `first` its first operand, `second` slerp's second (else unread), `scalar`
+        // the angle or t (else unread); `result` gets matrix_result_count(function) floats, a determinant's one.
+        inline void matrix_math(matrix_function_t function, const void *first, const void *second, float32_t scalar, void *result)
+        {
+            switch (function)
+            {
+            case matrix_function_t::transpose3:
+                matrix_transpose<3>(first, result);
+                return;
+            case matrix_function_t::transpose4:
+                matrix_transpose<4>(first, result);
+                return;
+            case matrix_function_t::determinant3:
+            {
+                float32_t made = matrix_determinant<3>(first);
+                memcpy(result, &made, sizeof(made));
+                return;
+            }
+            case matrix_function_t::determinant4:
+            {
+                float32_t made = matrix_determinant<4>(first);
+                memcpy(result, &made, sizeof(made));
+                return;
+            }
+            case matrix_function_t::inverse3:
+                matrix_inverse<3>(first, result);
+                return;
+            case matrix_function_t::inverse4:
+                matrix_inverse<4>(first, result);
+                return;
+            case matrix_function_t::inverse_quaternion:
+                quaternion_inverse(first, result);
+                return;
+            case matrix_function_t::translation:
+                matrix_translation(first, result);
+                return;
+            case matrix_function_t::scaling:
+                matrix_scaling(first, result);
+                return;
+            case matrix_function_t::rotation3:
+                matrix_rotation<3>(first, result);
+                return;
+            case matrix_function_t::rotation4:
+                matrix_rotation<4>(first, result);
+                return;
+            case matrix_function_t::quat_axis_angle:
+                quaternion_axis_angle(first, scalar, result);
+                return;
+            case matrix_function_t::conjugate:
+                quaternion_conjugate(first, result);
+                return;
+            case matrix_function_t::slerp:
+                quaternion_slerp(first, second, scalar, result);
+                return;
+            }
+        }
+
+        // matrix_math on float32 components' canonical bits (evaluate.h), for the evaluator and the IR's interpreter.
+        inline void evaluate_matrix(matrix_function_t function, const uint64_t *first, const uint64_t *second, uint64_t scalar, uint64_t *result)
+        {
+            float32_t a[16] = {};
+            float32_t b[4] = {};
+            float32_t made[16] = {};
+            for (uint32_t index = 0; index < matrix_first_count(function); index++)
+            {
+                a[index] = from_bits<float32_t>(first[index]);
+            }
+            for (uint32_t index = 0; index < matrix_second_count(function); index++)
+            {
+                b[index] = from_bits<float32_t>(second[index]);
+            }
+            matrix_math(function, a, b, matrix_takes_scalar(function) ? from_bits<float32_t>(scalar) : 0.0f, made);
+            for (uint32_t index = 0; index < matrix_result_count(function); index++)
+            {
+                result[index] = to_bits(made[index]);
+            }
+        }
+
         // ---- the integer functions (21, 09 R5, R14) -----------------------------------------------------------------
 
         // 03's truncated pair, `q = a / b` and `r = a % b`, each trapping as its operator does: division_by_zero

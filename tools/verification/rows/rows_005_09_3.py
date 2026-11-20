@@ -1,5 +1,5 @@
-# 005-09-3's rows: 09-2's carried (rows_005_09_2.py, its own chain before it; XT7 and MH4 rewritten, XT8 retired; at
-# 3b PN1 rewritten for AQ321's case and EH1 for AQ322's engine),
+# 005-09-3's rows: 09-2's carried (rows_005_09_2.py, its own chain before it; XT7 rewritten, XT8 retired, MH4 retired
+# at 09-4; at 3b PN1 rewritten for AQ321's case and EH1 for AQ322's engine; PN2 rewritten after it, AQ324),
 # then the float64 transcendentals (plans/005-data 09-3, R1, R10, R22, R24, AQ317): each core's distinctive step, the
 # reduction's window, the small-argument branches, Annex F's signs, and one entry past the first of each of the four
 # tables (drawn by the table's seed, 9033, each moved by 2^-42); each caught by the measure's ctest entry
@@ -18,21 +18,23 @@ row("XT7 a math row taking the code past pow's (R17; rewritten at 09-3: every ro
     suite_name='bytecode', rewritten=True)
 RETIRED["XT8"] = ("moot since 005-09-3: the transcendentals' IR class is the float types (`floats`), and the class that "
                   "took float32 alone (`float32s`) is gone, so no edit can widen it to float64")
-row("MH4 a later half's math function taken as built (09 R1; rewritten at 09-3: the matrices' and quaternions', 09-4's)",
-    'pyco-script/src/semantic/semantic_calls.cpp', 'if (table.half > 3)', 'if (false)', suite_name='semantic', rewritten=True)
+RETIRED["MH4"] = ("moot since 005-09-4: every half of stage 09 is built, so the checker refuses no `math` function for "
+                  "its half and no edit can take a later half's as built")
 
 # ---- AQ321: the generator's census case finds its own witness -------------------------------------------------
 row("PN1 the census case at a fixed 400 programs again (AQ292; rewritten at 09-3b: caught by the drawn seeds' most, AQ321)",
     'tests/generator/generator_tests.cpp',
     'for (; input < PRODUCTIONS_BOUND && sound && (input < count || needed == 0); input++)',
     'for (; input < PRODUCTIONS_BOUND && sound && input < count; input++)', suite_name='generator', rewritten=True)
+row("PN2 a production's need counted at its first program (AQ292; rewritten at 09-3c: caught by the need's own census, AQ321)",
+    'tests/generator/generator_tests.cpp', '        if (_unwritten(&census, false, after) == 0)\n', '        if (true)\n', suite_name='generator', rewritten=True)
 
 # ---- AQ322: the fuzzer's corpus merged past its entries' cap only once grown by half -----------------------------
 row("CM1 the corpus never merged at its bytes (AQ174; rewritten at 09-3b for AQ322's entries' threshold)", 'tests/fuzzer/engine.cpp',
     'if (made && (state.entries.count >= state.merge_entries_at || state.bytes.count >= state.merge_at))',
     'if (made && state.entries.count >= state.merge_entries_at)', suite_name='fuzzer', preset='fuzz', rewritten=True)
 row("EH1 the entries' cap without its growth after a merge (AQ322)", 'tests/fuzzer/engine.cpp',
-    'state.merge_entries_at = kept > _corpus_entries_cap ? kept : _corpus_entries_cap;',
+    'uint32_t kept = state.entries.count + state.entries.count / 2;\n                        state.merge_entries_at = kept > _corpus_entries_cap ? kept : _corpus_entries_cap;',
     'state.merge_entries_at = _corpus_entries_cap;', suite_name='fuzzer', preset='fuzz')
 
 # ---- the cores (09-3's analyses) --------------------------------------------------------------------------------

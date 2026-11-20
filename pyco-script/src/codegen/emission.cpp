@@ -828,6 +828,10 @@ namespace pyco_script
                 return bytecode::opcode_t::matrix_multiply;
             case ir::opcode_t::matrix_resize:
                 return bytecode::opcode_t::matrix_resize;
+            case ir::opcode_t::matrix_math:
+                return bytecode::opcode_t::matrix_math;
+            case ir::opcode_t::matrix_determinant:
+                return bytecode::opcode_t::matrix_determinant;
             default:
                 return bytecode::opcode_t::vector_add;
             }
@@ -861,6 +865,28 @@ namespace pyco_script
                 emitted.b = _register(state, feeds[1]);
                 emitted.c = feeds[2] == _NONE ? 0 : _register(state, feeds[2]);
                 emitted.word = (feeds[3] == _NONE ? 0 : uint32_t{_register(state, feeds[3])} << 16) | row.immediate << 24;
+                break;
+            case ir::vector_shape_t::matrix:
+                // 09-4 (R26): `matrix_determinant` its `float` to a and its matrix b; `matrix_math` the destination a,
+                // its sources b and (`slerp`'s) c, and the angle's or t's register the third byte; the function's code
+                // the top byte.
+                if (row.opcode == ir::opcode_t::matrix_determinant)
+                {
+                    emitted.a = _register(state, row.first_result);
+                    emitted.b = _register(state, feeds[0]);
+                }
+                else
+                {
+                    emitted.a = _register(state, feeds[0]);
+                    emitted.b = _register(state, feeds[1]);
+                    emitted.c = feeds[2] == _NONE ? 0 : _register(state, feeds[2]);
+                    if (row.operand_count == 1)
+                    {
+                        scalar = _feed(state, row, 0);
+                        emitted.word = uint32_t{_register(state, scalar)} << 16;
+                    }
+                }
+                emitted.word |= row.immediate << 24;
                 break;
             case ir::vector_shape_t::swizzle_read:
             case ir::vector_shape_t::swizzle_write:
@@ -901,9 +927,9 @@ namespace pyco_script
             }
             if (scalar != _NONE)
             {
-                _read(state, emitted.c, scalar);
+                _read(state, shape == ir::vector_shape_t::matrix ? static_cast<uint8_t>(emitted.word >> 16) : emitted.c, scalar);
             }
-            if (shape == ir::vector_shape_t::equal || shape == ir::vector_shape_t::reduce)
+            if (shape == ir::vector_shape_t::equal || shape == ir::vector_shape_t::reduce || row.opcode == ir::opcode_t::matrix_determinant)
             {
                 _write(state, emitted.a, row.first_result);
             }

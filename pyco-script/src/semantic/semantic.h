@@ -341,7 +341,7 @@ namespace pyco_script
             assertion, // `assert` (04)
             must,      // `must` (08), an optional's value or a trap
             // 21's `math` module, reached through an `import math` alone (semantic/math.inc, plans/005-data 09 Q1).
-#define PYCO_SCRIPT_MATH_FUNCTION(name, shapes, note, half) math_##name,
+#define PYCO_SCRIPT_MATH_FUNCTION(name, shapes, note) math_##name,
 #define PYCO_SCRIPT_MATH_CONSTANT(name, float32_bits, float64_bits)
 #include "math.inc"
 #undef PYCO_SCRIPT_MATH_FUNCTION

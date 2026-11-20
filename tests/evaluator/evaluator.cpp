@@ -4793,9 +4793,77 @@ namespace pyco_script
         // (core::evaluate_vector, R10), so this oracle holds no formula of its own; an int vector's first trap in
         // order, nothing written then (Q4). A swizzle moves its lanes by the routine's own swizzles. Each rule the
         // verifier holds is assumed (`memory`, `types`), so a row that breaks one is the verifier's gap.
+        // 21's matrices' and quaternions' functions (plans/005-data 09-4, R26), by core/math.h's matrix_math on the
+        // places' own bytes, so this oracle holds no formula of its own: the function one the routine has, a
+        // determinant's exactly in `matrix_determinant`, n its own; each place resolved, `matrix_math`'s destination a
+        // mutable reference and every source written; the angle's or t's register a float32 value. A determinant's
+        // float32 written to `a`.
+        static bool _matrix_row(_machine_t *machine, uint64_t *registers, uint8_t *shadows, const instruction_t &instruction)
+        {
+            uint32_t function = bytecode::vector_function_of(instruction);
+            bool determinant = instruction.opcode == opcode_t::matrix_determinant;
+            core::matrix_function_t math = static_cast<core::matrix_function_t>(function < core::MATRIX_FUNCTION_COUNT ? function : 0);
+            bool second = core::matrix_second_count(math) != 0;
+            bool scalar = core::matrix_takes_scalar(math);
+            uint32_t wanted = determinant ? core::matrix_first_count(math) : core::matrix_result_count(math);
+            bool encoded = function < core::MATRIX_FUNCTION_COUNT && determinant == (core::matrix_result_count(math) == 1) && bytecode::vector_count_of(instruction) == wanted &&
+                           (second || instruction.c == 0) && (scalar || bytecode::vector_d_of(instruction) == 0);
+            if (!_assumed(machine, assumption_t::operands, encoded))
+            {
+                return true;
+            }
+            uint8_t addresses[3] = {};
+            uint32_t address_count = 0;
+            if (!determinant)
+            {
+                addresses[address_count++] = instruction.a;
+            }
+            addresses[address_count++] = instruction.b;
+            if (second)
+            {
+                addresses[address_count++] = instruction.c;
+            }
+            _referred_t referred[3] = {};
+            for (uint32_t which = 0; which < address_count; which++)
+            {
+                bool destination = !determinant && which == 0;
+                uint8_t shadow = shadows[addresses[which]];
+                bool held = (destination ? shadow == _MUTABLE : _is_reference(shadow)) && _resolve(machine, registers[addresses[which]], &referred[which]) && !referred[which].scalar_element &&
+                            (destination || *referred[which].written != 0);
+                if (!_assumed(machine, assumption_t::memory, held))
+                {
+                    return true;
+                }
+            }
+            uint8_t d = bytecode::vector_d_of(instruction);
+            if (scalar && !_assumed(machine, assumption_t::types, _is_set(shadows[d]) && bytecode::set_within(_set_of(shadows[d]), bytecode::type_t::float32)))
+            {
+                return true;
+            }
+            float32_t t = scalar ? core::float32_of(static_cast<uint32_t>(registers[d])) : 0.0f;
+            uint32_t first = determinant ? 0 : 1;
+            if (determinant)
+            {
+                float32_t made = 0.0f;
+                core::matrix_math(math, referred[0].bytes, nullptr, 0.0f, &made);
+                PYCO_SCRIPT_UNUSED(_write(machine, registers, shadows, instruction, core::bits_of(made)));
+                return true;
+            }
+            core::matrix_math(math, referred[first].bytes, second ? referred[first + 1].bytes : nullptr, t, referred[0].bytes);
+            if (!referred[0].field)
+            {
+                *referred[0].written = 1;
+            }
+            return true;
+        }
+
         static bool _vector_row(_machine_t *machine, outcome_t *outcome, const _frame_t *frame, uint64_t *registers, uint8_t *shadows, const instruction_t &instruction, uint32_t at)
         {
             opcode_t opcode = instruction.opcode;
+            if (opcode == opcode_t::matrix_math || opcode == opcode_t::matrix_determinant)
+            {
+                return _matrix_row(machine, registers, shadows, instruction);
+            }
             // `vector_equal`'s bool, and 21's `vector_dot`, `vector_length` and `vector_distance`'s float32 (09 R6),
             // written to `a`; every other's `a` is its destination.
             bool equal = bytecode::vector_writes_a(opcode);

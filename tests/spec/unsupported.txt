@@ -96,7 +96,6 @@
 20-the-host.md#entry-points a1056ded3b7fa85f generics
 20-the-host.md#entry-points 806eccb6eeb46c17 annotations
 20-the-host.md#batches 4a37fd620129453c host_modules
-21-math.md#matrices-and-quaternions f8b83f8149dba36e math_module
 22-strings.md#numbers-from-text 6aea85f4efa754e8 strings_module
 22-strings.md#numbers-from-text 6b9eea07687af190 strings_module
 22-strings.md#case-repeating-joining-and-padding ffc4183393e83a70 strings_module

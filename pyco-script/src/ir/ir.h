@@ -750,6 +750,9 @@ namespace pyco_script
             math,          // `vector_math`: the destination and its function's sources, of its type; the immediate the
                            // function (core::math_function_t, 09 R15)
             reduce,        // `vector_dot`, `vector_length`, `vector_distance`: their sources, of one type; a `float`
+                    matrix,        // `matrix_math`: the destination and its function's sources, as core::matrix_first_count
+                           // and _second_count give, then its one `float` operand where it takes one;
+                           // `matrix_determinant`: its matrix and a `float` (09-4, R26)
         };
         vector_shape_t vector_shape(opcode_t opcode);
         // Whether an operation is one of 21's `math` operations, which the capability `math` covers (09 R15).

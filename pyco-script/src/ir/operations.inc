@@ -339,6 +339,12 @@ PYCO_SCRIPT_OPERATION(vector_cross, "vector_cross", vector_call, none, 0, none)
 PYCO_SCRIPT_OPERATION(vector_dot, "vector_dot", vector_call, none, 0, none)
 PYCO_SCRIPT_OPERATION(vector_length, "vector_length", vector_call, none, 0, none)
 PYCO_SCRIPT_OPERATION(vector_distance, "vector_distance", vector_call, none, 0, none)
+// 21's matrices' and quaternions' functions (09-4, R26), each computed by core/math.h's one routine, the function
+// (core::matrix_function_t) the immediate and part of its type: `matrix_math` the destination, then the function's
+// sources by their places, a `mat3`, `mat4`, `quat` or `vec3` each as the function takes, and `quat_axis_angle`'s
+// angle or `slerp`'s t one `float` operand; `matrix_determinant` its matrix's place and one `float` result.
+PYCO_SCRIPT_OPERATION(matrix_math, "matrix_math", vector_call, none, 0, none)
+PYCO_SCRIPT_OPERATION(matrix_determinant, "matrix_determinant", vector_call, none, 0, none)
 // A struct moved whole (R3): the destination gets the source's leaves, and the source is left zero, a string in it
 // "", so its counts move with it and none changes.
 PYCO_SCRIPT_OPERATION(move, "move", move, none, 0, none)

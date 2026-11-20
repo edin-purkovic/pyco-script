@@ -612,6 +612,12 @@ PYCO_SCRIPT_OPCODE(vector_cross, vector, extended, none, address, 0, none, none,
 PYCO_SCRIPT_OPCODE(vector_dot, vector, extended, float32, address, 0, none, none, none, none, "a = dot(b's vector, c's)")
 PYCO_SCRIPT_OPCODE(vector_length, vector, extended, float32, address, 0, none, none, none, none, "a = length(b's vector)")
 PYCO_SCRIPT_OPCODE(vector_distance, vector, extended, float32, address, 0, none, none, none, none, "a = distance(b's vector, c's)")
+// 21's matrices' and quaternions' functions (plans/005-data 09-4, R26), each computed by core/math.h's one routine, the
+// function (core::matrix_function_t) in the second word's top byte: `matrix_math` a's place = the function of b's and
+// (`slerp`'s) c's places and (`quat_axis_angle`'s angle, `slerp`'s t) the float32 in the third byte's register d;
+// `matrix_determinant` a float32 written to a, of b's matrix. Extended, out of `_execute` (R18).
+PYCO_SCRIPT_OPCODE(matrix_math, vector, extended, none, address, 0, none, none, none, a, "a's place = the function in the second word's top byte of b's, c's and d's float, as it takes them")
+PYCO_SCRIPT_OPCODE(matrix_determinant, vector, extended, float32, address, 0, none, none, none, none, "a = determinant(b's matrix), the function in the second word's top byte")
 
 // Control (R4, 06 R5). `jump_table` is the IR's `switch`; `step` counts V14's step at a loop body's entry; `call`
 // checks the depth, then counts its step, then enters the callee with its window at register a, b arguments in, c

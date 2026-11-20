@@ -5583,7 +5583,7 @@ namespace pyco_script
             case semantic::built_in_t::checked_neg:
             case semantic::built_in_t::checked_convert:
             case semantic::built_in_t::must:
-#define PYCO_SCRIPT_MATH_FUNCTION(name, shapes, note, half) case semantic::built_in_t::math_##name: // `_math` builds these
+#define PYCO_SCRIPT_MATH_FUNCTION(name, shapes, note) case semantic::built_in_t::math_##name: // `_math` builds these
 #define PYCO_SCRIPT_MATH_CONSTANT(name, float32_bits, float64_bits)
 #include "../semantic/math.inc"
 #undef PYCO_SCRIPT_MATH_FUNCTION
@@ -7450,6 +7450,93 @@ namespace pyco_script
             return core::math_function_t::floor;
         }
 
+        // 21's matrix and quaternion functions (09-4, R26): their routine by the function and its first argument's
+        // type.
+        static bool _is_matrix_built_in(semantic::built_in_t built_in)
+        {
+            switch (built_in)
+            {
+            case semantic::built_in_t::math_transpose:
+            case semantic::built_in_t::math_determinant:
+            case semantic::built_in_t::math_inverse:
+            case semantic::built_in_t::math_translation:
+            case semantic::built_in_t::math_scaling:
+            case semantic::built_in_t::math_rotation:
+            case semantic::built_in_t::math_rotation3:
+            case semantic::built_in_t::math_quat_axis_angle:
+            case semantic::built_in_t::math_conjugate:
+            case semantic::built_in_t::math_slerp:
+                return true;
+            default:
+                return false;
+            }
+        }
+
+        static core::matrix_function_t _matrix_function(const program_t *program, semantic::built_in_t built_in, type_t first)
+        {
+            bool four = is_matrix(program, first) && matrix_count(program, first) == 4;
+            switch (built_in)
+            {
+            case semantic::built_in_t::math_transpose:
+                return four ? core::matrix_function_t::transpose4 : core::matrix_function_t::transpose3;
+            case semantic::built_in_t::math_determinant:
+                return four ? core::matrix_function_t::determinant4 : core::matrix_function_t::determinant3;
+            case semantic::built_in_t::math_inverse:
+                return is_quaternion(program, first) ? core::matrix_function_t::inverse_quaternion : (four ? core::matrix_function_t::inverse4 : core::matrix_function_t::inverse3);
+            case semantic::built_in_t::math_translation:
+                return core::matrix_function_t::translation;
+            case semantic::built_in_t::math_scaling:
+                return core::matrix_function_t::scaling;
+            case semantic::built_in_t::math_rotation:
+                return core::matrix_function_t::rotation4;
+            case semantic::built_in_t::math_rotation3:
+                return core::matrix_function_t::rotation3;
+            case semantic::built_in_t::math_quat_axis_angle:
+                return core::matrix_function_t::quat_axis_angle;
+            case semantic::built_in_t::math_conjugate:
+                return core::matrix_function_t::conjugate;
+            default:
+                return core::matrix_function_t::slerp;
+            }
+        }
+
+        // One `matrix_math` on the arguments' places, the angle's or t's value its one operand, into a temporary of the
+        // result's type; a determinant one `matrix_determinant` and its `float` value.
+        PYCO_SCRIPT_NOINLINE static _values_t _matrix_values(_builder_t *builder, semantic::built_in_t built_in, uint32_t suffix, type_t type, uint32_t count, source::range_t range)
+        {
+            type_t first = _type(builder, _argument_node(builder, _child(builder, suffix, 0)));
+            core::matrix_function_t function = _matrix_function(builder->ir, built_in, first);
+            bool scalar = core::matrix_takes_scalar(function);
+            _place_t places[3] = {_no_place(builder), _no_place(builder), _no_place(builder)};
+            value_t operand = {0};
+            uint32_t place_count = 1;
+            for (uint32_t index = 0; index < count && index < 3 && !_stopped(builder); index++)
+            {
+                uint32_t argument = _argument_node(builder, _child(builder, suffix, index));
+                if (scalar && index + 1 == count)
+                {
+                    operand = _value(builder, argument);
+                }
+                else if (place_count < 3)
+                {
+                    places[place_count++] = _vector_operand(builder, _child(builder, suffix, index), _type(builder, argument), _later_changes(builder, suffix, index + 1, count), range);
+                }
+            }
+            if (_stopped(builder))
+            {
+                return {{0}, 1, 0, nullptr};
+            }
+            uint32_t immediate = static_cast<uint32_t>(function);
+            if (function == core::matrix_function_t::determinant3 || function == core::matrix_function_t::determinant4)
+            {
+                uint32_t made = _emit_places(builder, opcode_t::matrix_determinant, nullptr, 0, &TYPE_FLOAT32, 1, immediate, range, places + 1, place_count - 1);
+                return {made == UINT32_MAX ? value_t{0} : value_t{core::at(&builder->function->instructions, made).first_result}, 1, 0, nullptr};
+            }
+            places[0] = _temporary(builder, type);
+            _emit_places(builder, opcode_t::matrix_math, &operand, scalar ? 1 : 0, nullptr, 0, immediate, range, places, place_count);
+            return {{0}, 1, places[0].slot, nullptr};
+        }
+
         // A `math` call: on scalars, one operation on its arguments' values; on a float vector or a `quat`, one on
         // their places, a scalar standing for a vector (U3) made one of its value first, as `clamp`'s bounds are
         // (`_vector_operand`). Never lowered here: a target maps each operation or lowers it itself (D2).
@@ -7462,6 +7549,10 @@ namespace pyco_script
             if (_stopped(builder))
             {
                 return {{0}, 0, 0, nullptr};
+            }
+            if (_is_matrix_built_in(built_in))
+            {
+                return _matrix_values(builder, built_in, suffix, type, count, range);
             }
             if (math_components(builder->ir, type) == 0 && math_components(builder->ir, first) == 0)
             {

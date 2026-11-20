@@ -149,7 +149,7 @@ void quaternions_and_matrices_check_as_15_says(pyco_script::test::context_t *con
 // math_tests.cpp: 21's `math` module in the checker (plans/005-data 09 Q1, Q2, R11 to R14).
 void the_math_module_is_reached_by_its_imports(pyco_script::test::context_t *context);
 void the_math_functions_take_their_shapes(pyco_script::test::context_t *context);
-void later_math_functions_and_values_end_unsupported(pyco_script::test::context_t *context);
+void math_values_and_constant_calls_end_unsupported(pyco_script::test::context_t *context);
 // conversion_tests.cpp: every conversion by its target's kind and its operand's (AQ176).
 void conversions_cover_every_pair(pyco_script::test::context_t *context);
 // scale_tests.cpp: long inputs, each a cost paid once per item of a program (003-05-2's AL1-AL2 and their sweep).

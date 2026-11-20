@@ -2859,8 +2859,8 @@ namespace pyco_script
             }
             if (format == format_t::vector)
             {
-                // `vector_equal`'s bool, `vector_dot`'s, `vector_length`'s and `vector_distance`'s float32; every other
-                // writes through `a` (005/08, 09 R6).
+                // `vector_equal`'s bool, `vector_dot`'s, `vector_length`'s, `vector_distance`'s and
+                // `matrix_determinant`'s float32; every other writes through `a` (005/08, 09 R6, 09-4).
                 return vector_writes_a(instruction.opcode);
             }
             if (format == format_t::map_at || format == format_t::map_method)
@@ -4665,8 +4665,84 @@ namespace pyco_script
             return true;
         }
 
+        // A matrix function's place of `count` float32 components (09-4): 9 a `mat3`, 16 a `mat4`, 4 a `quat`, 3 a
+        // `vec3`.
+        static bool _matrix_place_record(const _verifier_t *verifier, uint32_t held, uint32_t count)
+        {
+            uint32_t component = 0;
+            uint32_t components = _components_of(verifier, held, &component);
+            bool kind = count == 4 ? _is_quaternion(verifier, held) : count == 3 ? _is_vector(verifier, held) : _is_matrix(verifier, held);
+            return kind && components == count && component == static_cast<uint32_t>(type_t::float32);
+        }
+
+        // 21's matrices' and quaternions' functions (plans/005-data 09-4, R26): the function one the routine has, a
+        // determinant's exactly in `matrix_determinant`; n its destination's components, a determinant's its matrix's;
+        // its places a (`matrix_math`'s destination, mutable and no program constant's), b and (`slerp`'s) c, each a
+        // reference to the record the function takes; the third byte's `d` a float32 value where the function takes
+        // one (`quat_axis_angle`'s angle, `slerp`'s t); `c` and `d` register 0 where it takes none.
+        static bool _check_matrix_reads(_verifier_t *verifier, uint32_t index, uint32_t at, const instruction_t &instruction, const _state_t *frame)
+        {
+            const _function_record_t &record = verifier->records[index];
+            uint32_t function = vector_function_of(instruction);
+            if (function >= core::MATRIX_FUNCTION_COUNT)
+            {
+                return _rejected(verifier, rule_t::math_code, index, at);
+            }
+            core::matrix_function_t math = static_cast<core::matrix_function_t>(function);
+            bool determinant = core::matrix_result_count(math) == 1;
+            if (determinant != (instruction.opcode == opcode_t::matrix_determinant))
+            {
+                return _rejected(verifier, rule_t::math_code, index, at);
+            }
+            bool second = core::matrix_second_count(math) != 0;
+            bool scalar = core::matrix_takes_scalar(math);
+            uint32_t wanted = determinant ? core::matrix_first_count(math) : core::matrix_result_count(math);
+            if ((!second && instruction.c != 0) || (!scalar && vector_d_of(instruction) != 0) || vector_count_of(instruction) != wanted)
+            {
+                return _rejected(verifier, rule_t::vector_row, index, at);
+            }
+            uint8_t addresses[3] = {};
+            uint32_t counts[3] = {};
+            uint32_t address_count = 0;
+            if (!determinant)
+            {
+                addresses[address_count] = instruction.a;
+                counts[address_count++] = core::matrix_result_count(math);
+            }
+            addresses[address_count] = instruction.b;
+            counts[address_count++] = core::matrix_first_count(math);
+            if (second)
+            {
+                addresses[address_count] = instruction.c;
+                counts[address_count++] = core::matrix_second_count(math);
+            }
+            for (uint32_t which = 0; which < address_count; which++)
+            {
+                _state_t state = frame[addresses[which]];
+                bool destination = !determinant && which == 0;
+                if (!_is_reference(state) || (destination && (!_is_mutable(state) || _is_constant_target(verifier, record, state))))
+                {
+                    return _rejected(verifier, rule_t::reference_read, index, at);
+                }
+                if (!_matrix_place_record(verifier, _target_record(verifier, record, state), counts[which]))
+                {
+                    return _rejected(verifier, rule_t::reference_record, index, at);
+                }
+            }
+            uint8_t d = vector_d_of(instruction);
+            if (scalar && (_is_reference(frame[d]) || !set_within(_set_of(frame[d]), type_t::float32)))
+            {
+                return _rejected(verifier, rule_t::operand_type, index, at);
+            }
+            return true;
+        }
+
         static bool _check_vector_reads(_verifier_t *verifier, uint32_t index, uint32_t at, const instruction_t &instruction, const _state_t *frame)
         {
+            if (instruction.opcode == opcode_t::matrix_math || instruction.opcode == opcode_t::matrix_determinant)
+            {
+                return _check_matrix_reads(verifier, index, at, instruction, frame);
+            }
             if (instruction.opcode == opcode_t::vector_math || instruction.opcode == opcode_t::vector_normalize || instruction.opcode == opcode_t::vector_cross ||
                 instruction.opcode == opcode_t::vector_dot || instruction.opcode == opcode_t::vector_length || instruction.opcode == opcode_t::vector_distance)
             {

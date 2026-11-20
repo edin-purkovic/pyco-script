@@ -602,6 +602,29 @@ void the_corpus_merges_at_its_bytes(test::context_t *context)
     core::destroy(&result.failing);
 }
 
+void the_corpus_merges_past_its_entries_rarely(test::context_t *context)
+{
+    // AQ322: past its entries' cap the corpus is merged again only once it has grown by half, as at its bytes. With a
+    // cap of 8 entries, planted_spread's 64 cases each add an entry a merge keeps: merged at 8, 12, 18, 27, 40 and 60
+    // entries, at most 6 merges, where a cap with no such growth merges at every entry past 8, over 40 times. A count,
+    // not a time. Feedback needs the instrumentation, so on the fuzz preset alone.
+    if (_skipped("the_corpus_merges_past_its_entries_rarely"))
+    {
+        return;
+    }
+    const _planted_t spread = {.target = planted::planted_spread, .name = "the planted spread", .inputs = 20000};
+    const uint8_t blank[1] = {};
+    const fuzzer::seed_t seeds[] = {{.data = blank, .size = sizeof(blank)}};
+    fuzzer::result_t result = {};
+    fuzzer::set_corpus_entries_cap(8);
+    bool ran = fuzzer::run(context->allocator, spread.target, nullptr, {seeds, 1}, _options(spread, 7, spread.inputs, true, true, false), &result);
+    fuzzer::set_corpus_entries_cap(0);
+    PYCO_SCRIPT_REQUIRE(context, ran);
+    printf("pyco-script-fuzzer-tests: the planted spread's corpus: %u entries, merged %u times past an 8-entry cap\n", result.corpus, result.merges);
+    PYCO_SCRIPT_CHECK(context, !result.failed && result.corpus >= 40 && result.merges >= 1 && result.merges <= 6);
+    core::destroy(&result.failing);
+}
+
 void a_sleeping_input_is_not_ended(test::context_t *context)
 {
     // The hang bound is the input thread's processor time (fuzzer.h, pyco-62's ruling at 10-3-2): two inputs that each

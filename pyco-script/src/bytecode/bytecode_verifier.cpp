@@ -2201,11 +2201,10 @@ namespace pyco_script
             }
             case format_t::math_call:
             {
-                // A function the routine has in the row's type (float64's are 09-1's until 09-3), and every operand it
-                // does not take register 0 (09 R17).
+                // A function the routine has (every row's type takes every code since 09-3), and every operand it does
+                // not take register 0 (09 R17).
                 uint32_t function = math_function_of(instruction);
-                uint32_t codes = instruction.opcode == opcode_t::math_float64 ? core::MATH_FUNCTION_COUNT_FLOAT64 : core::MATH_FUNCTION_COUNT;
-                uint32_t operands = function < codes ? core::math_operands(static_cast<core::math_function_t>(function)) : 0;
+                uint32_t operands = function < core::MATH_FUNCTION_COUNT ? core::math_operands(static_cast<core::math_function_t>(function)) : 0;
                 if (operands == 0 || (operands < 2 && instruction.c != 0) || (operands < 3 && math_d_of(instruction) != 0))
                 {
                     return _rejected(verifier, rule_t::math_code, index, at);
@@ -3735,7 +3734,7 @@ namespace pyco_script
                     verifier->dirty.data[block * words_64 + word] = 0;
                     for (uint64_t bits = risen; bits != 0; bits &= bits - 1)
                     {
-                        uint32_t register_index = word * 64 + static_cast<uint32_t>(__builtin_ctzll(bits));
+                        uint32_t register_index = word * 64 + core::trailing_zeros(bits);
                         bool kept = (verifier->written.data[block * words_64 + word] & (1ull << (register_index % 64))) == 0;
                         if (kept && register_index < window)
                         {

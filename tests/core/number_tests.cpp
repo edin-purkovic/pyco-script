@@ -1174,3 +1174,43 @@ void multiply_128_is_the_same_everywhere(test::context_t *context)
     core::uint128_t square = core::multiply_128(UINT64_MAX, UINT64_MAX); // (2^64 - 1)^2 = 2^128 - 2^65 + 1
     PYCO_SCRIPT_CHECK(context, square.low == 1 && square.high == UINT64_MAX - 1);
 }
+
+// AQ316: the native count and the portable one agree on zero, every single bit, every run of low ones, and drawn values
+// with a drawn number of leading zeros.
+void leading_zeros_is_the_same_everywhere(test::context_t *context)
+{
+    test::random_t random = {.state = test::seed(context)};
+    bool same = core::leading_zeros(0) == 64 && core::leading_zeros_portable(0) == 64;
+    for (uint32_t shift = 0; shift < 64; shift++)
+    {
+        uint64_t bit = uint64_t{1} << shift;
+        same = same && core::leading_zeros(bit) == 63 - shift && core::leading_zeros_portable(bit) == 63 - shift;
+        same = same && core::leading_zeros(bit | (bit - 1)) == core::leading_zeros_portable(bit | (bit - 1));
+    }
+    for (uint32_t step = 0; step < 10000 && same; step++)
+    {
+        uint64_t value = test::next(&random) >> (test::next(&random) % 64);
+        same = core::leading_zeros(value) == core::leading_zeros_portable(value);
+    }
+    PYCO_SCRIPT_CHECK(context, same);
+}
+
+// AQ319: the native trailing count and the portable one agree on zero, every single bit, every run of high ones, and
+// drawn values with a drawn number of trailing zeros.
+void trailing_zeros_is_the_same_everywhere(test::context_t *context)
+{
+    test::random_t random = {.state = test::seed(context)};
+    bool same = core::trailing_zeros(0) == 64 && core::trailing_zeros_portable(0) == 64;
+    for (uint32_t shift = 0; shift < 64; shift++)
+    {
+        uint64_t bit = uint64_t{1} << shift;
+        same = same && core::trailing_zeros(bit) == shift && core::trailing_zeros_portable(bit) == shift;
+        same = same && core::trailing_zeros(~(bit - 1)) == core::trailing_zeros_portable(~(bit - 1));
+    }
+    for (uint32_t step = 0; step < 10000 && same; step++)
+    {
+        uint64_t value = test::next(&random) << (test::next(&random) % 64);
+        same = core::trailing_zeros(value) == core::trailing_zeros_portable(value);
+    }
+    PYCO_SCRIPT_CHECK(context, same);
+}

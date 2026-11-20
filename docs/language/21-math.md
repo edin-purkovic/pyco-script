@@ -13,7 +13,8 @@ and `abs` are in the universe scope ([03](03-scalars-and-operators.md#built-in-f
   against an exact reference over every `float32` input.
 - **Pyco Script's own algorithm.** `atan2` and `pow` in `float32`, and every transcendental in `float64`, are defined by
   the library's routine: a fixed algorithm of IEEE operations, with a written analysis bounding its error under one ulp
-  over its whole domain, published with a file of inputs and result bits that a second implementation must reproduce.
+  over its whole domain, published with a file of inputs and result bits that a second implementation must reproduce:
+  [21-math-results.txt](21-math-results.txt), each line a function, its inputs' bits and its result's.
   Their bits are the same on every machine and at every optimization level. A later version may replace a routine only
   with a correctly rounded one, so a result can move only toward the exact one, by its last bit. Pyco Script carries
   its own implementations of every function here, since C libraries disagree in the last bit.

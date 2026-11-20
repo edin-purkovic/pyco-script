@@ -101,8 +101,18 @@ namespace pyco_script
             ln2_sixty_fourth,
             ln2_sixty_fourth_high,
             ln2_sixty_fourth_low,
+            ln2_over_128,     // float64's exp reduction (09-3), split by the table tool through constant_rest
+            inverse_ln2_over_128,
         };
         outcome_t constant_rounded(context_t *context, constant_t constant, format_t format, mode_t mode);
+
+        // The rest of a float64 function's or constant's exact value past `high`, a float64's bits: (f - high) 2^scale
+        // rounded to the nearest float64, decided by the same raising as `evaluate` (09-3: a table's pair, high then
+        // the rest at scale 0; the measure's error in units of the result's ulp, at scale minus that ulp's exponent, so
+        // a subnormal result's rest is not cut to whole units). Its inputs are float64's bits; a float32 value is given
+        // widened, which is exact. A non-finite result has no rest (undecided). Not for ln2_sixty_fourth_high or _low.
+        outcome_t evaluate_rest(context_t *context, function_t function, uint64_t x, uint64_t y, uint64_t high, int32_t scale);
+        outcome_t constant_rest(context_t *context, constant_t constant, uint64_t high, int32_t scale);
 
         // `numerator` / `denominator` rounded to the format by `mode`, exactly (a polynomial's rational coefficient).
         uint64_t quotient_rounded(format_t format, mode_t mode, uint64_t numerator, uint64_t denominator);

@@ -1455,7 +1455,7 @@ namespace pyco_script
                 uint64_t free = ~registers->used[word];
                 if (free != 0)
                 {
-                    uint32_t index = word * 64 + static_cast<uint32_t>(__builtin_ctzll(free));
+                    uint32_t index = word * 64 + core::trailing_zeros(free);
                     return index < _VALUE_REGISTERS ? index : _NONE;
                 }
             }
@@ -1470,7 +1470,7 @@ namespace pyco_script
                 uint64_t used = registers->used[word - 1];
                 if (used != 0)
                 {
-                    return (word - 1) * 64 + 64 - static_cast<uint32_t>(__builtin_clzll(used));
+                    return (word - 1) * 64 + 64 - core::leading_zeros(used);
                 }
             }
             return 0;

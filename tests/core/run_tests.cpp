@@ -242,6 +242,8 @@ static const test::case_t CASES[] = {
     {"integers_format_in_every_base", integers_format_in_every_base},
     {"float_tables_are_what_they_say", float_tables_are_what_they_say},
     {"multiply_128_is_the_same_everywhere", multiply_128_is_the_same_everywhere},
+    {"leading_zeros_is_the_same_everywhere", leading_zeros_is_the_same_everywhere},
+    {"trailing_zeros_is_the_same_everywhere", trailing_zeros_is_the_same_everywhere},
     {"eight_bit_arithmetic_matches_wide_arithmetic", eight_bit_arithmetic_matches_wide_arithmetic},
     {"wide_arithmetic_matches_exact_integers", wide_arithmetic_matches_exact_integers},
     {"division_edges_trap_as_03_says", division_edges_trap_as_03_says},

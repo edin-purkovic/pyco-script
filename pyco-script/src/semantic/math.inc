@@ -9,9 +9,9 @@
 //   a `float32` scalar standing for every component (U3); `3` a `vec3`; `M` a `mat3`, `N` a `mat4`; `I` an integer
 //   type, every `I` of one type.
 //   An argument fits a shape by the arguments before it (R11): the first that fits none is E0506 there, with `note`.
-// - `half` is the half of stage 09 that brings the function: 1 now; a call of a later half's ends the compilation
-//   `unsupported` with `math_module` until it is built (2: the float32 transcendentals; 3: float64's; 4: the
-//   matrices' and quaternions'). Its shapes are checked first all the same.
+// - `half` is the half of stage 09 that brings the function: 1, or 2 for the transcendentals (float32's at 09-2, and
+//   float64's at 09-3 under the same entries); a call of a later half's ends the compilation `unsupported` with
+//   `math_module` until it is built (4: the matrices' and quaternions'). Its shapes are checked first all the same.
 // - A constant is an untyped float, its value rounded once to each float type (21 "Constants"), from the digits the
 //   literature gives (pi, OEIS A000796; e, A001113): its bits in each, computed exactly.
 

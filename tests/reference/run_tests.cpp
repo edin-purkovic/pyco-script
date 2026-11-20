@@ -1,7 +1,8 @@
 // reference/run_tests.cpp - pyco-script-reference-tests: the reference (reference/reference.h, plans/005-data 09 Q6,
 // R15, R19) held to what is known apart from it: the literature's digits of pi, e and ln 2; a sample of the auditor's
 // results (samples.inc), every mode; the exact cases, the same in every mode; pi where the literature rounds it; each
-// result's three modes bracketing it within one unit in the last place; and the functions' symmetries. The auditor's
+// result's three modes bracketing it within one unit in the last place; the functions' symmetries; and the rest past a
+// value (09-3), by the literature's low parts and by half a unit on its side. The auditor's
 // whole files are run by tools/reference_check.cpp at each cut (R19).
 
 #include "reference/reference.h"
@@ -217,12 +218,115 @@ static void the_modes_bracket_each_result_and_the_symmetries_hold(test::context_
     reference::free_context(reference_context);
 }
 
+namespace
+{
+    double _double(uint64_t bits)
+    {
+        double value = 0.0;
+        memcpy(&value, &bits, sizeof(value));
+        return value;
+    }
+
+    uint64_t _bits(double value)
+    {
+        uint64_t bits = 0;
+        memcpy(&bits, &value, sizeof(bits));
+        return bits;
+    }
+
+    // 2^exponent, exactly, for an exponent in float64's range.
+    double _power_of_two(int64_t exponent)
+    {
+        double value = 1.0;
+        for (int64_t step = 0; step < (exponent < 0 ? -exponent : exponent); step++)
+        {
+            value = exponent < 0 ? value * 0.5 : value * 2.0;
+        }
+        return value;
+    }
+} // namespace
+
+// The rest (09-3: evaluate_rest, constant_rest) where the literature gives it: the low parts of pi, pi/2 and ln 2 past
+// their nearest float64; ln 2/128's nearest and rest, each 2^-7 of ln 2's; and an exact result's rest, zero.
+static void the_rests_have_the_literatures_low_parts(test::context_t *context)
+{
+    reference::context_t *reference_context = reference::make_context();
+    reference::outcome_t rest = reference::constant_rest(reference_context, reference::constant_t::pi, 0x400921FB54442D18u, 0);
+    PYCO_SCRIPT_CHECK(context, rest.decided && rest.bits == 0x3CA1A62633145C07u);
+    rest = reference::constant_rest(reference_context, reference::constant_t::half_pi, 0x3FF921FB54442D18u, 0);
+    PYCO_SCRIPT_CHECK(context, rest.decided && rest.bits == 0x3C91A62633145C07u);
+    rest = reference::constant_rest(reference_context, reference::constant_t::ln2, 0x3FE62E42FEFA39EFu, 0);
+    PYCO_SCRIPT_CHECK(context, rest.decided && rest.bits == 0x3C7ABC9E3B39803Fu);
+    reference::outcome_t nearest =
+        reference::constant_rounded(reference_context, reference::constant_t::ln2_over_128, reference::format_t::float64, reference::mode_t::nearest);
+    PYCO_SCRIPT_CHECK(context, nearest.decided && _double(nearest.bits) == _double(0x3FE62E42FEFA39EFu) / 128.0);
+    rest = reference::constant_rest(reference_context, reference::constant_t::ln2_over_128, nearest.bits, 0);
+    PYCO_SCRIPT_CHECK(context, rest.decided && _double(rest.bits) == _double(0x3C7ABC9E3B39803Fu) / 128.0);
+    nearest = reference::constant_rounded(reference_context, reference::constant_t::inverse_ln2_over_128, reference::format_t::float64,
+                                          reference::mode_t::nearest);
+    rest = reference::constant_rounded(reference_context, reference::constant_t::inverse_ln2, reference::format_t::float64, reference::mode_t::nearest);
+    PYCO_SCRIPT_CHECK(context, nearest.decided && rest.decided && _double(nearest.bits) == _double(rest.bits) * 128.0);
+    rest = reference::evaluate_rest(reference_context, reference::function_t::exp2, _bits(10.0), 0, _bits(1024.0), 0);
+    PYCO_SCRIPT_CHECK(context, rest.decided && _double(rest.bits) == 0.0);
+    rest = reference::evaluate_rest(reference_context, reference::function_t::sqrt, _bits(4.0), 0, _bits(2.0), 0);
+    PYCO_SCRIPT_CHECK(context, rest.decided && _double(rest.bits) == 0.0);
+    rest = reference::evaluate_rest(reference_context, reference::function_t::log2, _bits(8.0), 0, _bits(3.0), 0);
+    PYCO_SCRIPT_CHECK(context, rest.decided && _double(rest.bits) == 0.0);
+    reference::free_context(reference_context);
+}
+
+// Over random float64 inputs of every function but sqrt, near 1 in magnitude: the rest past the nearest is within half
+// its unit; its sign names the side (the nearest is toward zero's exactly when the rest has the result's sign); and at
+// scale 64 it is the same rest times 2^64, exactly.
+static void each_rest_is_within_half_a_unit_on_its_side(test::context_t *context)
+{
+    static const reference::function_t FUNCTIONS[] = {
+        reference::function_t::sin,  reference::function_t::cos,  reference::function_t::tan,   reference::function_t::asin, reference::function_t::acos,
+        reference::function_t::atan, reference::function_t::exp,  reference::function_t::exp2,  reference::function_t::log,  reference::function_t::log2,
+        reference::function_t::log10, reference::function_t::atan2, reference::function_t::pow,
+    };
+    test::random_t random = {test::seed(context)};
+    reference::context_t *reference_context = reference::make_context();
+    uint32_t count = test::iterations(context, 600);
+    uint32_t judged = 0;
+    for (uint32_t index = 0; index < count; index++)
+    {
+        reference::function_t function = FUNCTIONS[test::below(&random, PYCO_SCRIPT_COUNT_OF(FUNCTIONS))];
+        uint64_t x = (test::next(&random) & 0x800FFFFFFFFFFFFFu) | ((uint64_t{1023 - 6} + test::below(&random, 12)) << 52);
+        uint64_t y = (test::next(&random) & 0x800FFFFFFFFFFFFFu) | ((uint64_t{1023 - 6} + test::below(&random, 12)) << 52);
+        if (function == reference::function_t::pow)
+        {
+            x &= 0x7FFFFFFFFFFFFFFFu;
+        }
+        uint64_t results[3] = {};
+        _results(context, reference_context, function, reference::format_t::float64, x, y, results);
+        double value = _double(results[0]);
+        if (value != value || value == 0.0 || value - value != 0.0 || results[1] == results[2])
+        {
+            continue; // NaN, zero, infinite or exact: no side to judge
+        }
+        judged++;
+        reference::outcome_t rest = reference::evaluate_rest(reference_context, function, x, y, results[0], 0);
+        int64_t field = static_cast<int64_t>((results[0] >> 52) & 0x7FF);
+        double half_unit = _power_of_two((field == 0 ? 1 : field) - 1076);
+        double magnitude = _double(rest.bits) < 0 ? -_double(rest.bits) : _double(rest.bits);
+        PYCO_SCRIPT_CHECK(context, rest.decided && magnitude <= half_unit);
+        PYCO_SCRIPT_CHECK(context, (results[0] == results[1]) == ((rest.bits >> 63) == (results[0] >> 63)));
+        reference::outcome_t scaled = reference::evaluate_rest(reference_context, function, x, y, results[0], 64);
+        PYCO_SCRIPT_CHECK(context, scaled.decided && _double(scaled.bits) == _double(rest.bits) * 18446744073709551616.0);
+    }
+    PYCO_SCRIPT_CHECK(context, judged > count / 2);
+    reference::free_context(reference_context);
+}
+
 static const test::case_t CASES[] = {
     {"the_constants_have_the_literatures_digits", the_constants_have_the_literatures_digits},
     {"the_auditors_samples_agree_in_every_mode", the_auditors_samples_agree_in_every_mode},
     {"exact_results_are_exact_in_every_mode", exact_results_are_exact_in_every_mode},
     {"pi_rounds_where_the_literature_puts_it", pi_rounds_where_the_literature_puts_it},
     {"the_modes_bracket_each_result_and_the_symmetries_hold", the_modes_bracket_each_result_and_the_symmetries_hold},
+    {"the_rests_have_the_literatures_low_parts", the_rests_have_the_literatures_low_parts},
+    {"each_rest_is_within_half_a_unit_on_its_side", each_rest_is_within_half_a_unit_on_its_side},
 };
 
 int main(int argument_count, char **arguments)

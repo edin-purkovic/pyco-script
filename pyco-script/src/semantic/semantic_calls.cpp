@@ -1020,8 +1020,9 @@ namespace pyco_script
                 diagnostics::report(checker->diagnostics, code_t::e0306, _range(context, nodes[1]));
                 return ERROR_OPERAND;
             }
-            // 09-2 built the transcendentals on float32 and its vectors; float64's are 09-3's (R1).
-            if (table.half > 2 || (table.half == 2 && same(bound[chosen][0], TYPE_FLOAT64)))
+            // 09-2 built the transcendentals on float32 and its vectors, and 09-3 on float64 (R1); the matrices' and
+            // quaternions' functions are 09-4's.
+            if (table.half > 3)
             {
                 _unsupported(checker, feature_t::math_module, context.file, call);
                 return ERROR_OPERAND;

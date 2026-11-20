@@ -560,8 +560,6 @@ namespace pyco_script
                 return is_scalar(type);
             case operand_types_t::bools:
                 return same(type, TYPE_BOOL);
-            case operand_types_t::float32s:
-                return same(type, TYPE_FLOAT32);
             }
             return false;
         }

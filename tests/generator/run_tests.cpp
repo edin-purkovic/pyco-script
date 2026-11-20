@@ -32,7 +32,7 @@ static const test::case_t CASES[] = {
     {"the_oracle_reports_each_fault", the_oracle_reports_each_fault},
     {"a_refused_message_copy_ends_as_its_trap", a_refused_message_copy_ends_as_its_trap},
     {"a_hosted_run_is_held_to_the_oracle", a_hosted_run_is_held_to_the_oracle},
-    {"a_rare_production_is_drawn_for", a_rare_production_is_drawn_for},
+    {"the_drawn_seeds_write_every_production", the_drawn_seeds_write_every_production},
 };
 
 int main(int argument_count, char **arguments)

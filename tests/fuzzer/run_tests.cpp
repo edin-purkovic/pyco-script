@@ -39,6 +39,7 @@ static const test::case_t CASES[] = {
     {"the_slowest_input_is_written_beside_the_corpus", the_slowest_input_is_written_beside_the_corpus, false},
     {"a_run_is_its_seed_whatever_the_clock", a_run_is_its_seed_whatever_the_clock, false},
     {"the_corpus_merges_at_its_bytes", the_corpus_merges_at_its_bytes, false},
+    {"the_corpus_merges_past_its_entries_rarely", the_corpus_merges_past_its_entries_rarely, false},
     {"a_failure_signature_names_one_failure", a_failure_signature_names_one_failure, false},
     {"a_sleeping_input_is_not_ended", a_sleeping_input_is_not_ended, false},
     {"an_input_begun_between_the_watchs_reads_is_not_ended", an_input_begun_between_the_watchs_reads_is_not_ended, false},

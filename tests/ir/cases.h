@@ -62,7 +62,7 @@ void two_runs_are_alike_only_whole(pyco_script::test::context_t *context);
 
 // ir/verifier_tests.cpp: the verifier's rules, each broken alone, and a refusal told from a violation.
 void the_verifier_finds_each_violation(pyco_script::test::context_t *context);
-void a_transcendental_takes_float32_alone(pyco_script::test::context_t *context);
+void a_transcendental_takes_the_float_types(pyco_script::test::context_t *context);
 void a_refusal_is_no_violation(pyco_script::test::context_t *context);
 void constants_hold_their_leaves_exactly(pyco_script::test::context_t *context);
 void references_name_fields_of_leaves(pyco_script::test::context_t *context);

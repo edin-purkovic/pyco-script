@@ -714,44 +714,17 @@ static void _measure_production_needs(test::context_t *context, generator::optio
     core::destroy(&after);
 }
 
-// AQ292's regression: a seed whose run needs more than 400 programs to write every production and construct, and
-// within the bound (its ctest entry runs the whole case on it). It was 13207895163034105976, which wrote no bound index
-// in every_production_compiles's fixed 400; 005/09's math productions change every program's draws, and it needs 333
-// now, so the witness is 1984120785463268608, the most of 40 seeds from 20261119 (`--production-needs=40`): 452.
-void a_rare_production_is_drawn_for(test::context_t *context)
+// R1: programs of `seed` under every feature but planted traps and pressure each compile with no diagnostic and run
+// alike, and together they write every production and every construct those features hold: at least `count`
+// programs, for the census's shares, and then until every production and construct has been written, to
+// PRODUCTIONS_BOUND (AQ292): a rare one written late is a figure on the end line, not a failure. At a fixed 400, seed
+// 13207895163034105976 wrote no bound index.
+static void _every_production(test::context_t *context, uint64_t seed, uint32_t count)
 {
-    generator::options_t options = generator::DEFAULT_OPTIONS;
-    options.features = generator::FEATURE_ALL & ~(generator::FEATURE_TRAPS | generator::FEATURE_PRESSURE);
-    uint32_t items = generator::productions().count + generator::CONSTRUCT_COUNT;
-    core::array_t<uint8_t> before = {.allocator = context->allocator};
-    core::array_t<uint8_t> after = {.allocator = context->allocator};
-    PYCO_SCRIPT_REQUIRE(context, core::resize(&before, items) && core::resize(&after, items));
-    bool made = true;
-    uint32_t needed = _production_need(context->allocator, 1984120785463268608ull, options, PRODUCTIONS_BOUND, before.data, after.data, nullptr, &made);
-    printf("pyco-script-generator-tests: seed 1984120785463268608 needs %u programs\n", needed);
-    PYCO_SCRIPT_CHECK(context, made && needed > 400 && needed <= PRODUCTIONS_BOUND);
-    core::destroy(&before);
-    core::destroy(&after);
-}
-
-void every_production_compiles(test::context_t *context)
-{
-    // R1: programs under every feature but planted traps and pressure each compile with no diagnostic and run alike,
-    // and together they write every production and every construct those features hold.
-    uint64_t seed = test::seed(context);
     test::random_t random = {.state = seed};
     generator::options_t options = generator::DEFAULT_OPTIONS;
     options.features = generator::FEATURE_ALL & ~(generator::FEATURE_TRAPS | generator::FEATURE_PRESSURE);
-    if (production_needs_seeds > 0)
-    {
-        _measure_production_needs(context, options);
-        return;
-    }
     _census_t census = {};
-    // At least 400 programs, for the census's shares, and then until every production and construct has been
-    // written, to PRODUCTIONS_BOUND (AQ292): a rare one written late is a figure on the end line, not a failure. At a
-    // fixed 400, seed 13207895163034105976 wrote no bound index.
-    uint32_t count = test::iterations(context, 400);
     bool sound = true;
     uint32_t needed = 0;
     uint32_t input = 0;
@@ -788,6 +761,64 @@ void every_production_compiles(test::context_t *context)
         }
     }
     PYCO_SCRIPT_CHECK(context, sound);
+}
+
+// AQ292, AQ321: the census reached within PRODUCTIONS_BOUND on every one of 40 seeds drawn from 20261119 (as
+// `--production-needs=40 --seed=20261119` draws them), each need exact (every production and construct written at
+// it), the most and its seed printed; then the most-needing seed's programs compiled and judged as
+// every_production_compiles does. No seed is held to a figure: the generator's draws move with each production added
+// (09-1's and 09-3's math moved the earlier witness from 452 to 229), so the case finds its own. PN1, the fixed 400
+// back in that loop, is caught while the most is over 400 (628 at 09-3).
+void the_drawn_seeds_write_every_production(test::context_t *context)
+{
+    generator::options_t options = generator::DEFAULT_OPTIONS;
+    options.features = generator::FEATURE_ALL & ~(generator::FEATURE_TRAPS | generator::FEATURE_PRESSURE);
+    uint32_t items = generator::productions().count + generator::CONSTRUCT_COUNT;
+    core::array_t<uint8_t> before = {.allocator = context->allocator};
+    core::array_t<uint8_t> after = {.allocator = context->allocator};
+    PYCO_SCRIPT_REQUIRE(context, core::resize(&before, items) && core::resize(&after, items));
+    test::random_t seeds = {.state = 20261119};
+    uint32_t most = 0;
+    uint64_t most_seed = 0;
+    for (uint32_t which = 0; which < 40; which++)
+    {
+        uint64_t seed = test::next(&seeds);
+        bool made = true;
+        uint32_t needed = _production_need(context->allocator, seed, options, PRODUCTIONS_BOUND, before.data, after.data, nullptr, &made);
+        PYCO_SCRIPT_REQUIRE(context, made);
+        uint32_t unwritten = 0;
+        for (uint32_t index = 0; index < items; index++)
+        {
+            unwritten += after.data[index];
+        }
+        if (needed == 0 || unwritten != 0)
+        {
+            printf("pyco-script-generator-tests: seed %llu: need %u, %u unwritten at it (the bound %u)\n", static_cast<unsigned long long>(seed), needed, unwritten,
+                   PRODUCTIONS_BOUND);
+        }
+        PYCO_SCRIPT_CHECK(context, needed != 0 && unwritten == 0);
+        if (needed > most)
+        {
+            most = needed;
+            most_seed = seed;
+        }
+    }
+    printf("pyco-script-generator-tests: the most of 40 seeds from 20261119 needs %u programs (seed %llu)\n", most, static_cast<unsigned long long>(most_seed));
+    core::destroy(&before);
+    core::destroy(&after);
+    _every_production(context, most_seed, 400);
+}
+
+void every_production_compiles(test::context_t *context)
+{
+    generator::options_t options = generator::DEFAULT_OPTIONS;
+    options.features = generator::FEATURE_ALL & ~(generator::FEATURE_TRAPS | generator::FEATURE_PRESSURE);
+    if (production_needs_seeds > 0)
+    {
+        _measure_production_needs(context, options);
+        return;
+    }
+    _every_production(context, test::seed(context), test::iterations(context, 400));
 }
 
 void a_pressure_function_meets_e9909_or_compiles(test::context_t *context)

@@ -298,7 +298,13 @@ namespace pyco_script
                 uint32_t added_at; // the input it was found at
             };
 
-            constexpr uint32_t _CORPUS_CAP = 4096;   // entries; at the cap the corpus is merged
+            // Entries: at the cap the corpus is merged, and after a merge that keeps most of them, only once it has
+            // grown by half again, as at its bytes (AQ322: a merge that kept every entry left the corpus at the cap, so
+            // each new entry merged it again; sources_1 of 47967a8's coverage hour spent 26 minutes a merge there).
+            // Neither cap is then a hard one; what bounds the corpus is that an entry is kept only when it adds a
+            // bucket, at most eight a counter, and each holds at most `maximum_size` bytes.
+            constexpr uint32_t _CORPUS_CAP = 4096;
+            uint32_t _corpus_entries_cap = _CORPUS_CAP;
             // Bytes: the corpus is merged when its inputs reach them too (AQ174: a block process's footprint reached
             // 2.4 GB at 2,254 entries of up to 787 KB), and after a merge that keeps most of them, only once it has
             // grown by half again, so a corpus that needs its bytes is not merged at every entry.
@@ -322,7 +328,8 @@ namespace pyco_script
                 core::array_t<uint8_t> input;
                 uint32_t inputs;
                 uint32_t last_new;
-                uint64_t merge_at; // the corpus's bytes at which it is merged next (AQ174)
+                uint64_t merge_at;         // the corpus's bytes at which it is merged next (AQ174)
+                uint32_t merge_entries_at; // and its entries (AQ322)
                 uint32_t merges;
                 uint64_t slowest;           // the slowest input's wall nanoseconds, reported for R19's bound and read by nothing else
                 uint64_t slowest_processor; // its processor nanoseconds on `clock`, the time the bound is held to
@@ -749,6 +756,11 @@ namespace pyco_script
             _corpus_bytes_cap = bytes == 0 ? _CORPUS_BYTES_CAP : bytes;
         }
 
+        void set_corpus_entries_cap(uint32_t entries)
+        {
+            _corpus_entries_cap = entries == 0 ? _CORPUS_CAP : entries;
+        }
+
         void race_the_watch(bool on)
         {
             core::store_relaxed(&_races, 0u);
@@ -801,6 +813,7 @@ namespace pyco_script
                               .inputs = 0,
                               .last_new = 0,
                               .merge_at = _corpus_bytes_cap,
+                              .merge_entries_at = _corpus_entries_cap,
                               .merges = 0,
                               .slowest = 0,
                               .slowest_processor = 0,
@@ -889,12 +902,14 @@ namespace pyco_script
                 else if (options.feedback && added > 0)
                 {
                     made = _add_entry(&state, state.input.data, state.input.count, added);
-                    if (made && (state.entries.count >= _CORPUS_CAP || state.bytes.count >= state.merge_at))
+                    if (made && (state.entries.count >= state.merge_entries_at || state.bytes.count >= state.merge_at))
                     {
                         made = _merge_corpus(&state);
                         state.merges++;
                         uint64_t grown = state.bytes.count + state.bytes.count / 2;
                         state.merge_at = grown > _corpus_bytes_cap ? grown : _corpus_bytes_cap;
+                        uint32_t kept = state.entries.count + state.entries.count / 2;
+                        state.merge_entries_at = kept > _corpus_entries_cap ? kept : _corpus_entries_cap;
                     }
                 }
                 state.last_new = added > 0 ? state.inputs : state.last_new;

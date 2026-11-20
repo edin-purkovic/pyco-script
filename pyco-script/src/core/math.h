@@ -43,8 +43,8 @@ namespace pyco_script
             step,       // two operands: the edge, then x
             mix,        // three operands: a, b, then t
             smoothstep, // three operands: low, high, then x
-            // 09-2's transcendentals (R1, R17), appended so 09-1's codes keep theirs: float32 and its vectors alone
-            // until 09-3's float64.
+            // The transcendentals (R1, R17), appended so 09-1's codes keep theirs: float32 and its vectors at 09-2,
+            // float64 at 09-3.
             sin,
             cos,
             tan,
@@ -59,10 +59,8 @@ namespace pyco_script
             atan2, // two operands: y, then x
             pow,   // two operands: x, then y
         };
-        // Every code a float32 row or a vector row takes; a float64 row takes 09-1's alone until 09-3's float64
-        // transcendentals.
+        // Every code a float32 row, a float64 row or a vector row takes.
         constexpr uint32_t MATH_FUNCTION_COUNT = static_cast<uint32_t>(math_function_t::pow) + 1;
-        constexpr uint32_t MATH_FUNCTION_COUNT_FLOAT64 = static_cast<uint32_t>(math_function_t::smoothstep) + 1;
 
         // How many operands a function takes: 1, 2 or 3.
         constexpr uint32_t math_operands(math_function_t function)
@@ -97,6 +95,12 @@ namespace pyco_script
         const math_exception_t *math_float32_table(math_function_t function, uint32_t *count);
         float32_t math_atan2_float32(float32_t y, float32_t x);
         float32_t math_pow_float32(float32_t x, float32_t y);
+        // The float64 transcendentals (core/math_float64.cpp, 09 R1, R10, R22): Pyco Script's own algorithm, each under
+        // one unit in the last place of the exact result and the same bits on every target, which U2's file
+        // (docs/language/21-math-results.txt) holds. `math_float64` the eleven of one argument.
+        float64_t math_float64(math_function_t function, float64_t x);
+        float64_t math_atan2_float64(float64_t y, float64_t x);
+        float64_t math_pow_float64(float64_t x, float64_t y);
 
         // `radians` and `degrees`' constants: pi/180 and 180/pi, each the exact value rounded once to the type (09 R9),
         // from pi's digits (OEIS A000796). 03's untyped arithmetic would give 0x42652ee0 for float32's 180/pi.
@@ -420,8 +424,8 @@ namespace pyco_script
                 }
                 else
                 {
-                    PYCO_SCRIPT_ASSERT(false, "a float64 transcendental is 09-3's: no layer accepts its code yet");
-                    return first;
+                    return function == math_function_t::atan2 ? math_atan2_float64(first, second)
+                                                              : (function == math_function_t::pow ? math_pow_float64(first, second) : math_float64(function, first));
                 }
             }
             return first;

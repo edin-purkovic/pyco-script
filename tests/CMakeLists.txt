@@ -157,8 +157,8 @@ add_test(NAME pyco-script-api-fuzz-standing-seed COMMAND pyco-script-api-tests a
 # One input alone, as a failure's line says to repeat it (R3): at 003-10-1, input 404 of seed 20261025 traps with
 # integer_overflow, planted, so the fuzz's mix of returns is not held to one program.
 add_test(NAME pyco-script-generator-one-input COMMAND pyco-script-generator-tests generated_programs_run_alike --seed=20261025 --input=404)
-# AQ292: a seed whose first 400 programs wrote no bound index; every_production_compiles draws on until each is written.
-add_test(NAME pyco-script-generator-rare-production COMMAND pyco-script-generator-tests every_production_compiles --seed=1984120785463268608)
+# AQ292's rare production is the_drawn_seeds_write_every_production's, in the suite's own run (AQ321): it finds the
+# seed that needs most among its 40 and compiles that seed's programs, so no ctest entry holds a seed of its own.
 # The generator's hang bound (R10) held: input 3, made to spin past it on the processor, must fail as V3's hang
 # (`--planted-slow-input`, tests/generator/cases.h).
 add_test(NAME pyco-script-generator-hang-is-bounded
@@ -516,7 +516,8 @@ target_link_libraries(pyco-script-reference-check PRIVATE pyco-script-reference)
 pyco_script_configure_target(pyco-script-reference-check)
 
 # The math tables' generator (tools/math_tables.cpp, plans/005-data 09 R3): core's float32 transcendentals' tables and
-# constants, each from the reference; run to check the committed pyco-script/src/core/math_tables.inc is what it prints.
+# constants, each from the reference; run to check the committed pyco-script/src/core/math_tables.inc is what it prints,
+# and math_tables64.inc, the float64 transcendentals' (09-3), what it prints given `float64`.
 add_executable(pyco-script-math-tables "${PROJECT_SOURCE_DIR}/tools/math_tables.cpp")
 target_link_libraries(pyco-script-math-tables PRIVATE pyco-script-reference)
 pyco_script_configure_target(pyco-script-math-tables)
@@ -524,6 +525,13 @@ add_test(NAME pyco-script-math-tables-match
     COMMAND "${CMAKE_COMMAND}"
         "-DPROGRAM=$<TARGET_FILE:pyco-script-math-tables>"
         "-DEXPECTED=${PROJECT_SOURCE_DIR}/pyco-script/src/core/math_tables.inc"
+        "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_compare_output.cmake")
+add_test(NAME pyco-script-math-tables-64-match
+    COMMAND "${CMAKE_COMMAND}"
+        "-DPROGRAM=$<TARGET_FILE:pyco-script-math-tables>"
+        "-DARGUMENTS=float64"
+        "-DEXPECTED=${PROJECT_SOURCE_DIR}/pyco-script/src/core/math_tables64.inc"
         "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
         -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_compare_output.cmake")
 
@@ -542,6 +550,33 @@ add_test(NAME pyco-script-exhaustive-rows COMMAND pyco-script-exhaustive all --r
 add_test(NAME pyco-script-exhaustive-strided COMMAND pyco-script-exhaustive all --step=16381)
 add_test(NAME pyco-script-exhaustive-atan2 COMMAND pyco-script-exhaustive atan2 --samples=8)
 add_test(NAME pyco-script-exhaustive-pow COMMAND pyco-script-exhaustive pow --samples=8)
+
+# The float64 transcendentals' measure (tools/math_measure.cpp, plans/005-data 09-3, R22, R24): each function on the
+# inputs tools/math_inputs.h lists and the auditor's lines, each result within the reference's bracket, infinity alone
+# past the range, and its error under the function's written bound; on every preset at the sample count below, where
+# each table's entries and next to 1 every k are met (the measure's rules): 512 next to 1 at each k and sign, where DP9
+# (asin's and acos's w unnormalized) fails 7 or 8 inputs on each of four seeds, 1 at 128. U2's file
+# (tools/math_results.cpp, docs/language/21-math-results.txt, R10): on every preset, the committed file is what the
+# library prints there, and every line is within the measure's tests.
+add_executable(pyco-script-math-measure "${PROJECT_SOURCE_DIR}/tools/math_measure.cpp")
+target_link_libraries(pyco-script-math-measure PRIVATE pyco-script-reference pyco_script)
+pyco_script_configure_target(pyco-script-math-measure)
+add_test(NAME pyco-script-math-measure COMMAND pyco-script-math-measure --samples=1 --near-one=512)
+add_executable(pyco-script-math-results "${PROJECT_SOURCE_DIR}/tools/math_results.cpp")
+target_link_libraries(pyco-script-math-results PRIVATE pyco_script)
+pyco_script_configure_target(pyco-script-math-results)
+add_test(NAME pyco-script-math-results-match
+    COMMAND "${CMAKE_COMMAND}"
+        "-DPROGRAM=$<TARGET_FILE:pyco-script-math-results>"
+        "-DEXPECTED=${PROJECT_SOURCE_DIR}/docs/language/21-math-results.txt"
+        "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_compare_output.cmake")
+add_test(NAME pyco-script-math-results-measured COMMAND pyco-script-math-measure "--results=${PROJECT_SOURCE_DIR}/docs/language/21-math-results.txt")
+# R23's cost (tools/math_cost.cpp): each float64 transcendental in ns a call beside the C library's, by hand on release
+# alone, never in ctest; built on every preset so it keeps compiling.
+add_executable(pyco-script-math-cost "${PROJECT_SOURCE_DIR}/tools/math_cost.cpp")
+target_link_libraries(pyco-script-math-cost PRIVATE pyco_script)
+pyco_script_configure_target(pyco-script-math-cost)
 
 # core's own `floor`, `ceil`, `trunc` and `round` held to the instructions over every float32 input
 # (tools/rounding_check.cpp, plans/005-data 09 R15). Built on every preset, so it keeps compiling; its ctest entry is

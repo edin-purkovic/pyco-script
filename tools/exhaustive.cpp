@@ -15,7 +15,8 @@
 // input: every pair of the two arguments' biased exponents (0 to 255) and signs, `--samples=N` significand pairs each
 // (16), and every pair of a set of special values (zeros, ones, halves, twos, threes, infinities, NaN, the largest and
 // least, each sign) whole; each result must be the reference's toward zero or away from zero, which bracket every value
-// under one unit (an exact result's three alike), a NaN alike with any NaN.
+// under one unit (an exact result's three alike), a NaN alike with any NaN, and infinity alone where the exact result
+// is 2^128 or more.
 // Usage: pyco-script-exhaustive <function>|all [--threads=N] [--first=HEX] [--last=HEX] [--step=N]
 //        pyco-script-exhaustive <function>|all --rows [--undecided=N]
 //        pyco-script-exhaustive atan2|pow [--threads=N] [--samples=N]
@@ -149,6 +150,22 @@ namespace
         }
         bool nan = _nan32(library);
         bool within = nan ? _nan32(static_cast<uint32_t>(nearest.bits)) : (library == low.bits || library == high.bits);
+        // The largest finite value is within one unit only while the exact result is under 2^128, a unit past it;
+        // from there infinity alone is (09-2's open item, the auditor's bracket). The reference in float64 toward zero
+        // decides it exactly, 2^128 being a float64: its result is 2^128 or more exactly when the exact one is.
+        if (within && (library & 0x7FFFFFFFu) == 0x7F7FFFFFu && (high.bits & 0x7FFFFFFFu) == 0x7F800000u)
+        {
+            uint64_t wide_x = core::to_bits(static_cast<float64_t>(a));
+            uint64_t wide_y = core::to_bits(static_cast<float64_t>(b));
+            reference::outcome_t wide = reference::evaluate(context, function, reference::format_t::float64, reference::mode_t::toward_zero, wide_x, wide_y);
+            if (!wide.decided)
+            {
+                part->reference_undecided = true;
+                printf("reference undecided at (0x%08X, 0x%08X) in float64\n", x, y);
+                return;
+            }
+            within = (wide.bits & 0x7FFFFFFFFFFFFFFFull) < 0x47F0000000000000ull; // 2^128
+        }
         if (!within)
         {
             part->outside++;

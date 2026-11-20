@@ -15,15 +15,21 @@
 #   `exhaustive` group, from a copy of the tool at a path of the run's own, under lldb with a limit; then the rows run
 #   of every function with a full line. The record (RECORD) is written after each run (AQ313), so a run that dies part
 #   way keeps every line it finished and `run` again takes up at the first function without one. An evaluation object
-#   changed drops every line; the tables' object alone changed drops the rows lines.
+#   changed drops every line; the tables' object alone changed drops the rows lines. Each run's log is kept under
+#   KEPT (snapshots/exhaustive/, gitignored, in the tree, so a restart does not empty it) and its line names it relative
+#   to the tree's root with its sha256 (AQ318: a scratchpad's path in a versioned file named one machine's log, and a
+#   restart emptied it).
 # - `tables <release build>`: writes core/math_exceptions.inc from the full runs' row lines, each table sorted by
-#   input, refused unless every full line is held, stands on the build's evaluation objects and its log has exactly
-#   its undecided count of rows. Then `run` again: the full lines stand and the rows runs judge the tables.
+#   input, refused unless every full line is held, stands on the build's evaluation objects and its log, the same bytes
+#   as its line's sha256, has exactly its undecided count of rows. Then `run` again: the full lines stand and the rows
+#   runs judge the tables.
 # - `check <release build>`: prints `exhaustive: held by <record> (...)` and exits 0 when every function's two lines
 #   are held and stand on the build's objects, else `exhaustive: owed: <why>` and exits 1. snapshot.sh runs it at
 #   every cut on the cut's own build (R20).
 # - `self-test`: a planted constant in an evaluation object is owed for every line, one in the tables' object for the
-#   rows lines alone, and the same objects are held; prints `exhaustive self-test: passed` or what failed.
+#   rows lines alone, and the same objects are held; a kept log changed by one byte is refused; prints
+#   `exhaustive self-test: passed` or what failed.
+import hashlib
 import os
 import re
 import shutil
@@ -37,6 +43,7 @@ import compare_code  # noqa: E402
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 RECORD = os.path.join(HERE, "exhaustive_record.txt")
+KEPT = os.path.join(ROOT, "snapshots", "exhaustive")
 EXCEPTIONS = os.path.join(ROOT, "pyco-script", "src", "core", "math_exceptions.inc")
 FUNCTIONS = ("sin", "cos", "tan", "asin", "acos", "atan", "exp", "exp2", "log", "log2", "log10")
 EVALUATION = (
@@ -63,8 +70,8 @@ def fingerprints(build):
 
 
 def read_record(path=RECORD):
-    """The record's fingerprints, its full lines {name: [inputs, differing, undecided, verdict, log]} and its rows
-    lines {name: [rows, undecided, verdict, log]}."""
+    """The record's fingerprints, its full lines {name: [inputs, differing, undecided, verdict, log, sha256]} and its
+    rows lines {name: [rows, undecided, verdict, log, sha256]}, each log relative to the tree's root."""
     objects, full, rows = {}, {}, {}
     if not os.path.exists(path):
         return objects, full, rows
@@ -72,9 +79,9 @@ def read_record(path=RECORD):
         fields = line.split()
         if fields[:1] == ["object"] and len(fields) == 3:
             objects[fields[1]] = fields[2]
-        elif fields[:1] == ["full"] and len(fields) == 7:
+        elif fields[:1] == ["full"] and len(fields) == 8:
             full[fields[1]] = fields[2:]
-        elif fields[:1] == ["rows"] and len(fields) == 6:
+        elif fields[:1] == ["rows"] and len(fields) == 7:
             rows[fields[1]] = fields[2:]
     return objects, full, rows
 
@@ -82,8 +89,9 @@ def read_record(path=RECORD):
 def write_record(objects, full, rows, path=RECORD):
     lines = ["# tools/verification/exhaustive_record.txt: the exhaustive runs' record (plans/005-data 09 R20, R21), written",
              "# by tools/verification/exhaustive.py run; read by its check at every cut (snapshot.sh). Each object's AQ72",
-             "# fingerprint on release; each function's full run (inputs, differing where decided, undecided, verdict, log),",
-             "# standing on the evaluation's objects; its rows run (rows, undecided, verdict, log), on the tables' too.",
+             "# fingerprint on release; each function's full run (inputs, differing where decided, undecided, verdict, log,",
+             "# its sha256), standing on the evaluation's objects; its rows run (rows, undecided, verdict, log, its sha256), on",
+             "# the tables' too. A log is kept under snapshots/exhaustive/, named relative to the tree's root (AQ318).",
              ""]
     lines += [f"object {name} {objects[name]}" for name in OBJECTS]
     lines += [f"full {name} {' '.join(full[name])}" for name in FUNCTIONS if name in full]
@@ -115,6 +123,7 @@ def check(build, path=RECORD):
     if why:
         return False, "exhaustive: owed: " + "; ".join(why)
     logs = sorted({os.path.dirname(fields[4]) for fields in full.values()} | {os.path.dirname(fields[3]) for fields in rows.values()})
+    logs = [log + "/" for log in logs]
     rows_total = sum(int(fields[0]) for fields in rows.values())
     return True, (f"exhaustive: held by {os.path.relpath(path, ROOT)} ({len(full)} functions, every full run and rows run held, "
                   f"{rows_total} rows; logs {', '.join(logs)})")
@@ -124,6 +133,31 @@ def _gated(logs, what, command, out):
     gated = ["bash", os.path.join(HERE, "gated.sh"), os.path.join(logs, "gate.log"), what, "exhaustive", "1"]
     with open(out, "w") as written:
         return subprocess.run(gated + command, stdin=subprocess.DEVNULL, stdout=written, stderr=subprocess.STDOUT).returncode
+
+
+def _sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as read:
+        for block in iter(lambda: read.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _keep(out, kept=None):
+    """Copies a run's log into KEPT: (its path relative to the tree's root, its sha256)."""
+    kept = kept or KEPT
+    os.makedirs(kept, exist_ok=True)
+    target = os.path.join(kept, os.path.basename(out))
+    shutil.copy2(out, target)
+    return os.path.relpath(target, ROOT), _sha256(target)
+
+
+def _kept_text(log, sha, root=None):
+    """A kept log's text, or None when it is missing or not the bytes its line's sha256 names."""
+    path = os.path.join(root or ROOT, log)
+    if not os.path.exists(path) or _sha256(path) != sha:
+        return None
+    return open(path, encoding="utf-8", errors="replace").read()
 
 
 def _under_lldb(limit, tool, arguments):
@@ -152,10 +186,11 @@ def run(build, logs, names):
         _gated(logs, f"exhaustive {name}", _under_lldb(3600, tool, [name, "--threads=4"]), out)
         subprocess.run(["pkill", "-9", "-f", f"^{tool}( |$)"])
         match = FULL.search(open(out, encoding="utf-8", errors="replace").read())
+        log, sha = _keep(out)
         if match and match.group(1) == name and match.group(3) == "every float32":
-            full[name] = [match.group(2), match.group(4), match.group(5), "held" if match.group(6) == "held" else "not_held", out]
+            full[name] = [match.group(2), match.group(4), match.group(5), "held" if match.group(6) == "held" else "not_held", log, sha]
         else:
-            full[name] = ["0", "0", "0", "no_verdict", out]
+            full[name] = ["0", "0", "0", "no_verdict", log, sha]
         rows.pop(name, None)
         write_record(current, full, rows)  # AQ313: a run that dies part way keeps every function it finished
         print(f"exhaustive: {name}: full {' '.join(full[name][:4])}", flush=True)
@@ -166,10 +201,11 @@ def run(build, logs, names):
         _gated(logs, f"exhaustive {name} rows", _under_lldb(600, tool, [name, "--rows", f"--undecided={full[name][2]}"]), out)
         subprocess.run(["pkill", "-9", "-f", f"^{tool}( |$)"])
         match = ROWS.search(open(out, encoding="utf-8", errors="replace").read())
+        log, sha = _keep(out)
         if match and match.group(1) == name:
-            rows[name] = [match.group(2), match.group(3), "held" if match.group(4) == "held" else "not_held", out]
+            rows[name] = [match.group(2), match.group(3), "held" if match.group(4) == "held" else "not_held", log, sha]
         else:
-            rows[name] = ["0", full[name][2], "no_verdict", out]
+            rows[name] = ["0", full[name][2], "no_verdict", log, sha]
         write_record(current, full, rows)
         print(f"exhaustive: {name}: rows {' '.join(rows[name][:3])}", flush=True)
     write_record(current, full, rows)
@@ -187,7 +223,11 @@ def tables(build, path=EXCEPTIONS):
         if name not in full or full[name][3] != "held":
             print(f"exhaustive: tables refused: {name}'s full run is {'missing' if name not in full else full[name][3]}")
             return 1
-        pairs = sorted((int(a, 16), int(b, 16)) for a, b in ROW.findall(open(full[name][4], encoding="utf-8", errors="replace").read()))
+        text = _kept_text(full[name][4], full[name][5])
+        if text is None:
+            print(f"exhaustive: tables refused: {name}'s log {full[name][4]} is missing or not the bytes its sha256 names")
+            return 1
+        pairs = sorted((int(a, 16), int(b, 16)) for a, b in ROW.findall(text))
         if len(pairs) != int(full[name][2]) or len({a for a, _ in pairs}) != len(pairs):
             print(f"exhaustive: tables refused: {name}'s log has {len(pairs)} row lines, its full run {full[name][2]} undecided inputs")
             return 1
@@ -221,8 +261,8 @@ def self_test():
                 os.makedirs(os.path.dirname(full), exist_ok=True)
                 subprocess.run(["xcrun", "clang++", "-c", "-O2", source, "-o", full], check=True)
             if case == "the same objects":
-                write_record(fingerprints(build), {name: ["4294967296", "0", "2", "held", "log/full"] for name in FUNCTIONS},
-                             {name: ["2", "2", "held", "log/rows"] for name in FUNCTIONS}, record)
+                write_record(fingerprints(build), {name: ["4294967296", "0", "2", "held", "log/full", "0" * 64] for name in FUNCTIONS},
+                             {name: ["2", "2", "held", "log/rows", "0" * 64] for name in FUNCTIONS}, record)
             held, line = check(build, record)
             expected = {"the same objects": held,
                         "an evaluation constant": not held and EVALUATION[0] in line and TABLES not in line,
@@ -233,6 +273,15 @@ def self_test():
         full, rows, _ = standing(recorded, fingerprints(build), full, rows)
         if len(full) != len(FUNCTIONS) or rows:
             failed.append("a table's constant must keep the full lines and drop the rows lines")
+        out = os.path.join(work, "sin.out")
+        open(out, "w").write("row 0x3F800000u 0x3F800000u\n")
+        kept = os.path.join(work, "kept")
+        log, sha = _keep(out, kept)
+        held_text = _kept_text(os.path.basename(log), sha, kept)
+        open(os.path.join(kept, "sin.out"), "w").write("row 0x3F800000u 0x3F800001u\n")
+        changed_text = _kept_text(os.path.basename(log), sha, kept)
+        if held_text is None or changed_text is not None or os.path.relpath(KEPT, ROOT) != os.path.join("snapshots", "exhaustive"):
+            failed.append("a kept log must be read by its sha256 and refused changed by one byte")
         print("exhaustive self-test: " + ("passed" if not failed else "FAILED: " + " | ".join(failed)))
         return not failed
     finally:

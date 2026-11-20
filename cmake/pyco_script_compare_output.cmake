@@ -1,7 +1,7 @@
 # Runs a program and requires its standard output to equal a file byte for byte, for generated files that are
 # committed (tests/CMakeLists.txt):
 #
-#   cmake -DPROGRAM=<program> -DEXPECTED=<file> -P pyco_script_compare_output.cmake
+#   cmake -DPROGRAM=<program> -DEXPECTED=<file> [-DARGUMENTS=<argument>;...] -P pyco_script_compare_output.cmake
 
 if(NOT PROGRAM OR NOT EXPECTED)
     message(FATAL_ERROR "pyco_script_compare_output.cmake needs -DPROGRAM=<program> and -DEXPECTED=<file>")
@@ -11,7 +11,7 @@ endif()
 include("${CMAKE_CURRENT_LIST_DIR}/pyco_script_lldb.cmake")
 get_filename_component(name "${EXPECTED}" NAME)
 set(printed "${CMAKE_CURRENT_BINARY_DIR}/compare-output-${name}")
-pyco_script_lldb_run(run TIMEOUT 60 STDOUT "${printed}" COMMAND "${PROGRAM}")
+pyco_script_lldb_run(run TIMEOUT 60 STDOUT "${printed}" COMMAND "${PROGRAM}" ${ARGUMENTS})
 if(NOT run_RESULT STREQUAL "0")
     message(FATAL_ERROR "${PROGRAM} ended with \"${run_RESULT}\"\n${run_OUTPUT}")
 endif()

@@ -500,16 +500,6 @@ namespace pyco_script
             bool decided; // false when the 128-bit product can't settle the last bit
         };
 
-        static uint32_t _leading_zeros(uint64_t value)
-        {
-            uint32_t count = 0;
-            for (uint64_t bit = uint64_t{1} << 63; bit && !(value & bit); bit >>= 1)
-            {
-                count++;
-            }
-            return count;
-        }
-
         static int32_t _power_of_two_for(int32_t q) // floor(q * log2(10)) + 63
         {
             return (((152170 + 65536) * q) >> 16) + 63;
@@ -544,7 +534,7 @@ namespace pyco_script
                 answer.power2 = binary.infinite_power;
                 return answer;
             }
-            uint32_t zeros = _leading_zeros(w);
+            uint32_t zeros = leading_zeros(w);
             w <<= zeros;
             int32_t shift_base = 64 - binary.mantissa_bits - 3;
             uint128_t product = _product_approximation(q, w, binary.mantissa_bits + 3);

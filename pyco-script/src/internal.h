@@ -221,7 +221,7 @@ namespace pyco_script
 #define PYCO_SCRIPT_INLINE inline __attribute__((always_inline))
 #endif
 
-// ---- the 128-bit product --------------------------------------------------------------------------------------------
+// ---- the 128-bit product and the leading-zero count ----------------------------------------------------------------
 // The hash and the float conversions need the full product of two 64-bit integers. A compiler's 128-bit type is used
 // only where the target multiplies 64 by 64 bits in hardware; elsewhere (32-bit x86 and ARM, wasm32) the type would be
 // a call into a compiler helper such as __multi3, which the dependency check refuses, so the product is built from four
@@ -230,9 +230,11 @@ namespace pyco_script
 #define PYCO_SCRIPT_NATIVE_MULTIPLY_128 1
 #elif defined(_MSC_VER) && defined(_M_X64)
 #define PYCO_SCRIPT_NATIVE_MULTIPLY_128 2
-#include <intrin.h>
 #else
 #define PYCO_SCRIPT_NATIVE_MULTIPLY_128 0
+#endif
+#if defined(_MSC_VER)
+#include <intrin.h>
 #endif
 
 namespace pyco_script
@@ -272,6 +274,56 @@ namespace pyco_script
             return {.low = low, .high = high};
 #else
             return multiply_128_portable(first, second);
+#endif
+        }
+
+        // The count of a 64-bit value's leading zero bits, 64 for zero: the float conversions' normalizing shift and
+        // the float transcendentals' reduction (AQ316, D8: no builtin where a compiler lacks it). The same count as the
+        // native instruction's; the suite compares the two where both exist.
+        constexpr uint32_t leading_zeros_portable(uint64_t value)
+        {
+            uint32_t count = 0;
+            for (uint64_t bit = uint64_t{1} << 63; bit != 0 && (value & bit) == 0; bit >>= 1)
+            {
+                count++;
+            }
+            return count;
+        }
+
+        inline uint32_t leading_zeros(uint64_t value)
+        {
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_ARM64))
+            unsigned long index = 0;
+            return _BitScanReverse64(&index, value) ? 63 - static_cast<uint32_t>(index) : 64;
+#elif defined(__GNUC__) || defined(__clang__)
+            return value == 0 ? 64 : static_cast<uint32_t>(__builtin_clzll(value));
+#else
+            return leading_zeros_portable(value);
+#endif
+        }
+
+        // The count of a 64-bit value's trailing zero bits, 64 for zero: the register sets' lowest member (codegen's
+        // allocation, the bytecode verifier's carry; AQ319, D8). The same count as the native instruction's; the suite
+        // compares the two where both exist.
+        constexpr uint32_t trailing_zeros_portable(uint64_t value)
+        {
+            uint32_t count = 0;
+            for (uint64_t bit = 1; bit != 0 && (value & bit) == 0; bit <<= 1)
+            {
+                count++;
+            }
+            return count;
+        }
+
+        inline uint32_t trailing_zeros(uint64_t value)
+        {
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_ARM64))
+            unsigned long index = 0;
+            return _BitScanForward64(&index, value) ? static_cast<uint32_t>(index) : 64;
+#elif defined(__GNUC__) || defined(__clang__)
+            return value == 0 ? 64 : static_cast<uint32_t>(__builtin_ctzll(value));
+#else
+            return trailing_zeros_portable(value);
 #endif
         }
     } // namespace core

@@ -29,6 +29,7 @@ compiler, the VM and every test are built against.
 | 19 | [Annotations](19-annotations.md) | Writing annotations, where they go, how a host registers and reads them |
 | 20 | [The host](20-the-host.md) | Host modules, types and functions, events and `emit`, entry points, batches, state, layouts |
 | 21 | [The `math` module](21-math.md) | Every `math` function, to the bit |
+| | [The `math` module's results](21-math-results.txt) | The result bits of the functions defined by Pyco Script's own algorithm, on a fixed list of inputs |
 | 22 | [The `strings` module](22-strings.md) | Parsing numbers, case, joining and padding, bytes |
 | 23 | [Coroutines](23-coroutines.md) | Async functions, `await`, tasks, `race`, cancellation, async entries and host awaitables |
 | | [Grammar](grammar.md) | The whole grammar, one production per construct, and how its ambiguities are read |

@@ -192,7 +192,8 @@ namespace pyco_script
             // times 2/pi's bits from 2^-(E - 1) on (the earlier ones give multiples of 4), a 192-bit window W:
             // n W 2^-F, F = i0 + 191 - E fraction bits. Its integer part mod 4 is the quadrant; its fraction,
             // rounded to the nearest integer (the quadrant then one more), gives r = fraction pi/2 from its top 128
-            // bits. The window's truncation is under 2^-165 absolute; r's relative error under 2^-51.4.
+            // bits. The window's truncation is under 2^-165 absolute; r's relative error under 2^-51.4. The products
+            // are 64-bit words through multiply_128 (D8: no __int128 where MSVC or -Wpedantic would refuse it, AQ316).
             double _reduce(float32_t magnitude, uint32_t *quadrant)
             {
                 uint32_t bits = _bits32(magnitude);
@@ -205,33 +206,40 @@ namespace pyco_script
                 {
                     window[word] = _window(MATH_TWO_OVER_PI, 6, static_cast<uint64_t>(i0 - 1 + 64 * word));
                 }
-                // n W, 256 bits, product[0] the highest word.
-                unsigned __int128 low_product = static_cast<unsigned __int128>(window[2]) * n;
-                unsigned __int128 middle_product = static_cast<unsigned __int128>(window[1]) * n + static_cast<uint64_t>(low_product >> 64);
-                unsigned __int128 high_product = static_cast<unsigned __int128>(window[0]) * n + static_cast<uint64_t>(middle_product >> 64);
-                uint64_t product[4] = {static_cast<uint64_t>(high_product >> 64), static_cast<uint64_t>(high_product), static_cast<uint64_t>(middle_product),
-                                       static_cast<uint64_t>(low_product)};
+                // n W, 256 bits, product[0] the highest word; n < 2^24 keeps every high half under 2^24, so no carry
+                // past a word.
+                uint128_t low_product = multiply_128(window[2], n);
+                uint128_t middle_product = multiply_128(window[1], n);
+                uint128_t high_product = multiply_128(window[0], n);
+                uint64_t product[4];
+                product[3] = low_product.low;
+                product[2] = low_product.high + middle_product.low;
+                uint64_t carry = product[2] < low_product.high ? 1 : 0;
+                uint64_t middle_high = middle_product.high + carry;
+                product[1] = middle_high + high_product.low;
+                carry = product[1] < middle_high ? 1 : 0;
+                product[0] = high_product.high + carry;
                 // F = i0 + 191 - e fraction bits; the integer part's bits are the top 256 - F (40 to 66).
                 uint64_t integer_bits = static_cast<uint64_t>(256 - (i0 + 191 - e));
                 uint32_t q = static_cast<uint32_t>(_window(product, 4, integer_bits - 2) >> 62) & 3;
-                unsigned __int128 top = (static_cast<unsigned __int128>(_window(product, 4, integer_bits)) << 64) | _window(product, 4, integer_bits + 64);
-                bool negative = (top >> 127) != 0;
+                uint64_t high = _window(product, 4, integer_bits);
+                uint64_t low = _window(product, 4, integer_bits + 64);
+                bool negative = (high >> 63) != 0;
                 if (negative)
                 {
                     q = (q + 1) & 3;
-                    top = ~top + 1; // 1 - the fraction, in the same 128 bits
+                    low = ~low + 1; // 1 - the fraction, in the same 128 bits
+                    high = ~high + (low == 0 ? 1 : 0);
                 }
                 *quadrant = q;
-                if (top == 0)
+                if (high == 0 && low == 0)
                 {
                     return 0.0;
                 }
-                uint64_t high = static_cast<uint64_t>(top >> 64);
-                uint64_t low = static_cast<uint64_t>(top);
-                int32_t leading = high != 0 ? __builtin_clzll(high) : 64 + __builtin_clzll(low);
-                unsigned __int128 normalized = top << leading;
-                double value = static_cast<double>(static_cast<uint64_t>(normalized >> 64)); // 64 bits rounded to 53
-                double r = _scaled(value, -64 - leading) * _d(MATH_HALF_PI);
+                uint32_t leading = high != 0 ? leading_zeros(high) : 64 + leading_zeros(low);
+                uint64_t top = leading >= 64 ? low << (leading - 64) : (leading == 0 ? high : (high << leading) | (low >> (64 - leading)));
+                double value = static_cast<double>(top); // 64 bits rounded to 53
+                double r = _scaled(value, -64 - static_cast<int64_t>(leading)) * _d(MATH_HALF_PI);
                 return negative ? -r : r;
             }
 

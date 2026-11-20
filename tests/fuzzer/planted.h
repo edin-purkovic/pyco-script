@@ -17,6 +17,8 @@ namespace pyco_script
         // Fails when the input holds KEYWORD, Pyco Script's longest keyword, anywhere.
         constexpr const char *KEYWORD = "interface";
         bool planted_keyword(void *user_data, const uint8_t *data, size_t size);
+        // Never fails; an input's first byte, 0 to 63, takes a case of its own (AQ322).
+        bool planted_spread(void *user_data, const uint8_t *data, size_t size);
         // The most bytes of "Pyco Script" (0 to 4) any input of planted_magic began with since the last planted_reset.
         uint32_t planted_depth();
         void planted_reset();

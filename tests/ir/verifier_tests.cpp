@@ -343,15 +343,16 @@ void the_verifier_finds_each_violation(test::context_t *context)
     }
 }
 
-// 09-2's transcendentals (005/09 R2): their class is float32 alone until 09-3's float64 (`float32s`). `wave`'s float32
-// `sin` made a float64's: its operand the parameter itself, its result a float64, and the conversion after it taking
-// the float32 before it, so that the only violation is the class.
+// The transcendentals' class is the float types (005/09 R2; float64 since 09-3, where it was `float32s`). `wave`'s
+// float32 `sin` holds; made a float64's (its operand the parameter itself, its result a float64, and the conversion
+// after it taking the float32 before it) it holds too; with its result alone made a float64, its operand and result
+// differ, a violation.
 static const char *const SINE = "import math\n\nwave :: function(x float64) float64 {\n    return float64(math.sin(float32(x)))\n}\n\n"
                                 "main :: function() float64 {\n    return wave(2.0)\n}\n";
 
-void a_transcendental_takes_float32_alone(test::context_t *context)
+void a_transcendental_takes_the_float_types(test::context_t *context)
 {
-    for (uint32_t patched = 0; patched < 2; patched++)
+    for (uint32_t patched = 0; patched < 3; patched++)
     {
         built_program_t built = {};
         build_text(context->allocator, SINE, &built);
@@ -388,16 +389,20 @@ void a_transcendental_takes_float32_alone(test::context_t *context)
             wave->values.data[sin_row->first_result].type = ir::TYPE_FLOAT64;
             wave->operands.data[wave->instructions.data[after].first_operand] = {conversion.first_result};
         }
+        if (patched == 2)
+        {
+            wave->values.data[sin_row->first_result].type = ir::TYPE_FLOAT64;
+        }
         core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
         ir::verified_t verified = ir::verify(&built.ir, found, &message);
         uint32_t at = 0;
-        bool expected = patched == 1 ? verified == ir::verified_t::violated &&
+        bool expected = patched == 2 ? verified == ir::verified_t::violated &&
                                            core::find(core::view(&message), core::text("its operands and its result are not of one type its operation takes"), &at)
                                      : verified == ir::verified_t::held;
         if (!expected)
         {
-            printf("wave's sin%s: verified %u: %.*s\n", patched == 1 ? " of a float64" : "", static_cast<uint32_t>(verified), static_cast<int>(message.bytes.count),
-                   message.bytes.data);
+            const char *const FORMS[3] = {"", " of a float64", " to a float64"};
+            printf("wave's sin%s: verified %u: %.*s\n", FORMS[patched], static_cast<uint32_t>(verified), static_cast<int>(message.bytes.count), message.bytes.data);
         }
         PYCO_SCRIPT_CHECK(context, expected);
         core::destroy(&message.bytes);

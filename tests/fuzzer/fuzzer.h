@@ -155,6 +155,9 @@ namespace pyco_script
         // The corpus's bytes at which it is merged (AQ174): 1.5 GB, so a long run's footprint stays its corpus's, which
         // a process of the milestone's four fits; a self-test sets another, 0 putting the default back.
         void set_corpus_bytes_cap(uint64_t bytes);
+        // The corpus's entries at which it is first merged (4,096); after a merge, at half as many again as it kept
+        // (AQ322). A self-test sets another, 0 putting the default back.
+        void set_corpus_entries_cap(uint32_t entries);
         uint32_t races_arranged();
 
         // ---- reduction in processes of their own (reduction.cpp) ---------------------------------------------------

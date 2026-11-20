@@ -14,7 +14,7 @@ namespace pyco_script
     {
         namespace
         {
-            typedef unsigned __int128 wide_t;
+            __extension__ typedef unsigned __int128 wide_t; // D8: -Wpedantic takes the extension named; MSVC by hand
 
             // ---- Natural numbers ---------------------------------------------------------------------------------
             // The most words a natural holds: a product of two values of `MOST_FRACTION_BITS` plus a reduction's
@@ -1100,8 +1100,53 @@ namespace pyco_script
             }
 
             // ---- Deciding --------------------------------------------------------------------------------------
-            // The bits of v 2^scale (v at F) rounded by `mode` when both ends of its ball round alike.
+            // A rest asked (evaluate_rest, constant_rest, 09-3): while active, a decision rounds f - high to the
+            // nearest float64 in f's place, and says it answered, so a special value's rest is formed by the caller.
+            struct rest_request_t
+            {
+                bool active;
+                bool answered;
+                uint64_t high;
+                int32_t scale; // the rest given times 2^scale, so a subnormal's is not cut to whole units
+            };
+            thread_local rest_request_t _rest_request = {false, false, 0, 0};
+
+            bool _decide_value(format_t format, mode_t mode, const ball_t &v, int64_t scale, uint32_t fraction, uint64_t *bits);
+
+            // The rest's decision: the ball of v 2^scale less the float64 `high`, exact (high a dyadic at F's grid or
+            // finer is subtracted at a fraction that holds it), rounded to the nearest float64.
+            bool _decide_rest(const ball_t &v, int64_t scale, uint32_t fraction, uint64_t *bits)
+            {
+                decoded_t high = _decode(format_t::float64, _rest_request.high);
+                _rest_request.answered = true;
+                ball_t part;
+                ball_t rest;
+                uint32_t at = fraction + 1200; // high's lowest bit is at least 2^-1074; v's scale is under 2^12
+                ball_t widened;
+                _ball_scale(&widened, v, 1200); // exact: the same value at F + 1200
+                if (high.zero)
+                {
+                    return _decide_value(format_t::float64, mode_t::nearest, widened, scale + _rest_request.scale, at, bits);
+                }
+                natural_t n;
+                _set(&n, high.significand);
+                _ball_dyadic(&part, n, high.negative, high.exponent - scale, at);
+                _ball_add(&rest, widened, part, true);
+                return _decide_value(format_t::float64, mode_t::nearest, rest, scale + _rest_request.scale, at, bits);
+            }
+
+            // The bits of v 2^scale (v at F) rounded by `mode` when both ends of its ball round alike; a rest's while
+            // one is asked.
             bool _decide(format_t format, mode_t mode, const ball_t &v, int64_t scale, uint32_t fraction, uint64_t *bits)
+            {
+                if (_rest_request.active)
+                {
+                    return _decide_rest(v, scale, fraction, bits);
+                }
+                return _decide_value(format, mode, v, scale, fraction, bits);
+            }
+
+            bool _decide_value(format_t format, mode_t mode, const ball_t &v, int64_t scale, uint32_t fraction, uint64_t *bits)
             {
                 if (!_ball_signed(v))
                 {
@@ -1123,9 +1168,17 @@ namespace pyco_script
                 return outcome_t{bits, 0, true};
             }
 
-            // The rounding of an exact ±n 2^exponent.
+            // The rounding of an exact ±n 2^exponent; while a rest is asked, the rest of it, exactly.
             outcome_t _exact_dyadic(format_t format, mode_t mode, const natural_t &n, bool negative, int64_t exponent)
             {
+                if (_rest_request.active)
+                {
+                    ball_t value;
+                    _ball_dyadic(&value, n, negative, exponent, 2400); // exact: every exponent here is above -2400
+                    uint64_t bits = 0;
+                    _decide_rest(value, 0, 2400, &bits);
+                    return _exact(bits);
+                }
                 return _exact(_round(format, n, negative, exponent, mode));
             }
 
@@ -1533,6 +1586,29 @@ namespace pyco_script
                 return outcome_t{_nan(format), MOST_FRACTION_BITS, false};
             }
 
+            // A special or exact float64 result's rest: one IEEE subtraction of two float64 values, rounded once to
+            // nearest (the library's float environment); a non-finite result has none.
+            outcome_t _rest_of_special(outcome_t outcome, uint64_t high)
+            {
+                decoded_t value = _decode(format_t::float64, outcome.bits);
+                if (!outcome.decided || value.nan || value.infinite)
+                {
+                    return outcome_t{_nan(format_t::float64), outcome.fraction_bits, false};
+                }
+                double a = 0.0;
+                double b = 0.0;
+                memcpy(&a, &outcome.bits, sizeof(a));
+                memcpy(&b, &high, sizeof(b));
+                double rest = a - b; // exact (Sterbenz) wherever a rest is asked of a value next to its result
+                for (int32_t step = 0; step < (_rest_request.scale < 0 ? -_rest_request.scale : _rest_request.scale); step++)
+                {
+                    rest = _rest_request.scale < 0 ? rest * 0.5 : rest * 2.0;
+                }
+                uint64_t bits = 0;
+                memcpy(&bits, &rest, sizeof(bits));
+                return outcome_t{bits, outcome.fraction_bits, true};
+            }
+
             uint32_t _above(int64_t value)
             {
                 return value > 0 ? static_cast<uint32_t>(value) : 0;
@@ -1897,14 +1973,52 @@ namespace pyco_script
                 case constant_t::ln2_sixty_fourth_low:
                     _constant(context, &v, 1, fraction + 6);
                     break;
+                case constant_t::ln2_over_128:
+                    _constant(context, &v, 1, fraction + 7);
+                    break;
+                case constant_t::inverse_ln2_over_128:
+                    _ball_set(&a, 128, fraction);
+                    _constant(context, &b, 1, fraction);
+                    made = _ball_divide(&v, a, b, fraction);
+                    break;
+                }
+                // ln 2's ball at F + s read at F + 2s is ln 2 / 2^s, exactly.
+                uint32_t at = fraction;
+                if (constant == constant_t::ln2_sixty_fourth || constant == constant_t::ln2_sixty_fourth_high || constant == constant_t::ln2_sixty_fourth_low)
+                {
+                    at = fraction + 6 + 6;
+                }
+                else if (constant == constant_t::ln2_over_128)
+                {
+                    at = fraction + 7 + 7;
                 }
                 uint64_t bits = 0;
-                if (made && _decide(format, mode, v, 0, constant >= constant_t::ln2_sixty_fourth ? fraction + 6 + 6 : fraction, &bits))
+                if (made && _decide(format, mode, v, 0, at, &bits))
                 {
                     return outcome_t{bits, fraction, true};
                 }
             }
             return outcome_t{_nan(format), MOST_FRACTION_BITS, false};
+        }
+
+        outcome_t evaluate_rest(context_t *context, function_t function, uint64_t x, uint64_t y, uint64_t high, int32_t scale)
+        {
+            _rest_request = rest_request_t{true, false, high, scale};
+            outcome_t outcome = evaluate(context, function, format_t::float64, mode_t::nearest, x, y);
+            bool answered = _rest_request.answered;
+            outcome = answered ? outcome : _rest_of_special(outcome, high);
+            _rest_request = rest_request_t{false, false, 0, 0};
+            return outcome;
+        }
+
+        outcome_t constant_rest(context_t *context, constant_t constant, uint64_t high, int32_t scale)
+        {
+            _rest_request = rest_request_t{true, false, high, scale};
+            outcome_t outcome = constant_rounded(context, constant, format_t::float64, mode_t::nearest);
+            bool answered = _rest_request.answered;
+            outcome = answered ? outcome : _rest_of_special(outcome, high);
+            _rest_request = rest_request_t{false, false, 0, 0};
+            return outcome;
         }
 
         uint64_t quotient_rounded(format_t format, mode_t mode, uint64_t numerator, uint64_t denominator)

@@ -94,6 +94,8 @@ void float_literals_scan_as_01_writes_them(pyco_script::test::context_t *context
 void integers_format_in_every_base(pyco_script::test::context_t *context);
 void float_tables_are_what_they_say(pyco_script::test::context_t *context);
 void multiply_128_is_the_same_everywhere(pyco_script::test::context_t *context);
+void leading_zeros_is_the_same_everywhere(pyco_script::test::context_t *context);
+void trailing_zeros_is_the_same_everywhere(pyco_script::test::context_t *context);
 
 // core/scalar_tests.cpp: 03's scalar operations and the exact integers of constant expressions (core/scalars.h).
 void eight_bit_arithmetic_matches_wide_arithmetic(pyco_script::test::context_t *context);

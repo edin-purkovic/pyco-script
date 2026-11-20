@@ -1,32 +1,33 @@
 # tools/verification/exhaustive_record.txt: the exhaustive runs' record (plans/005-data 09 R20, R21), written
 # by tools/verification/exhaustive.py run; read by its check at every cut (snapshot.sh). Each object's AQ72
-# fingerprint on release; each function's full run (inputs, differing where decided, undecided, verdict, log),
-# standing on the evaluation's objects; its rows run (rows, undecided, verdict, log), on the tables' too.
+# fingerprint on release; each function's full run (inputs, differing where decided, undecided, verdict, log,
+# its sha256), standing on the evaluation's objects; its rows run (rows, undecided, verdict, log, its sha256), on
+# the tables' too. A log is kept under snapshots/exhaustive/, named relative to the tree's root (AQ318).
 
-object CMakeFiles/pyco-script-core.dir/pyco-script/src/core/math_float32.cpp.o 0a0150b4cf214731d3a70ad34633182036e3c1042fc804bdd74ba1a04f58dc20
+object CMakeFiles/pyco-script-core.dir/pyco-script/src/core/math_float32.cpp.o a59cc2d422006d931ff1360dab70957aebd4abee950fe82c99f91bb4056bc06f
 object CMakeFiles/pyco-script-core.dir/pyco-script/src/core/float_environment.cpp.o d476f74754a2f0a627c376a92ecac8e749e5f511c9217565ca2ca74033254f33
-object tests/CMakeFiles/pyco-script-reference.dir/reference/reference.cpp.o 79ed8b5d195ebe9b1e28f11b3ac6aafcebef65cabeb69435aeb9ad3546d3d49f
-object tests/CMakeFiles/pyco-script-exhaustive.dir/__/tools/exhaustive.cpp.o d3648a61eeec2d200ee17a8bfc240f36600468e0f469171693a9756331900370
+object tests/CMakeFiles/pyco-script-reference.dir/reference/reference.cpp.o f8489496ad93a58028321b2bb4193a817ce54a87c121250e844e8689f14fe228
+object tests/CMakeFiles/pyco-script-exhaustive.dir/__/tools/exhaustive.cpp.o 18fdef444c76f17e21b5e592bea993868b73e5732727a360455b774b1635a550
 object CMakeFiles/pyco-script-core.dir/pyco-script/src/core/math_exceptions.cpp.o 20d3ecbdd4b24abfa5882dfa5bb409622218bc175772262d06e1a0a72f99048a
-full sin 4294967296 0 418 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex2/logs/sin.out
-full cos 4294967296 0 460 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex2/logs/cos.out
-full tan 4294967296 0 404 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex2/logs/tan.out
-full asin 4294967296 0 50 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex2/logs/asin.out
-full acos 4294967296 0 71 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex2/logs/acos.out
-full atan 4294967296 0 156 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex2/logs/atan.out
-full exp 4294967296 0 91 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex2/logs/exp.out
-full exp2 4294967296 0 137 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex2/logs/exp2.out
-full log 4294967296 0 351 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex2/logs/log.out
-full log2 4294967296 0 530 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex2/logs/log2.out
-full log10 4294967296 0 344 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex2/logs/log10.out
-rows sin 418 418 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex3/logs/sin_rows.out
-rows cos 460 460 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex3/logs/cos_rows.out
-rows tan 404 404 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex3/logs/tan_rows.out
-rows asin 50 50 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex3/logs/asin_rows.out
-rows acos 71 71 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex3/logs/acos_rows.out
-rows atan 156 156 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex3/logs/atan_rows.out
-rows exp 91 91 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex3/logs/exp_rows.out
-rows exp2 137 137 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex3/logs/exp2_rows.out
-rows log 351 351 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex3/logs/log_rows.out
-rows log2 530 530 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex3/logs/log2_rows.out
-rows log10 344 344 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex3/logs/log10_rows.out
+full sin 4294967296 0 418 held snapshots/exhaustive/sin.out 15532b7370e95d3c310dc5032540511fe7185f9352cb3d80190adb9636277985
+full cos 4294967296 0 460 held snapshots/exhaustive/cos.out bf406d913e55360c428df41a1cab0e573cac61c47f9383f47cbb5f55599c795f
+full tan 4294967296 0 404 held snapshots/exhaustive/tan.out 7aa48ba611c6b8fd624a9f5f0986f548101c589e0abeaa049ffddfa3479b265c
+full asin 4294967296 0 50 held snapshots/exhaustive/asin.out 94ba3d53c188911368e26bb09871f6a73309f4e7969781e761e1dcda3ef1c207
+full acos 4294967296 0 71 held snapshots/exhaustive/acos.out ffef461f2e76aef2f2c1d3003c8d802d745c01ae9d9f35039a0a5f5e36bbc165
+full atan 4294967296 0 156 held snapshots/exhaustive/atan.out 100f36c36d2c5b628a6fb4df503cab142e244939047e88e79d01aa8cb3c4f050
+full exp 4294967296 0 91 held snapshots/exhaustive/exp.out 12d00920222f0957f9787c98726344d7711296f0a76945c52e48ba83d7ed4183
+full exp2 4294967296 0 137 held snapshots/exhaustive/exp2.out b6e8fe149a62170766bbda904344aed1487a353d8dccdbec773486d7b03a7b43
+full log 4294967296 0 351 held snapshots/exhaustive/log.out 2299ff19fc32ffb953e10665d3dc4b5645a95fe169ea7932a894f15f64eb074c
+full log2 4294967296 0 530 held snapshots/exhaustive/log2.out 0125f8a21d926836553dac43870972234b066575130d546a6885cf3954111be8
+full log10 4294967296 0 344 held snapshots/exhaustive/log10.out dd41d28f2978801734f0492d1fe8e221287a4413009dbd5114179d0c6c26ccc6
+rows sin 418 418 held snapshots/exhaustive/sin_rows.out 54c4ec8b4b1a436dedec896887702b6da4436de0133062f5e576aa4378746c91
+rows cos 460 460 held snapshots/exhaustive/cos_rows.out 50e1f57c4f4b249e7bc5b5ea3d122aed360395d25674bc765e60678340d66c53
+rows tan 404 404 held snapshots/exhaustive/tan_rows.out 6b3f133f84cb68c902714fea1fccd87b4e0edaf44f4a86756dbb10e077e6ab55
+rows asin 50 50 held snapshots/exhaustive/asin_rows.out 0dc6d3ee915e2c3873418602f5a268757ea141ec0f8eccf0975e8507471ee808
+rows acos 71 71 held snapshots/exhaustive/acos_rows.out 3e3e10efec7a95bda696073a015f86842a98a246904a3c45bae61928ad688f8d
+rows atan 156 156 held snapshots/exhaustive/atan_rows.out 079b59607fdaff3c50761200d2499c97a3f3d28d5e907245576a08585bec4ab2
+rows exp 91 91 held snapshots/exhaustive/exp_rows.out 23d6dc4653e2b6f0730f355c9cf2a9e25aeece0687988384748111f6108cdf05
+rows exp2 137 137 held snapshots/exhaustive/exp2_rows.out add34ce27d8823dc3872109d2e81e843c5d07f752b96a7cd6af689de54d4ec76
+rows log 351 351 held snapshots/exhaustive/log_rows.out d40a8c2ff23353985fc1c0d54466c298a5bf02f7b58c435a6e4987fbcd6aa7ca
+rows log2 530 530 held snapshots/exhaustive/log2_rows.out 2d0018c706ccc984a10b4fa6f37ee19a5a2b76c6dea48801636b67dd43f2382f
+rows log10 344 344 held snapshots/exhaustive/log10_rows.out 200178b82d29df32d151e1fbab1aace0845a9632df8ff146cdce88e7e5c7b4f1

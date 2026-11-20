@@ -816,6 +816,10 @@ namespace pyco_script
 #undef PYCO_SCRIPT_MATH_FUNCTION
 #undef PYCO_SCRIPT_MATH_CONSTANT
                 break; // above
+#define PYCO_SCRIPT_STRINGS_FUNCTION(name, kind, parameters, result, signature) case built_in_t::strings_##name:
+#include "strings.inc"
+#undef PYCO_SCRIPT_STRINGS_FUNCTION
+                break; // `_strings_call` checks these by their signatures (10 R3)
             }
             return 1;
         }
@@ -2217,6 +2221,195 @@ namespace pyco_script
 
         // A postfix whose callee is `function`, of the script or built in (`built_in`, none for the script's): a call,
         // a deliberate conversion with its type argument, or what M3 does not have of the rest.
+        // ---- 22's `strings` module (plans/005-data 10 R2, R3) -------------------------------------------------------
+
+        // Each function's type argument, parameters, result and signature (strings.inc).
+        struct _strings_row_t
+        {
+            const char *kind;
+            const char *parameters;
+            const char *result;
+            const char *signature;
+        };
+
+        static const _strings_row_t _STRINGS_ROWS[] = {
+#define PYCO_SCRIPT_STRINGS_FUNCTION(name, kind, parameters, result, signature) {kind, parameters, result, signature},
+#include "strings.inc"
+#undef PYCO_SCRIPT_STRINGS_FUNCTION
+        };
+
+        static const _strings_row_t &_strings_row(built_in_t built_in)
+        {
+            return _STRINGS_ROWS[static_cast<uint32_t>(built_in) - static_cast<uint32_t>(built_in_t::strings_parse_int)];
+        }
+
+        // A parameter's type, strings.inc's letter: `s` a `string`, `i` an `int`, `S` a `[]string`, `B` a `[]uint8`.
+        static type_t _strings_parameter(_checker_t *checker, char letter)
+        {
+            switch (letter)
+            {
+            case 's':
+                return TYPE_STRING;
+            case 'i':
+                return TYPE_INT32;
+            case 'S':
+                return _array_type(checker, TYPE_STRING);
+            default:
+                return _array_type(checker, TYPE_UINT8);
+            }
+        }
+
+        // The signature's note, `strings.repeat(text string, count int) string`.
+        static void _strings_note(_checker_t *checker, const _strings_row_t &row)
+        {
+            core::string_builder_t *note = _scratch(checker);
+            if (core::append(note, core::text("`strings.")) && core::append(note, core::text(row.signature)) && core::append(note, core::text("`")))
+            {
+                diagnostics::note(checker->diagnostics, core::view(note));
+            }
+        }
+
+        // An argument checked as a script function's parameter of `type` is (U3, 05): an untyped constant takes its
+        // type, an array literal its element, a distinct value needs its conversion written; a marker is E0509 or
+        // E0522.
+        PYCO_SCRIPT_NOINLINE static bool _strings_argument(_checker_t *checker, const _context_t &context, const _strings_row_t &row, type_t type, uint32_t argument)
+        {
+            syntax::node_kind_t kind = _kind(context, argument);
+            uint32_t inner = kind == syntax::node_kind_t::mutable_argument || kind == syntax::node_kind_t::reference_argument ? syntax::child(context.tree, argument, 0) : argument;
+            _operand_t operand = _argument(checker, context, argument, type);
+            if (same(operand.type, TYPE_ERROR) || same(type, TYPE_ERROR))
+            {
+                return false;
+            }
+            _adapted_t fitted = _adapt(checker, context, inner, _range(context, inner), &operand, type);
+            if (fitted == _adapted_t::failed)
+            {
+                return false;
+            }
+            if (fitted == _adapted_t::mismatch || !same(operand.type, type))
+            {
+                diagnostics::report(checker->diagnostics, _mismatch_code(checker, operand.type, type, code_t::e0506), _range(context, inner));
+                _strings_note(checker, row);
+                return false;
+            }
+            return true;
+        }
+
+        // A call's arguments by the function's signature (E0505, E0506), and its result: `?T` of its type argument
+        // `target` for a parser. The parsers are 10-2's, so a call of one ends `unsupported` (R9).
+        PYCO_SCRIPT_NOINLINE static _operand_t _strings_call(_checker_t *checker, const _context_t &context, built_in_t built_in, type_t target, uint32_t arguments, source::range_t call)
+        {
+            const _strings_row_t &row = _strings_row(built_in);
+            _record_resolution(context, arguments, resolution_t::built_in_call);
+            uint32_t count = syntax::child_count(context.tree, arguments);
+            uint32_t parameters = core::text(row.parameters).length;
+            if (count != parameters)
+            {
+                for (uint32_t index = 0; index < count; index++)
+                {
+                    _argument(checker, context, syntax::child(context.tree, arguments, index), TYPE_NONE);
+                }
+                diagnostics::report(checker->diagnostics, code_t::e0505, call);
+                _strings_note(checker, row);
+                return ERROR_OPERAND;
+            }
+            bool failed = false;
+            for (uint32_t index = 0; index < count; index++)
+            {
+                failed = !_strings_argument(checker, context, row, _strings_parameter(checker, row.parameters[index]), syntax::child(context.tree, arguments, index)) || failed;
+            }
+            if (failed)
+            {
+                return ERROR_OPERAND;
+            }
+            type_t result = TYPE_STRING;
+            switch (row.result[0])
+            {
+            case 'o':
+                result = _optional_type(checker, TYPE_STRING);
+                break;
+            case 'B':
+                result = _array_type(checker, TYPE_UINT8);
+                break;
+            case 'T':
+                // `?T` of the type argument; numbers from text are 10-2's (R9), so the call, checked whole, ends here.
+                result = _optional_type(checker, target);
+                _unsupported(checker, feature_t::strings_module, context.file, call);
+                return ERROR_OPERAND;
+            default:
+                break;
+            }
+            if (same(result, TYPE_ERROR))
+            {
+                return ERROR_OPERAND;
+            }
+            _record(context, arguments, result, {0});
+            return {.type = result, .value = {0}};
+        }
+
+        // A `strings` function at a postfix (R3): its type argument, when it takes one, an integer type for `I` and
+        // `float32` or `float64` for `F` (an alias is its type; a distinct type is refused, U5), and then its call. A
+        // missing type argument is E1401; two, or one on a function of none, E1405; one of another kind E1403, its note
+        // the kinds. Not called, it is a function used as a value (12, 09 R15); in a constant expression, a call at
+        // compile time (18, V15): each `unsupported`, as `math`'s are.
+        PYCO_SCRIPT_NOINLINE static _operand_t _strings_postfix(_checker_t *checker, const _context_t &context, uint32_t node, built_in_t built_in, uint32_t callee, uint32_t *next)
+        {
+            const _strings_row_t &row = _strings_row(built_in);
+            uint32_t count = syntax::child_count(context.tree, node);
+            source::range_t name = _through(context, node, callee - 1);
+            uint32_t bracket = callee < count && _kind(context, syntax::child(context.tree, node, callee)) == syntax::node_kind_t::bracket ? syntax::child(context.tree, node, callee) : 0;
+            uint32_t at = bracket != 0 ? callee + 1 : callee;
+            bool called = at < count && _kind(context, syntax::child(context.tree, node, at)) == syntax::node_kind_t::arguments;
+            bool typed = row.kind[0] != 0;
+            if (bracket != 0 && (!typed || syntax::child_count(context.tree, bracket) != 1))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e1405, _range(context, bracket));
+                _suffix_parts(checker, context, node, callee + 1);
+                return ERROR_OPERAND;
+            }
+            if (!called)
+            {
+                _unsupported(checker, feature_t::function_values, context.file, name);
+                return ERROR_OPERAND;
+            }
+            if (typed && bracket == 0)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e1401, name, core::text("T")); // 22 writes `parse_int[T]`
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::manual, core::text(row.kind[0] == 'I' ? "write the type argument: `parse_int[int](text)`" : "write the type argument: `parse_float[float](text)`"));
+                _suffix_parts(checker, context, node, callee);
+                return ERROR_OPERAND;
+            }
+            type_t target = TYPE_NONE;
+            if (typed)
+            {
+                _record_resolution(context, bracket, resolution_t::type_argument);
+                uint32_t written = syntax::child(context.tree, bracket, 0);
+                target = _resolve_type(checker, context, written);
+                const type_table_t *types = &checker->model->types;
+                // A distinct type is asked first: its kind is its own, never its base's (U5).
+                bool fits = !same(target, TYPE_ERROR) && !is_distinct(types, target) && (row.kind[0] == 'I' ? is_integer(types, target) : (same(target, TYPE_FLOAT32) || same(target, TYPE_FLOAT64)));
+                if (!same(target, TYPE_ERROR) && !fits)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e1403, _range(context, written));
+                    diagnostics::note(checker->diagnostics, core::text(row.kind[0] == 'I' ? "`parse_int` reads an integer type, `int8` to `uint64` or `int`; a distinct type's value is its base's converted, `meters(strings.parse_int[int](text) ?? 0)`"
+                                                                                       : "`parse_float` reads `float32` or `float64`, or `float`; a distinct type's value is its base's converted"));
+                    target = TYPE_ERROR;
+                }
+                if (same(target, TYPE_ERROR))
+                {
+                    _suffix_parts(checker, context, node, at);
+                    return ERROR_OPERAND;
+                }
+            }
+            if (context.requires_constant)
+            {
+                _unsupported(checker, feature_t::compile_time_calls, context.file, _through(context, node, at));
+                return ERROR_OPERAND;
+            }
+            *next = at + 1;
+            return _strings_call(checker, context, built_in, target, syntax::child(context.tree, node, at), _through(context, node, at));
+        }
+
         PYCO_SCRIPT_NOINLINE static _operand_t _function_postfix(_checker_t *checker, const _context_t &context, uint32_t node, symbol_t function, built_in_t built_in, uint32_t callee, uint32_t callee_node, uint32_t *next)
         {
             uint32_t count = syntax::child_count(context.tree, node);
@@ -2234,6 +2427,10 @@ namespace pyco_script
                 feature_t feature = suffix_kind == syntax::node_kind_t::arguments ? feature_t::compile_time_calls : (suffix_kind == syntax::node_kind_t::bracket ? feature_t::generics : feature_t::function_values);
                 _unsupported(checker, feature, context.file, _through(context, node, callee));
                 return ERROR_OPERAND;
+            }
+            if (is_strings_function(built_in))
+            {
+                return _strings_postfix(checker, context, node, built_in, callee, next);
             }
             if (built_in == built_in_t::checked_convert || built_in == built_in_t::saturating_convert || built_in == built_in_t::wrapping_convert || built_in == built_in_t::bit_cast)
             {

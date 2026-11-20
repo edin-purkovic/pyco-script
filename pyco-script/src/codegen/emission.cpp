@@ -1729,6 +1729,34 @@ namespace pyco_script
                 }
                 return !state->refused;
             }
+            case ir::form_t::strings_call:
+            {
+                // 22's functions (005-data 10 R5): `string_call`'s built-ins, writing `a`'s slot whole from `b`'s place
+                // and `join`'s separator's in `c`, or `repeat`'s count in `c`, or a padding's width in `c` and fill in
+                // `d`.
+                core::strings_function_t code = static_cast<core::strings_function_t>(row.immediate);
+                uint32_t source = state->access_feeds.data[row.first_access + 1];
+                uint32_t third = code == core::strings_function_t::join ? state->access_feeds.data[row.first_access + 2] : (row.operand_count > 0 ? _feed(state, row, 0) : _NONE);
+                uint32_t fourth = row.operand_count > 1 ? _feed(state, row, 1) : _NONE;
+                uint32_t word = static_cast<uint32_t>(bytecode::strings_built_in(code));
+                word |= third != _NONE ? uint32_t{_register(state, third)} << 8 : 0;
+                word |= fourth != _NONE ? uint32_t{_register(state, fourth)} << 16 : 0;
+                if (!_put(state, {.opcode = bytecode::opcode_t::string_call, .a = _register(state, feed), .b = _register(state, source), .c = 0, .d = 0, .word = word}, row.range))
+                {
+                    return false;
+                }
+                _read(state, _register(state, feed), feed);
+                _read(state, _register(state, source), source);
+                if (third != _NONE)
+                {
+                    _read(state, _register(state, third), third);
+                }
+                if (fourth != _NONE)
+                {
+                    _read(state, _register(state, fourth), fourth);
+                }
+                return !state->refused;
+            }
             case ir::form_t::compare:
             {
                 // `==` and `!=` by records, a string's by its bytes; a string's orderings by the condition (005/05).

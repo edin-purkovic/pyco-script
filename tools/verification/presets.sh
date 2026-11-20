@@ -37,6 +37,12 @@ left_out() {
     ctest --preset "$1" -N -R "$2" 2>/dev/null | sed -n 's/^ *Test *#[0-9]*: //p' | { if [ -n "$3" ]; then grep -E "$3"; else cat; fi; } | grep -c .
 }
 
+# AQ333: ctest's whole output, a failed entry's own lines with it (--output-on-failure), to <preset>-ctest.log, and
+# its summary lines alone, ctest's own (an entry's status, the count, the failed list), for the summary.
+ctest_summary() {
+    grep -E '^ *[0-9]+/[0-9]+ Test +#[0-9]+: .*\*\*\*|^[0-9]+% tests passed|^[[:space:]]+[0-9]+ - .* \([A-Za-z ]+\)$' "$1" | tr '\n' ' '
+}
+
 reap() {
     path="$PWD/$1"
     left=$(pgrep -f "^$path" | wc -l | tr -d ' ')
@@ -101,7 +107,8 @@ for preset in debug dev release sanitize debug-switch fuzz; do
     whole="^pyco-script-($(echo $suites | tr ' ' '|'))-tests\$"
     if [ -n "${SUITES:-}" ] || [ "$preset" = "debug-switch" ]; then
         for binary in build/$preset/bin/pyco-script-*-tests; do reap "$binary"; done
-        echo "  ctest: $(ctest --preset "$preset" -R "$regex" -E "$whole" 2>&1 | grep -E 'tests passed|tests failed|\*\*\*|Failed' | tr '\n' ' ')"
+        ctest --preset "$preset" -R "$regex" -E "$whole" --output-on-failure > "$LOGS/$preset-ctest.log" 2>&1
+        echo "  ctest: $(ctest_summary "$LOGS/$preset-ctest.log")"
         echo "  ctest left out $(left_out "$preset" "$whole" "$regex") entries, the whole runs of suites run above"
         continue
     fi
@@ -116,7 +123,8 @@ for preset in debug dev release sanitize debug-switch fuzz; do
     stack=$(perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 600 lldb --batch -o "process launch -X false" -k "bt 6" -k quit -- "build/$preset/bin/pyco-script-codegen-tests" codegen_stack_at_the_nesting_limit < /dev/null 2>&1 | grep -iE 'stack|bytes|stop reason|FAIL' | grep -v '^(lldb)\|Process' | head -3 | tr '\n' ' ')
     echo "  codegen stack: $stack"
     for binary in build/$preset/bin/pyco-script-*-tests; do reap "$binary"; done
-    echo "  ctest: $(ctest --preset "$preset" -E "$whole" 2>&1 | grep -E 'tests passed|tests failed|\*\*\*|Failed' | tr '\n' ' ')"
+    ctest --preset "$preset" -E "$whole" --output-on-failure > "$LOGS/$preset-ctest.log" 2>&1
+    echo "  ctest: $(ctest_summary "$LOGS/$preset-ctest.log")"
     echo "  ctest left out $(left_out "$preset" "$whole" "") entries, the whole runs of suites run above"
 done
 give

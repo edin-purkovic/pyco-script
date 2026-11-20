@@ -522,6 +522,18 @@ namespace pyco_script
         //   ends_with    as `contains`
         //   find         a: a mutable reference to a `?int32`, written whole; b and c as `contains`'
         //   trim         a: a mutable reference to a string, written whole; b: a reference to a string
+        //
+        // 22's `strings` functions (plans/005-data 10 R5), core::strings_function_t's order after `trim`, each writing
+        // `a` whole through a mutable reference and reading its sources through references, a scalar from a register:
+        //
+        //   to_upper     a: a string; b: a reference to a string
+        //   to_lower     as `to_upper`
+        //   repeat       a, b as `to_upper`; c: the count's int32 register, the second word's second byte
+        //   join         a: a string; b: a reference to a []string; c: a reference to the separator's string
+        //   pad_left     a, b as `to_upper`; c: the width's int32 register; d: the fill's, the third byte
+        //   pad_right    as `pad_left`
+        //   from_bytes   a: a `?string`; b: a reference to a []uint8
+        //   to_bytes     a: a []uint8; b: a reference to a string
         enum class built_in_t : uint8_t
         {
             text = 0,
@@ -530,9 +542,40 @@ namespace pyco_script
             ends_with,
             find,
             trim,
+            to_upper,
+            to_lower,
+            repeat,
+            join,
+            pad_left,
+            pad_right,
+            from_bytes,
+            to_bytes,
         };
 
-        constexpr uint32_t BUILT_IN_COUNT = 6;
+        constexpr uint32_t BUILT_IN_COUNT = 14;
+
+        // A built-in's name, as the disassembler and the coverage run's counts write it: "trim", "pad_left".
+        core::string_view_t built_in_name(built_in_t built_in);
+
+        // The built-in of a `strings` function, and the function of a built-in that is one (R5).
+        constexpr uint32_t BUILT_IN_STRINGS_FIRST = static_cast<uint32_t>(built_in_t::to_upper);
+
+        constexpr bool is_strings_built_in(built_in_t built_in)
+        {
+            return static_cast<uint32_t>(built_in) >= BUILT_IN_STRINGS_FIRST && static_cast<uint32_t>(built_in) < BUILT_IN_COUNT;
+        }
+
+        constexpr core::strings_function_t strings_function_of(built_in_t built_in)
+        {
+            return static_cast<core::strings_function_t>(static_cast<uint32_t>(built_in) - BUILT_IN_STRINGS_FIRST);
+        }
+
+        constexpr built_in_t strings_built_in(core::strings_function_t function)
+        {
+            return static_cast<built_in_t>(static_cast<uint32_t>(function) + BUILT_IN_STRINGS_FIRST);
+        }
+
+        static_assert(BUILT_IN_COUNT - BUILT_IN_STRINGS_FIRST == core::STRINGS_FUNCTION_COUNT, "a built-in for each strings function, in its order");
 
         // A vector row's operands (plans/005-data 08 R23): its vectors' component count n, the second word's second
         // byte; clamp's high bounds' register `d`, the third; a swizzle's lanes, two bits each, in the third, and their
@@ -633,10 +676,53 @@ namespace pyco_script
             return built_in == built_in_t::contains || built_in == built_in_t::starts_with || built_in == built_in_t::ends_with;
         }
 
-        // A built-in's third register, `c`: the second word's second byte, for those that read two strings.
+        // A built-in's third register, `c`: the second word's second byte, for those that read two strings, and
+        // `repeat`'s count's and a padding's width's register.
         constexpr uint8_t built_in_third(const instruction_t &instruction)
         {
             return static_cast<uint8_t>(instruction.word >> 8);
+        }
+
+        // Whether a built-in's `c` is a reference to a string (a search's, `find`'s, `join`'s separator) rather than a
+        // register of a value (`repeat`'s count, a padding's width).
+        constexpr bool built_in_third_is_reference(built_in_t built_in)
+        {
+            return built_in == built_in_t::contains || built_in == built_in_t::starts_with || built_in == built_in_t::ends_with || built_in == built_in_t::find || built_in == built_in_t::join;
+        }
+
+        // A padding's fill's register, `d`: the second word's third byte.
+        constexpr uint8_t built_in_fourth(const instruction_t &instruction)
+        {
+            return static_cast<uint8_t>(instruction.word >> 16);
+        }
+
+        // How many of a built-in's second word's bytes past its code it reads: `text` all three (its format), a search
+        // and `find`, `repeat` and `join` one (`c`), a padding two (`c` and `d`), and `trim` and the rest none; every
+        // other bit is zero.
+        constexpr uint32_t built_in_bytes(built_in_t built_in)
+        {
+            switch (built_in)
+            {
+            case built_in_t::text:
+                return 3;
+            case built_in_t::contains:
+            case built_in_t::starts_with:
+            case built_in_t::ends_with:
+            case built_in_t::find:
+            case built_in_t::repeat:
+            case built_in_t::join:
+                return 1;
+            case built_in_t::pad_left:
+            case built_in_t::pad_right:
+                return 2;
+            case built_in_t::trim:
+            case built_in_t::to_upper:
+            case built_in_t::to_lower:
+            case built_in_t::from_bytes:
+            case built_in_t::to_bytes:
+                return 0;
+            }
+            return 0;
         }
 
         // A `text` row's format: the second word's upper 24 bits.

@@ -355,6 +355,8 @@ namespace pyco_script
             quaternion_call,      // the family's quaternions and matrices, from the float function (005/08-2)
             matrices_of_three,    // a call of it whose matrices are `mat3`
             matrices_of_four,     // `mat4`
+            strings_call,         // a call of 22's `strings` in a string expression, its count, width or fill drawn near
+                                  // its edges, a trapping one with FEATURE_TRAPS (005-data 10 R8)
             count,
         };
 

@@ -561,6 +561,14 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         {{.opcode = opcode_t::string_slice, .a = 1, .b = 2, .c = 0, .d = 0, .word = 4u | 5u << 8 | 1u << 16}, "1245", "", -1},
         // The built-in call (R27): `text` reads the string it appends to and its value.
         {{.opcode = opcode_t::string_call, .a = 1, .b = 2, .c = 0, .d = 0, .word = 7u << 8}, "12", "", -1},
+        // 22's functions (005-data 10 R5): the slot written whole through a, its sources, and `join`'s separator's
+        // reference, `repeat`'s count or a padding's width and fill in the second word's bytes.
+        {{.opcode = opcode_t::string_call, .a = 1, .b = 2, .c = 0, .d = 0, .word = static_cast<uint32_t>(bytecode::built_in_t::to_upper)}, "12", "", -1},
+        {{.opcode = opcode_t::string_call, .a = 1, .b = 2, .c = 0, .d = 0, .word = static_cast<uint32_t>(bytecode::built_in_t::repeat) | 4u << 8}, "124", "", -1},
+        {{.opcode = opcode_t::string_call, .a = 1, .b = 2, .c = 0, .d = 0, .word = static_cast<uint32_t>(bytecode::built_in_t::join) | 3u << 8}, "123", "", -1},
+        {{.opcode = opcode_t::string_call, .a = 1, .b = 2, .c = 0, .d = 0, .word = static_cast<uint32_t>(bytecode::built_in_t::pad_right) | 4u << 8 | 5u << 16}, "1245", "", -1},
+        {{.opcode = opcode_t::string_call, .a = 1, .b = 2, .c = 0, .d = 0, .word = static_cast<uint32_t>(bytecode::built_in_t::from_bytes)}, "12", "", -1},
+        {{.opcode = opcode_t::string_call, .a = 1, .b = 2, .c = 0, .d = 0, .word = static_cast<uint32_t>(bytecode::built_in_t::to_bytes)}, "12", "", -1},
         // A trap's message (R28): its trap no register, its message's reference read.
         {{.opcode = opcode_t::trap_message, .a = 5, .b = 2, .c = 0, .d = 0, .word = 0}, "2", "", -1},
         // An array's rows (plans/005-data 06): an element's type and a record are no register; every reference is

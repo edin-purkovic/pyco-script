@@ -147,6 +147,8 @@ extern const hand_function_t VECTOR_FUNCTIONS[1];
 // A `quat`, a `vec3` and a `quat`, and `quat_axis_angle` into the first at word 14 (005/09-4, AQ325).
 extern const hand_memory_t MATRIX_MEMORY;
 extern const hand_function_t MATRIX_FUNCTIONS[1];
+extern const hand_memory_t STRINGS_MEMORY;
+extern const hand_function_t STRINGS_FUNCTIONS[1];
 extern const hand_memory_t FIXED_COUNTED_MEMORY;
 extern const hand_function_t FIXED_COUNTED_FUNCTIONS[1];
 // A fixed array's place pinned, of programs.cpp (005/06 R43): two `[2]bin` slots, `bin` {items []point, n int32}, a

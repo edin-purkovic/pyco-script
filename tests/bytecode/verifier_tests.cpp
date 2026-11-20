@@ -1822,7 +1822,7 @@ static void _precision_on_a_vector(bytecode::program_t *program)
     format.fields |= 2u << 16;
 }
 
-// main's first `string_call` names built-in 6, past the table's six.
+// main's first `string_call` names a built-in past the table's.
 static void _call_of_no_built_in(bytecode::program_t *program)
 {
     _code(program, 0)[21] = bytecode::BUILT_IN_COUNT;
@@ -2129,6 +2129,130 @@ static const _rule_case_t MATRIX_CASES[] = {
     {"a matrix row's scalar a reference (AQ325)", bytecode::rule_t::operand_type, 0, 14, false, _matrix_scalar_a_reference},
     {"a matrix row's c where its function takes none (AQ325)", bytecode::rule_t::vector_row, 0, 14, false, _matrix_c_untaken},
     {"a matrix row's d where its function takes none (AQ325)", bytecode::rule_t::vector_row, 0, 14, false, _matrix_d_untaken},
+};
+
+// 005-data 10 R5: the verifier's every rejection of 22's built-ins on the strings program (programs.cpp,
+// STRINGS_MEMORY), its rows' first words at 32 (`to_upper`), 34 (`repeat`), 36 (`join`), 38 (`pad_left`), 40
+// (`from_bytes`) and 42 (`to_bytes`), each with its built-in's word after it: a code past the table's, and a bit no
+// built-in reads, `built_in`; a reference of another record than its function's, `reference_record`; a count's or a
+// fill's register of another type than `int32`, `operand_type`; a count, a fill or a source of the other kind, a value
+// or a reference, `reference_read`; and a destination a program constant's, `reference_mutable`.
+static void _strings_register(bytecode::program_t *program, uint32_t at, uint32_t byte, uint32_t reg)
+{
+    _set_byte(&_code(program, 0)[at], byte, reg);
+}
+
+static void _strings_code_past_the_table(bytecode::program_t *program)
+{
+    _code(program, 0)[33] = bytecode::BUILT_IN_COUNT;
+}
+
+static void _strings_case_with_a_stray_bit(bytecode::program_t *program)
+{
+    _code(program, 0)[33] |= 1u << 8;
+}
+
+static void _strings_repeat_with_a_stray_bit(bytecode::program_t *program)
+{
+    _code(program, 0)[35] |= 1u << 16;
+}
+
+static void _strings_padding_with_a_stray_bit(bytecode::program_t *program)
+{
+    _code(program, 0)[39] |= 1u << 24;
+}
+
+static void _strings_join_of_a_string(bytecode::program_t *program)
+{
+    _strings_register(program, 36, 2, 1);
+}
+
+static void _strings_join_by_parts(bytecode::program_t *program)
+{
+    _strings_register(program, 37, 1, 3);
+}
+
+static void _strings_case_into_an_optional(bytecode::program_t *program)
+{
+    _strings_register(program, 32, 1, 5);
+}
+
+static void _strings_from_bytes_into_a_string(bytecode::program_t *program)
+{
+    _strings_register(program, 40, 1, 0);
+}
+
+static void _strings_from_bytes_of_parts(bytecode::program_t *program)
+{
+    _strings_register(program, 40, 2, 3);
+}
+
+static void _strings_to_bytes_into_a_string(bytecode::program_t *program)
+{
+    _strings_register(program, 42, 1, 0);
+}
+
+static void _strings_to_bytes_of_bytes(bytecode::program_t *program)
+{
+    _strings_register(program, 42, 2, 4);
+}
+
+static void _strings_count_a_reference(bytecode::program_t *program)
+{
+    _strings_register(program, 35, 1, 1);
+}
+
+static void _strings_fill_a_reference(bytecode::program_t *program)
+{
+    _strings_register(program, 39, 2, 1);
+}
+
+// r7, the count's and the width's, loaded as a float32; r8, the fill's, as an int64.
+static void _strings_count_a_float(bytecode::program_t *program)
+{
+    _strings_register(program, 28, 2, static_cast<uint32_t>(bytecode::type_t::float32));
+}
+
+static void _strings_fill_an_int64(bytecode::program_t *program)
+{
+    _strings_register(program, 30, 2, static_cast<uint32_t>(bytecode::type_t::int64));
+}
+
+static void _strings_source_a_value(bytecode::program_t *program)
+{
+    _strings_register(program, 32, 2, 7);
+}
+
+// s6's address made constant 3's, the program's `[]uint8`, and its zeroing made a string's of s0, so `to_bytes` writes
+// a constant.
+static void _strings_into_a_constant(bytecode::program_t *program)
+{
+    uint32_t encoded[2] = {};
+    PYCO_SCRIPT_UNUSED(bytecode::encode({.opcode = opcode_t::constant_address, .a = 6, .b = 0, .c = 0, .d = 0, .word = 3}, encoded));
+    _code(program, 0)[12] = encoded[0];
+    _code(program, 0)[13] = encoded[1];
+    _strings_register(program, 18, 1, 0);
+    _code(program, 0)[19] = 0u << 8;
+}
+
+static const _rule_case_t STRINGS_CASES[] = {
+    {"a strings code past the table's", bytecode::rule_t::built_in, 0, 32, false, _strings_code_past_the_table},
+    {"to_upper with a stray bit", bytecode::rule_t::built_in, 0, 32, false, _strings_case_with_a_stray_bit},
+    {"repeat with a stray bit above its count", bytecode::rule_t::built_in, 0, 34, false, _strings_repeat_with_a_stray_bit},
+    {"a padding with a stray bit above its fill", bytecode::rule_t::built_in, 0, 38, false, _strings_padding_with_a_stray_bit},
+    {"join's parts a string's", bytecode::rule_t::reference_record, 0, 36, false, _strings_join_of_a_string},
+    {"join's separator a []string's", bytecode::rule_t::reference_record, 0, 36, false, _strings_join_by_parts},
+    {"to_upper into a ?string's slot", bytecode::rule_t::reference_record, 0, 32, false, _strings_case_into_an_optional},
+    {"from_bytes into a string's slot", bytecode::rule_t::reference_record, 0, 40, false, _strings_from_bytes_into_a_string},
+    {"from_bytes of a []string", bytecode::rule_t::reference_record, 0, 40, false, _strings_from_bytes_of_parts},
+    {"to_bytes into a string's slot", bytecode::rule_t::reference_record, 0, 42, false, _strings_to_bytes_into_a_string},
+    {"to_bytes of a []uint8", bytecode::rule_t::reference_record, 0, 42, false, _strings_to_bytes_of_bytes},
+    {"repeat's count a reference", bytecode::rule_t::reference_read, 0, 34, false, _strings_count_a_reference},
+    {"a padding's fill a reference", bytecode::rule_t::reference_read, 0, 38, false, _strings_fill_a_reference},
+    {"repeat's count a float32", bytecode::rule_t::operand_type, 0, 34, false, _strings_count_a_float},
+    {"a padding's fill an int64", bytecode::rule_t::operand_type, 0, 38, false, _strings_fill_an_int64},
+    {"to_upper's source a value", bytecode::rule_t::reference_read, 0, 32, false, _strings_source_a_value},
+    {"to_bytes into a program constant's", bytecode::rule_t::reference_mutable, 0, 42, false, _strings_into_a_constant},
 };
 
 static const _rule_case_t TEXT_CASES[] = {
@@ -2596,6 +2720,25 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
     {
         bytecode::program_t program = {};
         PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, MATRIX_FUNCTIONS, 1, rule_case.debug, &program, &MATRIX_MEMORY));
+        bytecode::rejection_t rejection = {};
+        bool twin = bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::accepted;
+        bytecode::program_t view = program;
+        rule_case.patch(&view);
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &view, &rejection);
+        bool named = verified == bytecode::verified_t::rejected && rejection.rule == rule_case.rule && rejection.function == rule_case.function && rejection.offset == rule_case.offset;
+        if (!twin || !named)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: twin %s, verified %u, %.*s at function %u, offset %u\n", rule_case.name, twin ? "accepted" : "not accepted", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, twin && named);
+        bytecode::destroy(&program);
+    }
+    // The strings program's (005-data 10 R5), each breaking one of its rows alone; its own twin accepted, as built.
+    for (const _rule_case_t &rule_case : STRINGS_CASES)
+    {
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, STRINGS_FUNCTIONS, 1, rule_case.debug, &program, &STRINGS_MEMORY));
         bytecode::rejection_t rejection = {};
         bool twin = bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::accepted;
         bytecode::program_t view = program;

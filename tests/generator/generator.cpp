@@ -165,7 +165,7 @@ namespace pyco_script
                                                        "map reads", "map loops", "map reference loops", "map bindings", "map writes through this",
                                                        "bound indexes", "span calls", "span writes", "lent passed over", "hidden passed over",
                                                        "vector calls", "integer vector calls", "vectors of two", "vectors of three", "vectors of four",
-                                                       "quaternion calls", "matrices of three", "matrices of four"};
+                                                       "quaternion calls", "matrices of three", "matrices of four", "strings calls"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -2560,14 +2560,74 @@ namespace pyco_script
             return varying;
         }
 
+        // A call of 22's `strings` (005-data 10 R8): a string from a literal or a local, by one of 10-1's functions,
+        // its count, width or fill drawn near its edges; with FEATURE_TRAPS, one time in four, a count below zero or a
+        // fill that is no scalar value, so a trap is one of a program's outcomes. `repeat` takes a literal alone, so no
+        // loop grows a string but by a literal's length. True when it reads a local.
+        static bool _strings_call(_state_t *state)
+        {
+            static const char *const COUNTS[] = {"0", "1", "2", "3"};
+            static const char *const WIDTHS[] = {"-2", "0", "3", "6"};
+            static const char *const FILLS[] = {"' '", "'0'", "0x20AC"};
+            static const char *const SEPARATORS[] = {"\"\"", "\",\"", "\", \""};
+            _count(state, construct_t::strings_call);
+            bool traps = _has(state, FEATURE_TRAPS) && _below(state, 4) == 0;
+            uint32_t function = _below(state, 7);
+            _variable_t variable = {};
+            bool local = function != 2 && _pick_variable(state, _STRING, false, &variable) && _below(state, 2) == 0;
+            static const char *const OPENINGS[] = {"strings.to_upper(", "strings.to_lower(", "strings.repeat(", "strings.join([", "strings.pad_left(", "strings.pad_right(", "(strings.from_bytes(strings.to_bytes("};
+            _write(state, OPENINGS[function]);
+            if (local)
+            {
+                _write_name(state, "v_", variable.number);
+            }
+            else
+            {
+                _string_literal(state);
+            }
+            switch (function)
+            {
+            case 2:
+                _write(state, ", ");
+                _write(state, traps ? "-1" : COUNTS[_below(state, PYCO_SCRIPT_COUNT_OF(COUNTS))]);
+                _write(state, ")");
+                break;
+            case 3:
+                _write(state, ", \"x\"], ");
+                _write(state, SEPARATORS[_below(state, PYCO_SCRIPT_COUNT_OF(SEPARATORS))]);
+                _write(state, ")");
+                break;
+            case 4:
+            case 5:
+                _write(state, ", ");
+                _write(state, WIDTHS[_below(state, PYCO_SCRIPT_COUNT_OF(WIDTHS))]);
+                _write(state, ", ");
+                _write(state, traps ? "0xD800" : FILLS[_below(state, PYCO_SCRIPT_COUNT_OF(FILLS))]);
+                _write(state, ")");
+                break;
+            case 6:
+                _write(state, ")) ?? \"\")");
+                break;
+            default:
+                _write(state, ")");
+                break;
+            }
+            return local;
+        }
+
         // A string: a literal, a string local, one joined with a literal on either side, or a slice of one, its whole
         // or empty at its start, or one time in six an interpolation; true when it reads a local. Never two locals
-        // joined, so no string grows but by a literal.
+        // joined, so no string grows but by a literal. One time in sixteen, in the root's file outside a twin, a call
+        // of 22's `strings` (its import is the root's alone, and a call in a constant expression is M4b's, V15).
         static bool _string_expression(_state_t *state)
         {
             if (_below(state, 6) == 0)
             {
                 return _interpolation(state);
+            }
+            if (_has(state, FEATURE_STRINGS) && state->module == 0 && state->twin == _twin_mode_t::none && _below(state, 16) == 0)
+            {
+                return _strings_call(state);
             }
             // A string trimmed (05-2), one time in sixteen: a literal with blanks, or a local.
             if (_below(state, 16) == 0)
@@ -7862,9 +7922,11 @@ namespace pyco_script
                 _write_name(state, "import m_", module);
                 _write(state, "\n");
             }
-            // 21's `math` (005/09 Q15): imported by the root alone, and used by `main` at least once, so W1701 never.
+            // 21's `math` (005/09 Q15) and 22's `strings` (005-data 10 R8): imported by the root alone, and used by
+            // `main` at least once, so W1701 never.
             _write(state, _has(state, FEATURE_MATH) ? "import math\n" : "");
-            _write(state, modules > 0 || _has(state, FEATURE_MATH) ? "\n" : "");
+            _write(state, _has(state, FEATURE_STRINGS) ? "import strings\n" : "");
+            _write(state, modules > 0 || _has(state, FEATURE_MATH) || _has(state, FEATURE_STRINGS) ? "\n" : "");
             _write_constants(state, 0);
             _write_type_definitions(state);
             // The structs first, so a payload may hold one.
@@ -7946,6 +8008,13 @@ namespace pyco_script
                 _write_indent(state);
                 uint32_t first = _here(state);
                 _write(state, "_ = math.floor(0.5)\n");
+                _record(state, first, range_kind_t::statement, {});
+            }
+            if (_has(state, FEATURE_STRINGS))
+            {
+                _write_indent(state);
+                uint32_t first = _here(state);
+                _write(state, "_ = strings.to_upper(\"a\")\n");
                 _record(state, first, range_kind_t::statement, {});
             }
             // The recursive function, by its guarded call, and the pressure function, whose values are all read.

@@ -237,6 +237,15 @@ namespace pyco_script
             case form_t::map_measure:
                 written = written && _append(dump, " ") && _accesses(dump, row, 0);
                 break;
+            case form_t::strings_call:
+            {
+                // Its function by 22's name, then its accesses and its operands (005-data 10 R5).
+                static const char *const FUNCTIONS[core::STRINGS_FUNCTION_COUNT] = {"to_upper", "to_lower", "repeat", "join", "pad_left", "pad_right", "from_bytes", "to_bytes"};
+                const char *name = row.immediate < core::STRINGS_FUNCTION_COUNT ? FUNCTIONS[row.immediate] : "past_the_table";
+                written = written && _append(dump, " ") && _append(dump, name) && _append(dump, " ") && _accesses(dump, row, 0) &&
+                          (row.operand_count == 0 || (_append(dump, ", ") && _values(dump, operands, row.operand_count)));
+                break;
+            }
             case form_t::array_call:
             case form_t::map_call:
             case form_t::span_call:

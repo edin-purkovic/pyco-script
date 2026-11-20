@@ -418,8 +418,10 @@ PYCO_SCRIPT_OPCODE(move_record, memory_copy, extended, none, address, 0, none, n
 PYCO_SCRIPT_OPCODE(address_field, memory_field, extended, address, address, 0, none, none, none, none, "a = the address of the field of b's record that the offset begins")
 // The built-in call (plans/005-data 05 R6, R27): the second word's low byte the built-in (bytecode.h's table), `text`
 // appending the text form of b to a's string by the format its upper 24 bits name, b a reference to its form's record
-// or a register of its scalar type, and 10's methods on two strings' references, c the second word's second byte.
-PYCO_SCRIPT_OPCODE(string_call, string_call, extended, none, address, TRAP_OUT_OF_MEMORY, none, none, none, built_in, "the built-in in the second word: `text` appends b's text form to a's string by a format; `contains`, `starts_with` and `ends_with` make a = whether b's string holds c's so; `find` makes a's ?int32 c's offset in b's; `trim` makes a's string b's without its blanks")
+// or a register of its scalar type, and 10's methods on two strings' references, c the second word's second byte; and
+// 22's `strings` functions (005-data 10 R5), each writing a whole, `repeat`'s count trapping `negative_count` and a
+// padding's fill `conversion_out_of_range`.
+PYCO_SCRIPT_OPCODE(string_call, string_call, extended, none, address, TRAP_NEGATIVE_COUNT | TRAP_CONVERSION_OUT_OF_RANGE | TRAP_OUT_OF_MEMORY, none, none, none, built_in, "the built-in in the second word: `text` appends b's text form to a's string by a format; `contains`, `starts_with` and `ends_with` make a = whether b's string holds c's so; `find` makes a's ?int32 c's offset in b's; `trim` makes a's string b's without its blanks; 22's functions make a's string, ?string or []uint8 from b's and c's, c's count, or c's width and d's fill")
 // Dynamic arrays (plans/005-data 06 R1, R4, R5, R7, R16). Each array reference is an array slot's, a record of kind
 // `array`: a word that points at a header (count, length, capacity, its elements, its owner) or is 0 for the empty
 // array. An index is a register of any integer type, its canonical bits read as a uint64 against the length, so every

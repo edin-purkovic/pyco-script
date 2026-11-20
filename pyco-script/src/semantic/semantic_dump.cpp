@@ -381,7 +381,7 @@ namespace pyco_script
                 // What an import's name reaches: a module, or a definition of one.
                 if (written && row.kind == symbol_kind_t::module_name && !(row.flags & SYMBOL_ERRONEOUS))
                 {
-                    written = core::append(out, core::text(" -> module ")) && core::append(out, row.target_module == MATH_MODULE ? core::text("math") : core::at(&program->modules, row.target_module).path);
+                    written = core::append(out, core::text(" -> module ")) && core::append(out, row.target_module == MATH_MODULE ? core::text("math") : (row.target_module == STRINGS_MODULE ? core::text("strings") : core::at(&program->modules, row.target_module).path));
                 }
                 if (written && (row.kind == symbol_kind_t::imported_name || row.kind == symbol_kind_t::field) && row.target._value != 0)
                 {

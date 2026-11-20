@@ -416,6 +416,9 @@ namespace pyco_script
 #include "math.inc"
 #undef PYCO_SCRIPT_MATH_FUNCTION
 #undef PYCO_SCRIPT_MATH_CONSTANT
+#define PYCO_SCRIPT_STRINGS_FUNCTION(name, kind, parameters, result, signature) case built_in_t::strings_##name: // never folded (18)
+#include "strings.inc"
+#undef PYCO_SCRIPT_STRINGS_FUNCTION
                 break;
             }
             PYCO_SCRIPT_ASSERT(false, "a scalar function");

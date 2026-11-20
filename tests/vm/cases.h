@@ -41,6 +41,8 @@ void a_trap_message_is_copied_out_as_the_evaluator_reads_it(pyco_script::test::c
 void strings_are_released_at_every_exit(pyco_script::test::context_t *context);
 void a_string_assigned_to_itself_keeps_it(pyco_script::test::context_t *context);
 void appends_in_a_loop_scale_linearly(pyco_script::test::context_t *context);
+void strings_functions_scale_linearly(pyco_script::test::context_t *context);
+void strings_results_share_their_text(pyco_script::test::context_t *context);
 void appends_grow_their_room_by_doubling(pyco_script::test::context_t *context);
 void pushes_grow_their_room_by_doubling(pyco_script::test::context_t *context);
 // tests/vm/map_tests.cpp: a map's block (plans/005-data 07).

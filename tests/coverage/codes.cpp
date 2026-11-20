@@ -30,8 +30,29 @@ static bool _row_named(const char *name, uint32_t *row)
     return false;
 }
 
-// Adds one file's counts into `counts`; false, with why, when it cannot be read or names a row the table lacks.
-static bool _add_file(const char *path, uint64_t *counts)
+// The `string_call` built-in a line names, `string_call.<built-in>` (005-data 10 R5); false when it names none.
+static bool _built_in_named(const char *name, uint32_t *code)
+{
+    const char *prefix = "string_call.";
+    if (strncmp(name, prefix, strlen(prefix)) != 0)
+    {
+        return false;
+    }
+    for (uint32_t index = 0; index < bytecode::BUILT_IN_COUNT; index++)
+    {
+        core::string_view_t built_in = bytecode::built_in_name(static_cast<bytecode::built_in_t>(index));
+        if (strlen(name + strlen(prefix)) == built_in.length && memcmp(name + strlen(prefix), built_in.data, built_in.length) == 0)
+        {
+            *code = index;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Adds one file's counts into `counts` and `built_ins`; false, with why, when it cannot be read or names a row or a
+// built-in the table lacks.
+static bool _add_file(const char *path, uint64_t *counts, uint64_t *built_ins)
 {
     FILE *file = fopen(path, "r");
     if (!file)
@@ -46,10 +67,13 @@ static bool _add_file(const char *path, uint64_t *counts)
         char name[128];
         unsigned long long count = 0;
         uint32_t row = 0;
-        kept = sscanf(line, "%127s %llu", name, &count) == 2 && _row_named(name, &row);
+        uint32_t code = 0;
+        bool read = sscanf(line, "%127s %llu", name, &count) == 2;
+        bool built_in = read && _built_in_named(name, &code);
+        kept = read && (built_in || _row_named(name, &row));
         if (kept)
         {
-            counts[row] += count;
+            (built_in ? built_ins[code] : counts[row]) += count;
         }
         else
         {
@@ -69,9 +93,10 @@ int main(int argument_count, char **arguments)
         return 2;
     }
     uint64_t counts[_ROWS_MOST] = {};
+    uint64_t built_ins[bytecode::BUILT_IN_COUNT] = {};
     for (int32_t index = 1; index < argument_count; index++)
     {
-        if (!_add_file(arguments[index], counts))
+        if (!_add_file(arguments[index], counts, built_ins))
         {
             return 1;
         }
@@ -92,5 +117,21 @@ int main(int argument_count, char **arguments)
         }
     }
     printf("%s\n", dispatched == rows ? " none" : "");
+    // `string_call`'s built-ins, each a code the row's one dispatch count does not tell apart (005-data 10 R5).
+    uint32_t ran = 0;
+    for (uint32_t code = 0; code < bytecode::BUILT_IN_COUNT; code++)
+    {
+        ran += built_ins[code] > 0 ? 1 : 0;
+    }
+    printf("pyco-script-coverage-codes: the VM ran %u of string_call's %u built-ins; never:", ran, bytecode::BUILT_IN_COUNT);
+    for (uint32_t code = 0; code < bytecode::BUILT_IN_COUNT; code++)
+    {
+        if (built_ins[code] == 0)
+        {
+            core::string_view_t name = bytecode::built_in_name(static_cast<bytecode::built_in_t>(code));
+            printf(" %.*s", static_cast<int>(name.length), name.data);
+        }
+    }
+    printf("%s\n", ran == bytecode::BUILT_IN_COUNT ? " none" : "");
     return 0;
 }

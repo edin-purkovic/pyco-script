@@ -159,6 +159,16 @@ namespace pyco_script
             return syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, selector).first_token)) == syntax::token_kind_t::dot;
         }
 
+        // The names a module name reaches: a script module's scope's, or `math`'s or `strings`' table (09 Q1, 10 R3).
+        static const core::hash_map_t<core::name_t, symbol_t> *_module_names(const _checker_t *checker, uint32_t module)
+        {
+            if (module == MATH_MODULE)
+            {
+                return &checker->math_names;
+            }
+            return module == STRINGS_MODULE ? &checker->strings_names : &core::at(&checker->scopes, module).names;
+        }
+
         symbol_t _export(_checker_t *checker, const _context_t &context, uint32_t postfix, symbol_t module, bool report)
         {
             const symbol_row_t reached = _row(checker, module);
@@ -169,7 +179,7 @@ namespace pyco_script
             uint32_t selector = syntax::child(context.tree, postfix, 1);
             uint32_t member = _node(context, selector).last_token;
             core::name_t name = {core::at(&context.tree->tokens.tokens, member).payload};
-            const symbol_t *found = reached.target_module == MATH_MODULE ? core::find(&checker->math_names, name) : core::find(&core::at(&checker->scopes, reached.target_module).names, name);
+            const symbol_t *found = core::find(_module_names(checker, reached.target_module), name);
             if (found && (_row(checker, *found).flags & SYMBOL_EXPORTED))
             {
                 return *found;
@@ -1209,11 +1219,10 @@ namespace pyco_script
             {
             case import_kind_t::host:
                 return feature_t::host_modules;
-            case import_kind_t::strings:
-                return feature_t::strings_module;
             case import_kind_t::none:
             case import_kind_t::module:
-            case import_kind_t::math: // 09-1: its names are math.inc's
+            case import_kind_t::math:    // 09-1: its names are math.inc's
+            case import_kind_t::strings: // 10-1: its names are strings.inc's
                 return feature_t::none;
             }
             return feature_t::none;
@@ -1689,7 +1698,7 @@ namespace pyco_script
                 }
                 _repeated(checker, &seen, slot, context, index);
                 feature_t feature = _import_feature(import.kind);
-                bool reached = import.kind == import_kind_t::module || import.kind == import_kind_t::math;
+                bool reached = import.kind == import_kind_t::module || import.kind == import_kind_t::math || import.kind == import_kind_t::strings;
                 uint32_t flags = reached ? 0 : SYMBOL_ERRONEOUS;
                 uint32_t alias = 0;
                 uint32_t names = 0;
@@ -1703,7 +1712,7 @@ namespace pyco_script
                     }
                     if (!_bound_once(&seen, slot, context, false, name_node))
                     {
-                        uint32_t target_module = import.kind == import_kind_t::math ? MATH_MODULE : import.module;
+                        uint32_t target_module = import.kind == import_kind_t::math ? MATH_MODULE : (import.kind == import_kind_t::strings ? STRINGS_MODULE : import.module);
                         _bind_import(checker, context, {.kind = symbol_kind_t::module_name, .name = _name(context, name_node), .module = context.module, .file = context.file, .node = import.node, .name_node = name_node, .feature = feature, .flags = flags, .target_module = target_module});
                     }
                 }
@@ -1719,7 +1728,7 @@ namespace pyco_script
                     symbol_t target = {0};
                     if (reached)
                     {
-                        const symbol_t *found = import.kind == import_kind_t::math ? core::find(&checker->math_names, name) : core::find(&core::at(&checker->scopes, import.module).names, name);
+                        const symbol_t *found = core::find(_module_names(checker, import.kind == import_kind_t::math ? MATH_MODULE : (import.kind == import_kind_t::strings ? STRINGS_MODULE : import.module)), name);
                         if (found && ((_row(checker, *found).flags & SYMBOL_EXPORTED) || (_row(checker, *found).flags & SYMBOL_ERRONEOUS)))
                         {
                             target = *found;
@@ -3958,11 +3967,13 @@ namespace pyco_script
                 return false;
             }
             bool imports_math = false;
+            bool imports_strings = false;
             for (uint32_t index = 0; index < program->imports.count; index++)
             {
                 imports_math = imports_math || core::at(&program->imports, index).kind == import_kind_t::math;
+                imports_strings = imports_strings || core::at(&program->imports, index).kind == import_kind_t::strings;
             }
-            if (imports_math && !_build_math(checker))
+            if ((imports_math && !_build_math(checker)) || (imports_strings && !_build_strings(checker)))
             {
                 return false;
             }
@@ -3985,6 +3996,7 @@ namespace pyco_script
             core::destroy(&checker->file_scopes);
             core::destroy(&checker->universe);
             core::destroy(&checker->math_names);
+            core::destroy(&checker->strings_names);
             core::destroy(&checker->file_modules);
             core::destroy(&checker->declared);
             core::destroy(&checker->type_declared);

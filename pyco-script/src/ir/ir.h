@@ -170,6 +170,12 @@ namespace pyco_script
             text,          // an access to a string, appended to, then the value: an access to a struct's slot, or one
                            // operand of a scalar type, as its text type's `type` is; the immediate is that text type,
                            // and `specifier` its format specifier (005/05 R25, R27)
+            strings_call,  // 22's (005-data 10 R5), by the immediate's function (core::strings_function_t): the
+                           // destination written whole, then the sources; `to_upper` and `to_lower` a string from a
+                           // string, `repeat` a string from a string and an int32 count, `join` a string from a
+                           // []string and a separator, the paddings a string from a string and two int32 operands,
+                           // the width and the fill, `from_bytes` a ?string from a []uint8, `to_bytes` a []uint8 from
+                           // a string
             // Arrays (005/06): each array access an array slot's, an index an operand of any integer type, compared
             // in full; no element's address anywhere (R4).
             array_measure,      // one access to an array; its length, an int32

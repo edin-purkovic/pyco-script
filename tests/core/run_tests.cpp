@@ -213,6 +213,8 @@ static const test::case_t CASES[] = {
     {"string_methods_hold_to_their_definitions", string_methods_hold_to_their_definitions},
     {"string_search_holds_on_periodic_needles", string_search_holds_on_periodic_needles},
     {"string_search_grows_linearly", string_search_grows_linearly, true},
+    {"strings_module_routines_give_22s_results", strings_module_routines_give_22s_results},
+    {"strings_module_sizes_never_wrap", strings_module_sizes_never_wrap},
     {"utf8_matches_the_reference_for_every_short_sequence", utf8_matches_the_reference_for_every_short_sequence},
     {"utf8_encodes_every_scalar_value", utf8_encodes_every_scalar_value},
     {"utf8_validation_names_the_first_bad_byte", utf8_validation_names_the_first_bad_byte},

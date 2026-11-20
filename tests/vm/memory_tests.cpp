@@ -753,6 +753,129 @@ void appends_in_a_loop_scale_linearly(test::context_t *context)
     destroy(&built);
 }
 
+namespace
+{
+    // 22's functions' phases (005-data 10, Deliverables' cost): each its own script function of `n`.
+    constexpr uint32_t _STRINGS_PHASES = 5;
+
+    struct _strings_scaled_t
+    {
+        const bytecode::verified_program_t *program;
+        uint32_t functions[_STRINGS_PHASES];
+    };
+} // namespace
+
+// Each phase's function run once on the VM with `count`, timed alone.
+static bool _measure_strings(test::context_t *context, void *user_data, uint32_t count, double *seconds)
+{
+    const _strings_scaled_t *scaled = static_cast<const _strings_scaled_t *>(user_data);
+    bool all = true;
+    for (uint32_t phase = 0; phase < _STRINGS_PHASES && all; phase++)
+    {
+        vm::context_t machine = {};
+        if (!vm::create({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine))
+        {
+            return false;
+        }
+        const uint64_t argument[1] = {count};
+        uint64_t result = 0;
+        clock_t started = clock();
+        vm::ran_t ran = vm::run(&machine, scaled->program, scaled->functions[phase], {argument, 1}, &result);
+        seconds[phase] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
+        vm::destroy(&machine);
+        all = ran == vm::ran_t::returned && result > 0;
+    }
+    return all;
+}
+
+void strings_functions_scale_linearly(test::context_t *context)
+{
+    // 005-data 10 (the cost): each of 22's functions linear in its text and its result, by core's routines on the
+    // VM: `repeat`; the case change; `join` over `n / 4` parts; a padding by a three-byte fill counting the text's code
+    // points; and the bytes and back, 05's one UTF-8 check among them. Each phase's text is made by `repeat`, linear
+    // itself, so a cost put back in any function fails its phase's ladder.
+    const char *text = "import strings\n\n"
+                       "repeated :: function(n int) int {\n    return strings.repeat(\"ab\", n).length()\n}\n\n"
+                       "cased :: function(n int) int {\n    return strings.to_upper(strings.repeat(\"ab\", n)).length()\n}\n\n"
+                       "joined :: function(n int) int {\n    return strings.join(strings.repeat(\"abcd,\", n / 4).split(\",\"), \"--\").length()\n}\n\n"
+                       "padded :: function(n int) int {\n    return strings.pad_left(strings.repeat(\"\xC3\xA9\", n), 2 * n, 0x20AC).length()\n}\n\n"
+                       "bytes :: function(n int) int {\n    return (strings.from_bytes(strings.to_bytes(strings.repeat(\"\xC3\xA9\", n))) ?? \"\").length()\n}\n\n"
+                       "main :: function() int {\n    return repeated(1) + cased(1) + joined(1) + padded(1) + bytes(1)\n}\n";
+    built_program_t built = {};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, generate_text(context, text, true, false, &built, &program));
+    const char *const names[_STRINGS_PHASES] = {"strings.repeat", "strings.to_upper", "strings.join of n / 4 parts", "strings.pad_left by a three-byte fill", "strings.from_bytes(strings.to_bytes(text))"};
+    _strings_scaled_t scaled = {.program = &program, .functions = {function_named(&program, "repeated"), function_named(&program, "cased"), function_named(&program, "joined"), function_named(&program, "padded"), function_named(&program, "bytes")}};
+    bool named = true;
+    for (uint32_t phase = 0; phase < _STRINGS_PHASES; phase++)
+    {
+        named = named && scaled.functions[phase] != UINT32_MAX;
+    }
+    PYCO_SCRIPT_REQUIRE(context, named);
+    // `join`'s parts are a string each, so it joins a quarter as many of four bytes: four million of one held 761 MB at
+    // its peak on debug.
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, _STRINGS_PHASES, _measure_strings, &scaled, 4000000));
+    bytecode::destroy(&program);
+    destroy(&built);
+}
+
+void strings_results_share_their_text(test::context_t *context)
+{
+    // 005-data 10 R4: a result equal to its text is the text's own string, its count raised: `to_upper` of a text with
+    // no letter to change, `repeat` by 1, a padding that adds nothing, `join` of one part. Each such call makes no
+    // allocation, where its twin, whose result differs, makes one; both return their length, and the VM's run leaves
+    // no allocation live once the machine is destroyed, so a count raised once too often or too seldom shows.
+    struct pair_t
+    {
+        const char *name;
+        const char *shared;
+        const char *made;
+        uint64_t made_length;
+    };
+    const pair_t PAIRS[] = {
+        {"to_upper with no letter to change", "strings.to_upper(s)", "strings.to_lower(s)", 6},
+        {"repeat by 1", "strings.repeat(s, 1)", "strings.repeat(s, 2)", 12},
+        {"a padding that adds nothing", "strings.pad_left(s, 6, ' ')", "strings.pad_left(s, 7, ' ')", 7},
+        {"join of one part", "strings.join([s], \",\")", "strings.join([s, s], \",\")", 13},
+    };
+    for (const pair_t &pair : PAIRS)
+    {
+        uint64_t calls[2] = {};
+        uint64_t results[2] = {};
+        uint32_t live[2] = {};
+        bool ran = true;
+        for (uint32_t which = 0; which < 2; which++)
+        {
+            char text[512];
+            snprintf(text, sizeof(text), "import strings\n\nf :: function() int {\n    s := strings.repeat(\"AB\", 3)\n    t := %s\n    return t.length() + s.length() - 6\n}\n\n"
+                                         "main :: function() int {\n    return f()\n}\n",
+                     which == 0 ? pair.shared : pair.made);
+            built_program_t built = {};
+            bytecode::verified_program_t program = {};
+            PYCO_SCRIPT_REQUIRE(context, generate_text(context, text, true, false, &built, &program));
+            uint32_t f = function_named(&program, "f");
+            core::tracking_allocator_t tracking = {.parent = context->allocator};
+            vm::context_t machine = {};
+            PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = core::allocator_of(&tracking), .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine));
+            uint64_t before = core::allocation_count(&tracking);
+            ran = ran && f != UINT32_MAX && vm::run(&machine, &program, f, {}, &results[which]) == vm::ran_t::returned;
+            calls[which] = core::allocation_count(&tracking) - before;
+            vm::destroy(&machine);
+            live[which] = core::live_count(&tracking);
+            core::destroy(&tracking);
+            bytecode::destroy(&program);
+            destroy(&built);
+        }
+        bool held = ran && results[0] == 6 && results[1] == pair.made_length && calls[1] == calls[0] + 1 && live[0] == 0 && live[1] == 0;
+        if (!held)
+        {
+            printf("%s: ran %u, results %llu and %llu, the allocator's calls %llu and %llu, live %u and %u\n", pair.name, ran, static_cast<unsigned long long>(results[0]), static_cast<unsigned long long>(results[1]),
+                   static_cast<unsigned long long>(calls[0]), static_cast<unsigned long long>(calls[1]), live[0], live[1]);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+    }
+}
+
 void appends_grow_their_room_by_doubling(test::context_t *context)
 {
     // R5's doubling counted, not timed: 2048 more appends of a byte take one more growth of the string's room, and a

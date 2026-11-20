@@ -211,6 +211,11 @@ void the_table_traps_as_the_evaluator_does(test::context_t *context)
                 bool conversion = opcode == ir::opcode_t::vector_to_ivector;
                 own = conversion ? ir::TRAP_CONVERSION_OUT_OF_RANGE : ir::vector_operation_is_integer(opcode) ? ir::TRAP_INTEGER_OVERFLOW | ir::TRAP_DIVISION_BY_ZERO : 0;
             }
+            if (opcode == ir::opcode_t::strings_call)
+            {
+                // 22's functions by core's routines (005-data 10 R5): `repeat`'s count, a padding's fill.
+                own = ir::TRAP_NEGATIVE_COUNT | ir::TRAP_CONVERSION_OUT_OF_RANGE;
+            }
             PYCO_SCRIPT_CHECK(context, (info.traps & EVALUATED_TRAPS & ~own) == 0);
             continue;
         }

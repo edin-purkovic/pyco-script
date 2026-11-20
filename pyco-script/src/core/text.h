@@ -69,6 +69,72 @@ namespace pyco_script
         // The code points of valid UTF-8, as 22's padding counts them.
         uint32_t count_code_points(string_view_t valid_utf8);
 
+        // ---- 22's `strings` module (plans/005-data 10 R4, R5) -------------------------------------------------------
+        //
+        // The one routine of each function, on bytes, which the VM, the evaluator and the IR interpreter all call
+        // (N11). Each that makes a string is planned first, its trap and its size in bytes, so an engine allocates in
+        // its own memory and then has core write the bytes. A size is formed in 64 bits, by division where a product
+        // could wrap, and one past `limit` (a string's bound) is `out_of_memory` before anything is written. A result
+        // equal to its text (changes_case false, a count of 1, no copies of a fill) may share the text's storage (R4).
+
+        // The functions of 22 that make a value, as the IR's `strings_call` and bytecode's `string_call` name them
+        // (R5).
+        enum class strings_function_t : uint32_t
+        {
+            to_upper = 0,
+            to_lower,
+            repeat,
+            join,
+            pad_left,
+            pad_right,
+            from_bytes,
+            to_bytes,
+        };
+
+        constexpr uint32_t STRINGS_FUNCTION_COUNT = 8;
+
+        enum class text_trap_t : uint32_t
+        {
+            none = 0,
+            negative_count,          // `repeat`'s count below zero
+            conversion_out_of_range, // a padding's `fill` that is no Unicode scalar value
+            out_of_memory,           // a result past `limit`
+        };
+
+        // `to_upper` and `to_lower`: whether any byte changes, and the text with the ASCII letters `a` to `z` (or `A`
+        // to `Z`) changed into `out`, `text.length` bytes; every other byte, each of a multi-byte character's among
+        // them, as it is.
+        bool changes_case(string_view_t text, bool upper);
+        void change_case(string_view_t text, bool upper, char *out);
+
+        // `repeat(text, count)`: `negative_count` for a count below zero, checked before the size; then `count` copies.
+        text_trap_t plan_repeat(uint64_t length, int64_t count, uint64_t limit, uint64_t *size);
+        void write_repeat(string_view_t text, uint64_t count, char *out);
+
+        // `join(parts, separator)`: the parts as an engine holds them, each read through `part`, by index.
+        struct text_parts_t
+        {
+            const void *holder;
+            string_view_t (*part)(const void *holder, uint32_t index);
+            uint32_t count;
+        };
+
+        text_trap_t plan_join(const text_parts_t &parts, string_view_t separator, uint64_t limit, uint64_t *size);
+        void write_join(const text_parts_t &parts, string_view_t separator, char *out);
+
+        // `pad_left` and `pad_right(text, width, fill)`: the `fill` checked first, whether or not any padding is
+        // needed (R4), then the copies a width past the text's code points asks for; a width it meets, a negative one
+        // included, none (U4). `copies` and `fill_bytes` for write_pad.
+        struct text_pad_t
+        {
+            uint64_t copies;
+            char fill[4];
+            uint32_t fill_bytes;
+        };
+
+        text_trap_t plan_pad(string_view_t text, int64_t width, int64_t fill, uint64_t limit, text_pad_t *pad, uint64_t *size);
+        void write_pad(string_view_t text, const text_pad_t &pad, bool left, char *out);
+
         // ---- the builder --------------------------------------------------------------------------------------------
 
         // Text built piece by piece. Each append returns false when its allocator refuses, with the text as it was.

@@ -53,7 +53,7 @@ main :: function() (bool, float, ?int) {
 | `to_upper(text)`, `to_lower(text)` | The text with the ASCII letters `a` to `z` and `A` to `Z` changed; every other byte stays as it is. Case outside ASCII depends on tables and language, and is not in this version |
 | `repeat(text, count)` | `count` copies of `text`, `""` for 0. A negative `count` traps with `negative_count` |
 | `join(parts, separator)` | The strings of `parts`, a `[]string`, with `separator` between each two; `""` for no parts |
-| `pad_left(text, width, fill)`, `pad_right(text, width, fill)` | `text` with copies of the character `fill` before or after it until it has `width` characters (code points); `text` itself when it already has that many or more. `fill` is a character as an `int`, so it is written `' '`; one that is not a Unicode scalar value traps with `conversion_out_of_range` |
+| `pad_left(text, width, fill)`, `pad_right(text, width, fill)` | `text` with copies of the character `fill` before or after it until it has `width` characters (code points); `text` itself when it already has that many or more, which every text has when `width` is negative. `fill` is a character as an `int`, so it is written `' '`; one that is not a Unicode scalar value traps with `conversion_out_of_range`, whether or not any padding is needed |
 
 ```pyco
 import strings

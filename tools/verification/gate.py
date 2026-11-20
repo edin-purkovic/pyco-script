@@ -35,7 +35,8 @@
 #   goes to the earliest live waiter that the room, the pause, the hold and its group's limit admit; a later one, or a
 #   new one, waits behind it ("an earlier waiter goes first"). A waiter that has not polled for two minutes (a stopped
 #   process) or whose holder is gone is passed over and dropped. (005-07-3c: a free slot went to whichever waiter polled
-#   first, the table's worker before the auditor's probes.)
+#   first, the table's worker before the auditor's probes.) The long runs yield (AQ327): a `long-fuzz` acquire waits
+#   for every admitted waiter of another group, whenever it came, and no other group waits behind a `long-fuzz` one.
 # - **The long runs' limit** `<gate>/long-limit` (AQ284): long_fuzzes.py and coverage_long_runs.sh read it at each
 #   process's claim, in place of the `limit:N` they were started with, so a run begun at 1 beside development work is
 #   raised to 2 when that work stops, or lowered back, without a restart. `long-limit N` writes it, refused above what
@@ -289,6 +290,18 @@ def _say_to(log):
             sys.stderr.write(text)
     return say
 
+# Whether `waiter` goes before an acquire of `group` whose own waiter file is `mine` (None while it has not waited).
+# The earliest waiter goes first: one registered before this one, or any when this one is new (AQ268). The long runs
+# yield (AQ327): a `long-fuzz` acquire goes after every waiter of another group, whenever it came, and no other group
+# waits behind a `long-fuzz` waiter, so the stage in hand never waits for a long run's next process (005-09-4: the
+# sanitize suites waited 15 min 54 s while the coverage hour's next process, waiting longer, took each free slot).
+def _goes_first(waiter, group, mine):
+    if waiter["path"] == mine:
+        return False
+    if (waiter["group"] == "long-fuzz") != (group == "long-fuzz"):
+        return group == "long-fuzz"
+    return mine is None or waiter["path"] < mine
+
 # Waits until `what`, of `group`, fits beside every heavy run of ours and the machine allows it, then claims its slot
 # for `holder` (a pid among the run's ancestors, alive while it runs) and returns the claim's path; or returns None once
 # `stop()` is true (a table worker whose rows are all taken). Each kind of wait is said when it begins and every five
@@ -322,14 +335,12 @@ def _acquire(what, group, limit, holder, say, stop, read, sleep, clock, mine):
             _record(readings, (now, level, swap))
             earlier = [reading for reading in readings if 60 <= now - reading[0] <= 900]
             refused = _refusal(group, limit, live, used, said)
-            # The earliest waiter the room admits goes first: one registered before this one, or any when this one is
-            # new (AQ268).
-            ahead = [waiter for waiter in _waiters(now) if waiter["path"] != mine[0] and (mine[0] is None or waiter["path"] < mine[0]) and
+            ahead = [waiter for waiter in _waiters(now) if _goes_first(waiter, group, mine[0]) and
                      _refusal(waiter["group"], waiter["limit"], live, used, said) is None]
             if refused:
                 reason = refused
             elif ahead:
-                reason = f"an earlier waiter goes first: {ahead[0]['what']}"
+                reason = f"{'a waiter of another group' if ahead[0]['group'] != group else 'an earlier waiter'} goes first: {ahead[0]['what']}"
             elif level != "1":
                 reason = f"memory pressure level {level}"
             elif not earlier:
@@ -613,6 +624,28 @@ def self_test():
             os.remove(stale)
         if os.path.exists(early) or os.listdir(waiters):
             failures.append(f"the stale waiter and every finished acquire's entry must be gone: {os.listdir(waiters)}")
+        # The long runs yield (AQ327): a long-fuzz claim waits for a development waiter that came after it, and a
+        # development claim does not wait for a long-fuzz waiter that came before it.
+        later = os.path.join(waiters, f"{9 * 10 ** 15:016d}-{holder.pid}-2.json")
+        json.dump({"what": "a later development waiter", "group": "dev", "limit": 2, "holder": holder.pid, "started": _started(holder.pid), "polled": clock[0] + 1000}, open(later, "w"))
+        # Two polls: at its first a new acquire yields to any waiter, so only its second, registered before the
+        # development waiter's file, tells the long runs' rule from the order alone.
+        yielded = quick("a long fuzz process", "long-fuzz", 1, holder.pid, rounds=2)
+        if yielded is not None:
+            failures.append("a long-fuzz claim must wait while a waiter of another group is waiting, even one that came after it")
+            os.remove(yielded)
+        if not any("a waiter of another group goes first" in line for line in said[-3:]):
+            failures.append(f"the long run's wait behind another group must be said: {said[-3:]}")
+        os.remove(later)
+        json.dump({"what": "an earlier long fuzz waiter", "group": "long-fuzz", "limit": 1, "holder": holder.pid, "started": _started(holder.pid), "polled": clock[0] + 1000}, open(early, "w"))
+        beside = quick("a development claim behind a long fuzz waiter", "dev", 2, holder.pid)
+        if beside is None:
+            failures.append(f"a development claim must not wait behind a long-fuzz waiter: {said[-3:]}")
+        else:
+            os.remove(beside)
+        os.remove(early)
+        if os.listdir(waiters):
+            failures.append(f"every finished acquire's entry must be gone after the long runs' cases: {os.listdir(waiters)}")
         made = quick("a claim after the pause", "dev", 2, holder.pid)
         if made is None:
             failures.append(f"a claim must be made once the pause ends and the swap is flat: {said[-3:]}")

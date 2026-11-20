@@ -1428,6 +1428,16 @@ namespace pyco_script
             case form_t::trim:
                 access_count = 2;
                 break;
+            case form_t::strings_call:
+            {
+                // By its function (R5): `join` two sources, every other one; `repeat` a count, a padding its width and
+                // fill. A code past the table's keeps the row's own counts, for the form's rule to name it.
+                core::strings_function_t code = static_cast<core::strings_function_t>(row.immediate);
+                bool known = row.immediate < core::STRINGS_FUNCTION_COUNT;
+                access_count = !known ? row.access_count : (code == core::strings_function_t::join ? 3 : 2);
+                operand_count = !known ? row.operand_count : (code == core::strings_function_t::repeat ? 1 : (code == core::strings_function_t::pad_left || code == core::strings_function_t::pad_right ? 2 : 0));
+                break;
+            }
             case form_t::text:
             {
                 // Its value a struct's slot or a scalar's operand, as its text type's value is (005/05 R27).
@@ -1895,6 +1905,50 @@ namespace pyco_script
                 }
                 return true;
             }
+            case form_t::strings_call:
+            {
+                // A function of the table, its destination of its result's type and none of an optional's or an
+                // enum's, which only their whole writes write, its sources of its parameters' types, and each operand
+                // an `int32` (R5).
+                if (row.immediate >= core::STRINGS_FUNCTION_COUNT)
+                {
+                    return _fail(verifier, block, instruction, "a strings function past the table's");
+                }
+                core::strings_function_t code = static_cast<core::strings_function_t>(row.immediate);
+                const program_t *program = verifier->program;
+                type_t destination = _access_type(verifier, row, 0);
+                type_t source = _access_type(verifier, row, 1);
+                bool held = false;
+                switch (code)
+                {
+                case core::strings_function_t::to_upper:
+                case core::strings_function_t::to_lower:
+                case core::strings_function_t::repeat:
+                case core::strings_function_t::pad_left:
+                case core::strings_function_t::pad_right:
+                    held = is_string(program, destination) && is_string(program, source);
+                    break;
+                case core::strings_function_t::join:
+                    held = is_string(program, destination) && is_array(program, source) && is_string(program, array_element(program, source)) && is_string(program, _access_type(verifier, row, 2));
+                    break;
+                case core::strings_function_t::from_bytes:
+                    held = is_optional(program, destination) && is_string(program, optional_value(program, destination)) && is_array(program, source) && same(array_element(program, source), TYPE_UINT8);
+                    break;
+                case core::strings_function_t::to_bytes:
+                    held = is_array(program, destination) && same(array_element(program, destination), TYPE_UINT8) && is_string(program, source);
+                    break;
+                }
+                for (uint32_t index = 0; index < row.operand_count; index++)
+                {
+                    held = held && same(_type(function, operands[index]), TYPE_INT32);
+                }
+                bool tag = false;
+                if (!held || _enters_optional(verifier, row, 0) || _enters_enumeration(verifier, row, 0, &tag))
+                {
+                    return _fail(verifier, block, instruction, "a strings function's destination, sources or operands are not of its signature's types, or it writes into an optional or an enum");
+                }
+                return true;
+            }
             case form_t::find:
             case form_t::trim:
             {
@@ -2343,7 +2397,7 @@ namespace pyco_script
             const type_t *types = program->types.data;
             uint32_t first_whole = held.access_count;
             if (form == form_t::copy || form == form_t::copy_constant || form == form_t::zero || form == form_t::make_case || form == form_t::unpack_case || form == form_t::join || form == form_t::slice || form == form_t::move ||
-                form == form_t::find || form == form_t::trim || form == form_t::array_slice || form == form_t::array_split || form == form_t::array_record_load || form == form_t::array_record_pop ||
+                form == form_t::find || form == form_t::trim || form == form_t::strings_call || form == form_t::array_slice || form == form_t::array_split || form == form_t::array_record_load || form == form_t::array_record_pop ||
                 form == form_t::fixed_record_load || form == form_t::fixed_slice || form == form_t::element_reference ||
                 (form == form_t::array_call &&
                  (held.opcode == opcode_t::array_last || held.opcode == opcode_t::array_index_of || held.opcode == opcode_t::array_reversed || (held.opcode == opcode_t::array_remove && held.access_count == 2))) ||
@@ -2589,6 +2643,7 @@ namespace pyco_script
             case form_t::slice:
             case form_t::find:
             case form_t::trim:
+            case form_t::strings_call:
             case form_t::text:
             case form_t::array_store:
             case form_t::array_push:

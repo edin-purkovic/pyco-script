@@ -150,6 +150,12 @@ void quaternions_and_matrices_check_as_15_says(pyco_script::test::context_t *con
 void the_math_module_is_reached_by_its_imports(pyco_script::test::context_t *context);
 void the_math_functions_take_their_shapes(pyco_script::test::context_t *context);
 void math_values_and_constant_calls_end_unsupported(pyco_script::test::context_t *context);
+
+// strings_module_tests.cpp: 22's `strings` module in the checker (plans/005-data 10 R2, R3).
+void the_strings_module_is_reached_by_its_imports(pyco_script::test::context_t *context);
+void the_strings_functions_take_their_signatures(pyco_script::test::context_t *context);
+void the_strings_type_arguments_take_their_forms(pyco_script::test::context_t *context);
+void strings_values_and_parsers_end_unsupported(pyco_script::test::context_t *context);
 // conversion_tests.cpp: every conversion by its target's kind and its operand's (AQ176).
 void conversions_cover_every_pair(pyco_script::test::context_t *context);
 // scale_tests.cpp: long inputs, each a cost paid once per item of a program (003-05-2's AL1-AL2 and their sweep).

@@ -63,6 +63,8 @@ void string_views_compare_and_search(pyco_script::test::context_t *context);
 void string_methods_hold_to_their_definitions(pyco_script::test::context_t *context);
 void string_search_holds_on_periodic_needles(pyco_script::test::context_t *context);
 void string_search_grows_linearly(pyco_script::test::context_t *context);
+void strings_module_routines_give_22s_results(pyco_script::test::context_t *context);
+void strings_module_sizes_never_wrap(pyco_script::test::context_t *context);
 void utf8_matches_the_reference_for_every_short_sequence(pyco_script::test::context_t *context);
 void utf8_encodes_every_scalar_value(pyco_script::test::context_t *context);
 void utf8_validation_names_the_first_bad_byte(pyco_script::test::context_t *context);

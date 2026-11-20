@@ -2319,21 +2319,18 @@ namespace pyco_script
                 break;
             case format_t::string_call:
             {
-                // A built-in of the table, and the bits it reads: `text` a format's index (R27), a search its third
-                // register, and every other bit zero.
+                // A built-in of the table, and the bits it reads: `text` a format's index (R27), a search, `find`,
+                // `repeat` and `join` their third register, a padding its third and fourth (005-data 10 R5), and every
+                // other bit zero.
                 built_in_t built_in = built_in_of(instruction);
                 bool held = static_cast<uint32_t>(built_in) < BUILT_IN_COUNT;
                 if (held && built_in == built_in_t::text)
                 {
                     held = text_format_of(instruction) < verifier->text_format_count;
                 }
-                else if (held && built_in == built_in_t::trim)
-                {
-                    held = (instruction.word >> 8) == 0;
-                }
                 else if (held)
                 {
-                    held = (instruction.word >> 16) == 0;
+                    held = (instruction.word >> (8 * (1 + built_in_bytes(built_in)))) == 0;
                 }
                 if (!held)
                 {
@@ -3826,6 +3823,30 @@ namespace pyco_script
             return _is_array(verifier, record) && _fields_of(verifier, record).data[0] == element;
         }
 
+        // Whether `record` is a []string's, `join`'s parts (005-data 10 R5): an array whose element is a string's
+        // record.
+        static bool _is_string_array(const _verifier_t *verifier, uint32_t record)
+        {
+            if (!_is_array(verifier, record))
+            {
+                return false;
+            }
+            uint32_t element = _fields_of(verifier, record).data[0];
+            return element >= RECORD_BASE && element - RECORD_BASE < verifier->record_count && _is_string(verifier, element - RECORD_BASE);
+        }
+
+        // Whether `record` is a `?string`'s, `from_bytes`' result: an optional whose payload is one string's field.
+        static bool _is_string_optional(const _verifier_t *verifier, uint32_t record)
+        {
+            if (record >= verifier->record_count || !_is_optional(verifier, record))
+            {
+                return false;
+            }
+            uint32_t payload = verifier->record_fields[verifier->record_words[_RECORD_WORDS * record]] - RECORD_BASE;
+            uint32_t field = verifier->record_fields[verifier->record_words[_RECORD_WORDS * payload]];
+            return verifier->record_words[_RECORD_WORDS * payload + 1] == 1 && field >= RECORD_BASE && field - RECORD_BASE < verifier->record_count && _is_string(verifier, field - RECORD_BASE);
+        }
+
         static bool _is_memory_row(format_t format)
         {
             return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
@@ -4056,6 +4077,8 @@ namespace pyco_script
             {
                 // `text`: the string it appends to, then its value, a reference to a record or a scalar's register; a
                 // search its two strings; `find` and `trim` the slot they write, then theirs.
+                // A `strings` function the slot it writes and its sources, `repeat`'s count and a padding's width and
+                // fill an `int32`'s register each (005-data 10 R5).
                 built_in_t built_in = built_in_of(instruction);
                 if (!built_in_writes(built_in))
                 {
@@ -4064,9 +4087,19 @@ namespace pyco_script
                 if (built_in != built_in_t::text)
                 {
                     references[reference_count++] = instruction.b;
-                    if (built_in != built_in_t::trim)
+                    if (built_in_third_is_reference(built_in))
                     {
                         references[reference_count++] = built_in_third(instruction);
+                    }
+                    else if (built_in_bytes(built_in) >= 1)
+                    {
+                        values[value_count] = built_in_third(instruction);
+                        value_types[value_count++] = static_cast<uint8_t>(type_t::int32);
+                    }
+                    if (built_in_bytes(built_in) == 2)
+                    {
+                        values[value_count] = built_in_fourth(instruction);
+                        value_types[value_count++] = static_cast<uint8_t>(type_t::int32);
                     }
                     break;
                 }
@@ -4331,11 +4364,25 @@ namespace pyco_script
                     break;
                 case format_t::string_call:
                 {
-                    // `find`'s first a `?int32`'s, `text`'s second its form's record, and every other a string's.
+                    // `find`'s first a `?int32`'s, `text`'s second its form's record, `join`'s second a []string's,
+                    // `from_bytes`' a `?string`'s and a []uint8's, `to_bytes`' a []uint8's and a string's, and every
+                    // other a string's (005-data 10 R5).
                     built_in_t built_in = built_in_of(instruction);
                     if (built_in == built_in_t::find && reference == 0)
                     {
                         fits = _is_int32_optional(verifier, held);
+                    }
+                    else if (built_in == built_in_t::join && reference == 1)
+                    {
+                        fits = _is_string_array(verifier, held);
+                    }
+                    else if (built_in == built_in_t::from_bytes)
+                    {
+                        fits = reference == 0 ? _is_string_optional(verifier, held) : _is_array_of(verifier, held, static_cast<uint32_t>(type_t::uint8));
+                    }
+                    else if (built_in == built_in_t::to_bytes)
+                    {
+                        fits = reference == 0 ? _is_array_of(verifier, held, static_cast<uint32_t>(type_t::uint8)) : _is_string(verifier, held);
                     }
                     else if (built_in == built_in_t::text && reference == 1)
                     {
@@ -5283,7 +5330,7 @@ namespace pyco_script
                                 break;
                             }
                             reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
-                            if (built_in != built_in_t::trim)
+                            if (built_in_third_is_reference(built_in))
                             {
                                 reads[read_count++] = _state_slot(verifier, record, frame[built_in_third(instruction)]);
                             }

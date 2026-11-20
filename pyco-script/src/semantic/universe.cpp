@@ -137,6 +137,39 @@ namespace pyco_script
             return true;
         }
 
+        // `strings`' functions (strings.inc): each a built-in function, every one exported (10 R3).
+        static const char *const STRINGS[] = {
+#define PYCO_SCRIPT_STRINGS_FUNCTION(name, kind, parameters, result, signature) #name,
+#include "strings.inc"
+#undef PYCO_SCRIPT_STRINGS_FUNCTION
+        };
+
+        bool _build_strings(_checker_t *checker)
+        {
+            checker->strings_names.allocator = checker->allocator;
+            if (!core::reserve(&checker->strings_names, PYCO_SCRIPT_COUNT_OF(STRINGS)))
+            {
+                return false;
+            }
+            for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(STRINGS); index++)
+            {
+                core::name_t name = {};
+                if (!core::intern(checker->interner, core::text(STRINGS[index]), &name))
+                {
+                    return false;
+                }
+                built_in_t built_in = static_cast<built_in_t>(static_cast<uint32_t>(built_in_t::strings_parse_int) + index);
+                symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::built_in_function, .name = name, .type = TYPE_NONE, .built_in = built_in, .flags = SYMBOL_EXPORTED});
+                if (symbol._value == 0 || !core::insert(&checker->strings_names, name, symbol))
+                {
+                    return false;
+                }
+                _declared_t &declared = core::at(&checker->declared, symbol._value);
+                declared.state = _resolution_state_t::resolved; // a built-in function, resolved from no definition
+            }
+            return true;
+        }
+
         bool _build_universe(_checker_t *checker)
         {
             checker->universe.allocator = checker->allocator;

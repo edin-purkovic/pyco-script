@@ -3447,6 +3447,160 @@ namespace pyco_script
             return kept;
         }
 
+        // ---- 22's `strings` functions (005-data 10 R4, R5) ----------------------------------------------------------
+
+        // A []string's part, by its index, as core's `join` reads it: its elements' leaves, one a string.
+        static core::string_view_t _string_part(const void *holder, uint32_t index)
+        {
+            return _view(static_cast<const uint64_t *>(holder)[index]);
+        }
+
+        static ir::trap_t _text_trap(core::text_trap_t trap)
+        {
+            return trap == core::text_trap_t::negative_count ? ir::trap_t::negative_count : trap == core::text_trap_t::conversion_out_of_range ? ir::trap_t::conversion_out_of_range : ir::trap_t::out_of_memory;
+        }
+
+        // A `strings_call` by core's routines, as the VM runs it: the result planned and its trap decided before
+        // anything is made (a count below zero, a `fill` that is no scalar value, a size past R1's bound), then made
+        // and written by core, the destination's leaves released after, since a source may be it. `from_bytes` checks
+        // the bytes by 05's one check after copying them, its leaves holding one byte each. False when the allocator
+        // refused.
+        static bool _strings_call(_machine_t *machine, _frame_t *frame, const ir::instruction_t &row, outcome_t *outcome)
+        {
+            const ir::program_t *program = machine->program;
+            const ir::function_t &function = program->functions.data[frame->function];
+            const ir::value_t *operands = function.operands.data + row.first_operand;
+            core::strings_function_t code = static_cast<core::strings_function_t>(row.immediate);
+            uint64_t *destination = _leaf(machine, *frame, row, 0);
+            uint64_t source = *_leaf(machine, *frame, row, 1);
+            if (code == core::strings_function_t::from_bytes)
+            {
+                uint32_t length = _array_length(source);
+                uint64_t made = length == 0 ? 0 : _new_string(machine, length, length);
+                if (length > 0 && made == 0)
+                {
+                    return false;
+                }
+                for (uint32_t index = 0; index < length; index++)
+                {
+                    _bytes(made)[index] = static_cast<uint8_t>(_elements(_array(source))[index]);
+                }
+                bool valid = length == 0 || core::valid_utf8_length(reinterpret_cast<const char *>(_bytes(made)), length) == length;
+                if (!valid)
+                {
+                    _release(machine, made);
+                    made = 0;
+                }
+                ir::type_t optional = _access_type(machine, *frame, row, 0);
+                uint64_t *value = destination + _field_leaf(program, optional, ir::OPTIONAL_PAYLOAD);
+                _release(machine, *value);
+                *value = made;
+                destination[_field_leaf(program, optional, ir::OPTIONAL_PRESENCE)] = valid ? 1 : 0;
+                return true;
+            }
+            if (code == core::strings_function_t::to_bytes)
+            {
+                core::string_view_t text = _view(source);
+                uint64_t made = text.length == 0 ? 0 : _new_array(machine, ir::TYPE_UINT8, text.length, text.length);
+                if (text.length > 0 && made == 0)
+                {
+                    return false;
+                }
+                for (uint32_t index = 0; index < text.length; index++)
+                {
+                    _elements(_array(made))[index] = static_cast<uint8_t>(text.data[index]);
+                }
+                _release_array(machine, *destination);
+                *destination = made;
+                return true;
+            }
+            core::string_view_t text = _view(source);
+            const uint64_t limit = _STRING_LIMIT - 1;
+            core::text_trap_t trap = core::text_trap_t::none;
+            uint64_t size = text.length;
+            uint64_t kept = source;
+            bool same = false;
+            int64_t count = 0;
+            core::text_pad_t pad = {};
+            core::text_parts_t parts = {};
+            core::string_view_t separator = {};
+            bool upper = code == core::strings_function_t::to_upper;
+            switch (code)
+            {
+            case core::strings_function_t::to_upper:
+            case core::strings_function_t::to_lower:
+                same = !core::changes_case(text, upper);
+                break;
+            case core::strings_function_t::repeat:
+                count = static_cast<int32_t>(static_cast<uint32_t>(_read(machine, *frame, operands[0])));
+                trap = core::plan_repeat(text.length, count, limit, &size);
+                same = count == 1;
+                break;
+            case core::strings_function_t::join:
+            {
+                uint32_t length = _array_length(source);
+                const uint64_t *elements = length == 0 ? nullptr : _elements(_array(source));
+                parts = {.holder = elements, .part = _string_part, .count = length};
+                separator = _view(*_leaf(machine, *frame, row, 2));
+                trap = core::plan_join(parts, separator, limit, &size);
+                same = length == 1;
+                kept = same ? elements[0] : 0;
+                break;
+            }
+            case core::strings_function_t::pad_left:
+            case core::strings_function_t::pad_right:
+            {
+                int64_t width = static_cast<int32_t>(static_cast<uint32_t>(_read(machine, *frame, operands[0])));
+                int64_t fill = static_cast<int32_t>(static_cast<uint32_t>(_read(machine, *frame, operands[1])));
+                trap = core::plan_pad(text, width, fill, limit, &pad, &size);
+                same = pad.copies == 0;
+                break;
+            }
+            case core::strings_function_t::from_bytes:
+            case core::strings_function_t::to_bytes:
+                break; // above
+            }
+            if (trap != core::text_trap_t::none)
+            {
+                _trapped(outcome, _text_trap(trap), row.range, frame->function);
+                return true;
+            }
+            uint64_t made = 0;
+            if (same)
+            {
+                made = kept;
+                _retain(made);
+            }
+            else if (size > 0)
+            {
+                made = _new_string(machine, static_cast<uint32_t>(size), static_cast<uint32_t>(size));
+                if (made == 0)
+                {
+                    return false;
+                }
+                char *out = reinterpret_cast<char *>(_bytes(made));
+                if (code == core::strings_function_t::to_upper || code == core::strings_function_t::to_lower)
+                {
+                    core::change_case(text, upper, out);
+                }
+                else if (code == core::strings_function_t::repeat)
+                {
+                    core::write_repeat(text, static_cast<uint64_t>(count), out);
+                }
+                else if (code == core::strings_function_t::join)
+                {
+                    core::write_join(parts, separator, out);
+                }
+                else
+                {
+                    core::write_pad(text, pad, code == core::strings_function_t::pad_left, out);
+                }
+            }
+            _release(machine, *destination);
+            *destination = made;
+            return true;
+        }
+
         unpaid_t unpaid_of(ir::form_t form)
         {
             switch (form)
@@ -3492,6 +3646,7 @@ namespace pyco_script
             case ir::form_t::text:
             case ir::form_t::array_split:
             case ir::form_t::fixed_slice:
+            case ir::form_t::strings_call: // 005-data 10
                 return unpaid_t::allocation;
             case ir::form_t::call:
             case ir::form_t::return_values:
@@ -3926,6 +4081,9 @@ namespace pyco_script
                 }
                 case ir::form_t::trim:
                     ran = _trim(&machine, frame, row, outcome) ? ran : ran_t::refused;
+                    break;
+                case ir::form_t::strings_call:
+                    ran = _strings_call(&machine, frame, row, outcome) ? ran : ran_t::refused;
                     break;
                 case ir::form_t::array_measure:
                 case ir::form_t::array_load:

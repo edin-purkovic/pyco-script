@@ -505,20 +505,25 @@ namespace pyco_script
                     return;
                 }
                 {
-                    // 10's methods by name, and the second string's register where the built-in reads one.
-                    static const char *const NAMES[] = {"text", "contains", "starts_with", "ends_with", "find", "trim"};
+                    // 10's methods and 22's functions by name, and the registers past `b` the built-in reads: a second
+                    // string's, a count's, or a width's and a fill's (005-data 10 R5).
                     uint32_t built_in = static_cast<uint32_t>(built_in_of(instruction));
-                    if (built_in >= PYCO_SCRIPT_COUNT_OF(NAMES))
+                    if (built_in >= BUILT_IN_COUNT)
                     {
                         _text(disassembly, core::text("built-in "));
                         _unsigned(disassembly, built_in);
                         return;
                     }
-                    _text(disassembly, core::text(NAMES[built_in]));
-                    if (built_in_of(instruction) != built_in_t::trim)
+                    _text(disassembly, built_in_name(built_in_of(instruction)));
+                    if (built_in_bytes(built_in_of(instruction)) >= 1)
                     {
                         _text(disassembly, core::text(" "));
                         _register(disassembly, built_in_third(instruction));
+                    }
+                    if (built_in_bytes(built_in_of(instruction)) == 2)
+                    {
+                        _text(disassembly, core::text(", "));
+                        _register(disassembly, built_in_fourth(instruction));
                     }
                 }
                 return;

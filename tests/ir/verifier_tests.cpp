@@ -1205,6 +1205,71 @@ void the_verifier_holds_a_matrix_function_to_its_places(test::context_t *context
     }
 }
 
+// The first `strings_call` of `function` whose function is `code`, or UINT32_MAX.
+static uint32_t _strings_call(const ir::function_t *function, core::strings_function_t code)
+{
+    for (uint32_t index = 0; index < function->instructions.count; index++)
+    {
+        const ir::instruction_t &row = function->instructions.data[index];
+        if (row.opcode == ir::opcode_t::strings_call && row.immediate == static_cast<uint32_t>(code))
+        {
+            return index;
+        }
+    }
+    return UINT32_MAX;
+}
+
+void the_verifier_holds_a_strings_function_to_its_places(test::context_t *context)
+{
+    // 005-data 10 R5: every `strings_call` as built verifies; then each rule refuses one change of a function's code:
+    // past the table's; `to_upper`'s made `to_bytes`'s, its string no []uint8; `from_bytes`' made `to_bytes`'s, its
+    // `?string` no []uint8; `to_bytes`' made `from_bytes`', its []uint8 no `?string`; `join`'s made `to_upper`'s,
+    // three places for two; and `repeat`'s made a padding's, one operand for two.
+    static const char TEXT[] = "import strings\n\nmain :: function() (string, ?string) {\n    bytes := strings.to_bytes(\"hi\")\n"
+                               "    text := strings.to_upper(\"a\") + strings.repeat(\"b\", 2) + strings.join([\"c\", \"d\"], \",\") + strings.pad_left(\"e\", 3, '.')\n"
+                               "    return text, strings.from_bytes(bytes)\n}\n";
+    const char *types = "a strings function's destination, sources or operands are not of its signature's types, or it writes into an optional or an enum";
+    const char *counts = "it has another number of operands, results, accesses or edges than its form";
+    struct trial_t
+    {
+        core::strings_function_t found;
+        uint32_t made;
+        const char *message;
+    };
+    const trial_t TRIALS[] = {
+        {core::strings_function_t::to_upper, static_cast<uint32_t>(core::strings_function_t::to_upper), ""},
+        {core::strings_function_t::to_upper, core::STRINGS_FUNCTION_COUNT, "a strings function past the table's"},
+        {core::strings_function_t::to_upper, static_cast<uint32_t>(core::strings_function_t::to_bytes), types},
+        {core::strings_function_t::from_bytes, static_cast<uint32_t>(core::strings_function_t::to_bytes), types},
+        {core::strings_function_t::to_bytes, static_cast<uint32_t>(core::strings_function_t::from_bytes), types},
+        {core::strings_function_t::join, static_cast<uint32_t>(core::strings_function_t::to_upper), counts},
+        {core::strings_function_t::repeat, static_cast<uint32_t>(core::strings_function_t::pad_left), counts},
+    };
+    for (uint32_t trial = 0; trial < PYCO_SCRIPT_COUNT_OF(TRIALS); trial++)
+    {
+        built_program_t built = {};
+        build_text(context->allocator, TEXT, &built);
+        ir::function_t *function = built.built && built.ir.functions.count == 1 ? &built.ir.functions.data[0] : nullptr;
+        uint32_t found = function != nullptr ? _strings_call(function, TRIALS[trial].found) : UINT32_MAX;
+        if (found != UINT32_MAX)
+        {
+            function->instructions.data[found].immediate = TRIALS[trial].made;
+        }
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        ir::verified_t verified = found != UINT32_MAX ? ir::verify(&built.ir, 0, &message) : ir::verified_t::held;
+        uint32_t at = 0;
+        bool held = found != UINT32_MAX && (trial == 0 ? verified == ir::verified_t::held : verified == ir::verified_t::violated && core::find(core::view(&message), core::text(TRIALS[trial].message), &at));
+        if (!held)
+        {
+            printf("a strings function, trial %u: found %d, verified %u: %.*s\n", trial, found != UINT32_MAX ? 1 : 0, static_cast<uint32_t>(verified), static_cast<int>(message.bytes.count),
+                   reinterpret_cast<const char *>(message.bytes.data));
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        core::destroy(&message.bytes);
+        destroy(&built);
+    }
+}
+
 // AQ294's program: a construction read through a selector, compiled, and the type the checker recorded at the
 // construction's arguments cleared, as a checker that missed it would leave them. The count cleared.
 static uint32_t _unrecorded_suffix(const allocator_t *allocator, built_program_t *built)

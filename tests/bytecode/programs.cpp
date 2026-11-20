@@ -853,6 +853,78 @@ const hand_function_t MATRIX_FUNCTIONS[1] = {
      .code = {MATRIX_CODE, PYCO_SCRIPT_COUNT_OF(MATRIX_CODE)}, .name_range = {}, .modes = {}, .slots = {MATRIX_SLOTS, 3}, .memory_size = 48, .counted_first = 0, .counted_count = 0},
 };
 
+// ---- a strings program (005-data 10 R5) ----------------------------------------------------------------------------
+//
+// Records: 0 a string; 1 the `some` payload holding one; 2 the `?string`, 16 bytes; 3 `[]string`; 4 `[]uint8`. Strings:
+// 0 "ab", 1 ",". Arrays: 0 the `[]string` ["ab", ","], 1 the `[]uint8` [104, 105]. Constants: 0 the string 0, 1 the
+// string 1, 2 array 0, 3 array 1. `main`'s slots, every one counted: s0 a string at 0, s1 one at 8, s2 one at 16, s3
+// the `[]string` at 24, s4 the `[]uint8` at 32, s5 the `?string` at 40, s6 a `[]uint8` at 56. Its words: address_of
+// r0..r6 at 0 to 12; zero s0, s5 and s6 at 14 to 18; copy_constant s1..s4 at 20 to 26; 2 into r7 at 28 and '.' into r8
+// at 30; then a `string_call` of each of 22's functions: `to_upper` of s1 into s0 at 32, `repeat` of s1 by r7 at 34,
+// `join` of s3 by s2 at 36, `pad_left` of s1 to r7 by r8 at 38, `from_bytes` of s4 into s5 at 40, `to_bytes` of s1 into
+// s6 at 42; the return at 44.
+namespace
+{
+    using bytecode::instruction_t;
+    using bytecode::opcode_t;
+    using bytecode::slot_kind_t;
+    using bytecode::type_t;
+
+    const uint32_t STRINGS_HELD[] = {bytecode::RECORD_BASE + 0};
+    const uint32_t STRINGS_SOME[] = {bytecode::RECORD_BASE + 1};
+    const uint32_t STRINGS_TEXT_ELEMENT[] = {bytecode::RECORD_BASE + 0};
+    const uint32_t STRINGS_BYTE_ELEMENT[] = {static_cast<uint32_t>(type_t::uint8)};
+    const hand_record_t STRINGS_RECORDS[] = {{{nullptr, 0}, bytecode::record_kind_t::string},
+                                             {{STRINGS_HELD, 1}},
+                                             {{STRINGS_SOME, 1}, bytecode::record_kind_t::optional},
+                                             {{STRINGS_TEXT_ELEMENT, 1}, bytecode::record_kind_t::array},
+                                             {{STRINGS_BYTE_ELEMENT, 1}, bytecode::record_kind_t::array}};
+    const core::string_view_t STRINGS_TEXTS[] = {core::text("ab"), core::text(",")};
+    // A string's or an array's word: its index plus 1 (rule 1, 06-2b).
+    const uint8_t STRINGS_PART_WORDS[] = {1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t STRINGS_BYTE_VALUES[] = {104, 105};
+    const hand_array_t STRINGS_ARRAYS[] = {{bytecode::RECORD_BASE + 0, 2, {STRINGS_PART_WORDS, 16}}, {static_cast<uint32_t>(type_t::uint8), 2, {STRINGS_BYTE_VALUES, 2}}};
+    const uint8_t STRINGS_FIRST_WORD[] = {1, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t STRINGS_SECOND_WORD[] = {2, 0, 0, 0, 0, 0, 0, 0};
+    const hand_constant_t STRINGS_CONSTANTS[] = {{0, {STRINGS_FIRST_WORD, 8}}, {0, {STRINGS_SECOND_WORD, 8}}, {3, {STRINGS_FIRST_WORD, 8}}, {4, {STRINGS_SECOND_WORD, 8}}};
+    const bytecode::slot_t STRINGS_SLOTS[] = {{slot_kind_t::memory, 0, 0},  {slot_kind_t::memory, 0, 8},  {slot_kind_t::memory, 0, 16}, {slot_kind_t::memory, 3, 24},
+                                              {slot_kind_t::memory, 4, 32}, {slot_kind_t::memory, 2, 40}, {slot_kind_t::memory, 4, 56}};
+    constexpr uint32_t STRINGS_CALL_REPEAT = static_cast<uint32_t>(bytecode::built_in_t::repeat) | 7u << 8;
+    constexpr uint32_t STRINGS_CALL_JOIN = static_cast<uint32_t>(bytecode::built_in_t::join) | 2u << 8;
+    constexpr uint32_t STRINGS_CALL_PAD = static_cast<uint32_t>(bytecode::built_in_t::pad_left) | 7u << 8 | 8u << 16;
+    const instruction_t STRINGS_CODE[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 8},
+        {.opcode = opcode_t::address_of, .a = 2, .b = 0, .c = 0, .d = 0, .word = 16},
+        {.opcode = opcode_t::address_of, .a = 3, .b = 0, .c = 0, .d = 0, .word = 24},
+        {.opcode = opcode_t::address_of, .a = 4, .b = 0, .c = 0, .d = 0, .word = 32},
+        {.opcode = opcode_t::address_of, .a = 5, .b = 0, .c = 0, .d = 0, .word = 40},
+        {.opcode = opcode_t::address_of, .a = 6, .b = 0, .c = 0, .d = 0, .word = 56},
+        {.opcode = opcode_t::zero, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0u << 8},
+        {.opcode = opcode_t::zero, .a = 5, .b = 0, .c = 0, .d = 0, .word = 2u << 8},
+        {.opcode = opcode_t::zero, .a = 6, .b = 0, .c = 0, .d = 0, .word = 4u << 8},
+        {.opcode = opcode_t::copy_constant, .a = 1, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::copy_constant, .a = 2, .b = 0, .c = 0, .d = 0, .word = 1},
+        {.opcode = opcode_t::copy_constant, .a = 3, .b = 0, .c = 0, .d = 0, .word = 2},
+        {.opcode = opcode_t::copy_constant, .a = 4, .b = 0, .c = 0, .d = 0, .word = 3},
+        {.opcode = opcode_t::load_immediate, .a = 7, .b = static_cast<uint8_t>(type_t::int32), .c = 0, .d = 0, .word = 2},
+        {.opcode = opcode_t::load_immediate, .a = 8, .b = static_cast<uint8_t>(type_t::int32), .c = 0, .d = 0, .word = '.'},
+        {.opcode = opcode_t::string_call, .a = 0, .b = 1, .c = 0, .d = 0, .word = static_cast<uint32_t>(bytecode::built_in_t::to_upper)},
+        {.opcode = opcode_t::string_call, .a = 0, .b = 1, .c = 0, .d = 0, .word = STRINGS_CALL_REPEAT},
+        {.opcode = opcode_t::string_call, .a = 0, .b = 3, .c = 0, .d = 0, .word = STRINGS_CALL_JOIN},
+        {.opcode = opcode_t::string_call, .a = 0, .b = 1, .c = 0, .d = 0, .word = STRINGS_CALL_PAD},
+        {.opcode = opcode_t::string_call, .a = 5, .b = 4, .c = 0, .d = 0, .word = static_cast<uint32_t>(bytecode::built_in_t::from_bytes)},
+        {.opcode = opcode_t::string_call, .a = 6, .b = 1, .c = 0, .d = 0, .word = static_cast<uint32_t>(bytecode::built_in_t::to_bytes)},
+        {.opcode = opcode_t::return_values, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+    };
+} // namespace
+
+const hand_memory_t STRINGS_MEMORY = {{STRINGS_RECORDS, 5}, {STRINGS_CONSTANTS, 4}, {STRINGS_TEXTS, 2}, {}, {}, {STRINGS_ARRAYS, 2}};
+const hand_function_t STRINGS_FUNCTIONS[1] = {
+    {.name = "main", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 9, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {STRINGS_CODE, PYCO_SCRIPT_COUNT_OF(STRINGS_CODE)}, .name_range = {}, .modes = {}, .slots = {STRINGS_SLOTS, 7}, .memory_size = 64, .counted_first = 0, .counted_count = 7},
+};
+
 // ---- a fixed program (005/06-2b) ------------------------------------------------------------------------------------
 
 // s0 a `[4]int32` at 0, s1 a `point` at 16, s2 a `[3]point` at 24, s3 a `[]int32` at 48, counted. `main`: s0 zeroed, 7

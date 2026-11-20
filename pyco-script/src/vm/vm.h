@@ -141,6 +141,8 @@ namespace pyco_script
         // How many times each row of the opcode table was dispatched, by every context of the process, by
         // bytecode::opcode_t (plans/003 10 R5): the coverage preset's alone, which the test runner writes out at exit.
         core::view_t<const uint64_t> code_counts();
+        // And each `string_call` built-in's, by bytecode::built_in_t (005-data 10 R5).
+        core::view_t<const uint64_t> built_in_counts();
 #endif
 
         enum class ran_t : uint32_t

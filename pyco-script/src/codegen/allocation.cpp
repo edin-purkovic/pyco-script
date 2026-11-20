@@ -289,7 +289,7 @@ namespace pyco_script
         {
             return form == ir::form_t::copy || form == ir::form_t::copy_constant || form == ir::form_t::zero || form == ir::form_t::compare || form == ir::form_t::call || form == ir::form_t::make_case ||
                    form == ir::form_t::unpack_case || form == ir::form_t::append || form == ir::form_t::join || form == ir::form_t::measure || form == ir::form_t::byte || form == ir::form_t::slice ||
-                   form == ir::form_t::decode || form == ir::form_t::move || form == ir::form_t::text || form == ir::form_t::find || form == ir::form_t::trim || form == ir::form_t::trap_message ||
+                   form == ir::form_t::decode || form == ir::form_t::move || form == ir::form_t::text || form == ir::form_t::find || form == ir::form_t::trim || form == ir::form_t::strings_call || form == ir::form_t::trap_message ||
                    form == ir::form_t::array_measure || form == ir::form_t::array_load || form == ir::form_t::array_store || form == ir::form_t::array_push || form == ir::form_t::array_pop || form == ir::form_t::array_slice ||
                    form == ir::form_t::array_record_load || form == ir::form_t::array_record_store || form == ir::form_t::array_record_push || form == ir::form_t::array_record_pop || form == ir::form_t::array_split ||
                    form == ir::form_t::fixed_load || form == ir::form_t::fixed_store || form == ir::form_t::fixed_record_load || form == ir::form_t::fixed_record_store || form == ir::form_t::fixed_fill ||
@@ -988,7 +988,8 @@ namespace pyco_script
                     case ir::form_t::map_call:
                     case ir::form_t::map_measure:
                     case ir::form_t::span_call:
-                    case ir::form_t::vector_call: // a scalar form's value (005/08)
+                    case ir::form_t::vector_call:  // a scalar form's value (005/08)
+                    case ir::form_t::strings_call: // `repeat`'s count, a padding's width and fill (005-data 10)
                         // A string's offsets in registers, a constant loaded into one (005/05), and a text write's
                         // scalar value (R27).
                         for (uint32_t slot = 0; slot < row.operand_count; slot++)
@@ -1740,6 +1741,7 @@ namespace pyco_script
             case ir::opcode_t::string_join:
             case ir::opcode_t::string_slice:
             case ir::opcode_t::string_text:
+            case ir::opcode_t::strings_call:
             case ir::opcode_t::array_slice:
             case ir::opcode_t::array_load_record:
             case ir::opcode_t::array_split:

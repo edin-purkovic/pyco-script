@@ -2573,7 +2573,8 @@ static bool _mutate_text(const bytecode::program_t *program, uint8_t *block, tes
     default:
         break;
     }
-    // A text write's second word: its built-in past the table's, or its format past the formats.
+    // A `string_call`'s second word: its built-in past the table's (any row's, 22's among them, 005-data 10 R5), a text
+    // write's format past the formats, or a method's or a `strings` function's stray bit.
     instruction_t instruction = {};
     for (uint32_t function = 0; function < bytecode::function_count(program); function++)
     {
@@ -2584,7 +2585,7 @@ static bool _mutate_text(const bytecode::program_t *program, uint8_t *block, tes
         {
             bool text = at_hand.opcode == bytecode::opcode_t::string_call && bytecode::built_in_of(at_hand) == bytecode::built_in_t::text;
             bool method = at_hand.opcode == bytecode::opcode_t::string_call && !text;
-            if ((kind == 8 ? method : text) && test::below(random, ++found) == 0)
+            if ((kind == 8 ? method : kind == 6 ? text || method : text) && test::below(random, ++found) == 0)
             {
                 offset = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(shown.code.data + at + 1) - program->block);
                 instruction = at_hand;
@@ -2595,8 +2596,10 @@ static bool _mutate_text(const bytecode::program_t *program, uint8_t *block, tes
     {
         return false;
     }
-    // A method's stray bit past what its built-in reads: above its byte for `trim`, above its third register else.
-    uint32_t stray = bytecode::built_in_of(instruction) == bytecode::built_in_t::trim ? 1u << 8 : 1u << 16;
+    // A stray bit just past what its built-in reads (bytecode::built_in_bytes): above its byte for `trim` and a
+    // function of one place, above its third register for a search, `repeat` or `join`, above a padding's fill. Only
+    // kind 8's methods take it: `text` reads three bytes, so its shift would be 32 (005-10-1, UBSan on sanitize).
+    uint32_t stray = kind == 8 ? 1u << (8 * (1 + bytecode::built_in_bytes(bytecode::built_in_of(instruction)))) : 0;
     uint32_t word = kind == 6 ? (instruction.word & ~0xFFu) | bytecode::BUILT_IN_COUNT : kind == 7 ? static_cast<uint32_t>(bytecode::built_in_t::text) | bytecode::text_format_count(program) << 8 : instruction.word | stray;
     _set_word(block, offset, word, change);
     change->expected = bytecode::rule_t::built_in;

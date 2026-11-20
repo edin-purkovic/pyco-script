@@ -135,6 +135,12 @@ PYCO_SCRIPT_OPERATION(string_next, "string_next", decode, none, TRAP_INDEX_OUT_O
 // A value's text form appended to a string (R25, R27): the text type the immediate names walks the value, scalars
 // written by core's formatter by the instruction's specifier. Past R1's bound, or refused, `out_of_memory`.
 PYCO_SCRIPT_OPERATION(string_text, "string_text", text, none, TRAP_OUT_OF_MEMORY, none)
+// 22's `strings` functions (005-data 10 R5), core's routines on bytes, the function (core::strings_function_t) the
+// immediate: the destination written whole, then the sources; `repeat`'s count, and a padding's width and fill, `int32`
+// operands. A count below zero traps `negative_count` before its size, a `fill` that is no Unicode scalar value
+// `conversion_out_of_range` whether or not padding is needed, and a result past R1's bound, or one refused,
+// `out_of_memory`.
+PYCO_SCRIPT_OPERATION(strings_call, "strings_call", strings_call, none, TRAP_NEGATIVE_COUNT | TRAP_CONVERSION_OUT_OF_RANGE | TRAP_OUT_OF_MEMORY, none)
 // A dynamic array's slot (005/06 R1, R4, R5, R16): one counted leaf, read and written by these, by `copy`,
 // `copy_constant`, `zero` and `move` (whole, or as a record's field), and compared element by element by
 // `equal_structures`. An index is an operand of any integer type, compared in full, so a negative one is outside. Each

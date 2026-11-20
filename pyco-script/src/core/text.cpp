@@ -272,6 +272,132 @@ namespace pyco_script
             return count;
         }
 
+        // ---- 22's `strings` module ----------------------------------------------------------------------------------
+
+        static bool _changes(char byte, bool upper)
+        {
+            return upper ? (byte >= 'a' && byte <= 'z') : (byte >= 'A' && byte <= 'Z');
+        }
+
+        bool changes_case(string_view_t text, bool upper)
+        {
+            for (uint32_t index = 0; index < text.length; index++)
+            {
+                if (_changes(text.data[index], upper))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        void change_case(string_view_t text, bool upper, char *out)
+        {
+            // ASCII's letters differ from their other case by 0x20 alone; a multi-byte character's bytes are 0x80 and
+            // above, so none of them is a letter here.
+            for (uint32_t index = 0; index < text.length; index++)
+            {
+                char byte = text.data[index];
+                out[index] = _changes(byte, upper) ? static_cast<char>(byte ^ 0x20) : byte;
+            }
+        }
+
+        text_trap_t plan_repeat(uint64_t length, int64_t count, uint64_t limit, uint64_t *size)
+        {
+            if (count < 0)
+            {
+                return text_trap_t::negative_count;
+            }
+            uint64_t copies = static_cast<uint64_t>(count);
+            if (length != 0 && copies > limit / length)
+            {
+                return text_trap_t::out_of_memory;
+            }
+            *size = length * copies;
+            return text_trap_t::none;
+        }
+
+        void write_repeat(string_view_t text, uint64_t count, char *out)
+        {
+            for (uint64_t copy = 0; copy < count && text.length != 0; copy++)
+            {
+                memcpy(out + copy * text.length, text.data, text.length);
+            }
+        }
+
+        text_trap_t plan_join(const text_parts_t &parts, string_view_t separator, uint64_t limit, uint64_t *size)
+        {
+            // At most 2^31 parts, each and the separator under 2^31 bytes: the sum stays under 2^63.
+            uint64_t total = 0;
+            for (uint32_t index = 0; index < parts.count; index++)
+            {
+                total += parts.part(parts.holder, index).length + (index > 0 ? separator.length : 0);
+            }
+            if (total > limit)
+            {
+                return text_trap_t::out_of_memory;
+            }
+            *size = total;
+            return text_trap_t::none;
+        }
+
+        void write_join(const text_parts_t &parts, string_view_t separator, char *out)
+        {
+            uint64_t at = 0;
+            for (uint32_t index = 0; index < parts.count; index++)
+            {
+                if (index > 0 && separator.length != 0)
+                {
+                    memcpy(out + at, separator.data, separator.length);
+                    at += separator.length;
+                }
+                string_view_t part = parts.part(parts.holder, index);
+                if (part.length != 0)
+                {
+                    memcpy(out + at, part.data, part.length);
+                    at += part.length;
+                }
+            }
+        }
+
+        text_trap_t plan_pad(string_view_t text, int64_t width, int64_t fill, uint64_t limit, text_pad_t *pad, uint64_t *size)
+        {
+            *pad = {};
+            // The fill first (R4): a scalar value, U+0000 to U+10FFFF but the surrogates, which encode_utf8 refuses.
+            pad->fill_bytes = fill >= 0 && fill <= 0x10FFFF ? encode_utf8(static_cast<uint32_t>(fill), pad->fill) : 0;
+            if (pad->fill_bytes == 0)
+            {
+                return text_trap_t::conversion_out_of_range;
+            }
+            uint64_t points = count_code_points(text);
+            pad->copies = width > 0 && static_cast<uint64_t>(width) > points ? static_cast<uint64_t>(width) - points : 0;
+            if (text.length > limit || pad->copies > (limit - text.length) / pad->fill_bytes)
+            {
+                return text_trap_t::out_of_memory;
+            }
+            *size = text.length + pad->copies * pad->fill_bytes;
+            return text_trap_t::none;
+        }
+
+        void write_pad(string_view_t text, const text_pad_t &pad, bool left, char *out)
+        {
+            uint64_t at = 0;
+            if (!left && text.length != 0)
+            {
+                memcpy(out, text.data, text.length);
+                at = text.length;
+            }
+            for (uint64_t copy = 0; copy < pad.copies; copy++)
+            {
+                memcpy(out + at, pad.fill, pad.fill_bytes);
+                at += pad.fill_bytes;
+            }
+            if (left && text.length != 0)
+            {
+                memcpy(out + at, text.data, text.length);
+            }
+        }
+
         // ---- the builder --------------------------------------------------------------------------------------------
 
         // Room for `length` more bytes, growing by doubling; false, with nothing changed, when that can't be had.

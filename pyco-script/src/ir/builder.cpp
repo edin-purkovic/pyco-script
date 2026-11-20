@@ -5588,6 +5588,9 @@ namespace pyco_script
 #include "../semantic/math.inc"
 #undef PYCO_SCRIPT_MATH_FUNCTION
 #undef PYCO_SCRIPT_MATH_CONSTANT
+#define PYCO_SCRIPT_STRINGS_FUNCTION(name, kind, parameters, result, signature) case semantic::built_in_t::strings_##name: // `_strings` builds these
+#include "../semantic/strings.inc"
+#undef PYCO_SCRIPT_STRINGS_FUNCTION
                 break;
             }
             PYCO_SCRIPT_ASSERT(false, "a scalar function");
@@ -7537,6 +7540,76 @@ namespace pyco_script
             return {{0}, 1, places[0].slot, nullptr};
         }
 
+        // A `strings` function's code (core::strings_function_t), by its built-in: 10-1's eight; the parsers are
+        // 10-2's, which the checker ends `unsupported` until then (R9).
+        static core::strings_function_t _strings_function(semantic::built_in_t built_in)
+        {
+            switch (built_in)
+            {
+            case semantic::built_in_t::strings_to_upper:
+                return core::strings_function_t::to_upper;
+            case semantic::built_in_t::strings_to_lower:
+                return core::strings_function_t::to_lower;
+            case semantic::built_in_t::strings_repeat:
+                return core::strings_function_t::repeat;
+            case semantic::built_in_t::strings_join:
+                return core::strings_function_t::join;
+            case semantic::built_in_t::strings_pad_left:
+                return core::strings_function_t::pad_left;
+            case semantic::built_in_t::strings_pad_right:
+                return core::strings_function_t::pad_right;
+            case semantic::built_in_t::strings_from_bytes:
+                return core::strings_function_t::from_bytes;
+            case semantic::built_in_t::strings_to_bytes:
+                return core::strings_function_t::to_bytes;
+            default:
+                PYCO_SCRIPT_ASSERT(false, "a strings function 10-1 builds");
+                return core::strings_function_t::to_upper;
+            }
+        }
+
+        // A `strings` call (22, 005-data 10 R5): one `strings_call` on its arguments' places, `repeat`'s count and a
+        // padding's width and fill its operands, read in order, into the declaration's slot it is built in or a
+        // temporary of its result's type. A place read after a later argument that may change it is kept first (04's
+        // order, 005/01 R5, AQ281).
+        PYCO_SCRIPT_NOINLINE static _values_t _strings_values(_builder_t *builder, uint32_t node, semantic::built_in_t built_in, uint32_t suffix)
+        {
+            _place_t destination = builder->destination;
+            builder->destination = _no_place(builder);
+            type_t type = _suffix_type(builder, node, suffix);
+            uint32_t count = _count(builder, suffix);
+            source::range_t range = _range(builder, node);
+            range.end = _range(builder, suffix).end;
+            _place_t places[3] = {_no_place(builder), _no_place(builder), _no_place(builder)};
+            value_t operands[2] = {};
+            uint32_t place_count = 1;
+            uint32_t operand_count = 0;
+            for (uint32_t index = 0; index < count && !_stopped(builder); index++)
+            {
+                uint32_t argument = _argument_node(builder, _child(builder, suffix, index));
+                type_t given = _type(builder, argument);
+                if (is_scalar(given))
+                {
+                    if (operand_count < 2)
+                    {
+                        operands[operand_count++] = _value(builder, argument);
+                    }
+                }
+                else if (place_count < 3)
+                {
+                    _place_t place = _place(builder, argument);
+                    places[place_count++] = _later_changes(builder, suffix, index + 1, count) ? _kept(builder, place, given, range) : place;
+                }
+            }
+            if (_stopped(builder))
+            {
+                return {{0}, 1, 0, nullptr};
+            }
+            places[0] = destination.slot != 0 ? destination : _temporary(builder, type);
+            _emit_places(builder, opcode_t::strings_call, operands, operand_count, nullptr, 0, static_cast<uint32_t>(_strings_function(built_in)), range, places, place_count);
+            return {{0}, 1, places[0].slot, nullptr};
+        }
+
         // A `math` call: on scalars, one operation on its arguments' values; on a float vector or a `quat`, one on
         // their places, a scalar standing for a vector (U3) made one of its value first, as `clamp`'s bounds are
         // (`_vector_operand`). Never lowered here: a target maps each operation or lowers it itself (D2).
@@ -7784,6 +7857,10 @@ namespace pyco_script
                 if (semantic::is_math_function(built_in))
                 {
                     return _math_values(builder, node, built_in, suffix); // 21's (09)
+                }
+                if (semantic::is_strings_function(built_in))
+                {
+                    return _strings_values(builder, node, built_in, suffix); // 22's (10)
                 }
                 if (is_vector(builder->ir, _suffix_type(builder, node, suffix)))
                 {

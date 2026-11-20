@@ -5984,6 +5984,7 @@ namespace pyco_script
         // type; then the text appended as an append does, `out_of_memory` past R1's bound. False when the allocator
         // refused.
         static bool _string_search(_machine_t *machine, uint64_t *registers, uint8_t *shadows, const instruction_t &instruction);
+        static bool _strings_row(_machine_t *machine, outcome_t *outcome, const _frame_t *frame, uint64_t *registers, uint8_t *shadows, const instruction_t &instruction, uint32_t at);
 
         static bool _string_call(_machine_t *machine, outcome_t *outcome, const _frame_t *frame, uint64_t *registers, uint8_t *shadows, const instruction_t &instruction, uint32_t at)
         {
@@ -5992,6 +5993,10 @@ namespace pyco_script
             if (!_assumed(machine, assumption_t::operands, static_cast<uint32_t>(bytecode::built_in_of(instruction)) < bytecode::BUILT_IN_COUNT))
             {
                 return true;
+            }
+            if (bytecode::is_strings_built_in(bytecode::built_in_of(instruction)))
+            {
+                return _strings_row(machine, outcome, frame, registers, shadows, instruction, at); // 22's (005-data 10)
             }
             if (bytecode::built_in_of(instruction) != bytecode::built_in_t::text)
             {
@@ -6175,6 +6180,261 @@ namespace pyco_script
             if (taken > 0)
             {
                 memcpy(machine->texts.data[made - 1].bytes.data, texts[0].data + first, taken);
+            }
+            _store_text(machine, target.bytes, made);
+            *target.written = 1;
+            return true;
+        }
+
+        // ---- 22's `strings` functions (plans/005-data 10 R4, R5) ----------------------------------------------------
+
+        // A []string's part, by its index, as core's `join` reads it: its elements' words, each a string's entry.
+        struct _parts_t
+        {
+            _machine_t *machine;
+            const uint8_t *elements;
+        };
+
+        static core::string_view_t _evaluated_part(const void *holder, uint32_t index)
+        {
+            const auto *parts = static_cast<const _parts_t *>(holder);
+            uint64_t word = 0;
+            memcpy(&word, parts->elements + uint64_t{index} * sizeof(word), sizeof(word));
+            _text_t *text = nullptr;
+            PYCO_SCRIPT_UNUSED(_text_of(parts->machine, word, &text)); // each was found live before
+            return {.data = reinterpret_cast<const char *>(_bytes_of(text)), .length = _length_of(text)};
+        }
+
+        // Whether a record is a string's, by its type word as an element or a field: RECORD_BASE plus its record.
+        static bool _is_string_word(const _machine_t *machine, uint32_t word)
+        {
+            return word >= bytecode::RECORD_BASE && word - bytecode::RECORD_BASE < machine->layouts.count && bytecode::record(machine->program, word - bytecode::RECORD_BASE).kind == bytecode::record_kind_t::string;
+        }
+
+        // A `string_call` of one of 22's functions (005-data 10 R5): its unused bits zero; `a` a mutable reference to
+        // the slot it writes whole, of its result's record (a string's, a `?string`'s, a []uint8's), `b` a live
+        // reference to its source (a string's, `join`'s []string's, `from_bytes`' []uint8's), `join`'s `c` one to a
+        // string, `repeat`'s count and a padding's width and fill int32 registers; then core's routine, as every engine
+        // runs it (N11), its trap before anything is made, and the slot written whole, what it held released after.
+        // False when the allocator refused.
+        static bool _strings_row(_machine_t *machine, outcome_t *outcome, const _frame_t *frame, uint64_t *registers, uint8_t *shadows, const instruction_t &instruction, uint32_t at)
+        {
+            const bytecode::program_t *program = machine->program;
+            bytecode::built_in_t built_in = bytecode::built_in_of(instruction);
+            core::strings_function_t code = bytecode::strings_function_of(built_in);
+            uint32_t bytes = bytecode::built_in_bytes(built_in);
+            if (!_assumed(machine, assumption_t::operands, (instruction.word >> (8 * (1 + bytes))) == 0))
+            {
+                return true;
+            }
+            // The scalars: `repeat`'s count in c, a padding's width in c and fill in d, each an int32's register.
+            uint8_t scalars[2] = {bytecode::built_in_third(instruction), bytecode::built_in_fourth(instruction)};
+            uint32_t scalar_count = bytecode::built_in_third_is_reference(built_in) ? 0 : bytes;
+            for (uint32_t index = 0; index < scalar_count; index++)
+            {
+                uint8_t shadow = shadows[scalars[index]];
+                if (!_assumed(machine, assumption_t::types, _is_set(shadow) && bytecode::set_within(_set_of(shadow), bytecode::type_t::int32)))
+                {
+                    return true;
+                }
+            }
+            // The sources: b, and `join`'s separator in c, live and written, of their records.
+            uint8_t sources[2] = {instruction.b, bytecode::built_in_third(instruction)};
+            uint32_t source_count = code == core::strings_function_t::join ? 2 : 1;
+            uint64_t words[2] = {};
+            for (uint32_t index = 0; index < source_count; index++)
+            {
+                _referred_t referred = {};
+                bool live = _is_reference(shadows[sources[index]]) && _resolve(machine, registers[sources[index]], &referred);
+                bytecode::record_t record = live ? bytecode::record(program, referred.record) : bytecode::record_t{};
+                bool fits = record.kind == bytecode::record_kind_t::string;
+                if (index == 0 && code == core::strings_function_t::join)
+                {
+                    fits = record.kind == bytecode::record_kind_t::array && _is_string_word(machine, record.fields.data[0]);
+                }
+                else if (index == 0 && code == core::strings_function_t::from_bytes)
+                {
+                    fits = record.kind == bytecode::record_kind_t::array && record.fields.data[0] == static_cast<uint32_t>(bytecode::type_t::uint8);
+                }
+                if (!_assumed(machine, assumption_t::memory, live && fits && *referred.written != 0))
+                {
+                    return true;
+                }
+                memcpy(&words[index], referred.bytes, sizeof(uint64_t));
+            }
+            // The slot a writes whole: a mutable reference to a string's, a `?string`'s or a []uint8's record.
+            _referred_t target = {};
+            bool live = shadows[instruction.a] == _MUTABLE && _resolve(machine, registers[instruction.a], &target);
+            bytecode::record_t record = live ? bytecode::record(program, target.record) : bytecode::record_t{};
+            bool fits = record.kind == bytecode::record_kind_t::string;
+            if (code == core::strings_function_t::from_bytes)
+            {
+                bytecode::record_t payload = record.kind == bytecode::record_kind_t::optional ? bytecode::record(program, _payload_of(machine, target.record)) : bytecode::record_t{};
+                fits = record.kind == bytecode::record_kind_t::optional && payload.fields.count == 1 && _is_string_word(machine, payload.fields.data[0]);
+            }
+            else if (code == core::strings_function_t::to_bytes)
+            {
+                fits = record.kind == bytecode::record_kind_t::array && record.fields.data[0] == static_cast<uint32_t>(bytecode::type_t::uint8);
+            }
+            if (!_assumed(machine, assumption_t::memory, live && fits && (*target.written != 0 || !target.field)))
+            {
+                return true;
+            }
+            uint64_t old = 0;
+            memcpy(&old, target.bytes, sizeof(old));
+            if (code == core::strings_function_t::from_bytes || code == core::strings_function_t::to_bytes)
+            {
+                // A copy each, paid by its bytes; `from_bytes` none for bytes that are not UTF-8, by 05's one check.
+                _array_t *array = nullptr;
+                _text_t *text = nullptr;
+                if (code == core::strings_function_t::from_bytes ? !_array_of(machine, words[0], &array) : !_text_of(machine, words[0], &text))
+                {
+                    return true;
+                }
+                uint32_t length = code == core::strings_function_t::from_bytes ? _length_of(array) : _length_of(text);
+                if (!_pay(machine, unpaid_class_t::copied, length))
+                {
+                    return false;
+                }
+                if (code == core::strings_function_t::to_bytes)
+                {
+                    uint64_t made = length == 0 ? 0 : _new_array(machine, static_cast<uint32_t>(bytecode::type_t::uint8), length, length);
+                    if (length > 0 && made == 0)
+                    {
+                        return false;
+                    }
+                    if (made != 0)
+                    {
+                        memcpy(machine->arrays.data[made - 1].bytes.data, _bytes_of(text), length);
+                    }
+                    memcpy(target.bytes, &made, sizeof(made));
+                    *target.written = 1;
+                    PYCO_SCRIPT_UNUSED(_release_array(machine, old)); // a broken assumption is the machine's, kept there
+                    return true;
+                }
+                const uint8_t *data = _elements_of(machine, array);
+                bool valid = length == 0 || core::valid_utf8_length(reinterpret_cast<const char *>(data), length) == length;
+                uint64_t made = valid && length > 0 ? _new_text(machine, length) : 0;
+                if (valid && length > 0 && made == 0)
+                {
+                    return false;
+                }
+                if (made != 0)
+                {
+                    memcpy(machine->texts.data[made - 1].bytes.data, data, length);
+                }
+                memset(target.bytes, 0, _record_size(machine, target.record));
+                memcpy(target.bytes, &made, sizeof(made));
+                target.bytes[_presence_of(machine, target.record)] = valid ? 1 : 0;
+                *target.written = 1;
+                _release_text(machine, old);
+                return true;
+            }
+            _text_t *source = nullptr;
+            _array_t *parts_array = nullptr;
+            if (code == core::strings_function_t::join ? !_array_of(machine, words[0], &parts_array) : !_text_of(machine, words[0], &source))
+            {
+                return true;
+            }
+            core::string_view_t text = {.data = reinterpret_cast<const char *>(_bytes_of(source)), .length = _length_of(source)};
+            _parts_t held = {.machine = machine, .elements = _elements_of(machine, parts_array)};
+            core::text_parts_t parts = {.holder = &held, .part = _evaluated_part, .count = _length_of(parts_array)};
+            core::string_view_t separator = {};
+            if (code == core::strings_function_t::join)
+            {
+                // Each part and the separator live strings of the run's or the program's.
+                _text_t *found = nullptr;
+                for (uint32_t index = 0; index < parts.count; index++)
+                {
+                    uint64_t word = 0;
+                    memcpy(&word, held.elements + uint64_t{index} * sizeof(word), sizeof(word));
+                    if (!_text_of(machine, word, &found))
+                    {
+                        return true;
+                    }
+                }
+                if (!_text_of(machine, words[1], &found))
+                {
+                    return true;
+                }
+                separator = {.data = reinterpret_cast<const char *>(_bytes_of(found)), .length = _length_of(found)};
+            }
+            core::text_trap_t trap = core::text_trap_t::none;
+            uint64_t size = text.length;
+            uint64_t kept = words[0];
+            bool same = false;
+            int64_t count = 0;
+            core::text_pad_t pad = {};
+            bool upper = code == core::strings_function_t::to_upper;
+            switch (code)
+            {
+            case core::strings_function_t::to_upper:
+            case core::strings_function_t::to_lower:
+                same = !core::changes_case(text, upper);
+                break;
+            case core::strings_function_t::repeat:
+                count = static_cast<int32_t>(static_cast<uint32_t>(registers[scalars[0]]));
+                trap = core::plan_repeat(text.length, count, bytecode::STRING_BYTES_MAXIMUM, &size);
+                same = count == 1;
+                break;
+            case core::strings_function_t::join:
+                trap = core::plan_join(parts, separator, bytecode::STRING_BYTES_MAXIMUM, &size);
+                same = parts.count == 1;
+                if (same)
+                {
+                    memcpy(&kept, held.elements, sizeof(kept));
+                }
+                break;
+            case core::strings_function_t::pad_left:
+            case core::strings_function_t::pad_right:
+                trap = core::plan_pad(text, static_cast<int32_t>(static_cast<uint32_t>(registers[scalars[0]])), static_cast<int32_t>(static_cast<uint32_t>(registers[scalars[1]])), bytecode::STRING_BYTES_MAXIMUM, &pad, &size);
+                same = pad.copies == 0;
+                break;
+            case core::strings_function_t::from_bytes:
+            case core::strings_function_t::to_bytes:
+                break; // above
+            }
+            if (trap != core::text_trap_t::none)
+            {
+                bytecode::trap_t trapped = trap == core::text_trap_t::negative_count ? bytecode::trap_t::negative_count : trap == core::text_trap_t::conversion_out_of_range ? bytecode::trap_t::conversion_out_of_range : bytecode::trap_t::out_of_memory;
+                _trapped(machine, outcome, trapped, frame->function, at, false);
+                return true;
+            }
+            // The text read and the result written, paid by their bytes.
+            if (!_pay(machine, unpaid_class_t::copied, uint64_t{text.length} + (same ? 0 : size)))
+            {
+                return false;
+            }
+            uint64_t made = 0;
+            if (same)
+            {
+                made = kept;
+                _retain_text(machine, made);
+            }
+            else if (size > 0)
+            {
+                made = _new_text(machine, static_cast<uint32_t>(size));
+                if (made == 0)
+                {
+                    return false;
+                }
+                char *out = reinterpret_cast<char *>(machine->texts.data[made - 1].bytes.data);
+                if (code == core::strings_function_t::to_upper || code == core::strings_function_t::to_lower)
+                {
+                    core::change_case(text, upper, out);
+                }
+                else if (code == core::strings_function_t::repeat)
+                {
+                    core::write_repeat(text, static_cast<uint64_t>(count), out);
+                }
+                else if (code == core::strings_function_t::join)
+                {
+                    core::write_join(parts, separator, out);
+                }
+                else
+                {
+                    core::write_pad(text, pad, code == core::strings_function_t::pad_left, out);
+                }
             }
             _store_text(machine, target.bytes, made);
             *target.written = 1;
@@ -7542,6 +7802,15 @@ namespace pyco_script
                 return unpaid_t::pattern;
             case bytecode::built_in_t::trim:
                 return unpaid_t::text;
+            case bytecode::built_in_t::to_upper:
+            case bytecode::built_in_t::to_lower:
+            case bytecode::built_in_t::repeat:
+            case bytecode::built_in_t::join:
+            case bytecode::built_in_t::pad_left:
+            case bytecode::built_in_t::pad_right:
+            case bytecode::built_in_t::from_bytes:
+            case bytecode::built_in_t::to_bytes:
+                return unpaid_t::allocation; // 22's, paid by their bytes (005-data 10)
             }
             return unpaid_t::unlisted;
         }

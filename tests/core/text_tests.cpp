@@ -649,3 +649,135 @@ void string_search_grows_linearly(test::context_t *context)
     const char *name = "find_bytes of a near-miss needle";
     PYCO_SCRIPT_CHECK(context, test::grows_linearly(context, &name, 1, _measure_find, nullptr, 1u << 24));
 }
+
+// ---- cases: 22's `strings` module (plans/005-data 10 R4) ------------------------------------------------------------
+
+static core::string_view_t _listed_part(const void *holder, uint32_t index)
+{
+    return static_cast<const core::string_view_t *>(holder)[index];
+}
+
+// Each routine's result for a text, as 22's table and R4 give it, into a buffer of the planned size.
+static bool _cased(const char *text, bool upper, const char *wanted)
+{
+    char out[64] = {};
+    core::string_view_t view = core::text(text);
+    core::change_case(view, upper, out);
+    return core::equal({.data = out, .length = view.length}, core::text(wanted)) && core::changes_case(view, upper) == !core::equal(view, core::text(wanted));
+}
+
+static bool _repeated(const char *text, int64_t count, const char *wanted)
+{
+    char out[64] = {};
+    uint64_t size = 0;
+    core::string_view_t view = core::text(text);
+    if (core::plan_repeat(view.length, count, sizeof(out), &size) != core::text_trap_t::none)
+    {
+        return false;
+    }
+    core::write_repeat(view, static_cast<uint64_t>(count), out);
+    return core::equal({.data = out, .length = static_cast<uint32_t>(size)}, core::text(wanted));
+}
+
+static bool _joined(const core::string_view_t *parts, uint32_t count, const char *separator, const char *wanted)
+{
+    char out[64] = {};
+    uint64_t size = 0;
+    core::text_parts_t listed = {.holder = parts, .part = _listed_part, .count = count};
+    if (core::plan_join(listed, core::text(separator), sizeof(out), &size) != core::text_trap_t::none)
+    {
+        return false;
+    }
+    core::write_join(listed, core::text(separator), out);
+    return core::equal({.data = out, .length = static_cast<uint32_t>(size)}, core::text(wanted));
+}
+
+static bool _padded(const char *text, int64_t width, int64_t fill, bool left, const char *wanted)
+{
+    char out[64] = {};
+    uint64_t size = 0;
+    core::text_pad_t pad = {};
+    core::string_view_t view = core::text(text);
+    if (core::plan_pad(view, width, fill, sizeof(out), &pad, &size) != core::text_trap_t::none)
+    {
+        return false;
+    }
+    core::write_pad(view, pad, left, out);
+    return core::equal({.data = out, .length = static_cast<uint32_t>(size)}, core::text(wanted)) && (pad.copies == 0) == core::equal(view, core::text(wanted));
+}
+
+void strings_module_routines_give_22s_results(test::context_t *context)
+{
+    // Case: every byte but ASCII's letters as it is, `@ [ ` { ` and each byte of a multi-byte character among them.
+    PYCO_SCRIPT_CHECK(context, _cased("h\xC3\xA9llo, Pyco", true, "H\xC3\xA9LLO, PYCO"));
+    PYCO_SCRIPT_CHECK(context, _cased("\xC3\x80" "B", false, "\xC3\x80" "b"));
+    PYCO_SCRIPT_CHECK(context, _cased("@[`{az", true, "@[`{AZ"));
+    PYCO_SCRIPT_CHECK(context, _cased("@[`{AZ", false, "@[`{az"));
+    PYCO_SCRIPT_CHECK(context, _cased("7 \xE2\x82\xAC", true, "7 \xE2\x82\xAC")); // nothing to change: `same`
+    PYCO_SCRIPT_CHECK(context, _cased("", false, ""));
+    bool every = true;
+    for (uint32_t byte = 0; byte < 256; byte++)
+    {
+        char in = static_cast<char>(byte);
+        char upper = 0;
+        char lower = 0;
+        core::change_case({.data = &in, .length = 1}, true, &upper);
+        core::change_case({.data = &in, .length = 1}, false, &lower);
+        every = every && upper == ((byte >= 'a' && byte <= 'z') ? static_cast<char>(byte - 32) : in) && lower == ((byte >= 'A' && byte <= 'Z') ? static_cast<char>(byte + 32) : in);
+    }
+    PYCO_SCRIPT_CHECK(context, every);
+    // Repeating: 0 and 1, the empty text with a large count, and a negative count trapping before its size.
+    PYCO_SCRIPT_CHECK(context, _repeated("ab", 3, "ababab") && _repeated("ab", 1, "ab") && _repeated("ab", 0, "") && _repeated("", INT64_MAX, ""));
+    uint64_t size = 7;
+    PYCO_SCRIPT_CHECK(context, core::plan_repeat(1u << 30, -1, UINT32_MAX, &size) == core::text_trap_t::negative_count && size == 7);
+    // Joining: none, one, empty parts, an empty separator, a part that is the separator.
+    const core::string_view_t letters[] = {core::text("a"), core::text("b"), core::text("c")};
+    const core::string_view_t empties[] = {core::text(""), core::text("")};
+    const core::string_view_t commas[] = {core::text(","), core::text("x")};
+    PYCO_SCRIPT_CHECK(context, _joined(letters, 3, ", ", "a, b, c") && _joined(letters, 0, ", ", "") && _joined(letters, 1, ", ", "a"));
+    PYCO_SCRIPT_CHECK(context, _joined(empties, 2, ",", ",") && _joined(letters, 3, "", "abc") && _joined(commas, 2, ",", ",,x"));
+    // Padding by code points: under, at and over the count, a multi-byte fill, combining marks counted, a negative
+    // width the text itself.
+    PYCO_SCRIPT_CHECK(context, _padded("7", 3, '0', true, "007") && _padded("n\xC3\xA9", 4, '.', false, "n\xC3\xA9..") && _padded("ab", 2, '-', true, "ab"));
+    PYCO_SCRIPT_CHECK(context, _padded("ab", 1, '-', false, "ab") && _padded("ab", -5, '-', true, "ab") && _padded("x", 3, 0x20AC, true, "\xE2\x82\xAC\xE2\x82\xAC" "x"));
+    PYCO_SCRIPT_CHECK(context, _padded("e\xCC\x81", 3, '*', false, "e\xCC\x81*")); // `e` and a combining acute: two code points
+    // A fill that is no scalar value traps whether or not padding is needed (R4): a surrogate, past U+10FFFF, negative.
+    const int64_t refused[] = {0xD800, 0xDFFF, 0x110000, -1, INT64_MIN, INT64_MAX};
+    bool all = true;
+    for (int64_t fill : refused)
+    {
+        core::text_pad_t pad = {};
+        all = all && core::plan_pad(core::text("long enough"), 0, fill, UINT32_MAX, &pad, &size) == core::text_trap_t::conversion_out_of_range &&
+              core::plan_pad(core::text("x"), 5, fill, UINT32_MAX, &pad, &size) == core::text_trap_t::conversion_out_of_range;
+    }
+    PYCO_SCRIPT_CHECK(context, all);
+    core::text_pad_t nul = {}; // NUL is a scalar value
+    PYCO_SCRIPT_CHECK(context, core::plan_pad(core::text(""), 2, 0, UINT32_MAX, &nul, &size) == core::text_trap_t::none && size == 2 && nul.fill_bytes == 1 && nul.fill[0] == 0);
+}
+
+void strings_module_sizes_never_wrap(test::context_t *context)
+{
+    // Every size formed in 64 bits, by division where a product could wrap, and refused past the bound before a
+    // byte is written (R4): a string's bound, 2^31 - 1.
+    const uint64_t bound = (1ull << 31) - 1;
+    uint64_t size = 0;
+    PYCO_SCRIPT_CHECK(context, core::plan_repeat(1u << 30, int64_t{1} << 40, bound, &size) == core::text_trap_t::out_of_memory);
+    PYCO_SCRIPT_CHECK(context, core::plan_repeat(3, INT64_MAX, bound, &size) == core::text_trap_t::out_of_memory);
+    PYCO_SCRIPT_CHECK(context, core::plan_repeat(1, static_cast<int64_t>(bound), bound, &size) == core::text_trap_t::none && size == bound);
+    PYCO_SCRIPT_CHECK(context, core::plan_repeat(1, static_cast<int64_t>(bound) + 1, bound, &size) == core::text_trap_t::out_of_memory);
+    PYCO_SCRIPT_CHECK(context, core::plan_repeat(2, static_cast<int64_t>(bound / 2), bound, &size) == core::text_trap_t::none && size == bound - 1);
+    core::text_pad_t pad = {};
+    PYCO_SCRIPT_CHECK(context, core::plan_pad(core::text("x"), INT64_MAX, 0x10FFFF, bound, &pad, &size) == core::text_trap_t::out_of_memory);
+    // 2^62 + 1 copies of a four-byte fill: their product's 2^64 + 4 bytes would wrap to 4.
+    PYCO_SCRIPT_CHECK(context, core::plan_pad(core::text("x"), (int64_t{1} << 62) + 2, 0x10000, bound, &pad, &size) == core::text_trap_t::out_of_memory);
+    PYCO_SCRIPT_CHECK(context, core::plan_pad(core::text("x"), static_cast<int64_t>(bound), 'a', bound, &pad, &size) == core::text_trap_t::none && size == bound);
+    PYCO_SCRIPT_CHECK(context, core::plan_pad(core::text("x"), static_cast<int64_t>(bound) + 1, 'a', bound, &pad, &size) == core::text_trap_t::out_of_memory);
+    // A four-byte fill: 2^29 - 1 copies and the text's byte are 2^31 - 3 bytes; one copy more is past the bound.
+    PYCO_SCRIPT_CHECK(context, core::plan_pad(core::text("x"), static_cast<int64_t>(bound / 4) + 1, 0x10000, bound, &pad, &size) == core::text_trap_t::none && size == bound - 2);
+    PYCO_SCRIPT_CHECK(context, core::plan_pad(core::text("x"), static_cast<int64_t>(bound / 4) + 2, 0x10000, bound, &pad, &size) == core::text_trap_t::out_of_memory);
+    // Joining: the parts' and the separators' bytes summed, each part counted once, through the bound.
+    const core::string_view_t parts[] = {core::text("abc"), core::text("de")};
+    core::text_parts_t listed = {.holder = parts, .part = _listed_part, .count = 2};
+    PYCO_SCRIPT_CHECK(context, core::plan_join(listed, core::text("--"), 7, &size) == core::text_trap_t::none && size == 7);
+    PYCO_SCRIPT_CHECK(context, core::plan_join(listed, core::text("--"), 6, &size) == core::text_trap_t::out_of_memory);
+}

@@ -1968,14 +1968,204 @@ namespace pyco_script
             return {.data = word == 0 ? nullptr : reinterpret_cast<const char *>(_text_bytes(word)), .length = _text_length(word)};
         }
 
+        // ---- 22's `strings` functions (plans/005-data 10 R4, R5) ----------------------------------------------------
+
+        // A []string's part, by its index, as core's `join` reads it.
+        static core::string_view_t _array_part(const void *holder, uint32_t index)
+        {
+            const auto *parts = static_cast<const bytecode::array_header_t *>(holder);
+            uint64_t word = 0;
+            memcpy(&word, parts->elements + uint64_t{index} * sizeof(word), sizeof(word));
+            return _text_view(word);
+        }
+
+        static bytecode::trap_t _text_trap(core::text_trap_t trap)
+        {
+            switch (trap)
+            {
+            case core::text_trap_t::negative_count:
+                return bytecode::trap_t::negative_count;
+            case core::text_trap_t::conversion_out_of_range:
+                return bytecode::trap_t::conversion_out_of_range;
+            case core::text_trap_t::out_of_memory:
+                return bytecode::trap_t::out_of_memory;
+            case core::text_trap_t::none:
+                break;
+            }
+            return bytecode::trap_t::none;
+        }
+
+        // An int32 operand's value from its register's canonical bits.
+        static int64_t _int32_of(uint64_t bits)
+        {
+            return static_cast<int32_t>(static_cast<uint32_t>(bits));
+        }
+
+        // `from_bytes` and `to_bytes`: a copy each, a `?string` none for bytes that are not UTF-8 (05's one check).
+        static bytecode::trap_t _strings_bytes(const context_t *context, core::strings_function_t function, uint8_t *to, uint64_t from)
+        {
+            if (function == core::strings_function_t::from_bytes)
+            {
+                const bytecode::array_header_t *bytes = from == 0 ? nullptr : _array(from);
+                uint32_t length = bytes == nullptr ? 0 : bytes->length;
+                const char *data = bytes == nullptr ? nullptr : reinterpret_cast<const char *>(bytes->elements);
+                bool valid = length == 0 || core::valid_utf8_length(data, length) == length;
+                uint64_t made = valid && length > 0 ? _new_text(context, length, length) : 0;
+                if (valid && length > 0 && made == 0)
+                {
+                    return bytecode::trap_t::out_of_memory;
+                }
+                if (made != 0)
+                {
+                    memcpy(_text_bytes(made), data, length);
+                }
+                // The `?string`'s value, its one string's word, at 0 and its presence after it; none's value is zero.
+                uint64_t presence = 0;
+                bytecode::layout_t optional = bytecode::lay_out_optional({.size = sizeof(uint64_t), .alignment = alignof(uint64_t), .depth = 1}, &presence);
+                _release_text(context, _word_at(to));
+                memset(to, 0, static_cast<size_t>(optional.size));
+                _set_word(to, made);
+                to[presence] = valid ? 1 : 0;
+                return bytecode::trap_t::none;
+            }
+            core::string_view_t text = _text_view(from);
+            bytecode::array_header_t *made = text.length == 0 ? nullptr : _new_storage(context, static_cast<uint32_t>(bytecode::type_t::uint8), text.length, text.length);
+            if (text.length > 0 && made == nullptr)
+            {
+                return bytecode::trap_t::out_of_memory;
+            }
+            if (made != nullptr)
+            {
+                memcpy(made->elements, text.data, text.length);
+            }
+            _release_array(context, to);
+            _set_word(to, reinterpret_cast<uintptr_t>(made));
+            return bytecode::trap_t::none;
+        }
+
+        // A `string_call` of one of 22's functions, out of `_execute` (R18, R5): its result planned by core's routine,
+        // its trap decided before a byte is written, then made in the run's memory and written by core, and a's slot
+        // written whole, what it held released after the sources were read, since a may be b's. A result equal to its
+        // text (no letter to change, a count of 1, no padding, one part) is that string itself, retained (R4).
+        PYCO_SCRIPT_NOINLINE static bytecode::trap_t _strings_call(const context_t *context, uint32_t second, const uint64_t *registers, uint8_t a, uint8_t b)
+        {
+            core::strings_function_t function = bytecode::strings_function_of(static_cast<bytecode::built_in_t>(second & 0xFF));
+            uint8_t c = static_cast<uint8_t>(second >> 8);
+            uint8_t d = static_cast<uint8_t>(second >> 16);
+            uint8_t *to = reinterpret_cast<uint8_t *>(registers[a]);
+            uint64_t source = _word_at(reinterpret_cast<const uint8_t *>(registers[b]));
+            if (function == core::strings_function_t::from_bytes || function == core::strings_function_t::to_bytes)
+            {
+                return _strings_bytes(context, function, to, source);
+            }
+            core::string_view_t text = _text_view(source);
+            core::text_trap_t trap = core::text_trap_t::none;
+            uint64_t size = text.length;
+            uint64_t kept = source; // the string a result equal to its text is
+            bool same = false;
+            int64_t count = 0;
+            core::text_pad_t pad = {};
+            core::text_parts_t parts = {};
+            core::string_view_t separator = {};
+            bool upper = function == core::strings_function_t::to_upper;
+            switch (function)
+            {
+            case core::strings_function_t::to_upper:
+            case core::strings_function_t::to_lower:
+                same = !core::changes_case(text, upper);
+                break;
+            case core::strings_function_t::repeat:
+                count = _int32_of(registers[c]);
+                trap = core::plan_repeat(text.length, count, bytecode::STRING_BYTES_MAXIMUM, &size);
+                same = count == 1;
+                break;
+            case core::strings_function_t::join:
+            {
+                const bytecode::array_header_t *held = source == 0 ? nullptr : _array(source);
+                parts = {.holder = held, .part = _array_part, .count = held == nullptr ? 0 : held->length};
+                separator = _text_view(_word_at(reinterpret_cast<const uint8_t *>(registers[c])));
+                trap = core::plan_join(parts, separator, bytecode::STRING_BYTES_MAXIMUM, &size);
+                same = parts.count == 1;
+                if (same)
+                {
+                    memcpy(&kept, held->elements, sizeof(kept));
+                }
+                break;
+            }
+            case core::strings_function_t::pad_left:
+            case core::strings_function_t::pad_right:
+                trap = core::plan_pad(text, _int32_of(registers[c]), _int32_of(registers[d]), bytecode::STRING_BYTES_MAXIMUM, &pad, &size);
+                same = pad.copies == 0;
+                break;
+            case core::strings_function_t::from_bytes:
+            case core::strings_function_t::to_bytes:
+                break; // above
+            }
+            if (trap != core::text_trap_t::none)
+            {
+                return _text_trap(trap);
+            }
+            uint64_t made = 0;
+            if (same)
+            {
+                made = kept;
+                _retain_text(made);
+            }
+            else if (size > 0)
+            {
+                made = _new_text(context, static_cast<uint32_t>(size), static_cast<uint32_t>(size));
+                if (made == 0)
+                {
+                    return bytecode::trap_t::out_of_memory;
+                }
+                char *out = reinterpret_cast<char *>(_text_bytes(made));
+                switch (function)
+                {
+                case core::strings_function_t::to_upper:
+                case core::strings_function_t::to_lower:
+                    core::change_case(text, upper, out);
+                    break;
+                case core::strings_function_t::repeat:
+                    core::write_repeat(text, static_cast<uint64_t>(count), out);
+                    break;
+                case core::strings_function_t::join:
+                    core::write_join(parts, separator, out);
+                    break;
+                case core::strings_function_t::pad_left:
+                case core::strings_function_t::pad_right:
+                    core::write_pad(text, pad, function == core::strings_function_t::pad_left, out);
+                    break;
+                case core::strings_function_t::from_bytes:
+                case core::strings_function_t::to_bytes:
+                    break;
+                }
+            }
+            _release_text(context, _word_at(to));
+            _set_word(to, made);
+            return bytecode::trap_t::none;
+        }
+
         // A `string_call` (R6, R27): its built-in. `text` writes b's text form by its format on the context's
         // allocator, held to what a's string has room for below R1's bound, then appends it; past the bound, or
         // refused, it traps with `out_of_memory`, a's string as it was. A search writes a's bool; `find` writes a's
         // `?int32` whole, its value at 0 and its presence after it, its padding zero, as the verifier holds a's record;
         // `trim` writes a's string whole, as a slice does.
+#if PYCO_SCRIPT_COVERAGE
+        // Each `string_call` built-in's runs, in the coverage preset alone (005-data 10 R5), as the rows' are below.
+        static uint64_t _built_in_counts[bytecode::BUILT_IN_COUNT];
+
+        core::view_t<const uint64_t> built_in_counts()
+        {
+            return {.data = _built_in_counts, .count = PYCO_SCRIPT_COUNT_OF(_built_in_counts)};
+        }
+#endif
+
         static bytecode::trap_t _call_built_in(const context_t *context, uint32_t second, uint64_t *registers, uint8_t a, uint8_t b)
         {
             bytecode::built_in_t built_in = static_cast<bytecode::built_in_t>(second & 0xFF);
+#if PYCO_SCRIPT_COVERAGE
+            PYCO_SCRIPT_UNUSED(core::add_relaxed(&_built_in_counts[static_cast<uint32_t>(built_in)], uint64_t{1}));
+#endif
             uint8_t c = static_cast<uint8_t>(second >> 8);
             switch (built_in)
             {
@@ -2021,6 +2211,15 @@ namespace pyco_script
                 core::trim_range(_text_view(from), &first, &end);
                 return _slice_text(context, reinterpret_cast<uint8_t *>(registers[a]), from, first, end);
             }
+            case bytecode::built_in_t::to_upper:
+            case bytecode::built_in_t::to_lower:
+            case bytecode::built_in_t::repeat:
+            case bytecode::built_in_t::join:
+            case bytecode::built_in_t::pad_left:
+            case bytecode::built_in_t::pad_right:
+            case bytecode::built_in_t::from_bytes:
+            case bytecode::built_in_t::to_bytes:
+                return _strings_call(context, second, registers, a, b); // 22's (005-data 10 R5), never inlined here
             }
             PYCO_SCRIPT_ASSERT(false, "a built-in of the table (005/05 R27)");
             return bytecode::trap_t::none;

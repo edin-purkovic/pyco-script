@@ -144,14 +144,16 @@ void the_table_traps_as_the_evaluator_does(test::context_t *context)
             // array's bounds, `array_empty` and `empty_separator` (06), a fixed array's bounds (06 R2), and `==`'s and
             // `!=`'s budget at each pair of array elements (R33), each only theirs; and the methods' (005/06-2c): the
             // budget of `contains`, `index_of` and `sort` (R33), and `reserve`'s `negative_count`; an element's
-            // reference's bounds and a `_mutable` one's `out_of_memory` (R4).
+            // reference's bounds and a `_mutable` one's `out_of_memory` (R4); and 22's functions by `string_call`,
+            // `repeat`'s `negative_count` and a padding's fill's `conversion_out_of_range` (005-data 10 R5).
             bool control = opcode == bytecode::opcode_t::step || opcode == bytecode::opcode_t::call || opcode == bytecode::opcode_t::trap || opcode == bytecode::opcode_t::trap_message ||
                            ((opcode == bytecode::opcode_t::equal_records || opcode == bytecode::opcode_t::not_equal_records) && info.traps == bytecode::TRAP_BUDGET_EXHAUSTED);
             uint32_t strings = bytecode::TRAP_OUT_OF_MEMORY | bytecode::TRAP_INDEX_OUT_OF_BOUNDS | bytecode::TRAP_STRING_BOUNDARY | bytecode::TRAP_ARRAY_EMPTY | bytecode::TRAP_EMPTY_SEPARATOR;
             bool array = (info.format >= format_t::array_measure && info.format <= format_t::fixed_slice) || info.format == format_t::element_at;
             bool searches = opcode == bytecode::opcode_t::array_call || opcode == bytecode::opcode_t::fixed_contains || opcode == bytecode::opcode_t::fixed_index_of || opcode == bytecode::opcode_t::fixed_sort;
             bool reserves = info.format == format_t::array_reserve;
-            uint32_t allowed = strings | (searches ? bytecode::TRAP_BUDGET_EXHAUSTED : 0u) | (reserves ? bytecode::TRAP_NEGATIVE_COUNT : 0u);
+            bool called = opcode == bytecode::opcode_t::string_call;
+            uint32_t allowed = strings | (searches ? bytecode::TRAP_BUDGET_EXHAUSTED : 0u) | (reserves || called ? bytecode::TRAP_NEGATIVE_COUNT : 0u) | (called ? bytecode::TRAP_CONVERSION_OUT_OF_RANGE : 0u);
             bool string = (info.operands == bytecode::type_class_t::address || array) && (info.traps & ~allowed) == 0;
             // A vector's row raises its components' traps by core's routine (005/08 R10): an int vector's overflow and
             // division by zero, `vector_to_ivector`'s range, a float vector's none.

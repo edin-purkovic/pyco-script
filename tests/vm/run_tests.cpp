@@ -25,6 +25,8 @@ static const test::case_t CASES[] = {
     {"strings_are_released_at_every_exit", strings_are_released_at_every_exit},
     {"a_string_assigned_to_itself_keeps_it", a_string_assigned_to_itself_keeps_it},
     {"appends_in_a_loop_scale_linearly", appends_in_a_loop_scale_linearly, true},
+    {"strings_functions_scale_linearly", strings_functions_scale_linearly, true},
+    {"strings_results_share_their_text", strings_results_share_their_text},
     {"appends_grow_their_room_by_doubling", appends_grow_their_room_by_doubling},
     {"pushes_grow_their_room_by_doubling", pushes_grow_their_room_by_doubling},
     {"inserts_grow_a_maps_block_by_doubling", inserts_grow_a_maps_block_by_doubling},

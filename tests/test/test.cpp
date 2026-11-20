@@ -620,9 +620,10 @@ namespace pyco_script
         }
 
 #if PYCO_SCRIPT_COVERAGE
-        // The coverage preset's (plans/003 10 R5): the VM's count of each row's dispatches in this process, a line of
-        // each row's name and count, to the file PYCO_SCRIPT_CODE_COUNTS names, which the coverage run gives each
-        // process its own of and sums (tests/coverage/). The library itself writes no file (roadmap D8).
+        // The coverage preset's (plans/003 10 R5): the VM's count of each row's dispatches in this process, and of each
+        // `string_call` built-in's (005-data 10 R5), a line of each row's name and count, to the file
+        // PYCO_SCRIPT_CODE_COUNTS names, which the coverage run gives each process its own of and sums
+        // (tests/coverage/). The library itself writes no file (roadmap D8).
         static void _write_code_counts()
         {
             const char *path = getenv("PYCO_SCRIPT_CODE_COUNTS");
@@ -636,6 +637,13 @@ namespace pyco_script
             {
                 core::string_view_t name = bytecode::opcode_info(static_cast<bytecode::opcode_t>(row)).name;
                 fprintf(file, "%.*s %llu\n", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(counts.data[row]));
+            }
+            // Each `string_call` built-in's, as `string_call.<built-in>` (005-data 10 R5).
+            core::view_t<const uint64_t> built_ins = vm::built_in_counts();
+            for (uint32_t code = 0; code < built_ins.count; code++)
+            {
+                core::string_view_t name = bytecode::built_in_name(static_cast<bytecode::built_in_t>(code));
+                fprintf(file, "string_call.%.*s %llu\n", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(built_ins.data[code]));
             }
             fclose(file);
         }

@@ -270,6 +270,7 @@ namespace pyco_script
             bool span_parameter;
             core::hash_map_t<core::name_t, symbol_t> universe;
             core::hash_map_t<core::name_t, symbol_t> math_names; // 21's `math` module's (math.inc), each exported
+            core::hash_map_t<core::name_t, symbol_t> strings_names; // 22's `strings` module's (strings.inc), each exported
             core::array_t<_module_scope_t> scopes;    // per module
             core::array_t<_file_scope_t> file_scopes; // per file
             uint32_t next_import;                     // collection's place in the program's imports
@@ -579,6 +580,7 @@ namespace pyco_script
         // `math`'s names (math.inc), built after the universe's and before the first declared symbol, and only for a
         // program that imports `math`, so no other program's symbols are numbered otherwise (09 Q1).
         [[nodiscard]] bool _build_math(_checker_t *checker);
+        [[nodiscard]] bool _build_strings(_checker_t *checker);
 
         // ---- constants.cpp ------------------------------------------------------------------------------------------
 

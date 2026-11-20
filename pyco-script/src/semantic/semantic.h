@@ -346,15 +346,27 @@ namespace pyco_script
 #include "math.inc"
 #undef PYCO_SCRIPT_MATH_FUNCTION
 #undef PYCO_SCRIPT_MATH_CONSTANT
+            // 22's `strings` module, reached through an `import strings` alone (semantic/strings.inc, 10 R3).
+#define PYCO_SCRIPT_STRINGS_FUNCTION(name, kind, parameters, result, signature) strings_##name,
+#include "strings.inc"
+#undef PYCO_SCRIPT_STRINGS_FUNCTION
         };
 
-        // A module name's `target_module` when it names 21's `math` (09 Q1), whose names are the checker's.
+        // A module name's `target_module` when it names 21's `math` (09 Q1) or 22's `strings` (10 R3), whose names are
+        // the checker's.
         constexpr uint32_t MATH_MODULE = UINT32_MAX;
+        constexpr uint32_t STRINGS_MODULE = UINT32_MAX - 1;
 
         // Whether a built-in is one of `math`'s functions, which are in math.inc's order after `must`.
         constexpr bool is_math_function(built_in_t built_in)
         {
-            return built_in > built_in_t::must;
+            return built_in > built_in_t::must && built_in < built_in_t::strings_parse_int;
+        }
+
+        // Whether a built-in is one of `strings`' functions, which are in strings.inc's order after `math`'s.
+        constexpr bool is_strings_function(built_in_t built_in)
+        {
+            return built_in >= built_in_t::strings_parse_int;
         }
 
         // A struct's limits (005/01 R12): its fields (E9914), and its size, below 2^31 bytes as 06 lays it out (E9915);

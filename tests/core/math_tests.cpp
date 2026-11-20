@@ -322,3 +322,75 @@ void math_runs_with_no_fused_operation(test::context_t *context)
     // The same in mix: a * (1 - t) + b * t with t = 0 is a * 1 + b * 0, and in mod's product and difference.
     PYCO_SCRIPT_CHECK(context, core::math_mix(x, 1.0f, 0.0f) == x);
 }
+
+// 09-2's float32 transcendentals (R2, R3) against the auditor's sample of its reference's results (written apart from
+// the library; tests/reference/samples.inc, the lines the reference's suite holds the reference to): each correctly
+// rounded function's result its nearest, bit for bit; atan2's and pow's its toward-zero or away-from-zero result
+// (under one unit); a NaN alike with any NaN. The exhaustive run (tools/exhaustive.cpp) checks every input; this
+// keeps a sample in the suite every preset runs.
+namespace
+{
+    struct sample_t
+    {
+        const char *function;
+        uint64_t x;
+        uint64_t y;
+        uint64_t expected[3]; // nearest, toward zero, away from zero
+    };
+
+#include "reference/samples.inc"
+
+    bool _nan32(uint64_t bits)
+    {
+        return (bits & 0x7FFFFFFFu) > 0x7F800000u;
+    }
+} // namespace
+
+void the_float32_transcendentals_agree_with_the_auditors_sample(test::context_t *context)
+{
+    static const char *const NAMES[] = {"sin", "cos", "tan", "asin", "acos", "atan", "exp", "exp2", "log", "log2", "log10"};
+    static const math_function_t FUNCTIONS[] = {math_function_t::sin,  math_function_t::cos, math_function_t::tan, math_function_t::asin,
+                                                math_function_t::acos, math_function_t::atan, math_function_t::exp, math_function_t::exp2,
+                                                math_function_t::log,  math_function_t::log2, math_function_t::log10};
+    uint32_t checked = 0;
+    for (const sample_t &sample : FLOAT32_SAMPLES)
+    {
+        float32_t x = core::float32_of(static_cast<uint32_t>(sample.x));
+        float32_t y = core::float32_of(static_cast<uint32_t>(sample.y));
+        uint64_t result = 0;
+        bool bracket = false;
+        if (strcmp(sample.function, "atan2") == 0 || strcmp(sample.function, "pow") == 0)
+        {
+            result = core::to_bits(strcmp(sample.function, "pow") == 0 ? core::math_pow_float32(x, y) : core::math_atan2_float32(x, y));
+            bracket = true;
+        }
+        else
+        {
+            bool found = false;
+            for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(NAMES); index++)
+            {
+                if (strcmp(sample.function, NAMES[index]) == 0)
+                {
+                    bool decided = false;
+                    result = core::to_bits(core::math_float32(FUNCTIONS[index], x, &decided));
+                    found = true;
+                }
+            }
+            if (!found)
+            {
+                continue; // sqrt: 09-1's, held by its own cases
+            }
+        }
+        bool alike = _nan32(result) ? _nan32(sample.expected[0])
+                                    : (result == sample.expected[0] || (bracket && (result == sample.expected[1] || result == sample.expected[2])));
+        if (!alike)
+        {
+            printf("    %s(%08llx, %08llx): %08llx, the auditor's %08llx (%08llx to %08llx)\n", sample.function, static_cast<unsigned long long>(sample.x),
+                   static_cast<unsigned long long>(sample.y), static_cast<unsigned long long>(result), static_cast<unsigned long long>(sample.expected[0]),
+                   static_cast<unsigned long long>(sample.expected[1]), static_cast<unsigned long long>(sample.expected[2]));
+        }
+        PYCO_SCRIPT_CHECK(context, alike);
+        checked++;
+    }
+    PYCO_SCRIPT_CHECK_EQUAL(context, checked, uint32_t{182});
+}

@@ -86,6 +86,8 @@ pyco_script_add_module(core
     pyco-script/src/core/arena_allocator.cpp
     pyco-script/src/core/exact_integer.cpp
     pyco-script/src/core/float_environment.cpp
+    pyco-script/src/core/math_exceptions.cpp
+    pyco-script/src/core/math_float32.cpp
     pyco-script/src/core/numbers.cpp
     pyco-script/src/core/scalars.cpp
     pyco-script/src/core/vectors.cpp

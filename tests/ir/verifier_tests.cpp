@@ -343,6 +343,68 @@ void the_verifier_finds_each_violation(test::context_t *context)
     }
 }
 
+// 09-2's transcendentals (005/09 R2): their class is float32 alone until 09-3's float64 (`float32s`). `wave`'s float32
+// `sin` made a float64's: its operand the parameter itself, its result a float64, and the conversion after it taking
+// the float32 before it, so that the only violation is the class.
+static const char *const SINE = "import math\n\nwave :: function(x float64) float64 {\n    return float64(math.sin(float32(x)))\n}\n\n"
+                                "main :: function() float64 {\n    return wave(2.0)\n}\n";
+
+void a_transcendental_takes_float32_alone(test::context_t *context)
+{
+    for (uint32_t patched = 0; patched < 2; patched++)
+    {
+        built_program_t built = {};
+        build_text(context->allocator, SINE, &built);
+        PYCO_SCRIPT_REQUIRE(context, built.built);
+        uint32_t found = UINT32_MAX;
+        uint32_t sine = UINT32_MAX;
+        for (uint32_t function = 0; function < built.ir.functions.count && found == UINT32_MAX; function++)
+        {
+            sine = _find(&built.ir.functions.data[function], ir::opcode_t::math_sin);
+            found = sine == UINT32_MAX ? UINT32_MAX : function;
+        }
+        PYCO_SCRIPT_REQUIRE(context, found != UINT32_MAX);
+        ir::function_t *wave = &built.ir.functions.data[found];
+        ir::instruction_t *sin_row = &wave->instructions.data[sine];
+        uint32_t before = UINT32_MAX;
+        uint32_t after = UINT32_MAX;
+        for (uint32_t index = 0; index < wave->instructions.count; index++)
+        {
+            const ir::instruction_t &row = wave->instructions.data[index];
+            if (row.opcode == ir::opcode_t::convert && row.result_count == 1 && row.first_result == wave->operands.data[sin_row->first_operand]._value)
+            {
+                before = index;
+            }
+            if (row.opcode == ir::opcode_t::convert && row.operand_count == 1 && wave->operands.data[row.first_operand]._value == sin_row->first_result)
+            {
+                after = index;
+            }
+        }
+        PYCO_SCRIPT_REQUIRE(context, before != UINT32_MAX && after != UINT32_MAX);
+        if (patched == 1)
+        {
+            const ir::instruction_t &conversion = wave->instructions.data[before];
+            wave->operands.data[sin_row->first_operand] = wave->operands.data[conversion.first_operand];
+            wave->values.data[sin_row->first_result].type = ir::TYPE_FLOAT64;
+            wave->operands.data[wave->instructions.data[after].first_operand] = {conversion.first_result};
+        }
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        ir::verified_t verified = ir::verify(&built.ir, found, &message);
+        uint32_t at = 0;
+        bool expected = patched == 1 ? verified == ir::verified_t::violated &&
+                                           core::find(core::view(&message), core::text("its operands and its result are not of one type its operation takes"), &at)
+                                     : verified == ir::verified_t::held;
+        if (!expected)
+        {
+            printf("wave's sin%s: verified %u: %.*s\n", patched == 1 ? " of a float64" : "", static_cast<uint32_t>(verified), static_cast<int>(message.bytes.count),
+                   message.bytes.data);
+        }
+        PYCO_SCRIPT_CHECK(context, expected);
+        core::destroy(&message.bytes);
+        destroy(&built);
+    }
+}
+
 void a_refusal_is_no_violation(test::context_t *context)
 {
     // D8, on 06-2's audit: under a refusal sweep, a refused run of the verifier or of `optimize` says it was refused,

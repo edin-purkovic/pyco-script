@@ -34,6 +34,7 @@ static const test::case_t CASES[] = {
     {"the_evaluator_refuses_malformed_code", the_evaluator_refuses_malformed_code},
     {"the_verifier_accepts_the_base", the_verifier_accepts_the_base},
     {"each_rule_rejects_what_breaks_it_alone", each_rule_rejects_what_breaks_it_alone},
+    {"a_float64_math_row_takes_09_1s_codes_alone", a_float64_math_row_takes_09_1s_codes_alone},
     {"a_payload_is_a_structure_record", a_payload_is_a_structure_record},
     {"counted_slots_are_written_at_the_entry", counted_slots_are_written_at_the_entry},
     {"no_writer_takes_a_constants_cell", no_writer_takes_a_constants_cell},

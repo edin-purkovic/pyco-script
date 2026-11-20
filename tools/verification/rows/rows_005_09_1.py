@@ -26,8 +26,8 @@ row("MH2 an untyped constant alone taking float64 (R12)", SCA,
 row("MH3 a distinct value taken by a math function (R13)", SCA,
     "                return false; // 16: a library function's parameter takes its base, converted (R13)",
     "                written = representation(types, written); // reverted: its base taken", suite_name='semantic')
-row("MH4 a later half's math function taken as built (09 R1)", SCA,
-    'if (table.half != 1)', 'if (false && table.half != 1)', suite_name='semantic')
+row("MH4 a later half's math function taken as built (09 R1; rewritten at 09-2: float64's transcendentals 09-3's)", SCA,
+    'if (table.half > 2 || (table.half == 2 && same(bound[chosen][0], TYPE_FLOAT64)))', 'if (false)', suite_name='semantic')
 row("MH5 a math constant resolved from a definition it has not (E0210)", UNI,
     '                core::at(&checker->declared, symbol._value).state = _resolution_state_t::resolved;',
     '', suite_name='semantic')

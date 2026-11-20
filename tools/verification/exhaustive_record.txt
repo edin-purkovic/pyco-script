@@ -1,0 +1,32 @@
+# tools/verification/exhaustive_record.txt: the exhaustive runs' record (plans/005-data 09 R20, R21), written
+# by tools/verification/exhaustive.py run; read by its check at every cut (snapshot.sh). Each object's AQ72
+# fingerprint on release; each function's full run (inputs, differing where decided, undecided, verdict, log),
+# standing on the evaluation's objects; its rows run (rows, undecided, verdict, log), on the tables' too.
+
+object CMakeFiles/pyco-script-core.dir/pyco-script/src/core/math_float32.cpp.o 0a0150b4cf214731d3a70ad34633182036e3c1042fc804bdd74ba1a04f58dc20
+object CMakeFiles/pyco-script-core.dir/pyco-script/src/core/float_environment.cpp.o d476f74754a2f0a627c376a92ecac8e749e5f511c9217565ca2ca74033254f33
+object tests/CMakeFiles/pyco-script-reference.dir/reference/reference.cpp.o 79ed8b5d195ebe9b1e28f11b3ac6aafcebef65cabeb69435aeb9ad3546d3d49f
+object tests/CMakeFiles/pyco-script-exhaustive.dir/__/tools/exhaustive.cpp.o d3648a61eeec2d200ee17a8bfc240f36600468e0f469171693a9756331900370
+object CMakeFiles/pyco-script-core.dir/pyco-script/src/core/math_exceptions.cpp.o 20d3ecbdd4b24abfa5882dfa5bb409622218bc175772262d06e1a0a72f99048a
+full sin 4294967296 0 418 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex2/logs/sin.out
+full cos 4294967296 0 460 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex2/logs/cos.out
+full tan 4294967296 0 404 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex2/logs/tan.out
+full asin 4294967296 0 50 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex2/logs/asin.out
+full acos 4294967296 0 71 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex2/logs/acos.out
+full atan 4294967296 0 156 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex2/logs/atan.out
+full exp 4294967296 0 91 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex2/logs/exp.out
+full exp2 4294967296 0 137 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex2/logs/exp2.out
+full log 4294967296 0 351 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex2/logs/log.out
+full log2 4294967296 0 530 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex2/logs/log2.out
+full log10 4294967296 0 344 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex2/logs/log10.out
+rows sin 418 418 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex3/logs/sin_rows.out
+rows cos 460 460 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex3/logs/cos_rows.out
+rows tan 404 404 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex3/logs/tan_rows.out
+rows asin 50 50 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex3/logs/asin_rows.out
+rows acos 71 71 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex3/logs/acos_rows.out
+rows atan 156 156 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex3/logs/atan_rows.out
+rows exp 91 91 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex3/logs/exp_rows.out
+rows exp2 137 137 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex3/logs/exp2_rows.out
+rows log 351 351 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex3/logs/log_rows.out
+rows log2 530 530 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex3/logs/log2_rows.out
+rows log10 344 344 held /private/tmp/claude-501/-path-to-pyco-script/fe4f4a88-9616-49af-af0c-e929cc1fe90d/scratchpad/ex3/logs/log10_rows.out

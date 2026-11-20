@@ -190,7 +190,8 @@ static void _coded_rows(_rows_t *rows, const bytecode::opcode_info_t &info, opco
     if (info.format == format_t::math_call)
     {
         type_t type = opcode == opcode_t::math_float32 ? type_t::float32 : type_t::float64;
-        for (uint32_t function = 0; function < core::MATH_FUNCTION_COUNT; function++)
+        uint32_t codes = opcode == opcode_t::math_float32 ? core::MATH_FUNCTION_COUNT : core::MATH_FUNCTION_COUNT_FLOAT64; // 09-2's: float32's
+        for (uint32_t function = 0; function < codes; function++)
         {
             uint32_t taken = core::math_operands(static_cast<core::math_function_t>(function));
             const type_t parameters[3] = {type, type, type};

@@ -1668,6 +1668,19 @@ namespace pyco_script
             case ir::opcode_t::math_step:
             case ir::opcode_t::math_mix:
             case ir::opcode_t::math_smoothstep:
+            case ir::opcode_t::math_sin:
+            case ir::opcode_t::math_cos:
+            case ir::opcode_t::math_tan:
+            case ir::opcode_t::math_asin:
+            case ir::opcode_t::math_acos:
+            case ir::opcode_t::math_atan:
+            case ir::opcode_t::math_exp:
+            case ir::opcode_t::math_exp2:
+            case ir::opcode_t::math_log:
+            case ir::opcode_t::math_log2:
+            case ir::opcode_t::math_log10:
+            case ir::opcode_t::math_atan2:
+            case ir::opcode_t::math_pow:
             case ir::opcode_t::div_floor:
             case ir::opcode_t::mod_floor:
             case ir::opcode_t::div_euclid:

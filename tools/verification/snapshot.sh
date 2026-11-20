@@ -59,8 +59,9 @@ fi
 vm_inputs=$(printf '%s\n' $files $deleted | grep -E '^cmake/|^CMakeLists\.txt$|^CMakePresets\.json$|/CMakeLists\.txt$' || true)
 vm_inputs=$(printf '%s\n' $vm_inputs $(printf '%s\n' $files $deleted | grep -Fxf <(printf '%s\n' $vm_reads pyco-script/src/vm/vm.cpp) || true) | sort -u | grep . || true)
 # _dispatch <tree> <label> <logs prefix> <preset>: the VM's object of <tree> built with <preset>'s flags and checked,
-# on release by the handler check as well; prints "held|NOT <copied>:<handlers past the table> <figure>". A tree whose
-# release has no handler entry (a HEAD before AQ301) counts none past it.
+# on release by the handler check as well; prints "held|NOT <copied>:<handlers past the table> <figure>", the
+# out-of-line functions' cases past the table counted with the handlers. A tree whose release has no handler entry (a
+# HEAD before AQ301) counts none past it.
 _dispatch() {
     if ! (cd "$1" && cmake --preset $4 > "$3_configure_$4.log" 2>&1) ||
         ! bash tools/verification/gated.sh "$D/gate_$NAME.log" "$NAME's $2 $4 VM object (dispatch check)" dev 1 cmake --build "$1/build/$4" -j 4 --target pyco-script-vm-stamp > "$3_build_$4.log" 2>&1; then
@@ -76,6 +77,14 @@ _dispatch() {
     handlers=$(grep -oE '[0-9]+ handlers within the table: [^;]*' "$3_check_$4.log" | head -1)
     past=$(echo "$handlers" | grep -oE '[0-9]+ past it' | cut -d' ' -f1)
     [ -n "$handlers" ] && figure="$figure; $handlers"
+    # The out-of-line functions' line (AQ309, R18), its past count added to the handlers', so a cut is no worse on it.
+    local out_of_line out_past
+    out_of_line=$(grep -oE '[0-9]+ out-of-line function\(s\) \([^)]*\) and [0-9]+ case\(s\) within the table: [^;]*' "$3_check_$4.log" | head -1)
+    out_past=$(echo "$out_of_line" | grep -oE '[0-9]+ past it' | cut -d' ' -f1)
+    if [ -n "$out_of_line" ]; then
+        figure="$figure; $out_of_line"
+        [ -z "$past" ] || [ "$past" = "?" ] || past=$((past + ${out_past:-0}))
+    fi
     if [ "$4" = release ] && [ -z "$handlers" ] && grep -q 'pyco-script-handler-check' "$3_check_$4.log"; then
         past="?"
     fi
@@ -141,6 +150,30 @@ if [ -n "$vm_inputs" ]; then
     fi
 else
     echo "dispatch check: no file the VM's object is built from changed (by $vm_source)"
+fi
+# The exhaustive runs' record (plans/005-data 09 R20): the objects their result rests on, built from the cut's files on
+# release, held by the cut's record (tools/verification/exhaustive.py check) or owed; written at the note's top. A
+# reading cut is cut either way; any other is refused while owed.
+X=$D/exhaustive_$NAME
+rm -rf "${X:?}" && mkdir -p "$X/tree" || exit 1
+git archive HEAD | tar -x -C "$X/tree" && COPYFILE_DISABLE=1 tar -cf - $files | tar -x -C "$X/tree" || { echo "the exhaustive check's copy could not be made: the cut is refused"; exit 1; }
+for path in $deleted; do rm -f "$X/tree/$path"; done
+if ! (cd "$X/tree" && cmake --preset release > "$X/configure.log" 2>&1) ||
+    ! bash tools/verification/gated.sh "$D/gate_$NAME.log" "$NAME's exhaustive objects (release)" dev 1 cmake --build "$X/tree/build/release" -j 4 --target pyco-script-exhaustive > "$X/build.log" 2>&1; then
+    exhaustive="exhaustive: owed: its objects did not build ($X/build.log)"
+else
+    exhaustive=$(python3 -I "$X/tree/tools/verification/exhaustive.py" check "$X/tree/build/release")
+fi
+echo "$exhaustive"
+if [ "${exhaustive#exhaustive: held}" = "$exhaustive" ] && [ "$READING" != reading ]; then
+    echo "the exhaustive runs are owed: the cut is refused"
+    exit 1
+fi
+section=$(printf '**The exhaustive runs** (snapshot.sh, 09 R20): %s' "${exhaustive#exhaustive: }")
+if [ -s snapshots/$NAME.md ]; then
+    { head -n 1 snapshots/$NAME.md; printf '\n%s\n' "$section"; tail -n +2 snapshots/$NAME.md; } > snapshots/$NAME.md.tmp && mv snapshots/$NAME.md.tmp snapshots/$NAME.md
+else
+    printf '# %s\n\n%s\n' "$NAME" "$section" > snapshots/$NAME.md
 fi
 shasum -a 256 $files > $D/tree_$NAME.sha
 find pyco-script tests cmake benchmarks docs/language CMakeLists.txt CMakePresets.json -type f ! -name .DS_Store | sort | xargs shasum -a 256 > $D/sources_$NAME.sha

@@ -43,14 +43,60 @@ namespace pyco_script
             step,       // two operands: the edge, then x
             mix,        // three operands: a, b, then t
             smoothstep, // three operands: low, high, then x
+            // 09-2's transcendentals (R1, R17), appended so 09-1's codes keep theirs: float32 and its vectors alone
+            // until 09-3's float64.
+            sin,
+            cos,
+            tan,
+            asin,
+            acos,
+            atan,
+            exp,
+            exp2,
+            log,
+            log2,
+            log10,
+            atan2, // two operands: y, then x
+            pow,   // two operands: x, then y
         };
-        constexpr uint32_t MATH_FUNCTION_COUNT = static_cast<uint32_t>(math_function_t::smoothstep) + 1;
+        // Every code a float32 row or a vector row takes; a float64 row takes 09-1's alone until 09-3's float64
+        // transcendentals.
+        constexpr uint32_t MATH_FUNCTION_COUNT = static_cast<uint32_t>(math_function_t::pow) + 1;
+        constexpr uint32_t MATH_FUNCTION_COUNT_FLOAT64 = static_cast<uint32_t>(math_function_t::smoothstep) + 1;
 
         // How many operands a function takes: 1, 2 or 3.
         constexpr uint32_t math_operands(math_function_t function)
         {
-            return function >= math_function_t::mix ? 3 : (function >= math_function_t::mod ? 2 : 1);
+            switch (function)
+            {
+            case math_function_t::mod:
+            case math_function_t::step:
+            case math_function_t::atan2:
+            case math_function_t::pow:
+                return 2;
+            case math_function_t::mix:
+            case math_function_t::smoothstep:
+                return 3;
+            default:
+                return 1;
+            }
         }
+
+        // The float32 transcendentals (core/math_float32.cpp, 09 R2, R3): `math_float32` the eleven correctly rounded
+        // ones of one argument, `decided` false where the float64 evaluation left the rounding undecided and the
+        // function's table answered (the exhaustive run's measure); atan2 and pow under one unit in the last place.
+        float32_t math_float32(math_function_t function, float32_t x, bool *decided);
+        // A correctly rounded function's table of undecided inputs (core/math_exceptions.cpp, R21), strictly ascending
+        // by input, and its rows' count: the exhaustive rows run holds it to exactly the inputs `math_float32` leaves
+        // undecided, each row's result the reference's.
+        struct math_exception_t
+        {
+            uint32_t input;
+            uint32_t result;
+        };
+        const math_exception_t *math_float32_table(math_function_t function, uint32_t *count);
+        float32_t math_atan2_float32(float32_t y, float32_t x);
+        float32_t math_pow_float32(float32_t x, float32_t y);
 
         // `radians` and `degrees`' constants: pi/180 and 180/pi, each the exact value rounded once to the type (09 R9),
         // from pi's digits (OEIS A000796). 03's untyped arithmetic would give 0x42652ee0 for float32's 180/pi.
@@ -353,6 +399,30 @@ namespace pyco_script
                 return math_mix(first, second, third);
             case math_function_t::smoothstep:
                 return math_smoothstep(first, second, third);
+            case math_function_t::sin:
+            case math_function_t::cos:
+            case math_function_t::tan:
+            case math_function_t::asin:
+            case math_function_t::acos:
+            case math_function_t::atan:
+            case math_function_t::exp:
+            case math_function_t::exp2:
+            case math_function_t::log:
+            case math_function_t::log2:
+            case math_function_t::log10:
+            case math_function_t::atan2:
+            case math_function_t::pow:
+                if constexpr (sizeof(T) == 4)
+                {
+                    bool decided = false;
+                    return function == math_function_t::atan2 ? math_atan2_float32(first, second)
+                                                              : (function == math_function_t::pow ? math_pow_float32(first, second) : math_float32(function, first, &decided));
+                }
+                else
+                {
+                    PYCO_SCRIPT_ASSERT(false, "a float64 transcendental is 09-3's: no layer accepts its code yet");
+                    return first;
+                }
             }
             return first;
         }

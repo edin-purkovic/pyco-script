@@ -337,6 +337,19 @@ namespace pyco_script
         static_assert(static_cast<uint32_t>(operation_t::math_step) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::step), "math_step is math_function_t's step");
         static_assert(static_cast<uint32_t>(operation_t::math_mix) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::mix), "math_mix is math_function_t's mix");
         static_assert(static_cast<uint32_t>(operation_t::math_smoothstep) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::smoothstep), "math_smoothstep is math_function_t's smoothstep");
+        static_assert(static_cast<uint32_t>(operation_t::math_sin) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::sin), "math_sin is math_function_t's sin");
+        static_assert(static_cast<uint32_t>(operation_t::math_cos) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::cos), "math_cos is math_function_t's cos");
+        static_assert(static_cast<uint32_t>(operation_t::math_tan) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::tan), "math_tan is math_function_t's tan");
+        static_assert(static_cast<uint32_t>(operation_t::math_asin) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::asin), "math_asin is math_function_t's asin");
+        static_assert(static_cast<uint32_t>(operation_t::math_acos) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::acos), "math_acos is math_function_t's acos");
+        static_assert(static_cast<uint32_t>(operation_t::math_atan) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::atan), "math_atan is math_function_t's atan");
+        static_assert(static_cast<uint32_t>(operation_t::math_exp) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::exp), "math_exp is math_function_t's exp");
+        static_assert(static_cast<uint32_t>(operation_t::math_exp2) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::exp2), "math_exp2 is math_function_t's exp2");
+        static_assert(static_cast<uint32_t>(operation_t::math_log) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::log), "math_log is math_function_t's log");
+        static_assert(static_cast<uint32_t>(operation_t::math_log2) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::log2), "math_log2 is math_function_t's log2");
+        static_assert(static_cast<uint32_t>(operation_t::math_log10) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::log10), "math_log10 is math_function_t's log10");
+        static_assert(static_cast<uint32_t>(operation_t::math_atan2) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::atan2), "math_atan2 is math_function_t's atan2");
+        static_assert(static_cast<uint32_t>(operation_t::math_pow) - static_cast<uint32_t>(operation_t::math_floor) == static_cast<uint32_t>(math_function_t::pow), "math_pow is math_function_t's pow");
 
         template <typename T>
         struct _function_t
@@ -386,7 +399,7 @@ namespace pyco_script
                         }
                         break;
                     default:
-                        if (operation >= operation_t::math_floor && operation <= operation_t::math_smoothstep)
+                        if (operation >= operation_t::math_floor && operation <= operation_t::math_pow)
                         {
                             if constexpr (!scalar_traits_t<T>::is_integer)
                             {
@@ -586,6 +599,19 @@ namespace pyco_script
             case operation_t::math_step:
             case operation_t::math_mix:
             case operation_t::math_smoothstep:
+            case operation_t::math_sin:
+            case operation_t::math_cos:
+            case operation_t::math_tan:
+            case operation_t::math_asin:
+            case operation_t::math_acos:
+            case operation_t::math_atan:
+            case operation_t::math_exp:
+            case operation_t::math_exp2:
+            case operation_t::math_log:
+            case operation_t::math_log2:
+            case operation_t::math_log10:
+            case operation_t::math_atan2:
+            case operation_t::math_pow:
             case operation_t::div_floor:
             case operation_t::mod_floor:
             case operation_t::div_euclid:

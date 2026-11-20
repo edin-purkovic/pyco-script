@@ -78,15 +78,15 @@ void the_math_functions_take_their_shapes(test::context_t *context)
 
 void later_math_functions_and_values_end_unsupported(test::context_t *context)
 {
-    // A later half's function (09-2's transcendentals, 09-4's matrices), `math.sqrt` used as a value (12, M4b) and a
-    // `math` call in a constant expression (18, V15) each end the compilation `unsupported`.
+    // A later half's function (09-3's float64 transcendentals, 09-4's matrices), `math.sqrt` used as a value (12,
+    // M4b) and a `math` call in a constant expression (18, V15) each end the compilation `unsupported`.
     struct case_t
     {
         const char *text;
         const char *feature;
     };
     const case_t CASES[] = {
-        {"import math\n\nmain :: function() float {\n    return math.sin(1.0)\n}\n", "math_module"},
+        {"import math\n\nmain :: function() float64 {\n    return math.sin(float64(1.0))\n}\n", "math_module"},
         {"import math\n\nmain :: function() float {\n    return math.determinant(mat3{})\n}\n", "math_module"},
         {"import math\n\nmain :: function() float {\n    root := math.sqrt\n    return 0.0\n}\n", "function_values"},
         {"import math\n\nROOT :: math.sqrt(2.0)\n\nmain :: function() float {\n    return ROOT\n}\n", "compile_time_calls"},

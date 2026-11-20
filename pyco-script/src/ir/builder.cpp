@@ -7345,6 +7345,32 @@ namespace pyco_script
                 return opcode_t::math_mix;
             case semantic::built_in_t::math_smoothstep:
                 return opcode_t::math_smoothstep;
+            case semantic::built_in_t::math_sin:
+                return opcode_t::math_sin;
+            case semantic::built_in_t::math_cos:
+                return opcode_t::math_cos;
+            case semantic::built_in_t::math_tan:
+                return opcode_t::math_tan;
+            case semantic::built_in_t::math_asin:
+                return opcode_t::math_asin;
+            case semantic::built_in_t::math_acos:
+                return opcode_t::math_acos;
+            case semantic::built_in_t::math_atan:
+                return opcode_t::math_atan;
+            case semantic::built_in_t::math_exp:
+                return opcode_t::math_exp;
+            case semantic::built_in_t::math_exp2:
+                return opcode_t::math_exp2;
+            case semantic::built_in_t::math_log:
+                return opcode_t::math_log;
+            case semantic::built_in_t::math_log2:
+                return opcode_t::math_log2;
+            case semantic::built_in_t::math_log10:
+                return opcode_t::math_log10;
+            case semantic::built_in_t::math_atan2:
+                return opcode_t::math_atan2;
+            case semantic::built_in_t::math_pow:
+                return opcode_t::math_pow;
             case semantic::built_in_t::math_div_floor:
                 return opcode_t::div_floor;
             case semantic::built_in_t::math_mod_floor:
@@ -7356,7 +7382,7 @@ namespace pyco_script
             default:
                 break;
             }
-            PYCO_SCRIPT_ASSERT(false, "a math function of 09-1's on a scalar");
+            PYCO_SCRIPT_ASSERT(false, "a math function of 09-1's or 09-2's on a scalar");
             return opcode_t::math_floor;
         }
 
@@ -7391,6 +7417,32 @@ namespace pyco_script
                 return core::math_function_t::mix;
             case semantic::built_in_t::math_smoothstep:
                 return core::math_function_t::smoothstep;
+            case semantic::built_in_t::math_sin:
+                return core::math_function_t::sin;
+            case semantic::built_in_t::math_cos:
+                return core::math_function_t::cos;
+            case semantic::built_in_t::math_tan:
+                return core::math_function_t::tan;
+            case semantic::built_in_t::math_asin:
+                return core::math_function_t::asin;
+            case semantic::built_in_t::math_acos:
+                return core::math_function_t::acos;
+            case semantic::built_in_t::math_atan:
+                return core::math_function_t::atan;
+            case semantic::built_in_t::math_exp:
+                return core::math_function_t::exp;
+            case semantic::built_in_t::math_exp2:
+                return core::math_function_t::exp2;
+            case semantic::built_in_t::math_log:
+                return core::math_function_t::log;
+            case semantic::built_in_t::math_log2:
+                return core::math_function_t::log2;
+            case semantic::built_in_t::math_log10:
+                return core::math_function_t::log10;
+            case semantic::built_in_t::math_atan2:
+                return core::math_function_t::atan2;
+            case semantic::built_in_t::math_pow:
+                return core::math_function_t::pow;
             default:
                 break;
             }

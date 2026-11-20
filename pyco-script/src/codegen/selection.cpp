@@ -137,7 +137,7 @@ namespace pyco_script
                 *row = single ? bytecode::opcode_t::multiply_float32 : bytecode::opcode_t::multiply_float64;
                 return true;
             }
-            if (opcode >= ir::opcode_t::math_fract && opcode <= ir::opcode_t::math_smoothstep)
+            if (opcode >= ir::opcode_t::math_fract && opcode <= ir::opcode_t::math_pow)
             {
                 *row = single ? bytecode::opcode_t::math_float32 : bytecode::opcode_t::math_float64;
                 return true;
@@ -312,7 +312,7 @@ namespace pyco_script
             ir::type_t result = function->values.data[row.first_result].type;
             // 21's formula functions and integer divisions (09 R17): a coded row each, by the function's code, a
             // division's kind beside it; `floor` to `sqrt` are rows of their own, found below by the table.
-            bool formula = row.opcode >= ir::opcode_t::math_fract && row.opcode <= ir::opcode_t::math_smoothstep;
+            bool formula = row.opcode >= ir::opcode_t::math_fract && row.opcode <= ir::opcode_t::math_pow;
             bool division = row.opcode >= ir::opcode_t::div_floor && row.opcode <= ir::opcode_t::mod_euclid;
             if (formula || division)
             {
@@ -322,7 +322,9 @@ namespace pyco_script
                 // core::integer_division_t's; bytecode's types are core's kinds (opcodes.cpp), which the VM reads.
                 static_assert(static_cast<uint32_t>(ir::opcode_t::math_smoothstep) - static_cast<uint32_t>(ir::opcode_t::math_floor) == static_cast<uint32_t>(core::math_function_t::smoothstep) &&
                                   static_cast<uint32_t>(ir::opcode_t::math_fract) - static_cast<uint32_t>(ir::opcode_t::math_floor) == static_cast<uint32_t>(core::math_function_t::fract) &&
-                                  static_cast<uint32_t>(ir::opcode_t::math_mod) - static_cast<uint32_t>(ir::opcode_t::math_floor) == static_cast<uint32_t>(core::math_function_t::mod),
+                                  static_cast<uint32_t>(ir::opcode_t::math_mod) - static_cast<uint32_t>(ir::opcode_t::math_floor) == static_cast<uint32_t>(core::math_function_t::mod) &&
+                                  static_cast<uint32_t>(ir::opcode_t::math_sin) - static_cast<uint32_t>(ir::opcode_t::math_floor) == static_cast<uint32_t>(core::math_function_t::sin) &&
+                                  static_cast<uint32_t>(ir::opcode_t::math_pow) - static_cast<uint32_t>(ir::opcode_t::math_floor) == static_cast<uint32_t>(core::math_function_t::pow),
                               "the IR's math operations are core::math_function_t's, in order");
                 static_assert(static_cast<uint32_t>(ir::opcode_t::mod_euclid) - static_cast<uint32_t>(ir::opcode_t::div_floor) == static_cast<uint32_t>(core::integer_division_t::mod_euclid) &&
                                   static_cast<uint32_t>(ir::opcode_t::mod_floor) - static_cast<uint32_t>(ir::opcode_t::div_floor) == static_cast<uint32_t>(core::integer_division_t::mod_floor),

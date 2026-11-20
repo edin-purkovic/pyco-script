@@ -219,6 +219,7 @@ namespace pyco_script
             numeric,
             scalars,
             bools,
+            float32s, // float32 alone: 09-2's transcendentals until 09-3's float64
         };
 
         struct operation_info_t

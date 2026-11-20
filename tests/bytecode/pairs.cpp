@@ -120,6 +120,8 @@ static bool _takes(ir::operand_types_t types, ir::type_t type)
         return ir::is_scalar(type);
     case ir::operand_types_t::bools:
         return ir::same(type, ir::TYPE_BOOL);
+    case ir::operand_types_t::float32s:
+        return ir::same(type, ir::TYPE_FLOAT32);
     }
     return false;
 }
@@ -198,7 +200,7 @@ static void _sample(ir_pair_t *pair, core::operation_t evaluation, test::random_
     // the multiply the codegen's expansion makes; each the one row that computes it, held to core's routine by the VM's
     // row case and the edge tables, not sampled here.
     bool single = ir::same(pair->operand, ir::TYPE_FLOAT32);
-    if (pair->opcode >= ir::opcode_t::math_fract && pair->opcode <= ir::opcode_t::math_smoothstep && pair->opcode != ir::opcode_t::math_radians && pair->opcode != ir::opcode_t::math_degrees)
+    if (pair->opcode >= ir::opcode_t::math_fract && pair->opcode <= ir::opcode_t::math_pow && pair->opcode != ir::opcode_t::math_radians && pair->opcode != ir::opcode_t::math_degrees)
     {
         pair->rows = 1;
         pair->row = single ? bytecode::opcode_t::math_float32 : bytecode::opcode_t::math_float64;

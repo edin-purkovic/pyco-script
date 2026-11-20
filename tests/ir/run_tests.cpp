@@ -51,6 +51,7 @@ static const test::case_t CASES[] = {
     {"the_limits_count_as_the_source_writes", the_limits_count_as_the_source_writes},
     {"two_runs_are_alike_only_whole", two_runs_are_alike_only_whole},
     {"the_verifier_finds_each_violation", the_verifier_finds_each_violation},
+    {"a_transcendental_takes_float32_alone", a_transcendental_takes_float32_alone},
     {"a_refusal_is_no_violation", a_refusal_is_no_violation},
     {"constants_hold_their_leaves_exactly", constants_hold_their_leaves_exactly},
     {"references_name_fields_of_leaves", references_name_fields_of_leaves},

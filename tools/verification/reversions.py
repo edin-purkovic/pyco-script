@@ -46,9 +46,10 @@
 #   running its own base first. A row's fuzz result is the fuzz's alone, beside its passes'.
 # Every suite runs with --case-times, under the runner's default limit (CASE_SECONDS), and each run's case times go to
 # times.jsonl, so each pass's longest case under its own conditions is measured (plans/003 09's per-case limit). A row
-# with `ctest` is caught by ctest's entries of that pattern, run after its suite's build: the failure-path entries, which
-# run a binary under lldb or watch its exit. The api suite is new. The rows on another preset than debug, sanitize's
-# and debug-switch's, run after pass 2, each after its suite's base on its preset.
+# with `ctest` is caught by ctest's entries of that pattern, run after a build of its suite and of every program those
+# entries run, or of the whole preset where a command names none (AQ314): the failure-path entries, which run a binary
+# under lldb or watch its exit, and the tools' (09's exhaustive). The api suite is new. The rows on another preset
+# than debug, sanitize's and debug-switch's, run after pass 2, each after its suite's base on its preset.
 # A row defined again later replaces the earlier: a carried row rewritten for the code a later stage moved.
 # Rows that can never be caught are retired, each with its reason. A row runs nothing unless its edit applied and its
 # build passed. Every suite run is under lldb with a time limit, in a session of its own, any process of its binary
@@ -82,7 +83,7 @@ def in_generator_column(path, preset):
 # harness error's text holds (AQ92: a TimeoutExpired's message, or a FAIL line it quotes). Outside the judging code: a
 # NOT RUN result is never stored.
 def caught(result):
-    return not result.startswith("NOT RUN") and carry.caught(result)
+    return not result.startswith(("NOT RUN", "NOT SHOWN")) and carry.caught(result)
 
 # `workers:<n>` and `held:<j>` (below), from a command line's options.
 def workers_of(arguments):
@@ -211,6 +212,55 @@ def ctest_entries(entries):
     patterns = [FRAMEWORK_ENTRIES] + sorted({entry["ctest"] for entry in entries if entry.get("ctest")})
     return "|".join(f"({pattern})" for pattern in patterns)
 
+# AQ314: the programs a ctest row's matching entries run, from `ctest -N -V`'s listing, so the row builds each with its
+# edit before its ctest (005-09-2: the row built its suite alone, and pyco-script-exhaustive ran unedited). Every token
+# of a command, and every `-D<name>=` value whatever the name, that is a path under the build's bin/ (and no directory)
+# names its program's target. A command naming no such program, whatever else it names, takes the whole preset: the
+# slow path is the fallback, never the silent miss. Returns (entries, targets, whole).
+def ctest_programs(listing, build_directory):
+    import shlex
+    binaries = os.path.join(os.path.realpath(build_directory), "bin") + os.sep
+    entries, targets, whole = 0, set(), False
+    for line in listing.split("\n"):
+        command = re.match(r"^\s*\d+: Test command: (.*)$", line)
+        if not command:
+            continue
+        entries += 1
+        try:
+            tokens = shlex.split(command.group(1))
+        except ValueError:
+            whole = True
+            continue
+        named = set()
+        for token in tokens:
+            value = token.split("=", 1)[1] if token.startswith("-D") and "=" in token else token
+            path = os.path.realpath(value) if os.path.isabs(value) else ""
+            if path.startswith(binaries) and not os.path.isdir(path):
+                named.add(os.path.basename(path))
+        targets |= named
+        whole = whole or not named
+    return entries, sorted(targets), whole
+
+# AQ315: a row on another preset than debug is judged against a base of its own there: its suite, and its ctest pattern
+# with every program that pattern's entries run built (or the whole preset), one base a preset, suite and pattern. A
+# row whose base fails to build, whose base suite fails, whose base gave no line for its pattern, or whose failing
+# entry fails in its base too, is `NOT SHOWN: ...`, never a catch, and said `ROW <key>: NOT RUN (...)` beside it.
+def judged_against_base(base, entry, result):
+    if base.get("failed"):
+        return f"NOT SHOWN: the base's build fails without the edit ({base['failed'][:160]})"
+    if caught(base.get("suite") or ""):
+        return f"NOT SHOWN: pyco-script-{entry['suite']}-tests fails without the edit"
+    if entry.get("ctest"):
+        line = base.get("ctest") or ""
+        if not line.startswith(f"ctest {entry['ctest']}:"):
+            return f"NOT SHOWN: the base gave no line for ctest {entry['ctest']}"
+        failing = sorted(set(re.findall(r"FAIL ctest ([^\s;]+)", line)) & set(re.findall(r"FAIL ctest ([^\s;]+)", result)))
+        if failing:
+            return f"NOT SHOWN: {', '.join(failing)} fails without the edit"
+        if "100% tests passed" not in line and not re.findall(r"FAIL ctest ([^\s;]+)", line):
+            return f"NOT SHOWN: the base's ctest {entry['ctest']} gave no pass ({line[:160]})"
+    return result
+
 def worker_self_test():
     import tempfile
     failures = []
@@ -226,6 +276,36 @@ def worker_self_test():
     entries = [{"ctest": "pyco-script-fuzzer-hang"}, {"ctest": None}, {}, {"ctest": "pyco-script-fuzzer-hang"}, {"ctest": "pyco-script-generator-one-input"}]
     if ctest_entries(entries) != f"({FRAMEWORK_ENTRIES})|(pyco-script-fuzzer-hang)|(pyco-script-generator-one-input)" or ctest_entries([{}]) != f"({FRAMEWORK_ENTRIES})":
         failures.append(f"a base's ctest entries: {ctest_entries(entries)}")
+    # AQ314: a ctest row builds the programs its entries run (a token or any -D value under bin/), and takes the whole
+    # preset when a command names none; a listing of no entry is counted as none.
+    with tempfile.TemporaryDirectory() as scratch:
+        os.makedirs(os.path.join(scratch, "bin"))
+        os.makedirs(os.path.join(scratch, "tests"))
+        tool = os.path.join(scratch, "bin", "pyco-script-exhaustive")
+        listing = (f'46: Test command: /x/cmake "-DSECONDS=280" "-P" "/s/launcher.cmake" "--" "{tool}" "all" "--rows"\n'
+                   f'  Test #46: pyco-script-exhaustive-rows\n'
+                   f'45: Test command: /x/cmake "-DPLANTED={scratch}/bin/pyco-script-math-tables" "-P" "/s/compare.cmake"\n')
+        found = ctest_programs(listing, scratch)
+        if found != (2, ["pyco-script-exhaustive", "pyco-script-math-tables"], False):
+            failures.append(f"a ctest row's programs, a non-suite binary and a -D value of any name: {found}")
+        directory = f'12: Test command: /x/cmake "-DSCRATCH={scratch}/tests" "-P" "/s/check.cmake"\n'
+        if ctest_programs(listing + directory, scratch)[2] is not True or ctest_programs(directory, scratch)[1:] != ([], True):
+            failures.append("a ctest command naming only a directory of the build must take the whole preset")
+        if ctest_programs("No tests were found!!!\n", scratch)[0] != 0:
+            failures.append("a listing of no entry must count none")
+        if caught("NOT RUN: the ctest pattern x matches no entry on debug"):
+            failures.append("a ctest pattern matching no entry must be NOT RUN, never a catch")
+    # AQ315: an other-preset row judged against its base's line, planted.
+    entry = {"suite": "vm", "ctest": "pyco-script-dispatch-check"}
+    failing = "built: the whole preset; ctest pyco-script-dispatch-check: FAIL ctest pyco-script-dispatch-check; 0% tests passed, 1 tests failed out of 1 (0 s)"
+    passing = {"suite": "pyco-script-vm-tests: 67 cases, 1 checks, 0 failed (3 s)", "ctest": "ctest pyco-script-dispatch-check: 100% tests passed, 0 tests failed out of 1 (5 s)"}
+    broken = dict(passing, ctest="ctest pyco-script-dispatch-check: FAIL ctest pyco-script-dispatch-check; 0% tests passed, 1 tests failed out of 1 (5 s)")
+    judged = [judged_against_base(broken, entry, failing), judged_against_base(passing, entry, failing), judged_against_base(dict(passing, ctest=None), entry, failing),
+              judged_against_base(dict(passing, suite="FAIL x pyco-script-vm-tests: 67 cases, 1 checks, 1 failed (3 s)"), entry, failing),
+              judged_against_base(dict(passing, failed="BUILD FAILED, so the row is not shown: x"), entry, failing)]
+    if not judged[0].startswith("NOT SHOWN: pyco-script-dispatch-check fails without the edit") or judged[1] != failing or not judged[2].startswith("NOT SHOWN") \
+            or not judged[3].startswith("NOT SHOWN") or not judged[4].startswith("NOT SHOWN") or caught(judged[0]) or not caught(judged[1]):
+        failures.append(f"an other-preset row against its base: {judged}")
     # 06-2b: the generator's column takes the IR's builder's rows, its passes', codegen's and the VM's, on debug alone.
     column = {("pyco-script/src/ir/builder.cpp", "debug"): True, ("pyco-script/src/ir/passes.cpp", "debug"): True,
               ("pyco-script/src/codegen/structures.cpp", "debug"): True, ("pyco-script/src/vm/vm.cpp", "debug"): True,
@@ -589,7 +669,8 @@ def reports():
     return sum(1 for name in os.listdir(folder) if OURS.match(name)) if os.path.isdir(folder) else 0
 
 def build(target=None, preset="debug"):
-    command = ["cmake", "--build", "--preset", preset, "-j", "4"] + (["--target", target] if target else [])
+    targets = [target] if isinstance(target, str) else list(target or [])
+    command = ["cmake", "--build", "--preset", preset, "-j", "4"] + (["--target"] + targets if targets else [])
     result = run(command)
     if result.returncode != 0:
         # The compiler's first error, or else what CMake or make said: a check's failure (the column check's, the
@@ -701,6 +782,10 @@ def ctest(pattern, preset="debug"):
     summary = next((line.strip() for line in output.split("\n") if "tests passed" in line), "no summary")
     shown = " ".join(f"FAIL ctest {name}" for name in failed)
     return f"ctest {pattern}: {shown + '; ' if shown else ''}{summary} ({time.time() - started:.0f} s)"
+
+def ctest_listing(pattern, preset="debug"):
+    result = subprocess.run([carry.CTEST, "--preset", preset, "-N", "-V", "-R", pattern], capture_output=True, text=True, errors="replace", timeout=120, env=carry.ENVIRONMENT)
+    return ctest_programs(result.stdout + result.stderr, os.path.join(work, "build", preset))
 
 FLAG = "[[maybe_unused]] static volatile bool _reversion = true;\n[[maybe_unused]] static volatile unsigned _reversion_sink = 0;\n"
 
@@ -932,16 +1017,53 @@ def run_row(entry, growth):
     for path, text in edited.items():
         open(path, "w", encoding="utf-8").write(text)
     try:
-        failed = build(f"pyco-script-{entry['suite']}-tests", entry["preset"])
+        suite_target = f"pyco-script-{entry['suite']}-tests"
+        if entry.get("ctest"):
+            # AQ314: every program its entries run, built with the edit; no entry is the row's error, never a pass.
+            entries, programs, whole = ctest_listing(entry["ctest"], entry["preset"])
+            if entries == 0:
+                return f"NOT RUN: the ctest pattern {entry['ctest']} matches no entry on {entry['preset']}"
+            targets = sorted(set(programs) | {suite_target})
+            failed = build(None if whole else targets, entry["preset"])
+            if failed:
+                return failed
+            built = "the whole preset" if whole else ", ".join(targets)
+            return f"built: {built}; " + ctest(entry["ctest"], entry["preset"])
+        failed = build(suite_target, entry["preset"])
         if failed:
             return failed
-        if entry.get("ctest"):
-            return ctest(entry["ctest"], entry["preset"])
         return carried_run(entry, kind, entry["preset"], entry["suite"], suite_arguments(growth), row_running(entry, growth), originals)
     finally:
         time.sleep(1)
         for path, text in originals.items():
             open(path, "w", encoding="utf-8").write(text)
+
+# AQ315: the base of a row on another preset, built and run once for its preset, suite and ctest pattern (`bases`).
+def other_preset_base(entry, growth, bases):
+    key = (entry["preset"], entry["suite"], entry.get("ctest"))
+    if key not in bases:
+        run(["cmake", "--preset", entry["preset"]])
+        targets, whole = [f"pyco-script-{entry['suite']}-tests"], False
+        if entry.get("ctest"):
+            _, programs, whole = ctest_listing(entry["ctest"], entry["preset"])
+            targets = sorted(set(targets) | set(programs))
+        failed = build(None if whole else targets, entry["preset"])
+        snapshot(entry["preset"])
+        shown = suite(entry["suite"], preset=entry["preset"], growth=growth)
+        line = ctest(entry["ctest"], entry["preset"]) if entry.get("ctest") and not failed else None
+        built = "the whole preset" if whole else ", ".join(targets)
+        say(f"{entry['preset']} base build ({built}): {failed or 'passed'}; base {entry['suite']} suite: {shown}" + (f" | base {line}" if line else ""))
+        bases[key] = {"failed": failed, "suite": shown, "ctest": line}
+    else:
+        run(["cmake", "--preset", entry["preset"]])
+    return bases[key]
+
+def other_preset_row(entry, growth, bases, label):
+    base = other_preset_base(entry, growth, bases)
+    result = judged_against_base(base, entry, run_row(entry, growth=growth))
+    say(f"ROW {entry['name']} ({label}): {result}")
+    if result.startswith("NOT SHOWN"):
+        say(f"ROW {entry['key']}: NOT RUN ({result})")
 
 def prepare(tree, debug=True):
     global work
@@ -993,7 +1115,7 @@ def has_growth(name, preset="debug"):
     full = listed()
     return not full or len(full) != len(listed("--without-growth"))
 
-ROWS_FILE = os.path.join(HERE, "rows", "rows_005_09_1.py")
+ROWS_FILE = os.path.join(HERE, "rows", "rows_005_09_2.py")
 FUZZ_ITERATIONS = 50000
 
 # Some carried rows files read a tree file as they define their rows (07-1's IV, 09-1's sites): they read it by its
@@ -1452,13 +1574,10 @@ def main():
         others = [entry for entry in ROWS if entry["preset"] != "debug" and in_passes(entry)]
         if others:
             prepare(carry.fixed_root(scratch, "tree"), debug=False)
+            bases = {}
             for entry in others:
                 processes.wait_while_paused(scratch, say)
-                run(["cmake", "--preset", entry["preset"]])
-                failed = build(f"pyco-script-{entry['suite']}-tests", entry["preset"])
-                snapshot(entry["preset"])
-                say(f"{entry['preset']} base build: {failed or 'passed'}; base {entry['suite']} suite: {suite(entry['suite'], preset=entry['preset'], growth=False)}")
-                say(f"ROW {entry['name']} (pass 1, on {entry['preset']}): {run_row(entry, growth=False)}")
+                other_preset_row(entry, False, bases, f"pass 1, on {entry['preset']}")
             os.chdir(source)
         framework_reruns()
         not_run()
@@ -1695,13 +1814,10 @@ def main():
             build_row("TLB1 the preset's case limit not compiled into the runner (AQ220)", "tests/CMakeLists.txt", "add_compile_definitions(PYCO_SCRIPT_CASE_SECONDS=${PYCO_SCRIPT_CASE_SECONDS})\n", "",
                       "PYCO_SCRIPT_CASE_SECONDS, the preset's case limit, must be defined", target="pyco-script-test", checked="test.h's #error")
         # The rows that run on another preset alone, sanitize's and debug-switch's, each after its suite's base there.
+        bases = {}
         for entry in (entry for entry in ROWS if entry["preset"] != "debug" and in_passes(entry)):
             processes.wait_while_paused(scratch, say)
-            run(["cmake", "--preset", entry["preset"]])
-            failed = build(f"pyco-script-{entry['suite']}-tests", entry["preset"])
-            snapshot(entry["preset"])
-            say(f"{entry['preset']} base build: {failed or 'passed'}; base {entry['suite']} suite: {suite(entry['suite'], preset=entry['preset'])}")
-            say(f"ROW {entry['name']}: {run_row(entry, growth=True)}")
+            other_preset_row(entry, True, bases, f"on {entry['preset']}")
         carried_build = [key for key in BUILD_ROWS if not build_row_runs(key)]
         if carried_build:
             say(f"carried, not run here: {', '.join(carried_build)}, as their last table gave them")

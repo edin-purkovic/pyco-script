@@ -32,6 +32,8 @@ static bool _takes(ir::operand_types_t types, ir::type_t type)
         return ir::is_scalar(type);
     case ir::operand_types_t::bools:
         return ir::same(type, ir::TYPE_BOOL);
+    case ir::operand_types_t::float32s:
+        return ir::same(type, ir::TYPE_FLOAT32);
     }
     return false;
 }

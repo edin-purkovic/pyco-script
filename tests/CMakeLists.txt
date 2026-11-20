@@ -30,6 +30,13 @@ target_include_directories(pyco-script-evaluator PUBLIC "${CMAKE_CURRENT_SOURCE_
 target_link_libraries(pyco-script-evaluator PUBLIC pyco_script)
 pyco_script_configure_target(pyco-script-evaluator)
 
+# pyco-script-reference: the reference (plans/005-data 09 Q6, R15, R19), each transcendental rounded exactly from
+# multiple-precision balls, the judge of core/math's functions; refused in libpyco_script.a as the oracles are. It
+# needs no part of the library.
+add_library(pyco-script-reference STATIC reference/reference.cpp)
+target_include_directories(pyco-script-reference PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+pyco_script_configure_target(pyco-script-reference)
+
 # pyco-script-differential: bytecode held to the IR (plans/003 07 R7, R8, R10), codegen's output run by the evaluator
 # against the interpreter, which the spec and codegen suites share; refused in libpyco_script.a as the oracles are.
 add_library(pyco-script-differential STATIC differential/differential.cpp differential/refusals.cpp)
@@ -104,6 +111,9 @@ pyco_script_add_suite(runner)
 # and one left empty; the case writes and removes its own files there.
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/listing/sub.block" "${CMAKE_CURRENT_BINARY_DIR}/listing_empty")
 target_compile_definitions(pyco-script-runner-tests PRIVATE "PYCO_SCRIPT_RUNNER_SCRATCH=\"${CMAKE_CURRENT_BINARY_DIR}\"")
+# The reference's own suite (plans/005-data 09 Q6, R19): the literature's digits, a sample of the auditor's results, the
+# exact cases, pi, the modes' brackets and the symmetries.
+pyco_script_add_suite(reference LIBRARIES pyco-script-reference)
 pyco_script_add_suite(core allocation_tests.cpp container_tests.cpp text_tests.cpp number_tests.cpp scalar_tests.cpp evaluate_tests.cpp vector_tests.cpp math_tests.cpp dominator_tests.cpp)
 # AQ300: two seeds whose 9- and 16-component float vectors meet two NaN operands, where release's vectorized routine
 # commutes add and multiply and gives the other NaN's payload; the case holds a NaN alike with any NaN (03).
@@ -498,6 +508,40 @@ pyco_script_configure_target(pyco-script-float-tables)
 add_executable(pyco-script-kernel-listing "${PROJECT_SOURCE_DIR}/tools/kernel_listing.cpp")
 target_link_libraries(pyco-script-kernel-listing PRIVATE pyco_script)
 pyco_script_configure_target(pyco-script-kernel-listing)
+
+# pyco-script-reference-check: the reference held to a file of results written apart from it, the auditor's format
+# (tools/reference_check.cpp, plans/005-data 09 R19), run by hand on each cut over the auditor's files.
+add_executable(pyco-script-reference-check "${PROJECT_SOURCE_DIR}/tools/reference_check.cpp")
+target_link_libraries(pyco-script-reference-check PRIVATE pyco-script-reference)
+pyco_script_configure_target(pyco-script-reference-check)
+
+# The math tables' generator (tools/math_tables.cpp, plans/005-data 09 R3): core's float32 transcendentals' tables and
+# constants, each from the reference; run to check the committed pyco-script/src/core/math_tables.inc is what it prints.
+add_executable(pyco-script-math-tables "${PROJECT_SOURCE_DIR}/tools/math_tables.cpp")
+target_link_libraries(pyco-script-math-tables PRIVATE pyco-script-reference)
+pyco_script_configure_target(pyco-script-math-tables)
+add_test(NAME pyco-script-math-tables-match
+    COMMAND "${CMAKE_COMMAND}"
+        "-DPROGRAM=$<TARGET_FILE:pyco-script-math-tables>"
+        "-DEXPECTED=${PROJECT_SOURCE_DIR}/pyco-script/src/core/math_tables.inc"
+        "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_compare_output.cmake")
+
+# The exhaustive run (tools/exhaustive.cpp, plans/005-data 09 R3, Q7, R21): a correctly rounded float32 function of
+# core against the reference over every float32 input (the full run, the evaluation alone), and its rows run, which
+# holds the function's table to exactly the undecided inputs. Run by tools/verification/exhaustive.py on release, in a
+# gate group of its own, which builds this target first and keeps the record each cut is held by (R20).
+add_executable(pyco-script-exhaustive "${PROJECT_SOURCE_DIR}/tools/exhaustive.cpp")
+target_link_libraries(pyco-script-exhaustive PRIVATE pyco-script-reference pyco_script)
+pyco_script_configure_target(pyco-script-exhaustive)
+# On every preset (AQ312), so the evaluation and the tables' search run on debug and sanitize too, seconds each: the
+# rows run of every function (the count is exhaustive.py's to judge); every function over every 16381st input (a prime,
+# so each sign, exponent and significand spread is met), each decided input the reference's; atan2 and pow over every
+# exponent pair and sign at 8 samples and the specials, each within the reference's two brackets.
+add_test(NAME pyco-script-exhaustive-rows COMMAND pyco-script-exhaustive all --rows)
+add_test(NAME pyco-script-exhaustive-strided COMMAND pyco-script-exhaustive all --step=16381)
+add_test(NAME pyco-script-exhaustive-atan2 COMMAND pyco-script-exhaustive atan2 --samples=8)
+add_test(NAME pyco-script-exhaustive-pow COMMAND pyco-script-exhaustive pow --samples=8)
 
 # core's own `floor`, `ceil`, `trunc` and `round` held to the instructions over every float32 input
 # (tools/rounding_check.cpp, plans/005-data 09 R15). Built on every preset, so it keeps compiling; its ctest entry is

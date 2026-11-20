@@ -45,7 +45,8 @@
 # (colon-separated, in ROOTS' place, so a run of ours elsewhere changes no count it expects) are for the self-test.
 # Usage: python3 -I tools/verification/gate.py acquire <what> <group> <limit> <holder pid> [<log>]: waits, each wait
 #   said to the log (or stderr), then prints the claim's path; `release <claim>`; `used`: the count and what makes it;
-#   `pause`, `unpause`, `hold`, `hold now`, `unhold`, `ends`; `long-limit <N>` or `clear`, `long-limit-of <default>`
+#   `pause`, `unpause`, `hold`, `hold now`, `unhold`, `ends`; `total <N>` or `total clear` (the total every claimant
+#   reads); `long-limit <N>` or `clear`, `long-limit-of <default>`
 #   (the limit now, printed); `self-test`: plants test binaries, builds, compiles and
 #   development runs, held and not, and prints `gate self-test: passed` and exits 0, or names each failure and exits 1.
 import fcntl, json, os, re, signal, subprocess, sys, tempfile, time
@@ -63,7 +64,15 @@ COMPILERS = {"c++", "cc", "clang", "clang++", "ld", "ar", "ranlib", "libtool"}
 def _gate():
     return os.environ.get("PYCO_SCRIPT_GATE", DIRECTORY)
 
+# pyco-script's total of heavy runs: the gate's `total` file when there is one (`total N`, `total clear`), so one setting
+# holds for every claimant, a long run started earlier included; else PYCO_SCRIPT_GATE_TOTAL, else 2.
 def _total():
+    try:
+        written = open(os.path.join(_gate(), "total")).read().split()
+        if written and written[0].isdigit():
+            return int(written[0])
+    except OSError:
+        pass
     return int(os.environ.get("PYCO_SCRIPT_GATE_TOTAL", "2"))
 
 def _roots():
@@ -374,6 +383,13 @@ def self_test():
     os.environ["PYCO_SCRIPT_GATE_TOTAL"] = "2"
     ours = os.path.join(work, "ours")
     os.makedirs(ours)
+    # The total: the gate's file over the environment, and the environment's again once it is cleared.
+    main(["total", "4"])
+    if _total() != 4:
+        failures.append(f"the total file's 4 read as {_total()}")
+    main(["total", "clear"])
+    if _total() != 2:
+        failures.append(f"the cleared total read as {_total()}, not the environment's 2")
     # One sleeper, any arguments, run under the names of the heavy kinds: a test binary of ours, one of another tree's,
     # a build naming our build directory, a compile of our source. Given `--then <program> <arguments...>`, it starts
     # that as its child first, as a build starts its compiles.
@@ -652,6 +668,19 @@ def main(arguments):
         return 0
     if len(arguments) == 2 and arguments[0] == "held":
         print(held(arguments[1]))
+        return 0
+    if len(arguments) == 2 and arguments[0] == "total":
+        os.makedirs(_gate(), exist_ok=True)
+        if arguments[1] == "clear":
+            try:
+                os.remove(os.path.join(_gate(), "total"))
+            except FileNotFoundError:
+                pass
+            return 0
+        if not arguments[1].isdigit() or not 1 <= int(arguments[1]) <= 10:
+            print("gate: total takes 1 to 10, or clear")
+            return 2
+        open(os.path.join(_gate(), "total"), "w").write(arguments[1] + "\n")
         return 0
     if arguments == ["pause"]:
         os.makedirs(_gate(), exist_ok=True)

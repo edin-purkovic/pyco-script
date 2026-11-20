@@ -81,6 +81,19 @@ namespace pyco_script
             {opcode_t::math_step, operand_types_t::floats, shape_t::call_two, guard_t::none, "math.step", trap_t::none},
             {opcode_t::math_mix, operand_types_t::floats, shape_t::call_three, guard_t::none, "math.mix", trap_t::none},
             {opcode_t::math_smoothstep, operand_types_t::floats, shape_t::call_three, guard_t::none, "math.smoothstep", trap_t::none},
+            {opcode_t::math_sin, operand_types_t::float32s, shape_t::call_one, guard_t::none, "math.sin", trap_t::none},
+            {opcode_t::math_cos, operand_types_t::float32s, shape_t::call_one, guard_t::none, "math.cos", trap_t::none},
+            {opcode_t::math_tan, operand_types_t::float32s, shape_t::call_one, guard_t::none, "math.tan", trap_t::none},
+            {opcode_t::math_asin, operand_types_t::float32s, shape_t::call_one, guard_t::none, "math.asin", trap_t::none},
+            {opcode_t::math_acos, operand_types_t::float32s, shape_t::call_one, guard_t::none, "math.acos", trap_t::none},
+            {opcode_t::math_atan, operand_types_t::float32s, shape_t::call_one, guard_t::none, "math.atan", trap_t::none},
+            {opcode_t::math_exp, operand_types_t::float32s, shape_t::call_one, guard_t::none, "math.exp", trap_t::none},
+            {opcode_t::math_exp2, operand_types_t::float32s, shape_t::call_one, guard_t::none, "math.exp2", trap_t::none},
+            {opcode_t::math_log, operand_types_t::float32s, shape_t::call_one, guard_t::none, "math.log", trap_t::none},
+            {opcode_t::math_log2, operand_types_t::float32s, shape_t::call_one, guard_t::none, "math.log2", trap_t::none},
+            {opcode_t::math_log10, operand_types_t::float32s, shape_t::call_one, guard_t::none, "math.log10", trap_t::none},
+            {opcode_t::math_atan2, operand_types_t::float32s, shape_t::call_two, guard_t::none, "math.atan2", trap_t::none},
+            {opcode_t::math_pow, operand_types_t::float32s, shape_t::call_two, guard_t::none, "math.pow", trap_t::none},
             {opcode_t::div_floor, operand_types_t::integers, shape_t::call_two, guard_t::divisor, "math.div_floor", trap_t::division_by_zero},
             {opcode_t::mod_floor, operand_types_t::integers, shape_t::call_two, guard_t::divisor, "math.mod_floor", trap_t::division_by_zero},
             {opcode_t::div_euclid, operand_types_t::integers, shape_t::call_two, guard_t::divisor, "math.div_euclid", trap_t::division_by_zero},
@@ -1185,6 +1198,8 @@ namespace pyco_script
                 return true;
             case operand_types_t::bools:
                 return ir::same(type, ir::TYPE_BOOL);
+            case operand_types_t::float32s:
+                return ir::same(type, ir::TYPE_FLOAT32);
             default:
                 return false;
             }

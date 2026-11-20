@@ -2193,6 +2193,45 @@ static bool _base(test::context_t *context, bool debug, bytecode::program_t *pro
     return build_hand(context->allocator, BASE, PYCO_SCRIPT_COUNT_OF(BASE), debug, program);
 }
 
+// 09-2's transcendentals (005/09 R17): a `math_float64` row's function is one of 09-1's thirteen until 09-3, so `sin`
+// of a float64 is refused by its code alone, its operands what `sin` takes; its float32 twin is accepted.
+static const type_t FLOAT32_ONE[] = {type_t::float32};
+static const type_t FLOAT64_ONE[] = {type_t::float64};
+static const instruction_t SINE_FLOAT32[] = {
+    {.opcode = opcode_t::math_float32, .a = 1, .b = 0, .c = 0, .d = 0, .word = static_cast<uint32_t>(core::math_function_t::sin) << 16},
+    {.opcode = opcode_t::return_values, .a = 1, .b = 1, .c = 0, .d = 0, .word = 0},
+};
+static const instruction_t SINE_FLOAT64[] = {
+    {.opcode = opcode_t::math_float64, .a = 1, .b = 0, .c = 0, .d = 0, .word = static_cast<uint32_t>(core::math_function_t::sin) << 16},
+    {.opcode = opcode_t::return_values, .a = 1, .b = 1, .c = 0, .d = 0, .word = 0},
+};
+
+void a_float64_math_row_takes_09_1s_codes_alone(test::context_t *context)
+{
+    for (uint32_t wide = 0; wide < 2; wide++)
+    {
+        const type_t *types = wide == 1 ? FLOAT64_ONE : FLOAT32_ONE;
+        const hand_function_t sine[] = {
+            {.name = "sine", .parameters = {types, 1}, .results = {types, 1}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+             .code = {wide == 1 ? SINE_FLOAT64 : SINE_FLOAT32, 2}, .name_range = {{1}, {5}}},
+        };
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, sine, 1, false, &program));
+        bytecode::rejection_t rejection = {};
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection);
+        bool expected = wide == 1 ? verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::math_code && rejection.function == 0
+                                  : verified == bytecode::verified_t::accepted;
+        if (!expected)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("sin of a float%s: verified %u, %.*s at function %u, offset %u\n", wide == 1 ? "64" : "32", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data,
+                   rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, expected);
+        bytecode::destroy(&program);
+    }
+}
+
 void the_verifier_accepts_the_base(test::context_t *context)
 {
     for (uint32_t debug = 0; debug < 2; debug++)

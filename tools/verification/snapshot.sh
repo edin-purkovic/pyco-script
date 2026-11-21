@@ -188,6 +188,26 @@ if [ -s snapshots/$NAME.md ]; then
 else
     printf '# %s\n\n%s\n' "$NAME" "$section" > snapshots/$NAME.md
 fi
+# The kernels' rows against the handler check's table (AQ365, AQ303), on the same release copy, when the cut changes a
+# library source, a kernel, the listing tool or the table (005-11-2b: AQ355 moved particles' round to other rows, and
+# the table was found stale only by a stage preset's ctest): a whole cut it fails is refused, as the dispatch check's.
+rows_inputs=$(printf '%s\n' $files $deleted | grep -E '^pyco-script/|^benchmarks/|^tools/kernel_listing\.cpp$|^tools/verification/handler_(table\.txt|rows\.py|check\.py)$|^tools/verification/dispatch_check\.py$' || true)
+if [ -n "$rows_inputs" ]; then
+    if ! bash tools/verification/gated.sh "$D/gate_$NAME.log" "$NAME's kernel listing (release)" dev 1 cmake --build "$X/tree/build/release" -j 4 --target pyco-script-kernel-listing > "$X/listing_build.log" 2>&1; then
+        rows="handler rows: not run: the kernel listing did not build ($X/listing_build.log)"
+    else
+        rows="handler rows: $(cd "$X/tree" && python3 -I tools/verification/handler_rows.py --lldb="$(command -v lldb)" build/release/bin/pyco-script-kernel-listing benchmarks tools/verification/handler_table.txt 2>&1 | grep -v self-test | tail -1 | sed 's/^handler_rows: //')"
+    fi
+    echo "$rows"
+    case "$rows" in
+        *": held") ;;
+        *) if [ "$READING" != reading ]; then echo "the kernels' rows do not hold against the handler table: the cut is refused"; exit 1; fi ;;
+    esac
+    section=$(printf '**The handler rows** (snapshot.sh, AQ365): %s' "${rows#handler rows: }")
+    { head -n 1 snapshots/$NAME.md; printf '\n%s\n' "$section"; tail -n +2 snapshots/$NAME.md; } > snapshots/$NAME.md.tmp && mv snapshots/$NAME.md.tmp snapshots/$NAME.md
+else
+    echo "handler rows: no library source, kernel or table changed"
+fi
 shasum -a 256 $files > $D/tree_$NAME.sha
 find pyco-script tests cmake benchmarks docs/language CMakeLists.txt CMakePresets.json -type f ! -name .DS_Store | sort | xargs shasum -a 256 > $D/sources_$NAME.sha
 echo "sources: $(wc -l < $D/sources_$NAME.sha | tr -d ' ') files, together $(shasum -a 256 $D/sources_$NAME.sha | cut -d' ' -f1)"

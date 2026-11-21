@@ -42,8 +42,11 @@ gets.
   moved past their spread, either way, records its own baseline, a `--benchmark` run's own output on its frozen bytes
   on `release`, and keeps the earlier ones as their stages' records: `m3-baseline.txt` (M3, 11-2),
   `005-05-baseline.txt` (stage 05's, after AQ137 took fib and tak 26% and 27% below M3's), `005-06-baseline.txt`
-  (stage 06's, 501a854's release build, from R40's timed round 2; 005/06 R48) and `005-10-baseline.txt` (stage 10's,
-  005-10-2b's release build with `_execute` on a 64-byte boundary, AQ329 and AQ340), the newest. It is taken by
+  (stage 06's, 501a854's release build, from R40's timed round 2; 005/06 R48), `005-10-baseline.txt` (stage 10's,
+  005-10-2b's release build with `_execute` on a 64-byte boundary, AQ329 and AQ340), and **M4a's kept figures,
+  `m4a-baseline.txt` and its switch twin `m4a-baseline-switch.txt`** (3245e33's release runners, 12-2, plans/005-data
+  12 R8), the newest; a later run is set beside `m4a-baseline.txt`, and the switch runner's beside its twin
+  (`baseline.sh`'s seventh argument names the runner). It is taken by
   `tools/verification/baseline.sh`, which writes the file as git stores it, with no carriage return (AQ150), and its
   one-file manifest. One launch is one draw (AQ331, 005-10): it launches the runner five times whole and ten more for
   `fib_iterative` alone, and `baseline_lines.py` writes each kernel's lines from its median launch by its optimized
@@ -165,6 +168,18 @@ The note of a stage that measures sets the three side by side.
   - `states`: 1,000 entities holding an enum with payloads, stepped by a mutable method that takes the state apart by
     `match` and returns a result, its failure passed up by `try`, each entity's target an optional.
 
+  Each one's class (12 R4's, for the table of M4a against D3) and what of its reference is `noinline` (AQ367): every
+  reference's kernel function is, so its inputs are read at run time and its result returned, as the others' are;
+  past that:
+  - `nbody`, vector and field: nothing more; its pair loop is the compiler's to arrange.
+  - `words`, containers: its string and map helpers are left to the compiler, their work, not their calls, the
+    subject.
+  - `sorted_structs`, containers: `_sift_down` is left to the compiler, the sort its subject, not the call;
+    `sorted_keys`, containers: the merge likewise.
+  - `built`, strings: its helpers (digits, an interpolation, a padding, a join, a parse) are left to the compiler.
+  - `states`, call-heavy: `_target_of`, `_step` and `_advance` are `noinline`, its calls its subject as `calls_K`'s
+    are, so the reference makes each call Pyco Script makes.
+
   Their references are of the library's design (12 R3), with no standard container or string: a string a counted
   heap block (`runner/counted_text.h`), grown by doubling from 8 while it has one holder, a block of exactly its
   length where a call makes it whole, its digits written and read by a loop, never `snprintf` or `strtol`; the map
@@ -181,6 +196,48 @@ The note of a stage that measures sets the three side by side.
   references at every run.
 - **The second size** gives another result, so a reference folded on a constant input is found as a result, not by
   timing.
+
+## M4a against D3 (plans/005-data 12 R4, R5)
+
+Each kernel's class and its optimized time over its plain and its checked reference, from `m4a-baseline.txt` (each
+kernel's median launch of five, `fib_iterative`'s of fifteen). D3 gives vector and field kernels 2 to 5 and call-heavy
+code about 10; the other classes' aims, 5 to 15 against the reference of the same design, are **proposed** (R4) until
+the user rules, and D3 is amended only by the user's word. A kernel past its aim is M6's unless its round shows a copy
+or a growth the design does not owe (R5); the roadmap's M6 list names each.
+
+| class | kernel | / plain | / checked | aim |
+| --- | --- | --- | --- | --- |
+| call-heavy | fib | 8.5 | 5.9 | about 10 (D3) |
+| call-heavy | tak | 8.4 | 5.2 | about 10 (D3) |
+| call-heavy | states | 31.5 | 31.1 | about 10 (D3) |
+| scalar loops | fib_iterative | 28.4 | 28.4 | 5 to 15 (proposed, R4) |
+| scalar loops | loops | 7.0 | 4.1 | 5 to 15 (proposed, R4) |
+| scalar loops | primes | 7.2 | 6.8 | 5 to 15 (proposed, R4) |
+| scalar loops | collatz | 10.5 | 7.8 | 5 to 15 (proposed, R4) |
+| scalar loops | hash | 3.5 | 3.5 | 5 to 15 (proposed, R4) |
+| float | mandelbrot | 5.8 | 5.8 | 5 to 15 (proposed, R4) |
+| counted values | appended | 11.6 | 6.8 | 5 to 15 (proposed, R4) |
+| counted values | passed | 35.6 | 35.6 | 5 to 15 (proposed, R4) |
+| counted values | calls_0 | 7.4 | 7.5 | 5 to 15 (proposed, R4) |
+| counted values | calls_1 | 13.4 | 13.3 | 5 to 15 (proposed, R4) |
+| counted values | calls_4 | 17.0 | 17.0 | 5 to 15 (proposed, R4) |
+| counted values | calls_16 | 31.3 | 31.4 | 5 to 15 (proposed, R4) |
+| containers | sum_index | 90.3 | 13.2 | 5 to 15 (proposed, R4) |
+| containers | sum_for | 89.6 | 13.2 | 5 to 15 (proposed, R4) |
+| containers | fixed_index | 85.8 | 12.6 | 5 to 15 (proposed, R4) |
+| containers | fixed_for | 86.9 | 12.6 | 5 to 15 (proposed, R4) |
+| containers | pushed | 12.7 | 11.4 | 5 to 15 (proposed, R4) |
+| containers | sieve | 14.2 | 12.5 | 5 to 15 (proposed, R4) |
+| containers | words | 3.6 | 3.6 | 5 to 15 (proposed, R4) |
+| containers | sorted_structs | 11.0 | 11.1 | 5 to 15 (proposed, R4) |
+| containers | sorted_keys | 1.6 | 1.6 | 5 to 15 (proposed, R4) |
+| strings | built | 4.2 | 4.3 | 5 to 15 (proposed, R4) |
+| constants | copied_under | 1.0 | 1.0 | (none proposed) |
+| constants | copied_over | 0.9 | 0.9 | (none proposed) |
+| vector and field | particles | 47.1 | 47.1 | 2 to 5 (D3) |
+| vector and field | transforms | 16.6 | 16.7 | 2 to 5 (D3) |
+| vector and field | compositions | 7.8 | 7.8 | 2 to 5 (D3) |
+| vector and field | nbody | 30.1 | 30.5 | 2 to 5 (D3) |
 
 ## The references
 

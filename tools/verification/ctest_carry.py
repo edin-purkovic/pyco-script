@@ -27,6 +27,8 @@
 #   python3 -I ctest_carry.py record <store> <build dir> <preset> <ctest -R regex> <ctest -E regex> <ctest log> <label>
 #     records each entry the log says passed, and each carried one with its stored label;
 #   python3 -I ctest_carry.py --self-test
+# CTEST_HARNESS_ALIKE=<digest> (the auditor's ruling for 12-2, presets_carry.py's PRESETS_HARNESS_ALIKE's twin): an
+# entry at exactly that stored harness carries across the change when every other field is alike, said on its line.
 
 import ast, hashlib, json, os, re, subprocess, sys
 
@@ -140,6 +142,15 @@ def entry(test, build_dir, source_root, preset):
             "command": [_tokened(word, roots) for word in command], "properties": json.loads(_tokened(json.dumps(properties, sort_keys=True), roots)), "paths": paths}
 
 
+def harness_alike(previous, current):
+    # CTEST_HARNESS_ALIKE=<digest> (the auditor's ruling, PRESETS_HARNESS_ALIKE's twin for ctest's entries): a stored
+    # entry at exactly that harness is taken at the current one, every other field still compared; the reason said.
+    ruled = os.environ.get("CTEST_HARNESS_ALIKE", "")
+    if previous is None or not ruled or previous.get("harness") != ruled or current.get("harness") == ruled:
+        return previous, ""
+    return dict(previous, harness=current.get("harness")), f"carried across the harness change {ruled[:12]} to {str(current.get('harness'))[:12]}; "
+
+
 def decide(previous, current):
     if previous is None:
         return False, "a new entry"
@@ -181,10 +192,11 @@ def check(store, build_dir, preset, include, exclude):
         except carry.Uncomparable as why:
             print(f"runs {test['name']}: no entry: {why}")
             continue
-        alike, why = decide(stored.get(current["key"]), current)
+        previous, across = harness_alike(stored.get(current["key"]), current)
+        alike, why = decide(previous, current)
         if alike:
             carried.append(test["name"])
-            print(f"carried {test['name']} (from {stored[current['key']].get('table')})")
+            print(f"carried {test['name']} (from {stored[current['key']].get('table')})" + (f" {across.rstrip('; ')}" if across else ""))
         else:
             print(f"runs {test['name']}: {why}")
     print("exclude " + ("^(" + "|".join(re.escape(name) for name in carried) + ")$" if carried else ""))
@@ -238,6 +250,18 @@ def self_test():
         failures.append("the build's root must be tokened before the tree's")
     if _paths_in(["-DBINARY=/a/b", "--stamp=/c", "x", "/d;/e"]) != ["/a/b", "/c", "/d", "/e"]:
         failures.append("every absolute path a word holds must be found")
+    # The harness ruling (CTEST_HARNESS_ALIKE): the named digest alone, every other field alike, said.
+    os.environ["CTEST_HARNESS_ALIKE"] = "h"
+    taken, across = harness_alike(base, dict(base, harness="new"))
+    if not decide(taken, dict(base, harness="new"))[0] or "harness change h to new" not in across:
+        failures.append("an entry differing in the named harness alone must carry, said")
+    if decide(harness_alike(dict(base, harness="other"), dict(base, harness="new"))[0], dict(base, harness="new"))[0]:
+        failures.append("a harness not the one named must not carry")
+    if decide(harness_alike(base, dict(changed, harness="new"))[0], dict(changed, harness="new"))[0]:
+        failures.append("a harness change with a path differing must not carry")
+    os.environ.pop("CTEST_HARNESS_ALIKE")
+    if decide(harness_alike(base, dict(base, harness="new"))[0], dict(base, harness="new"))[0]:
+        failures.append("without the ruling a harness change must not carry")
     # AQ366: a script's imports, planted: a imports b, b imports c; a change to c alone changes a's key.
     import tempfile
     planted = os.path.realpath(tempfile.mkdtemp())

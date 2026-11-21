@@ -73,7 +73,9 @@ import processes  # noqa: E402
 # The options the table passes on to every worker it starts: the carry's, and `held:` and `alone`, which a worker reads
 # as the table does (AQ90: `held:` was left out, so a worker's HELD was its WORKERS and none was ever held).
 def passed_on(arguments):
-    return [argument for argument in arguments if argument.startswith(("carry:", "from:", "record:", "held:"))] + (["alone"] if "alone" in arguments else [])
+    # AQ368: `draw:` goes on too, so a worker's passes are the main's draw (each draws it again under the table's
+    # seed, SEED, a constant every process holds); without it a worker ran every row (005-12-2's t122).
+    return [argument for argument in arguments if argument.startswith(("carry:", "from:", "record:", "held:", "draw:"))] + (["alone"] if "alone" in arguments else [])
 
 # Whether a row on `preset` whose edit is in `path` runs in the generator's column (10 R11): the IR's builder (06-2b,
 # by the auditor's ruling at 06-2a: the generator's oracle is its own, so a builder's fault is not common to it; ND6
@@ -499,6 +501,12 @@ def worker_self_test():
     costly = {"S11", "S12"}
     keys, columns, lines = draw_rows(made, 20261120, 5, costly, no_column, no_column)
     plain = sorted(key for key in keys if key.startswith("S") and key not in costly)
+    # AQ368: a worker started for a drawn table (a planted start, `worker:1/3` and what passed_on gives it) reads the
+    # draw from its own arguments, as the module reads DRAW, and draws the main's keys.
+    started = ["worker:1/3"] + passed_on(["draw:5", "carry:/s/store.json", "workers:3"])
+    worker_draw = next((int(argument[5:]) for argument in started if argument.startswith("draw:")), None)
+    if worker_draw != 5 or draw_rows(made, 20261120, worker_draw or 0, costly, no_column, no_column)[0] != keys:
+        failures.append(f"a worker of a drawn table must draw the main's keys: its arguments {started}")
     if len(plain) != 5 or not costly <= keys or not {"T1", "T2", "T3"} <= keys or not any(line.startswith("DRAWN the large suite: 5 of 10: ") for line in lines):
         failures.append(f"the draw's sizes: {sorted(keys)}; {lines}")
     if draw_rows(made, 20261120, 5, costly, no_column, no_column)[0] != keys:

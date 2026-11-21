@@ -13,6 +13,10 @@
 #     exits 0 and prints `CARRIED from <label> (<why>): passed` when the store's entry is alike and passed; else 1, why
 #   python3 -I presets_carry.py record <store> <build dir> <preset> <suite> <verdict> <label> [argument...]
 #   python3 -I presets_carry.py --self-test
+# PRESETS_HARNESS_ALIKE=<digest> (the auditor's ruling for 12-2, set only on a ruling that names the harness's diff): a
+# stored entry whose harness is exactly that digest, and whose every other field is alike, carries across the change to
+# the current harness, said as "carried across the harness change <old> to <new>"; one digest, no wildcard. Unset,
+# nothing changes. ctest_carry.py reads its twin, CTEST_HARNESS_ALIKE, for ctest's entries.
 import hashlib, json, os, sys
 
 sys.dont_write_bytecode = True
@@ -43,13 +47,23 @@ def load(store):
     return json.load(open(store)) if os.path.exists(store) else {}
 
 
+def harness_alike(previous, current, field="harness"):
+    # The stored entry with its harness taken as the current one's, when the ruling names the stored harness exactly
+    # (PRESETS_HARNESS_ALIKE); else the entry as it is. With it, the reason said.
+    ruled = os.environ.get("PRESETS_HARNESS_ALIKE", "")
+    if previous is None or not ruled or previous.get(field) != ruled or current.get(field) == ruled:
+        return previous, ""
+    return dict(previous, **{field: current.get(field)}), f"carried across the harness change {ruled[:12]} to {str(current.get(field))[:12]}; "
+
+
 def check(store, build_dir, preset, suite, arguments):
     try:
         current = entry(build_dir, preset, suite, arguments)
     except carry.Uncomparable as why:
         return False, f"no entry: {why}"
-    previous = load(store).get(f"{preset}/{suite}")
+    previous, across = harness_alike(load(store).get(f"{preset}/{suite}"), current)
     alike, why = carry.decide(previous, current)
+    why = across + why if alike else why
     if not alike:
         return False, why
     if previous.get("result") != "passed":
@@ -84,6 +98,21 @@ def self_test():
     alike, why = carry.decide(previous, current)
     if alike or "objects" not in why:
         failures.append(f"an object that differs must rerun the suite, named: {why}")
+    # The harness ruling: the named digest alone carries, and only when every other field is alike, said.
+    current = dict(previous, harness="new")
+    current.pop("result")
+    os.environ["PRESETS_HARNESS_ALIKE"] = "h"
+    taken, across = harness_alike(previous, current)
+    if not carry.decide(taken, current)[0] or "carried across the harness change h to new" not in across:
+        failures.append("an entry differing in the named harness alone must carry, said")
+    if carry.decide(*harness_alike(dict(previous, harness="other"), current)[:1], current)[0]:
+        failures.append("a harness not the one named must not carry")
+    other = dict(current, objects={"a.o": "2"})
+    if carry.decide(harness_alike(previous, other)[0], other)[0]:
+        failures.append("a harness change with another field differing must not carry")
+    os.environ.pop("PRESETS_HARNESS_ALIKE")
+    if carry.decide(harness_alike(previous, current)[0], current)[0]:
+        failures.append("without the ruling a harness change must not carry")
     for failure in failures:
         print(f"presets_carry self-test: FAILED: {failure}")
     print("presets_carry self-test: " + ("passed" if not failures else f"{len(failures)} failed"))

@@ -11,7 +11,9 @@
 # and baseline_lines.py writes each kernel's lines from its median launch by its optimized least time: every kernel's
 # of five, fib_iterative's of fifteen (the ruling of 2026-11-20 on its two levels).
 # Usage: bash tools/verification/baseline.sh <frozen tree> <earlier baseline, relative to it> <baseline to write>
-#        <manifest to write> <scratch directory> <what it is, for the header>
+#        <manifest to write> <scratch directory> <what it is, for the header> [runner]
+#   runner: the release runner's name in the tree's build/release/bin, pyco-script-benchmark-tests unless given;
+#   pyco-script-benchmark-tests-switch for a baseline's switch twin (12-2: m4a-baseline-switch.txt).
 # The scratch directory holds the copied binary, each launch's output (whole_<k>.out, fib_iterative_<k>.out) and the
 # progress log, baseline.log, RUN ENDED last.
 set -u
@@ -21,6 +23,7 @@ OUT=$3
 MANIFEST=$4
 W=$5
 WHAT=$6
+RUNNER=${7:-pyco-script-benchmark-tests}
 mkdir -p "$W" || exit 1
 LOG=$W/baseline.log
 say() { echo "$(date '+%F %T') $*" >> "$LOG"; }
@@ -33,8 +36,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 GATE=$(python3 -I "$HERE/installed_gate.py")  # the installed gate (AQ338), else this tree's
 claim=$(python3 -I "$GATE" acquire "baseline.sh: $WHAT" timed 1 $$ "$LOG") || { say "NOT STARTED: the gate failed; RUN ENDED"; exit 1; }
 trap 'python3 -I "$GATE" release "$claim"' EXIT
-B=$W/pyco-script-benchmark-tests
-cp "$TREE/build/release/bin/pyco-script-benchmark-tests" "$B" || exit 1
+B=$W/$RUNNER
+cp "$TREE/build/release/bin/$RUNNER" "$B" || exit 1
 say "RUN BEGINS the baseline, alone; pressure $level, swap $(sysctl -n vm.swapusage | awk '{print $6}'), free $(vm_stat | awk '/Pages free/ {print $3}'), load $(sysctl -n vm.loadavg)"
 cd "$TREE" || exit 1
 # One launch under lldb, its output to $1, its start held (held_launch.sh, AQ352: a launch with no process of the
@@ -60,7 +63,7 @@ for k in 6 7 8 9 10 11 12 13 14 15; do
     outputs+=("$W/fib_iterative_$k.out")
 done
 {
-    echo "# A recorded baseline (benchmarks/README.md, \"The newest baseline\"): \`pyco-script-benchmark-tests --benchmark"
+    echo "# A recorded baseline (benchmarks/README.md, \"The newest baseline\"): \`$RUNNER --benchmark"
     echo "# --against=$AGAINST\`, its own output on release, alone on the machine: $WHAT, $(date '+%F')."
     echo "# Each kernel's lines are its median launch's by its optimized least time, of five whole launches, and"
     echo "# fib_iterative's of fifteen, ten of it alone (AQ331, tools/verification/baseline_lines.py); the rest the first's."

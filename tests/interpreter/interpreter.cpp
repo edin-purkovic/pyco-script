@@ -3481,9 +3481,17 @@ namespace pyco_script
             core::strings_function_t code = static_cast<core::strings_function_t>(row.immediate);
             uint64_t *destination = _leaf(machine, *frame, row, 0);
             uint64_t source = *_leaf(machine, *frame, row, 1);
+            // Each call's work paid as the evaluator's is (005/11 AQ354): a byte conversion by the leaves it moves, a
+            // word a byte here, `copied`, and `from_bytes`'s check of UTF-8 a scan; the rest by their text and result,
+            // `copied`, `join` its parts walked a word each (its source an array, so no text), and a case's change a
+            // scan. A parse's scan is its row's form's (`_unpaid_bytes`).
             if (code == core::strings_function_t::from_bytes)
             {
                 uint32_t length = _array_length(source);
+                if (!_pay(machine, unpaid_class_t::copied, sizeof(uint64_t) * uint64_t{length}) || !_pay(machine, unpaid_class_t::searched, length))
+                {
+                    return false;
+                }
                 uint64_t made = length == 0 ? 0 : _new_string(machine, length, length);
                 if (length > 0 && made == 0)
                 {
@@ -3511,7 +3519,7 @@ namespace pyco_script
                 // The `?T` by core's parser of 22's grammars (10-2), its value's canonical bits, none's value 0.
                 ir::type_t optional = _access_type(machine, *frame, row, 0);
                 ir::type_t type = ir::optional_value(program, optional);
-                core::string_view_t text = _view(source);
+                core::string_view_t text = _view(source); // its scan paid by the row's form, `searched` (_unpaid_bytes)
                 uint64_t bits = 0;
                 bool parsed = false;
                 if (ir::same(type, ir::TYPE_FLOAT32))
@@ -3539,6 +3547,10 @@ namespace pyco_script
             if (code == core::strings_function_t::to_bytes)
             {
                 core::string_view_t text = _view(source);
+                if (!_pay(machine, unpaid_class_t::copied, sizeof(uint64_t) * uint64_t{text.length}))
+                {
+                    return false;
+                }
                 uint64_t made = text.length == 0 ? 0 : _new_array(machine, ir::TYPE_UINT8, text.length, text.length);
                 if (text.length > 0 && made == 0)
                 {
@@ -3552,7 +3564,7 @@ namespace pyco_script
                 *destination = made;
                 return true;
             }
-            core::string_view_t text = _view(source);
+            core::string_view_t text = code == core::strings_function_t::join ? core::string_view_t{} : _view(source);
             const uint64_t limit = _STRING_LIMIT - 1;
             core::text_trap_t trap = core::text_trap_t::none;
             uint64_t size = text.length;
@@ -3604,6 +3616,12 @@ namespace pyco_script
             {
                 _trapped(outcome, _text_trap(trap), row.range, frame->function);
                 return true;
+            }
+            bool scanned = code == core::strings_function_t::to_upper || code == core::strings_function_t::to_lower;
+            if (!_pay(machine, unpaid_class_t::copied, uint64_t{text.length} + (same ? 0 : size)) || !_pay(machine, unpaid_class_t::walked, sizeof(uint64_t) * uint64_t{parts.count}) ||
+                (scanned && !_pay(machine, unpaid_class_t::searched, text.length)))
+            {
+                return false;
             }
             uint64_t made = 0;
             if (same)

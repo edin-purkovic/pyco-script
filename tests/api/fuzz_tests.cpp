@@ -4,11 +4,16 @@
 // handle: a call is mismatched exactly when the model says it is wrong, its trap then none, and a call made right into
 // the known program returns what the function computes or traps as only it or an interrupt can; one into a mutant a
 // lookup found the function in returns or traps with its stack, whatever it computes (AQ41). A destroyed handle is
-// never used, by construction.
+// never used, by construction. Each right call is run first by the checking evaluator under the cap on unpaid work,
+// and one it ends there is not made on the VM (005/11 R10, AQ202), so no VM call runs work no count bounds.
 
 #include "cases.h"
 
+#include "evaluator/evaluator.h"
+
+#include <pyco-script/src/api/api.h>
 #include <pyco-script/src/core/atomic.h>
+#include <pyco-script/src/core/scalars.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -64,6 +69,11 @@ namespace
     // (every allocate's size and every reallocate's new size, frees not subtracted): past it the tracker's parent
     // refuses, the call ends with `out_of_memory`, and the census counts it apart.
     constexpr uint64_t _WORK_BYTES_MOST = uint64_t{1} << 28;
+    // R10 (005/11, AQ202): the oracle run before each right call, the checking evaluator under the differential's
+    // UNPAID_BYTES_MOST (AQ201), its steps the context's budget, or where none is set this many, which only a mutant's
+    // loop reaches (the VM's run of one ends by the interrupt thread, which the oracle has none of).
+    constexpr uint64_t _UNPAID_BYTES_MOST = uint64_t{1} << 28;
+    constexpr uint64_t _ORACLE_STEPS = 1000000;
 
     struct _work_t
     {
@@ -112,6 +122,8 @@ namespace
         uint32_t stop; // set relaxed (core/atomic.h): the join, not the flag, orders what the thread did
         uint64_t random;
         int32_t last_program; // the program the last call ran, whose trap may be read; -1 for none
+        uint32_t recursion_limit; // the limits set on it, 0 the VM's own, for the oracle (R10)
+        uint64_t step_budget;
     };
 
     void _interrupt_at_random(void *argument)
@@ -139,7 +151,45 @@ namespace
         uint32_t limits;
         uint32_t into_mutants; // the calls whose handle names a mutant's function (AQ41)
         uint32_t work_capped;  // the calls the work bound ended (AQ200)
+        uint32_t unpaid;       // the right calls the oracle ended at the unpaid cap, not made on the VM (R10)
     };
+
+    // A right call's argument as the VM's word, as the API makes it (api_calls.cpp): the fuzz's types are these three.
+    uint64_t _bits_of(const value_t &value)
+    {
+        switch (value.type)
+        {
+        case value_type_t::boolean:
+            return value.as.boolean ? 1 : 0;
+        case value_type_t::int32:
+            return core::to_bits<int32_t>(value.as.int32);
+        default:
+            return core::to_bits<int64_t>(value.as.int64);
+        }
+    }
+
+    // R10: whether the checking evaluator ends a right call at the unpaid cap, so it is not made on the VM. The
+    // oracle's strings come from a tracker of the call's own cap; a run it ends otherwise (returned, trapped, refused)
+    // says nothing here, and the call is made.
+    bool _unpaid_first(const allocator_t *allocator, const _context_slot_t &machine, function_t handle, const value_t *arguments, uint32_t argument_count)
+    {
+        uint64_t bits[3] = {};
+        for (uint32_t index = 0; index < argument_count; index++)
+        {
+            bits[index] = _bits_of(arguments[index]);
+        }
+        core::tracking_allocator_t tracked = {.parent = allocator, .limit_bytes = _RUN_BYTES_MOST};
+        evaluator::outcome_t outcome = {.allocator = core::allocator_of(&tracked)};
+        uint64_t unpaid_bytes = 0; // the call's own count, which the limit holds only when given (evaluator.h)
+        evaluator::limits_t limits = {.recursion_limit = machine.recursion_limit != 0 ? machine.recursion_limit : VM_RECURSION_LIMIT,
+                                      .step_budget = machine.step_budget != 0 ? machine.step_budget : _ORACLE_STEPS,
+                                      .unpaid = &unpaid_bytes,
+                                      .unpaid_limit = _UNPAID_BYTES_MOST};
+        bool unpaid = evaluator::run(bytecode::program(&handle._program->verified), handle._index, {bits, argument_count}, limits, &outcome, evaluator::mode_t::checking) == evaluator::ran_t::unpaid;
+        evaluator::destroy(&outcome);
+        core::destroy(&tracked);
+        return unpaid;
+    }
 
     value_t _value_of(value_type_t type, uint64_t bits)
     {
@@ -407,7 +457,9 @@ void api_operations_fuzzed(test::context_t *context)
         case 5: // limits changed between entries
             if (contexts[slot].context)
             {
-                set_limits(contexts[slot].context, 1 + test::below(&random, 64), test::below(&random, 2) ? 0 : 50 + test::below(&random, 100000));
+                contexts[slot].recursion_limit = 1 + test::below(&random, 64);
+                contexts[slot].step_budget = test::below(&random, 2) ? 0 : 50 + test::below(&random, 100000);
+                set_limits(contexts[slot].context, contexts[slot].recursion_limit, contexts[slot].step_budget);
                 census.limits++;
             }
             break;
@@ -471,6 +523,11 @@ void api_operations_fuzzed(test::context_t *context)
                 wrong = function.signature.parameters[0].type == value_type_t::boolean ? 6 : 4;
             }
             value_t results[3] = {};
+            if (wrong == 0 && _unpaid_first(context->allocator, *machine, handle, arguments, argument_count))
+            {
+                census.unpaid++;
+                break;
+            }
             // N16: each call's strings from a capped run allocator, a tracker the call leaves empty or the header's
             // arena, by turns, the arena reset once the call has ended.
             _work_t work = {.parent = context->allocator, .made = 0, .refused = false};
@@ -522,8 +579,8 @@ void api_operations_fuzzed(test::context_t *context)
         destroy(compilers[index]);
     }
     core::free(context->allocator, arena_bytes, _ARENA_BYTES, 8);
-    printf("pyco-script-api-tests: the API fuzz, seed %llu: %u compilers, compiles %u compiled %u failed %u unsupported, %u programs destroyed, finds %u found %u not, %u contexts, %u limits, calls %u returned %u trapped (%u budget_exhausted) %u mismatched, %u of the calls into mutants, %u ended by the work bound\n",
-           static_cast<unsigned long long>(seed), census.compilers, census.compiles[0], census.compiles[1], census.compiles[2], census.programs_destroyed, census.found, census.not_found, census.contexts, census.limits, census.calls[0], census.calls[1], census.interrupted, census.calls[2], census.into_mutants, census.work_capped);
+    printf("pyco-script-api-tests: the API fuzz, seed %llu: %u compilers, compiles %u compiled %u failed %u unsupported, %u programs destroyed, finds %u found %u not, %u contexts, %u limits, calls %u returned %u trapped (%u budget_exhausted) %u mismatched, %u of the calls into mutants, %u ended by the work bound, %u ended at the unpaid cap by the oracle and not made (R10)\n",
+           static_cast<unsigned long long>(seed), census.compilers, census.compiles[0], census.compiles[1], census.compiles[2], census.programs_destroyed, census.found, census.not_found, census.contexts, census.limits, census.calls[0], census.calls[1], census.interrupted, census.calls[2], census.into_mutants, census.work_capped, census.unpaid);
     PYCO_SCRIPT_CHECK(context, sound && census.calls[0] > 0 && census.calls[2] > 0);
 }
 
@@ -555,6 +612,29 @@ void a_call_into_a_mutant_is_judged_as_it_runs(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, !_call_expected(true, ended));
     }
     destroy(machine);
+    destroy(program);
+    destroy(compiler);
+}
+
+// R10 (005/11, AQ202): the oracle run before a right call ends one whose unpaid work passes the cap, so it is not made
+// on the VM, and lets one under it through. `copies` copies a 64 KB fixed array each round: 5,000 rounds pass the
+// 2^28 bytes, two do not.
+void the_oracle_ends_unpaid_work_before_the_vm(test::context_t *context)
+{
+    static const char COPIES[] = "export spin :: function(n int) int {\n    big := [16384]int{}\n    total := 0\n    for index in 0 ..< n {\n        again := big\n"
+                                 "        again[index % 16384] = index\n        total += again[(index + 1) % 16384] + again[index % 16384]\n    }\n    return total\n}\n";
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+    program_t *program = compile_printed(compiler, COPIES);
+    PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+    const _known_function_t &spin = _FUNCTIONS[static_cast<uint32_t>(_function_kind_t::spin)];
+    function_t handle = find(program, text_of(spin.name), spin.signature);
+    PYCO_SCRIPT_REQUIRE(context, handle._program == program);
+    _context_slot_t machine = {.context = nullptr, .thread = {}, .stop = 0, .random = 0, .last_program = -1, .recursion_limit = 0, .step_budget = 0};
+    value_t many = _value_of(value_type_t::int32, 5000);
+    value_t two = _value_of(value_type_t::int32, 2);
+    PYCO_SCRIPT_CHECK(context, _unpaid_first(context->allocator, machine, handle, &many, 1));
+    PYCO_SCRIPT_CHECK(context, !_unpaid_first(context->allocator, machine, handle, &two, 1));
     destroy(program);
     destroy(compiler);
 }

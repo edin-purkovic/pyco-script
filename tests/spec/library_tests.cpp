@@ -422,6 +422,8 @@ static bool _bytecode_alike(test::context_t *context, const source::registry_t *
 // WORK, SOURCE_WORK unless the calibration sets another (AQ177).
 static uint32_t _runs_made = 0;
 static uint32_t _runs_capped = 0; // of those, the runs the interpreter's cap passed over (AQ198)
+static bool _last_ran = false;  // the last input's interpreter ran its entry to an outcome (source_last_trap)
+static uint32_t _last_trap = 0; // and that outcome's trap
 static uint64_t _source_work = SOURCE_WORK;
 
 uint64_t source_work()
@@ -447,6 +449,17 @@ uint32_t source_runs_unpaid()
 uint32_t source_runs_unpaid_interpreter()
 {
     return _runs_unpaid_interpreter;
+}
+
+bool source_last_trap(uint32_t *trap)
+{
+    *trap = _last_trap;
+    return _last_ran;
+}
+
+uint32_t source_runs_capped()
+{
+    return _runs_capped;
 }
 
 void set_source_work(uint64_t work)
@@ -504,9 +517,12 @@ static bool _built_and_run(test::context_t *context, const semantic::model_t *mo
     // is, its bytecode still generated alike at both levels, and counted in the census.
     interpreter::outcome_t unoptimized = {.allocator = context->allocator};
     interpreter::outcome_t optimized = {.allocator = context->allocator};
+    _last_ran = false;
     if (runs)
     {
         interpreter::ran_t ran = interpreter::run(built, static_cast<uint32_t>(built->entry), {.data = nullptr, .count = 0}, limits, &unoptimized);
+        _last_ran = ran == interpreter::ran_t::ran;
+        _last_trap = static_cast<uint32_t>(unoptimized.trap);
         if (ran == interpreter::ran_t::capped)
         {
             runs = false;
@@ -984,6 +1000,47 @@ static bool _mutate_values(const allocator_t *allocator, test::random_t *random,
     return built;
 }
 
+// AQ361: a compile that meets a call's diagnostic, its arguments too few or too many or of the wrong type, ends
+// `refused` with any one of its allocations refused, never `failed` as if the source alone had failed: l100's checker
+// fuzz (seed 249061456) refused allocation 132 of 141 of 22's parse example with `parse_float[float64]()`, and the
+// `strings` call's note dropped the refusal. Each program is compiled once with every allocation of its compile refused
+// in turn, through pyco_script.h as a host compiles (differential::refuses_cleanly): the strings calls' paths (a
+// type-argued call missing or past its argument, an untyped one, an argument of the wrong type, the type argument of
+// the wrong kind), and the neighbours, a `math` call's and a script function's arguments too few or too many.
+void a_calls_diagnostic_ends_refused_at_any_allocation(test::context_t *context)
+{
+    static const char *const PROGRAMS[] = {
+        ("import strings\n\nmain :: function() (?int, ?int, ?uint8, ?int, ?float, ?float64, ?float) {\n    return strings.parse_int[int](\"-42\"), strings.parse_int[int](\"007\"), strings.parse_int[uint8](\"300\"),\n"
+         "        strings.parse_int[int](\" 1\"), strings.parse_float[float](\".5\"), strings.parse_float[float64](),\n        strings.parse_float[float](\"1_000.0\")\n}\n"),
+        "import strings\n\nmain :: function() ?int {\n    return strings.parse_int[int](\"1\", \"2\")\n}\n",
+        "import strings\n\nmain :: function() string {\n    return strings.repeat(\"ab\")\n}\n",
+        "import strings\n\nmain :: function() string {\n    return strings.pad_left(\"x\", \"3\", ' ')\n}\n",
+        "import strings\n\nmain :: function() ?int {\n    return strings.parse_int[int](5)\n}\n",
+        "import strings\n\nmain :: function() ?float {\n    return strings.parse_float[int](\"1\")\n}\n",
+        "import math\n\nmain :: function() float {\n    return math.sqrt(1.0, 2.0)\n}\n",
+        "twice :: function(a int, b int) int {\n    return a + b\n}\n\nmain :: function() int {\n    return twice(1) + twice(1, 2, 3)\n}\n",
+    };
+    for (uint32_t index = 0; index < sizeof(PROGRAMS) / sizeof(PROGRAMS[0]); index++)
+    {
+        const differential::hosted_file_t file = {.path = core::text("main.pyco"), .text = core::text(PROGRAMS[index])};
+        differential::hosted_input_t hosted = {.files = {.data = &file, .count = 1}, .calls = false, .results = {}, .result_count = 0, .judged = false, .trap = {}, .result_bits = {}};
+        differential::refusal_report_t refusal = {};
+        // The first draw counts the compile's allocations; then each is refused in turn (draw 3(k - 1): the
+        // compile's part, its k-th allocation).
+        bool clean = differential::refuses_cleanly(context->allocator, &hosted, 0, &refusal);
+        uint64_t allocations = refusal.allocations;
+        for (uint64_t k = 2; k <= allocations && clean; k++)
+        {
+            clean = differential::refuses_cleanly(context->allocator, &hosted, 3 * (k - 1), &refusal);
+        }
+        if (!clean)
+        {
+            printf("program %u, allocation %llu of %llu refused: %s (compiled %u)\n%s", index, static_cast<unsigned long long>(refusal.refused_at), static_cast<unsigned long long>(refusal.allocations), refusal.ended, refusal.compiled, PROGRAMS[index]);
+        }
+        PYCO_SCRIPT_CHECK(context, clean && allocations > 10);
+    }
+}
+
 void ir_survives_mutated_programs(test::context_t *context)
 {
     // R11: an example that runs (one with a value or a trap tag, so it compiles), or a generated program (plans/003 10
@@ -1143,7 +1200,7 @@ size_t mutate_source(void *user_data, test::random_t *random, uint8_t *data, siz
 }
 
 // The source target's seeds: every example of one file, GENERATED_SEEDS programs of one file generated at the case's
-// seed, and tests/corpus/generator's files (plans/003 10 Q17).
+// seed, tests/corpus/generator's files (plans/003 10 Q17), and tests/corpus/source's (005-data 11 R17).
 constexpr uint32_t GENERATED_SEEDS = 500;
 // An input's bytes at most: past the largest seed, which is cut to it otherwise.
 constexpr uint32_t SOURCE_MAXIMUM_SIZE = 32768;
@@ -1202,24 +1259,32 @@ void sources_fuzzed_by_coverage(test::context_t *context)
         PYCO_SCRIPT_REQUIRE(context, core::push(&seeds, {.data = reinterpret_cast<const uint8_t *>(text.data), .size = text.length}));
     }
     core::array_t<core::array_t<char>> corpus = {.allocator = context->allocator};
-    // The generator's corpus, listed at run time (test::list_files), so a file added to it changes no binary.
-    test::file_names_t names = {};
-    PYCO_SCRIPT_REQUIRE(context, test::list_files(context->allocator, PYCO_SCRIPT_GENERATOR_CORPUS_DIRECTORY, ".pyco", &names));
+    // The generator's corpus and the source target's own, its findings and the programs held for their cost (11 R17),
+    // each listed at run time (test::list_files), so a file added to either changes no binary.
+    const char *const directories[] = {PYCO_SCRIPT_GENERATOR_CORPUS_DIRECTORY, PYCO_SCRIPT_SOURCE_CORPUS_DIRECTORY};
+    uint32_t from_directory[2] = {};
     bool read = true;
-    const char *at = names.bytes;
-    for (uint32_t index = 0; index < names.count && read; index++, at += strlen(at) + 1)
+    for (uint32_t directory = 0; directory < PYCO_SCRIPT_COUNT_OF(directories) && read; directory++)
     {
-        char path[1024];
-        snprintf(path, sizeof(path), "%s/%s", PYCO_SCRIPT_GENERATOR_CORPUS_DIRECTORY, at);
-        read = core::push(&corpus, core::array_t<char>{.allocator = context->allocator}) && _read_corpus_file(path, &corpus.data[corpus.count - 1]);
+        test::file_names_t names = {};
+        PYCO_SCRIPT_REQUIRE(context, test::list_files(context->allocator, directories[directory], ".pyco", &names));
+        const char *at = names.bytes;
+        for (uint32_t index = 0; index < names.count && read; index++, at += strlen(at) + 1)
+        {
+            char path[1024];
+            snprintf(path, sizeof(path), "%s/%s", directories[directory], at);
+            read = core::push(&corpus, core::array_t<char>{.allocator = context->allocator}) && _read_corpus_file(path, &corpus.data[corpus.count - 1]);
+            from_directory[directory] += read ? 1 : 0;
+        }
+        test::destroy(&names);
     }
-    test::destroy(&names);
     PYCO_SCRIPT_REQUIRE(context, read);
     for (uint32_t index = 0; index < corpus.count; index++)
     {
         PYCO_SCRIPT_REQUIRE(context, core::push(&seeds, {.data = reinterpret_cast<const uint8_t *>(corpus.data[index].data), .size = corpus.data[index].count}));
     }
-    printf("pyco-script-spec-tests: the source target's seeds: %u examples of one file, %u generated programs, %u from the generator's corpus\n", from_examples, generated.count, corpus.count);
+    printf("pyco-script-spec-tests: the source target's seeds: %u examples of one file, %u generated programs, %u from the generator's corpus, %u from the source target's\n", from_examples, generated.count, from_directory[0],
+           from_directory[1]);
     uint32_t dictionary_count = 0;
     const core::string_view_t *dictionary = fuzzer::pyco_dictionary(&dictionary_count);
     fuzzer::options_t options = {.seed = test::seed(context),

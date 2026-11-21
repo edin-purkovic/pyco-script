@@ -317,12 +317,28 @@ namespace pyco_script
             return text_trap_t::none;
         }
 
+        // `count` copies of `piece`, each `bytes` long, at `out`: the first written, then the run doubled by copying
+        // what is written, so a run costs its bytes in a few copies, never a call a piece (005/11 AQ354: a pad of a
+        // million one-byte fills made a million calls).
+        static void _write_copies(const char *piece, uint64_t bytes, uint64_t count, char *out)
+        {
+            uint64_t total = bytes * count;
+            if (total == 0)
+            {
+                return;
+            }
+            memcpy(out, piece, bytes);
+            for (uint64_t written = bytes; written < total;)
+            {
+                uint64_t next = written < total - written ? written : total - written;
+                memcpy(out + written, out, next);
+                written += next;
+            }
+        }
+
         void write_repeat(string_view_t text, uint64_t count, char *out)
         {
-            for (uint64_t copy = 0; copy < count && text.length != 0; copy++)
-            {
-                memcpy(out + copy * text.length, text.data, text.length);
-            }
+            _write_copies(text.data, text.length, count, out);
         }
 
         text_trap_t plan_join(const text_parts_t &parts, string_view_t separator, uint64_t limit, uint64_t *size)
@@ -387,11 +403,8 @@ namespace pyco_script
                 memcpy(out, text.data, text.length);
                 at = text.length;
             }
-            for (uint64_t copy = 0; copy < pad.copies; copy++)
-            {
-                memcpy(out + at, pad.fill, pad.fill_bytes);
-                at += pad.fill_bytes;
-            }
+            _write_copies(pad.fill, pad.fill_bytes, pad.copies, out + at);
+            at += pad.copies * pad.fill_bytes;
             if (left && text.length != 0)
             {
                 memcpy(out + at, text.data, text.length);

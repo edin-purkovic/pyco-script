@@ -151,7 +151,11 @@ if [ -n "$vm_inputs" ]; then
     [ "$refused" = yes ] && state=", NOT HELD at a reading cut"
     [ "$below" = yes ] && state="$state, a figure NOT HELD on HEAD as well, the cut's no worse (AQ286's rule)"
     # The figures at the note's top, under its title (a note not yet written is begun with them).
-    section=$(printf '**The dispatch check** (snapshot.sh, AQ285, AQ286): the VM'"'"'s object built in a copy of %s with the cut'"'"'s files,\n%s of the files it is built from changed (by %s)%s:\n\n%s' "$head" "$(echo $vm_inputs | wc -w | tr -d ' ')" "$vm_source" "$state" "$figures")
+    # Each changed input named with the rule that counts it (005-11-1: two CMake files read as "by the dependency file").
+    built_files=$(printf '%s\n' $vm_inputs | grep -E '^cmake/|^CMakeLists\.txt$|^CMakePresets\.json$|/CMakeLists\.txt$' | tr '\n' ' ' | sed 's/ $//')
+    read_files=$(printf '%s\n' $vm_inputs | grep -vE '^cmake/|^CMakeLists\.txt$|^CMakePresets\.json$|/CMakeLists\.txt$' | tr '\n' ' ' | sed 's/ $//')
+    named="${built_files:+CMake files of the build, each counted: $built_files}${built_files:+${read_files:+; }}${read_files:+the sources it reads, by $vm_source: $read_files}"
+    section=$(printf '**The dispatch check** (snapshot.sh, AQ285, AQ286): the VM'"'"'s object built in a copy of %s with the cut'"'"'s files,\n%s of the files it is built from changed (%s)%s:\n\n%s' "$head" "$(echo $vm_inputs | wc -w | tr -d ' ')" "$named" "$state" "$figures")
     if [ -s snapshots/$NAME.md ]; then
         { head -n 1 snapshots/$NAME.md; printf '\n%s\n' "$section"; tail -n +2 snapshots/$NAME.md; } > snapshots/$NAME.md.tmp && mv snapshots/$NAME.md.tmp snapshots/$NAME.md
     else

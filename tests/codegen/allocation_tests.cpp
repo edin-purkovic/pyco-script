@@ -334,3 +334,122 @@ void a_dying_string_is_moved_and_a_living_one_copied(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, opcodes_in(context, dies, false, bytecode::opcode_t::move_record) == 1 && opcodes_in(context, dies, false, bytecode::opcode_t::copy) == 0);
     PYCO_SCRIPT_CHECK(context, opcodes_in(context, lives, false, bytecode::opcode_t::move_record) == 0 && opcodes_in(context, lives, false, bytecode::opcode_t::copy) == 1);
 }
+
+// 005/11 R15: a read takes what it reads. A part of an element is read through the element bound for reading, its
+// part copied out, in every form of AQ349's (a), at O0 and optimized: no `array_load_record` or `fixed_load_record`
+// of the whole element, which only a read of the whole element keeps (the last form). And an operator's left operand
+// is read in place when its right one writes no variable: `m * points[i]` copies no more than `m * p`.
+struct _part_read_t
+{
+    const char *name;
+    const char *body; // f's, over `items` (`&mutable` where it writes), `i` and `table`, a [4]particle
+    uint32_t whole;   // the whole-element loads it keeps
+};
+
+void a_read_through_an_element_takes_its_part(test::context_t *context)
+{
+    static const char HEAD[] = "particle :: struct { position vec3, velocity vec3 }\n\ntaker :: function(v vec3) float {\n    return v.y\n}\n\n"
+                               "f :: function(&mutable items []particle, i int) float {\n    table := [4]particle{}\n    table[i].velocity = items[i].velocity\n";
+    static const char TAIL[] = "}\n\nmain :: function() int {\n    items := []particle{}\n    items.push(particle { .position = vec3(1.0, 2.0, 3.0), .velocity = vec3(0.5, 0.25, 2.0) })\n"
+                               "    items.push(particle { .position = vec3(4.0, 5.0, 6.0), .velocity = vec3(1.5, 1.25, 1.0) })\n    return int(f(&mutable items, 1) * 16.0)\n}\n";
+    static const _part_read_t FORMS[] = {
+        {"a local", "    v := items[i].velocity\n    return v.y + table[i].velocity.x\n", 0},
+        {"an argument", "    return taker(items[i].velocity) + taker(table[i].velocity)\n", 0},
+        {"a condition", "    if items[i].velocity.x > 1.0 && table[i].velocity.z > 0.5 {\n        return 1.0\n    }\n    return 0.0\n", 0},
+        {"an operand", "    return (items[i].velocity * 2.0 + table[i].velocity).y\n", 0},
+        {"a plain write's right side", "    items[0].position = items[i].velocity\n    table[0].position = table[i].velocity\n    return items[0].position.z + table[0].position.x\n", 0},
+        {"a compound write's right side", "    items[i].position += items[i].velocity * 2.0\n    table[i].position += table[i].velocity\n    return items[i].position.x + table[i].position.y\n", 0},
+        {"the whole element, the value read", "    whole := items[i]\n    kept := table[i]\n    return whole.velocity.x + kept.velocity.y\n", 2},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(FORMS); index++)
+    {
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        PYCO_SCRIPT_REQUIRE(context, core::append(&text, core::text(HEAD)) && core::append(&text, core::text(FORMS[index].body)) && core::append(&text, core::text(TAIL)) && core::append_byte(&text, '\0'));
+        uint32_t counts[2] = {};
+        for (uint32_t level = 0; level < 2; level++)
+        {
+            counts[level] = opcodes_in(context, text.bytes.data, level == 1, bytecode::opcode_t::array_load_record) + opcodes_in(context, text.bytes.data, level == 1, bytecode::opcode_t::fixed_load_record);
+        }
+        if (counts[0] != FORMS[index].whole || counts[1] != FORMS[index].whole)
+        {
+            printf("%s: %u whole-element loads at O0 and %u optimized, %u expected\n", FORMS[index].name, counts[0], counts[1], FORMS[index].whole);
+        }
+        PYCO_SCRIPT_CHECK(context, counts[0] == FORMS[index].whole && counts[1] == FORMS[index].whole && runs_alike(context, text.bytes.data, FORMS[index].name));
+        core::destroy(&text);
+    }
+    const char *indexed = "f :: function(m mat4, points []vec4, i int) vec4 {\n    return m * points[i]\n}\n\n"
+                          "main :: function() int {\n    m := mat4(vec4(2.0, 0.0, 0.0, 0.0), vec4(0.0, 3.0, 0.0, 0.0), vec4(0.0, 0.0, 4.0, 0.0), vec4(1.0, 1.0, 1.0, 1.0))\n"
+                          "    points := [vec4(1.0, 2.0, 3.0, 1.0), vec4(0.5, 0.5, 0.5, 1.0)]\n    return int(f(m, points, 1).y * 16.0)\n}\n";
+    const char *named = "f :: function(m mat4, points []vec4, i int) vec4 {\n    p := points[i]\n    return m * p\n}\n\n"
+                        "main :: function() int {\n    m := mat4(vec4(2.0, 0.0, 0.0, 0.0), vec4(0.0, 3.0, 0.0, 0.0), vec4(0.0, 0.0, 4.0, 0.0), vec4(1.0, 1.0, 1.0, 1.0))\n"
+                        "    points := [vec4(1.0, 2.0, 3.0, 1.0), vec4(0.5, 0.5, 0.5, 1.0)]\n    return int(f(m, points, 1).y * 16.0)\n}\n";
+    for (uint32_t level = 0; level < 2; level++)
+    {
+        uint32_t by_index = opcodes_in(context, indexed, level == 1, bytecode::opcode_t::copy);
+        uint32_t by_name = opcodes_in(context, named, level == 1, bytecode::opcode_t::copy);
+        if (by_index != by_name)
+        {
+            printf("m * points[i]: %u copies %s, m * p %u\n", by_index, level == 1 ? "optimized" : "at O0", by_name);
+        }
+        PYCO_SCRIPT_CHECK(context, by_index == by_name);
+    }
+    PYCO_SCRIPT_CHECK(context, runs_alike(context, indexed, "m * points[i]") && runs_alike(context, named, "m * p"));
+    // AQ355: an element of an element, and an element of an element's array field, read as the one element: no load of
+    // the row or the element whole, no copy of the array it is in, one load of the element itself (a record element's
+    // copied out, its one record load). Each counted against the same program whose `f` reads nothing, `return 0`, so
+    // what `main` does to build and pass the grid is not counted.
+    struct _inner_read_t
+    {
+        const char *name;
+        const char *head; // the declarations and `f`'s opening line
+        const char *read; // `f`'s body
+        const char *main;
+        uint32_t records; // the record loads the read keeps: the element read, when it is a record
+    };
+    static const _inner_read_t INNER[] = {
+        {"grid[y][x] of a [16][16]int", "f :: function(grid [16][16]int, y int, x int) int {\n", "    return grid[y][x]\n", "main :: function() int {\n    g := [16][16]int{}\n    g[3][4] = 7\n    return f(g, 3, 4)\n}\n", 0},
+        {"grid[y][x] of a [][16]int", "f :: function(grid [][16]int, y int, x int) int {\n", "    return grid[y][x]\n", "main :: function() int {\n    g := [][16]int{}\n    g.push([16]int{})\n    g[0][4] = 7\n    return f(g, 0, 4)\n}\n", 0},
+        {"grid[y][x] of a [2][]int", "f :: function(grid [2][]int, y int, x int) int {\n", "    return grid[y][x]\n", "main :: function() int {\n    g := [2][]int{}\n    g[1].push(1)\n    g[1].push(7)\n    return f(g, 1, 1)\n}\n", 0},
+        {"grid[y][x] of a [][]int", "f :: function(grid [][]int, y int, x int) int {\n", "    return grid[y][x]\n", "main :: function() int {\n    g := [][]int{}\n    g.push([]int{})\n    g[0].push(7)\n    return f(g, 0, 0)\n}\n", 0},
+        {"rows[y].cells[x], cells a [16]int", "row :: struct { h int, cells [16]int }\n\nf :: function(rows []row, y int, x int) int {\n", "    return rows[y].cells[x]\n",
+         "main :: function() int {\n    r := []row{}\n    r.push(row{})\n    r[0].cells[5] = 7\n    return f(r, 0, 5)\n}\n", 0},
+        {"items[i].tags[j], tags a []int", "item :: struct { h int, tags []int }\n\nf :: function(items [4]item, y int, x int) int {\n", "    return items[y].tags[x]\n",
+         "main :: function() int {\n    a := [4]item{}\n    a[2].tags.push(7)\n    return f(a, 2, 0)\n}\n", 0},
+        {"a record element of a [4][4]cell", "cell :: struct { a int, b int }\n\nf :: function(grid [4][4]cell, y int, x int) int {\n", "    c := grid[y][x]\n    return c.b\n",
+         "main :: function() int {\n    g := [4][4]cell{}\n    g[1][2].b = 7\n    return f(g, 1, 2)\n}\n", 1},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(INNER); index++)
+    {
+        core::string_builder_t texts[2] = {{.bytes = {.allocator = context->allocator}}, {.bytes = {.allocator = context->allocator}}};
+        for (uint32_t which = 0; which < 2; which++)
+        {
+            PYCO_SCRIPT_REQUIRE(context, core::append(&texts[which], core::text(INNER[index].head)) && core::append(&texts[which], core::text(which == 0 ? INNER[index].read : "    return y + x\n")) &&
+                                             core::append(&texts[which], core::text("}\n\n")) && core::append(&texts[which], core::text(INNER[index].main)) && core::append_byte(&texts[which], '\0'));
+        }
+        for (uint32_t level = 0; level < 2; level++)
+        {
+            bool optimized = level == 1;
+            uint32_t counts[2][3] = {};
+            for (uint32_t which = 0; which < 2; which++)
+            {
+                const char *text = texts[which].bytes.data;
+                counts[which][0] = opcodes_in(context, text, optimized, bytecode::opcode_t::array_load_record) + opcodes_in(context, text, optimized, bytecode::opcode_t::fixed_load_record);
+                counts[which][1] = opcodes_in(context, text, optimized, bytecode::opcode_t::copy);
+                counts[which][2] = opcodes_in(context, text, optimized, bytecode::opcode_t::array_load) + opcodes_in(context, text, optimized, bytecode::opcode_t::fixed_load) + counts[which][0];
+            }
+            uint32_t records = counts[0][0] - counts[1][0];
+            uint32_t copies = counts[0][1] - counts[1][1];
+            uint32_t elements = counts[0][2] - counts[1][2];
+            bool held = counts[0][0] >= counts[1][0] && counts[0][1] >= counts[1][1] && counts[0][2] >= counts[1][2] && records == INNER[index].records && copies == 0 && elements == 1;
+            if (!held)
+            {
+                printf("%s %s: %u record loads, %u copies, %u element loads in all beyond `return y + x`'s (%u, %u, %u); %u, 0 and 1 expected\n", INNER[index].name, optimized ? "optimized" : "at O0", records, copies, elements, counts[1][0], counts[1][1],
+                       counts[1][2], INNER[index].records);
+            }
+            PYCO_SCRIPT_CHECK(context, held);
+        }
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, texts[0].bytes.data, INNER[index].name));
+        core::destroy(&texts[1].bytes);
+        core::destroy(&texts[0].bytes);
+    }
+}

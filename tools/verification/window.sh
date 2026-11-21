@@ -37,10 +37,15 @@ claim=$(python3 -I "$GATE" acquire "the window (${names[*]})" timed 1 $$ "$L") |
 for name in "${names[@]}"; do
     say "runner $name: $(shasum -a 256 "$W/runner-$name" | cut -c1-16); _execute at $(nm "$W/runner-$name" | grep -E ' t .*vmL8_executeEPNS0_9context_tEPKNS_8bytecode9program_tEPy$' | cut -d' ' -f1)"
 done
+# One launch, its start held (held_launch.sh, AQ352: a launch with no process of the runner within its bound is ended
+# and launched again once, and a second miss leaves the window NOT RECORDED).
 launch() {
     local name=$1 out=$2
     shift 2
-    (cd "$(cat "$W/tree-$name")" && perl -e 'alarm 1200; exec @ARGV' lldb --batch -o "process launch -X false" -k "bt 6" -k quit -- "$W/runner-$name" "$@" < /dev/null > "$out" 2>&1)
+    if ! (cd "$(cat "$W/tree-$name")" && bash "$HERE/held_launch.sh" "$L" 1200 "$out" "$W/runner-$name" "$@"); then
+        say "NOT RECORDED: $(basename "$out") did not start twice (AQ352)"
+        exit 1
+    fi
     pkill -9 -f "^$W/runner-$name" 2>/dev/null && say "killed a leftover $name runner"
     say "$(basename "$out"): $(tr -d '\r' < "$out" | grep -E 'exited with status|stop reason' | tail -1); load $(sysctl -n vm.loadavg)"
 }

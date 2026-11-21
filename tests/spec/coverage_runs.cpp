@@ -397,6 +397,22 @@ namespace
             {"a growing map looked up for an absent key (R13)", "main :: function() int {\n    m := [0: 0]\n    x := 0\n    j := 1\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "", "        m[j] = j\n        j += 1\n        x += m[-1] ?? 0\n", "", "", "", 0,
              "    }\n    return x\n}\n", true},
             {"a struct of strings' fixed array copied and zeroed (AQ204)", "w :: struct { a string = \"ab\", b string = \"cd\" }\n\nmain :: function() int {\n    n := 1\n    x := 0\n" "    a := [50000]w{}\n    b := [50000]w{}\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "", "        b = a\n        b = [50000]w{}\n", "", "", "", 0, "    }\n    return x\n}\n", true},
+            // AQ354: 10-2's `strings` calls, each to the unpaid cap: a pad and a repeat, paid as `copied` by their text
+            // and result, writing a million copies of a one-byte piece; a parse, paid as `searched` by its text; a join
+            // of a million empty parts, paid as `walked` a word a part; a case changed and a text to bytes and back,
+            // paid as `copied`, each a million bytes.
+            {"a text padded a character at a time (AQ354)", "import strings\n\nmain :: function() int {\n    x := 0\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "",
+             "        x += strings.pad_left(\"\", 1000000, ' ').length()\n", "", "", "", 0, "    }\n    return x\n}\n", true},
+            {"a long digit text parsed (AQ354)", "import strings\n\nmain :: function() int {\n    x := 0\n    d := strings.pad_left(\"1\", 1000000, '0')\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "",
+             "        x += strings.parse_int[int](d) ?? 0\n", "", "", "", 0, "    }\n    return x\n}\n", true},
+            {"a one-byte text repeated (AQ354)", "import strings\n\nmain :: function() int {\n    x := 0\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "",
+             "        x += strings.repeat(\"a\", 1000000).length()\n", "", "", "", 0, "    }\n    return x\n}\n", true},
+            {"many empty parts joined (AQ354)", "import strings\n\nmain :: function() int {\n    x := 0\n    e := [1000000]string{}\n    p := e[0 ..< 1000000]\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "",
+             "        x += strings.join(p, \"\").length()\n", "", "", "", 0, "    }\n    return x\n}\n", true},
+            {"a long text's case changed (AQ354)", "import strings\n\nmain :: function() int {\n    x := 0\n    t := strings.pad_left(\"\", 1000000, 'a')\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "",
+             "        x += strings.to_upper(t).length()\n", "", "", "", 0, "    }\n    return x\n}\n", true},
+            {"a long text to bytes and back (AQ354)", "import strings\n\nmain :: function() int {\n    x := 0\n    t := strings.pad_left(\"\", 1000000, 'a')\n" "    i := 0\n    while i < 2147483647 {\n        i += 1\n", "",
+             "        x += (strings.from_bytes(strings.to_bytes(t)) ?? \"\").length()\n", "", "", "", 0, "    }\n    return x\n}\n", true},
         };
 #undef PYCO_SCRIPT_CALLS_F
 #undef PYCO_SCRIPT_RETURNS_F
@@ -609,12 +625,26 @@ namespace
     bool _replays(test::context_t *context, const core::array_t<uint8_t> &text, bool hex, fuzzer::target_t target, const char *what, const char *path)
     {
         const char *broke = "# broke: ";
+        const char *held = "# held: ";
         bool opens = text.count > strlen(broke) && memcmp(text.data, broke, strlen(broke)) == 0;
+        // A source program kept for its cost (11 R17), `# held: <what>, ends <trap>`: no finding, so no block has one.
+        bool holds = !hex && !opens && text.count > strlen(held) && memcmp(text.data, held, strlen(held)) == 0;
+        opens = opens || holds;
         uint32_t first = 0;
         while (first < text.count && text.data[first] != '\n')
         {
             first++;
         }
+        const char *ends = ", ends ";
+        core::string_view_t trap = {};
+        for (uint32_t at = 0; holds && at + strlen(ends) <= first; at++)
+        {
+            if (memcmp(text.data + at, ends, strlen(ends)) == 0)
+            {
+                trap = {.data = reinterpret_cast<const char *>(text.data + at + strlen(ends)), .length = first - at - static_cast<uint32_t>(strlen(ends))};
+            }
+        }
+        opens = opens && (!holds || trap.length > 0);
         // A block's verdict line, after the first.
         const char *verdict = "# verdict: ";
         uint32_t verdict_at = first + 1;
@@ -669,7 +699,26 @@ namespace
             core::destroy(&found.bytes);
         }
         const core::array_t<uint8_t> &run = hex ? input : text;
+        uint32_t made = source_runs_made();
+        uint32_t passed_over = source_runs_capped() + source_runs_work_capped() + source_runs_unpaid();
+        test::thread_clock_t clock = test::this_thread_clock();
+        uint64_t started = test::thread_nanoseconds(clock);
         bool passed = parsed && target(context, run.data, run.count);
+        double taken = static_cast<double>(test::thread_nanoseconds(clock) - started);
+        test::release_thread_clock(clock);
+        if (parsed && holds)
+        {
+            // A held program must run to the trap it names, every run of it compared: none passed over at a cap, so it
+            // stays the costliest input the caps admit, and a cap moved below it is seen here.
+            uint32_t ended = 0;
+            bool ran = source_last_trap(&ended) && source_runs_made() > made;
+            bool compared = source_runs_capped() + source_runs_work_capped() + source_runs_unpaid() == passed_over;
+            core::string_view_t name = ran ? ir::trap_name(static_cast<ir::trap_t>(ended)) : core::text("no run");
+            bool kept = ran && compared && core::equal(name, trap);
+            printf("pyco-script-spec-tests: %s: %s, held for its cost: %.1f ms, ended %.*s%s\n", what, path, taken / 1e6, static_cast<int>(name.length), name.data,
+                   kept ? "" : compared ? ", not the trap it names" : ", a run of it passed over at a cap");
+            passed = passed && kept;
+        }
         if (!parsed)
         {
             printf("pyco-script-spec-tests: %s: %s can't be read, or is no corpus file (its first line, its verdict, or its hex)\n", what, path);
@@ -689,6 +738,8 @@ namespace
     // them, since a block is no text. Each is run through its target, which must pass it now. A block finding's second
     // line records the verdict it must keep, `# verdict: accepted` or `# verdict: rejected by <rule>`, and the block is
     // held to it, so a block that stops reaching its rule, by a format's version or any other, fails, named (AQ73).
+    // A source program kept for its cost, the costliest the caps admit (11 R17), opens `# held: <what>, ends <trap>`
+    // instead, and must run to that trap with no run of it passed over at a cap; its processor time is printed.
     void _replay_directory(test::context_t *context, const char *directory, const char *extension, bool hex, fuzzer::target_t target, const char *what)
     {
         test::file_names_t names = {};
@@ -761,4 +812,83 @@ void a_block_that_lost_its_verdict_fails(test::context_t *context)
 void the_source_corpus_still_holds(test::context_t *context)
 {
     _replay_directory(context, PYCO_SCRIPT_SOURCE_CORPUS_DIRECTORY, ".pyco", false, fuzz_source, "the source corpus");
+}
+
+namespace
+{
+    // One file of the source corpus, whole; false when it can't be read or holds nothing.
+    bool _source_corpus_file(const char *name, core::array_t<uint8_t> *text)
+    {
+        char path[1024];
+        snprintf(path, sizeof(path), "%s/%s", PYCO_SCRIPT_SOURCE_CORPUS_DIRECTORY, name);
+        FILE *opened = test::open_input(path, "rb");
+        bool kept = opened != nullptr;
+        for (int byte = opened ? fgetc(opened) : EOF; byte != EOF && kept; byte = fgetc(opened))
+        {
+            kept = core::push(text, static_cast<uint8_t>(byte));
+        }
+        if (opened)
+        {
+            fclose(opened);
+        }
+        return kept && text->count > 0;
+    }
+
+    // `text` with its first `from` replaced by `to`; false when `from` is not in it or the allocator refused.
+    bool _replaced(test::context_t *context, core::array_t<uint8_t> *text, const char *from, const char *to)
+    {
+        uint32_t length = static_cast<uint32_t>(strlen(from));
+        uint32_t at = 0;
+        while (at + length <= text->count && memcmp(text->data + at, from, length) != 0)
+        {
+            at++;
+        }
+        if (at + length > text->count)
+        {
+            return false;
+        }
+        core::array_t<uint8_t> made = {.allocator = context->allocator};
+        bool kept = true;
+        for (uint32_t index = 0; index < at && kept; index++)
+        {
+            kept = core::push(&made, text->data[index]);
+        }
+        for (const char *character = to; *character != 0 && kept; character++)
+        {
+            kept = core::push(&made, static_cast<uint8_t>(*character));
+        }
+        for (uint32_t index = at + length; index < text->count && kept; index++)
+        {
+            kept = core::push(&made, text->data[index]);
+        }
+        core::destroy(text);
+        *text = made;
+        return kept;
+    }
+} // namespace
+
+void a_held_program_off_its_trap_fails(test::context_t *context)
+{
+    // The source corpus's two programs held for their cost (11 R17), each as kept, then moved past what it holds: the
+    // deep one naming another trap, and nested a level deeper, which its step budget ends first; the wide one a string
+    // a row wider, which the input's work cap passes over. The replay must pass the first and refuse the rest.
+    core::array_t<uint8_t> deep = {.allocator = context->allocator};
+    core::array_t<uint8_t> wide = {.allocator = context->allocator};
+    PYCO_SCRIPT_REQUIRE(context, _source_corpus_file("the_deepest_tree.pyco", &deep) && _source_corpus_file("the_widest_nested_strings.pyco", &wide));
+    PYCO_SCRIPT_CHECK(context, _replays(context, deep, false, fuzz_source, "a held program as kept", "the_deepest_tree.pyco"));
+    PYCO_SCRIPT_CHECK(context, _replays(context, wide, false, fuzz_source, "a held program as kept", "the_widest_nested_strings.pyco"));
+    core::array_t<uint8_t> other = {.allocator = context->allocator};
+    for (uint32_t at = 0; at < deep.count; at++)
+    {
+        PYCO_SCRIPT_REQUIRE(context, core::push(&other, deep.data[at]));
+    }
+    PYCO_SCRIPT_REQUIRE(context, _replaced(context, &other, ", ends index_out_of_bounds", ", ends division_by_zero"));
+    PYCO_SCRIPT_CHECK(context, !_replays(context, other, false, fuzz_source, "a held program naming another trap", "the_deepest_tree.pyco"));
+    PYCO_SCRIPT_REQUIRE(context, _replaced(context, &deep, "while n < 2513", "while n < 2514"));
+    PYCO_SCRIPT_CHECK(context, !_replays(context, deep, false, fuzz_source, "a held program past its step budget", "the_deepest_tree.pyco"));
+    PYCO_SCRIPT_REQUIRE(context, _replaced(context, &wide, "while m < 17", "while m < 18"));
+    PYCO_SCRIPT_CHECK(context, !_replays(context, wide, false, fuzz_source, "a held program past its work cap", "the_widest_nested_strings.pyco"));
+    core::destroy(&other);
+    core::destroy(&wide);
+    core::destroy(&deep);
 }

@@ -1,0 +1,10 @@
+# tools/verification/judging_paths.txt (AQ350): the tools that give or judge a verdict, as globs from the repository's
+# root; a line that starts with `!` takes a path back out. No build or suite reads them, so unread_paths.txt lists them,
+# but a change to one can change what an earlier run's results say (AQ347: a ctest summary misread on coverage), so a
+# cut that changes one is never carried by manifest_carry.py: it names each and exits apart, the auditor ruling the
+# carry on the diff. A tool added to tools/verification is a judge until it is taken out here.
+tools/verification/*
+# The gate schedules runs and gives no verdict: its claims, holds and waits.
+!tools/verification/gate.py
+!tools/verification/gated.sh
+!tools/verification/installed_gate.py

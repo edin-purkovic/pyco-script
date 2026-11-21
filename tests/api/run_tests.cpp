@@ -46,6 +46,7 @@ static const test::case_t CASES[] = {
     {"a_refused_listing_ends_the_compile_refused_whatever_the_host_answers", a_refused_listing_ends_the_compile_refused_whatever_the_host_answers},
     {"api_operations_fuzzed", api_operations_fuzzed},
     {"a_call_into_a_mutant_is_judged_as_it_runs", a_call_into_a_mutant_is_judged_as_it_runs},
+    {"the_oracle_ends_unpaid_work_before_the_vm", the_oracle_ends_unpaid_work_before_the_vm},
 };
 
 int main(int argument_count, char **arguments)

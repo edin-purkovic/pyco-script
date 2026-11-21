@@ -3,11 +3,13 @@
 # runs, each process that runs inputs one of them (CLAUDE.md, the machine section's last bullet, 2026-11-05: five long
 # runs froze the Mac on 2026-10-14):
 # - `standing`: the five standing fuzzes on sanitize, each 500,000 on fresh seeds (checker, IR, bytecode, generator,
-#   API): four processes of 125,000, the generator sixteen of 31,250, four at a time (AQ77: ASan's stack depot and
-#   quarantine grow its processes about 18 KB an input, so 31,250 keeps each near 1.1 GB, with full stacks);
-# - `release`: R3's seven on release, each a fixed 2,000,000 as four processes of 500,000, the generator's as sixteen
-#   of 125,000 (AQ335, 005-10-2: a hold ends a process part way and reruns it whole, and its four at scale 3 took 32 to
-#   54 minutes each, so two holds cost 19 minutes; sixteen take about ten at scale 3, as sanitize's sixteen do);
+#   API) (AQ77: ASan's stack depot and quarantine grow a process about 18 KB an input, so a generator's process is
+#   kept to tens of thousands of inputs);
+# - `release`: R3's seven on release, each a fixed 2,000,000;
+#   each target's processes sized to about ten minutes of its inputs by its measured rate, four at least
+#   (`processes_for`, AQ335 for every target, 005/11: a hold ends a process part way and reruns it whole, and stage
+#   09's four generator processes at scale 3 took 32 to 54 minutes each, two holds costing 19 minutes); at the whole
+#   size the generator takes 42 processes on release and 37 on sanitize, release's IR fuzz 6, every other four;
 # - `long`: then the coverage targets' long runs (coverage_long_runs.sh: blocks 4 x 54,000,000, then sources
 #   4 x 3,150,000, one target at a time, at the bounds compiled in, tests/spec/cases.h).
 # Every process takes its slot through pyco-script's one gate (gate.py, AQ159), group `long-fuzz` at `limit:N`, before
@@ -47,7 +49,31 @@
 # <scratch directory>/runs_in_flight.txt.
 import contextlib
 import fcntl
-import os, re, subprocess, sys, threading, time
+import math, os, re, subprocess, sys, threading, time
+
+# AQ335 (005/11): every target's processes are sized to about ten minutes of its inputs, so a hold, which ends a
+# process part way and reruns it whole, loses at most that much; at least four, the total never smaller (each process
+# takes the total divided up, rounded up) and the seed rules unchanged. Each rate is the slowest a process of the target
+# ran at in stage 10's long runs (l094 on 3391357 and l100 on 64cfade, scale 3, two processes at once), its seconds over
+# its inputs: release's generator 12.5 ms an input and its IR fuzz 1.7 ms, sanitize's 43.4 and 4.7. The API fuzz's again
+# after R10's oracle (005/11 R17, r17/api, one process alone, its start included): release 500,000 in 14 s, sanitize
+# 125,000 in 9 s.
+PROCESS_SECONDS = 600
+TOTALS = {"sanitize": 500000, "release": 2000000}
+RATES = {
+    ("release", "generated_programs_run_alike"): 12.516e-3, ("release", "ir_survives_mutated_programs"): 1.722e-3,
+    ("release", "checker_survives_mutated_examples"): 0.366e-3, ("release", "sources_fuzzed_by_coverage"): 0.324e-3,
+    ("release", "bytecode_survives_mutated_programs"): 0.036e-3, ("release", "api_operations_fuzzed"): 0.028e-3,
+    ("release", "blocks_fuzzed_by_coverage"): 0.018e-3,
+    ("sanitize", "generated_programs_run_alike"): 43.395e-3, ("sanitize", "ir_survives_mutated_programs"): 4.680e-3,
+    ("sanitize", "checker_survives_mutated_examples"): 1.008e-3, ("sanitize", "bytecode_survives_mutated_programs"): 0.120e-3,
+    ("sanitize", "api_operations_fuzzed"): 0.072e-3,
+}
+
+# A target's processes and each one's inputs for `total`: about PROCESS_SECONDS each by its rate, four at least.
+def processes_for(preset, case, total):
+    size = max(4, math.ceil(total * RATES[(preset, case)] / PROCESS_SECONDS))
+    return size, math.ceil(total / size)
 
 # A group's processes, the indices given, in runs of `size`.
 def runs_of(indices, size):
@@ -146,6 +172,11 @@ def coverage_hold_self_test():
             failures.append(f"blocks_1 must end at the hold once, naming its seed: {ended_lines} against {seeds}")
         if len(re.findall(r"blocks_[1-4]: ended;", text)) != 4:
             failures.append("all four processes must end clean, with one verdict each")
+        # The watchdog's limit by process (005/11 R13): each process's alarm and its own mapped file, a line as it starts
+        # (blocks_1 twice: its start and its rerun after the hold).
+        limits = open(os.path.join(logs, "limits.txt")).read().split("\n") if os.path.exists(os.path.join(logs, "limits.txt")) else []
+        if sorted(set(line for line in limits if line)) != sorted(f"10800 {logs}/blocks_{k}.mapped" for k in range(1, 5)):
+            failures.append(f"each process's limits line must be its alarm and its own mapped file: {limits}")
         if failures:
             print("long_fuzzes self-test coverage-hold: its log:\n" + text)
         if "RUN ENDED" not in text:
@@ -166,6 +197,12 @@ if __name__ == "__main__" and sys.argv[1:] == ["self-test"]:
     failures = []
     if [len(run) for run in runs_of(list(range(16)), 2)] != [2] * 8 or [len(run) for run in runs_of(list(range(4)), 1)] != [1] * 4 or sum(runs_of(list(range(5)), 2), []) != list(range(5)) or runs_of([1, 2, 3, 15], 1) != [[1], [2], [3], [15]]:
         failures.append("a group's runs split it wrong")
+    for (preset, case), rate in RATES.items():
+        size, count = processes_for(preset, case, TOTALS[preset])
+        if size < 4 or size * count < TOTALS[preset] or (size > 4 and count * rate > PROCESS_SECONDS * 1.05):
+            failures.append(f"{preset} {case}: {size} processes of {count} inputs, each past ten minutes or the total short")
+    if processes_for("sanitize", "generated_programs_run_alike", 500000)[0] < 30 or processes_for("release", "api_operations_fuzzed", 2000000)[0] != 4:
+        failures.append("a slow target must take more processes and a fast one four (AQ335)")
     groups = {("sanitize", "checker_survives_mutated_examples"): 4, ("sanitize", "generated_programs_run_alike"): 16}
     if owed_of("sanitize checker_survives_mutated_examples 3\n# a comment\nsanitize generated_programs_run_alike 15\nsanitize checker_survives_mutated_examples 2\n", groups) != {("sanitize", "checker_survives_mutated_examples"): [2, 3], ("sanitize", "generated_programs_run_alike"): [15]}:
         failures.append("the owed list read wrong")
@@ -215,10 +252,9 @@ PROCESSES = next((int(argument[10:]) for argument in sys.argv[2:] if argument.st
 if LIMIT < 1 or LIMIT > 2 or PROCESSES < 1 or PROCESSES > LIMIT:
     raise SystemExit(f"long_fuzzes.py: processes:{PROCESSES} can't start within limit:{LIMIT}, nor limit:{LIMIT} within pyco-script's two")
 OWED_PATH = next((argument[5:] for argument in sys.argv[2:] if argument.startswith("owed:")), None)
-GROUP_SIZES = {("sanitize", case): 16 if case == "generated_programs_run_alike" else 4 for _, case in STANDING}
-GROUP_SIZES.update({("release", case): 16 if case == "generated_programs_run_alike" else 4 for _, case in RELEASE})
-OWED = owed_of(open(OWED_PATH).read(), GROUP_SIZES) if OWED_PATH else None
 SCALE = next((int(argument[6:]) for argument in sys.argv[2:] if argument.startswith("scale:")), 1)
+GROUP_SIZES = {(preset, case): processes_for(preset, case, TOTALS[preset] // SCALE)[0] for preset, cases in (("sanitize", STANDING), ("release", RELEASE)) for _, case in cases}
+OWED = owed_of(open(OWED_PATH).read(), GROUP_SIZES) if OWED_PATH else None
 start = open(os.path.join(LOGS, "start.log"), "a")
 lock = threading.Lock()
 
@@ -286,6 +322,12 @@ def group(preset, suite, case, count, limit, size=4):
     claims = {}
     chapters = os.path.join(LOGS, f"chapter_{preset}")
     extra = [f"--corpus={chapters}"] if case == "bytecode_survives_mutated_programs" else []
+    if case == "generated_programs_run_alike":
+        # 005/11 R11: a failing process writes its reduced failure here as a corpus entry, for tests/corpus/generator
+        # once its fix is in.
+        failures = os.path.join(LOGS, f"corpus_{preset}")
+        os.makedirs(failures, exist_ok=True)
+        extra = [f"--corpus-out={failures}"]
     def start(k, seed):
         processes.wait_while_paused(S, say)
         claims[k] = gate.acquire(f"long fuzz {preset} {case} {k}", "long-fuzz", gate.long_limit(LIMIT), os.getpid(), say)
@@ -327,10 +369,11 @@ def main():
     if OWED is not None:
         which_groups = [preset for preset in ("sanitize", "release") if any(key[0] == preset for key in OWED)]
         which = [part for part in which if part == "long"] + [{"sanitize": "standing", "release": "release"}[preset] for preset in which_groups]
-    if "standing" in which:
-        threads += [threading.Thread(target=group, args=("sanitize", suite, case) + ((31250 // SCALE, 3600, 16) if case == "generated_programs_run_alike" else (125000 // SCALE, 3600))) for suite, case in STANDING]
-    if "release" in which:
-        threads += [threading.Thread(target=group, args=("release", suite, case) + ((125000 // SCALE, 7200, 16) if case == "generated_programs_run_alike" else (500000 // SCALE, 7200))) for suite, case in RELEASE]
+    for preset, cases, name, limit in (("sanitize", STANDING, "standing", 3600), ("release", RELEASE, "release", 7200)):
+        if name in which:
+            for suite, case in cases:
+                size, count = processes_for(preset, case, TOTALS[preset] // SCALE)
+                threads.append(threading.Thread(target=group, args=(preset, suite, case, count, limit, size)))
     for thread in threads:
         thread.start()
         time.sleep(1)

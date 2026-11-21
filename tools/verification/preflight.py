@@ -126,10 +126,10 @@ OPEN_SITES = {
     # The run-time inputs, each from a macro the build defines, which the carry hashes.
     ("tests/spec/run_tests.cpp", "return spec::read_directory(specification, PYCO_SCRIPT_DOCS_DIRECTORY, core::text(PYCO_SCRIPT_DOCS_FILES));"): "input: PYCO_SCRIPT_DOCS_DIRECTORY",
     ("tests/spec/run_tests.cpp", 'bool read = spec::read_file(PYCO_SCRIPT_SPEC_MANIFEST, &bytes) && spec::read_manifest(manifest, specification, core::text("tests/spec/unsupported.txt"), {.data = bytes.data, .length = bytes.count});'): "input: PYCO_SCRIPT_SPEC_MANIFEST",
-    ("tests/spec/library_tests.cpp", 'FILE *opened = test::open_input(path, "rb");'): "input: PYCO_SCRIPT_GENERATOR_CORPUS_DIRECTORY's files (library_tests.cpp's list_files)",
-    ("tests/spec/library_tests.cpp", 'PYCO_SCRIPT_REQUIRE(context, test::list_files(context->allocator, PYCO_SCRIPT_GENERATOR_CORPUS_DIRECTORY, ".pyco", &names));'): "input: PYCO_SCRIPT_GENERATOR_CORPUS_DIRECTORY",
+    ("tests/spec/library_tests.cpp", 'FILE *opened = test::open_input(path, "rb");'): "input: PYCO_SCRIPT_GENERATOR_CORPUS_DIRECTORY's and PYCO_SCRIPT_SOURCE_CORPUS_DIRECTORY's files (library_tests.cpp's list_files)",
+    ("tests/spec/library_tests.cpp", 'PYCO_SCRIPT_REQUIRE(context, test::list_files(context->allocator, directories[directory], ".pyco", &names));'): "input: PYCO_SCRIPT_GENERATOR_CORPUS_DIRECTORY and PYCO_SCRIPT_SOURCE_CORPUS_DIRECTORY (`directories`, 11 R17)",
     ("tests/spec/coverage_runs.cpp", "bool listed = test::list_files(context->allocator, directory, extension, &names);"): "input: PYCO_SCRIPT_BLOCK_CORPUS_DIRECTORY and PYCO_SCRIPT_SOURCE_CORPUS_DIRECTORY (its two callers)",
-    ("tests/spec/coverage_runs.cpp", 'FILE *opened = test::open_input(path, "rb");'): "input: the files of _replay_directory's directory, as above, and a_block_that_lost_its_verdict_fails's block of PYCO_SCRIPT_BLOCK_CORPUS_DIRECTORY",
+    ("tests/spec/coverage_runs.cpp", 'FILE *opened = test::open_input(path, "rb");'): "input: the files of _replay_directory's directory, as above, a_block_that_lost_its_verdict_fails's block of PYCO_SCRIPT_BLOCK_CORPUS_DIRECTORY, and a_held_program_off_its_trap_fails's two programs of PYCO_SCRIPT_SOURCE_CORPUS_DIRECTORY (_source_corpus_file)",
     ("tests/generator/generator_tests.cpp", 'PYCO_SCRIPT_REQUIRE(context, test::list_files(context->allocator, PYCO_SCRIPT_CORPUS_DIRECTORY, ".pyco", &names));'): "input: PYCO_SCRIPT_CORPUS_DIRECTORY",
     ("tests/generator/generator_tests.cpp", 'FILE *opened = test::open_input(path, "rb");'): "input: PYCO_SCRIPT_CORPUS_DIRECTORY's files",
     ("benchmarks/runner/run_benchmarks.cpp", 'FILE *file = test::open_input(path, "rb");'): "input: PYCO_SCRIPT_BENCHMARK_DIRECTORY's programs",
@@ -142,6 +142,9 @@ OPEN_SITES = {
     ("tests/spec/coverage_runs.cpp", "made = made && fuzzer::write_corpus(written, {&kept, 1});"): "an argument: the reduced input, written",
     ("tests/test/test.cpp", 'FILE *file = path ? fopen(path, "w") : nullptr;'): "the environment: PYCO_SCRIPT_CODE_COUNTS, the coverage preset's counts, written",
     ("tests/coverage/codes.cpp", 'FILE *file = fopen(path, "r");'): "an argument: the coverage run's count files",
+    ("tests/generator/generator_tests.cpp", 'FILE *file = made ? fopen(path, "wb") : nullptr;'): "a writer: a failure's corpus entry into --corpus-out=<directory> (R11), and the case's own into TMPDIR, removed after",
+    ("tests/generator/generator_tests.cpp", 'const char *scratch = getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";'): "the environment: TMPDIR, where a_failure_is_written_as_a_corpus_entry writes its entry",
+    ("tests/generator/generator_tests.cpp", 'FILE *entry = written ? test::open_input(path, "rb") : nullptr;'): "the case's own corpus entry, written into a directory of its own under TMPDIR just before and removed with it after",
     # 005/11: the bytecode fuzz's corpus directory (R7), the generator's chapter (R7) and its per-program counts (R4),
     # and the coverage tool's two files (R4): arguments no table's row passes, and the coverage preset's environment.
     ("tests/spec/bytecode_fuzz.cpp", 'if (!test::list_files(context->allocator, directory, ".md", &names))'): "an argument: --corpus=<directory>'s chapters, which no table's row passes",
@@ -158,7 +161,7 @@ OPEN_SITES = {
 OPEN_REPEATS = {
     ("tests/fuzzer/engine.cpp", 'FILE *file = fopen(path, "rb");'): 2,
     ("tests/fuzzer/self_tests.cpp", "PYCO_SCRIPT_REQUIRE(context, fuzzer::write_corpus(path, {entries, 3}));"): 2,
-    ("tests/spec/coverage_runs.cpp", 'FILE *opened = test::open_input(path, "rb");'): 2,
+    ("tests/spec/coverage_runs.cpp", 'FILE *opened = test::open_input(path, "rb");'): 3,
 }
 found = {}
 for top in ("tests", "benchmarks", "pyco-script"):

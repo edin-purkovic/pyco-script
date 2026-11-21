@@ -137,6 +137,34 @@ static bool _known(const char *name)
     return _parse_named(name, &found) || _built_in_named(name, &found) || _row_named(name, &found);
 }
 
+// A name's place among every row, built-in and parser's type, rows first, so a file's names can be held whole.
+static uint32_t _name_place(const char *name)
+{
+    uint32_t found = 0;
+    if (_parse_named(name, &found))
+    {
+        return _ROWS_MOST + bytecode::BUILT_IN_COUNT + found;
+    }
+    if (_built_in_named(name, &found))
+    {
+        return _ROWS_MOST + found;
+    }
+    PYCO_SCRIPT_UNUSED(_row_named(name, &found));
+    return found;
+}
+
+// How many names a whole programs file holds: every row of the table, every built-in, and each parser's types.
+static uint32_t _names_whole()
+{
+    uint32_t parsed = 0;
+    for (uint32_t code = 0; code < bytecode::TYPE_COUNT; code++)
+    {
+        bytecode::type_t type = static_cast<bytecode::type_t>(code);
+        parsed += (bytecode::is_integer(type) ? 1 : 0) + (bytecode::is_float(type) ? 1 : 0);
+    }
+    return bytecode::opcode_count() + bytecode::BUILT_IN_COUNT + parsed;
+}
+
 // The names `--unreached=` lists, each with its reason.
 struct _listed_t
 {
@@ -197,6 +225,9 @@ static bool _generator_reach(const char *programs_path, const char *unreached_pa
     }
     uint32_t names = 0;
     uint32_t short_of = 0;
+    // AQ351: each name once, so a file cut short, or one naming a name twice, is no whole file.
+    static bool named[_ROWS_MOST + bytecode::BUILT_IN_COUNT + 2 * bytecode::TYPE_COUNT];
+    memset(named, 0, sizeof(named));
     printf("pyco-script-coverage-codes: the generator's thin names (under %llu of its %llu programs):", static_cast<unsigned long long>(THIN_UNDER), programs);
     while (fgets(line, sizeof(line), file))
     {
@@ -208,6 +239,13 @@ static bool _generator_reach(const char *programs_path, const char *unreached_pa
             whole = false;
             continue;
         }
+        uint32_t place = _name_place(name);
+        if (named[place])
+        {
+            printf("\npyco-script-coverage-codes: FAILED: %s names %s twice\n", programs_path, name);
+            whole = false;
+        }
+        named[place] = true;
         names++;
         _listed_t *entry = nullptr;
         for (uint32_t at = 0; at < listed_count && entry == nullptr; at++)
@@ -230,6 +268,11 @@ static bool _generator_reach(const char *programs_path, const char *unreached_pa
     {
         printf("pyco-script-coverage-codes: listed: %s: %s%s\n", listed[at].name, listed[at].reason, listed[at].seen ? "" : " (not in the programs file)");
     }
+    if (names != _names_whole())
+    {
+        printf("pyco-script-coverage-codes: FAILED: %s holds %u names of the %u rows, built-ins and parsers' types; a whole file holds each\n", programs_path, names, _names_whole());
+        whole = false;
+    }
     if (short_of > 0)
     {
         printf("pyco-script-coverage-codes: FAILED: %u name(s) dispatched by fewer than %llu of the generator's programs and not listed (R4)\n", short_of, static_cast<unsigned long long>(REACHED_LEAST));
@@ -246,9 +289,50 @@ static bool _plant(const char *path, const char *text)
     return file != nullptr && fclose(file) == 0 && written;
 }
 
-// `--self-test` (R4): a programs file of 3,000 programs, `add_int8` at 2 and `add_int16` at 9, against a list that
-// holds neither (fails), one that holds add_int8 (passes, add_int16 thin but over the floor), and a run of 100 programs
-// (fails); and a list naming no row (fails). Its files go to TMPDIR, removed after.
+// Writes a programs file of `programs` programs naming every row, built-in and parser's type but `dropped` (none when
+// null), `add_int8` at 2 and `add_int16` at 9 and every other name at 400, through `_plant`; false when it can't.
+static bool _plant_programs(const char *path, uint32_t programs, const char *dropped)
+{
+    static char text[65536];
+    size_t used = static_cast<size_t>(snprintf(text, sizeof(text), "programs %u\n", programs));
+    char name[128];
+    for (uint32_t index = 0; index < bytecode::opcode_count() + bytecode::BUILT_IN_COUNT + 2 * bytecode::TYPE_COUNT; index++)
+    {
+        name[0] = 0;
+        if (index < bytecode::opcode_count())
+        {
+            core::string_view_t row = bytecode::opcode_info(static_cast<bytecode::opcode_t>(index)).name;
+            snprintf(name, sizeof(name), "%.*s", static_cast<int>(row.length), row.data);
+        }
+        else if (index < bytecode::opcode_count() + bytecode::BUILT_IN_COUNT)
+        {
+            core::string_view_t built_in = bytecode::built_in_name(static_cast<bytecode::built_in_t>(index - bytecode::opcode_count()));
+            snprintf(name, sizeof(name), "string_call.%.*s", static_cast<int>(built_in.length), built_in.data);
+        }
+        else
+        {
+            uint32_t at = index - bytecode::opcode_count() - bytecode::BUILT_IN_COUNT;
+            bytecode::type_t type = static_cast<bytecode::type_t>(at % bytecode::TYPE_COUNT);
+            bool integer = at < bytecode::TYPE_COUNT;
+            if (integer ? bytecode::is_integer(type) : bytecode::is_float(type))
+            {
+                core::string_view_t known = bytecode::type_name(type);
+                snprintf(name, sizeof(name), "string_call.parse_%s.%.*s", integer ? "int" : "float", static_cast<int>(known.length), known.data);
+            }
+        }
+        if (name[0] != 0 && (dropped == nullptr || strcmp(name, dropped) != 0) && used < sizeof(text))
+        {
+            unsigned count = strcmp(name, "add_int8") == 0 ? 2 : strcmp(name, "add_int16") == 0 ? 9 : 400;
+            used += static_cast<size_t>(snprintf(text + used, sizeof(text) - used, "%s %u\n", name, count));
+        }
+    }
+    return used < sizeof(text) && _plant(path, text);
+}
+
+// `--self-test` (R4): a whole programs file of 3,000 programs, `add_int8` at 2 and `add_int16` at 9, against a list
+// that holds neither (fails), one that holds add_int8 (passes, add_int16 thin but over the floor), and a run of 100
+// programs (fails); a list naming no row (fails); and the whole file with one name left out (fails, AQ351). Its files
+// go to TMPDIR, removed after.
 static int _self_test()
 {
     const char *directory = getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";
@@ -257,13 +341,15 @@ static int _self_test()
     char empty[1024];
     char listed[1024];
     char wrong[1024];
+    char short_file[1024];
+    snprintf(short_file, sizeof(short_file), "%s/pyco-script-coverage-codes-short-%d.txt", directory, static_cast<int>(getpid()));
     snprintf(programs, sizeof(programs), "%s/pyco-script-coverage-codes-programs-%d.txt", directory, static_cast<int>(getpid()));
     snprintf(few, sizeof(few), "%s/pyco-script-coverage-codes-few-%d.txt", directory, static_cast<int>(getpid()));
     snprintf(empty, sizeof(empty), "%s/pyco-script-coverage-codes-empty-%d.txt", directory, static_cast<int>(getpid()));
     snprintf(listed, sizeof(listed), "%s/pyco-script-coverage-codes-listed-%d.txt", directory, static_cast<int>(getpid()));
     snprintf(wrong, sizeof(wrong), "%s/pyco-script-coverage-codes-wrong-%d.txt", directory, static_cast<int>(getpid()));
-    bool planted = _plant(programs, "programs 3000\nadd_int8 2\nadd_int16 9\nadd_int32 400\n") && _plant(few, "programs 100\nadd_int32 100\n") && _plant(empty, "# nothing listed\n") &&
-                   _plant(listed, "add_int8 a reason\n") && _plant(wrong, "no_such_row a reason\n");
+    bool planted = _plant_programs(programs, 3000, nullptr) && _plant_programs(few, 100, nullptr) && _plant(empty, "# nothing listed\n") && _plant(listed, "add_int8 a reason\n") &&
+                   _plant(wrong, "no_such_row a reason\n") && _plant_programs(short_file, 3000, "string_call.parse_float.float64");
     int failed = planted ? 0 : 1;
     if (planted && _generator_reach(programs, empty))
     {
@@ -285,8 +371,13 @@ static int _self_test()
         printf("pyco-script-coverage-codes self-test: FAILED: a list naming no row must fail\n");
         failed = 1;
     }
-    const char *const made[5] = {programs, few, empty, listed, wrong};
-    for (uint32_t at = 0; at < 5; at++)
+    if (planted && _generator_reach(short_file, listed))
+    {
+        printf("pyco-script-coverage-codes self-test: FAILED: a programs file cut short of its last name must fail (AQ351)\n");
+        failed = 1;
+    }
+    const char *const made[6] = {programs, few, empty, listed, wrong, short_file};
+    for (uint32_t at = 0; at < 6; at++)
     {
         remove(made[at]);
     }

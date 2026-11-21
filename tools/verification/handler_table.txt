@@ -63,7 +63,7 @@ address_of 0 0 0 arrays,constants,counted,matrices,particles
 array_element 1 0 0 particles                             # adrp 0 since 1a6e633 (1d), better, held
 array_element_mutable 1 0 0 particles                     # adrp 0 since 1a6e633 (1d), better, held
 array_load 1 0 0 arrays
-array_load_record 5 3 1 matrices,particles                # adrp 1 since 1a6e633 (1d): table base rebuilt
+array_load_record 5 3 1 matrices                          # adrp 1 since 1a6e633 (1d): table base rebuilt
 array_push 4 3 0 arrays
 array_push_record 3 2 1 matrices,particles                # adrp 1 since 1a6e633 (1d): table base rebuilt
 array_store 4 1 0 arrays

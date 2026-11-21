@@ -1,0 +1,18 @@
+# held: the deepest input the caps admit (06 R3, 11 R17): a struct holding an array of its own type, nested to the step budget, compared whole, then a trap, ends index_out_of_bounds
+node :: struct { value int, children []node }
+
+main :: function() int {
+    tree := node{}
+    n := 0
+    while n < 2513 {
+        n += 1
+        children := []node{}
+        children.push(tree)
+        tree = node{ .value = n, .children = children }
+    }
+    copy := tree
+    if copy == tree {
+        return tree.children[1].value
+    }
+    return 0
+}

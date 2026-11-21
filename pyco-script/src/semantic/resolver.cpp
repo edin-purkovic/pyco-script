@@ -510,7 +510,13 @@ namespace pyco_script
                     slash--;
                 }
                 // A file module, `a/b.pyco` for `a.b`, of a directory; a directory module holds its directory whole.
-                if (!core::append(expected, core::text(".pyco")) || described.file_count != 1 || slash == 0 || !core::equal(core::view(expected), own_path))
+                // The extension's append refused is the resolver's refusal, never a module with no siblings (AQ362).
+                if (!core::append(expected, core::text(".pyco")))
+                {
+                    _refuse(resolver);
+                    continue;
+                }
+                if (described.file_count != 1 || slash == 0 || !core::equal(core::view(expected), own_path))
                 {
                     continue;
                 }

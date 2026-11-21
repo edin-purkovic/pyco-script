@@ -131,7 +131,7 @@ pyco_script_add_suite(codegen programs.cpp ../ir/programs.cpp ../bytecode/pairs.
 pyco_script_add_suite(vm programs.cpp row_tests.cpp memory_tests.cpp map_tests.cpp limit_tests.cpp stack_tests.cpp float_tests.cpp assert_tests.cpp ../bytecode/programs.cpp ../bytecode/pairs.cpp ../ir/programs.cpp LIBRARIES pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
 # The public API's suite (plans/003 09 R6): a host's compile, lookups, calls and traps, through
 # pyco-script/pyco_script.h.
-pyco_script_add_suite(api programs.cpp compile_tests.cpp call_tests.cpp fuzz_tests.cpp)
+pyco_script_add_suite(api programs.cpp compile_tests.cpp call_tests.cpp fuzz_tests.cpp LIBRARIES pyco-script-evaluator)
 # The generator's suite (plans/003 10): its oracle compiles through the IR suite's in-memory resolver and runs through
 # the differential library. The corpus of past failures, tests/corpus/generator/*.pyco, globbed again at each build,
 # is read where it lies, so a new entry needs no rebuild but the glob's.
@@ -166,7 +166,7 @@ add_test(NAME pyco-script-generator-hang-is-bounded
         "-DBINARY=$<TARGET_FILE:pyco-script-generator-tests>"
         -DARGUMENT=--planted-slow-input=3
         -DEXPECTED_EXIT=1
-        "-DEXPECTED_OUTPUT_1=input 3 \\(--seed=[0-9]+ --input=3\\): [0-9]+ ms of processor time, past the bound of 10000 ms \\(a hang, V3\\)"
+        "-DEXPECTED_OUTPUT_1=input 3 \\(--seed=[0-9]+ --input=3\\): [0-9]+ ms of processor time, past the bound of [0-9]+ ms \\(a hang, V3\\)"
         "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
         -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
 pyco_script_add_suite(spec reader.cpp expectations.cpp manifest.cpp structure.cpp reader_tests.cpp accounting_tests.cpp structure_tests.cpp library_tests.cpp bytecode_fuzz.cpp coverage_runs.cpp ../bytecode/programs.cpp ../semantic/accounting.cpp LIBRARIES pyco-script-generator pyco-script-differential pyco-script-interpreter pyco-script-evaluator pyco-script-fuzzer)

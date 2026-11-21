@@ -5898,7 +5898,14 @@ void block_cost(test::context_t *context, uint32_t maximum_size)
                                       "        m[j] = j\n        m[j + 1] = j\n        j += 2\n        _ = m.remove(k)\n        k += 1\n"},
                                      {"a growing map looked up for an absent key (R13)", false, 4, _block_kind_t::unpaid, "    m := [0: 0]\n    j := 1\n", "        m[j] = j\n        j += 1\n        x += m[-1] ?? 0\n"},
                                      {"a struct of strings' fixed array copied and zeroed (AQ204)", false, 4, _block_kind_t::unpaid, "    a := [50000]w{}\n    b := [50000]w{}\n",
-                                      "        b = a\n        b = [50000]w{}\n", "w :: struct { a string = \"ab\", b string = \"cd\" }\n\n"}};
+                                      "        b = a\n        b = [50000]w{}\n", "w :: struct { a string = \"ab\", b string = \"cd\" }\n\n"},
+                                     // AQ354's, as the source target's (coverage_runs.cpp)
+                                     {"a text padded a character at a time (AQ354)", false, 4, _block_kind_t::unpaid, "", "        x += strings.pad_left(\"\", 1000000, ' ').length()\n", "import strings\n\n"},
+                                     {"a long digit text parsed (AQ354)", false, 4, _block_kind_t::unpaid, "    d := strings.pad_left(\"1\", 1000000, '0')\n", "        x += strings.parse_int[int](d) ?? 0\n", "import strings\n\n"},
+                                     {"a one-byte text repeated (AQ354)", false, 4, _block_kind_t::unpaid, "", "        x += strings.repeat(\"a\", 1000000).length()\n", "import strings\n\n"},
+                                     {"many empty parts joined (AQ354)", false, 4, _block_kind_t::unpaid, "    e := [1000000]string{}\n    p := e[0 ..< 1000000]\n", "        x += strings.join(p, \"\").length()\n", "import strings\n\n"},
+                                     {"a long text's case changed (AQ354)", false, 4, _block_kind_t::unpaid, "    t := strings.pad_left(\"\", 1000000, 'a')\n", "        x += strings.to_upper(t).length()\n", "import strings\n\n"},
+                                     {"a long text to bytes and back (AQ354)", false, 4, _block_kind_t::unpaid, "    t := strings.pad_left(\"\", 1000000, 'a')\n", "        x += (strings.from_bytes(strings.to_bytes(t)) ?? \"\").length()\n", "import strings\n\n"}};
     double most = 0;
     for (const _block_shape_t &shape : shapes)
     {

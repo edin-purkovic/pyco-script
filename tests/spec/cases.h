@@ -56,6 +56,8 @@ void codes_match_the_catalogue(pyco_script::test::context_t *context);
 void json_is_the_readmes_example(pyco_script::test::context_t *context);
 void parser_survives_mutated_examples(pyco_script::test::context_t *context);
 void checker_survives_mutated_examples(pyco_script::test::context_t *context);
+// AQ361: a call's diagnostic ends `refused` at any allocation of its compile refused.
+void a_calls_diagnostic_ends_refused_at_any_allocation(pyco_script::test::context_t *context);
 void compilations_are_the_same_under_any_map_seed(pyco_script::test::context_t *context);
 void ir_survives_mutated_programs(pyco_script::test::context_t *context);
 // The source target of the coverage-guided fuzzer (plans/003 10 R20), a fuzzer::target_t whose `user_data` is the
@@ -78,6 +80,18 @@ bool fuzz_source(void *user_data, const uint8_t *data, size_t size);
 // source target's worst 1,115.9 ms (a long string key looked up, 32 KB; its floor at an unpaid bound of 0, 826.9 ms,
 // the compile and the IR's passes of 32 KB), so 2,500, the bound 1,800 short of it since 06 (501a854's shapes ran
 // alike); the block target's worst 889.0 ms (calls to the budget, 736 KB), so 1,800.
+//
+// M4a's calibration (005-data 11 R17, ruled 34dc4f6; r17, 2026-11-20): two processes at once on `fuzz` at pressure
+// level 1, beside other sessions; each bound three times the largest slowest input seen under the long runs'
+// conditions, in it or in a long run since stage 09, up to the next hundred, never under its floor above. The source
+// target, 2 x 300,000 with tests/corpus/source's held programs among the seeds: 509.5 and 499.8 ms, so 1,600, under
+// the floor's 2,500, which stands. The block target, 2 x 3,375,000: 934.3 and 168.6 ms; its first seed replayed under
+// the same conditions (to keep that input, 1,000 bytes) took 1,049.7 ms, so 3,200.
+// AQ354's shapes, 10-2's `strings` calls each to the unpaid cap (pad, parse, repeat, join, case, bytes), alone on
+// `fuzz` at level 1 (2026-11-21, 00:46:54 to 00:47:23): the source target's worst 851.9 ms (a long text to bytes and
+// back, 32 KB), the block target's 329.0 ms (the same); under each floor's shape, so 2,500 and the block's floor 1,800
+// stand. Before AQ354's fix the pad shape cost the source target 15,348.0 ms: a pad wrote its fill a character at a
+// time and the IR interpreter paid nothing for it.
 constexpr uint32_t SOURCE_INPUT_MILLISECONDS = 2500;
 // The source target's step budget for an input (AQ177): clamp(WORK / its bytes, SOURCE_FLOOR_STEPS,
 // SOURCE_MOST_STEPS), one number for every run of the input, a function of its bytes alone, so a replay gets the same.
@@ -97,10 +111,15 @@ uint32_t source_runs_made();
 uint32_t source_runs_work_capped(); // the runs the input's work passed over (AQ200), so far
 uint32_t source_runs_unpaid();      // and its unpaid work (AQ201)
 uint32_t source_runs_unpaid_interpreter(); // of them the interpreter's side's
+// The last source input's run, for a held corpus entry (tests/corpus/source, 11 R17): whether the interpreter ran its
+// entry to an outcome, and its trap, `none` when it returned. A run a cap passed over is counted by the three above
+// and by source_runs_capped.
+bool source_last_trap(uint32_t *trap);
+uint32_t source_runs_capped(); // the runs the interpreter's cap passed over (AQ198), so far
 // coverage_runs.cpp: one text through the source target, its processor time and whether it reached a run; the cost
 // calibration's measure, and its self-test's.
 bool source_text_cost(pyco_script::test::context_t *context, pyco_script::fuzzer::target_t target, const char *text, uint32_t length, double *nanoseconds, bool *ran);
-constexpr uint32_t BLOCK_INPUT_MILLISECONDS = 1800;
+constexpr uint32_t BLOCK_INPUT_MILLISECONDS = 3200;
 // The block target's step budget for each function it runs (AQ177, ruled for blocks as for sources): clamp(WORK / the
 // block's bytes, BLOCK_FLOOR_STEPS, BLOCK_MOST_STEPS), one number a block. A function's cost grows with its loop's
 // body, and a 603,240-byte block of loops calling 200-statement functions cost 7.8 s on debug at a flat 2,000. WORK is
@@ -200,5 +219,7 @@ bool coverage_option(const char *program, const char *argument);
 void the_block_corpus_still_holds(pyco_script::test::context_t *context);
 void the_source_corpus_still_holds(pyco_script::test::context_t *context);
 void a_block_that_lost_its_verdict_fails(pyco_script::test::context_t *context);
+// 11 R17's programs held for their cost, each moved past what it holds and refused.
+void a_held_program_off_its_trap_fails(pyco_script::test::context_t *context);
 void run_coverage_target(pyco_script::test::context_t *context, const char *case_name, pyco_script::fuzzer::target_t target, pyco_script::fuzzer::options_t options, pyco_script::core::view_t<const pyco_script::fuzzer::seed_t> seeds);
 void blocks_fuzzed_by_coverage(pyco_script::test::context_t *context);

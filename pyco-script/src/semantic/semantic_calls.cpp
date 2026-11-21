@@ -2267,6 +2267,12 @@ namespace pyco_script
             {
                 diagnostics::note(checker->diagnostics, core::view(note));
             }
+            else
+            {
+                // The note's text refused (AQ361): the compile ends refused, not failed as if the source alone had
+                // failed, as every other note's text does.
+                _refused(checker);
+            }
         }
 
         // An argument checked as a script function's parameter of `type` is (U3, 05): an untyped constant takes its

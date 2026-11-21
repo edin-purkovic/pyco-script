@@ -109,6 +109,9 @@ for target in $TARGETS; do
         : > $base.stdout
         claim=$(python3 -I $GATE acquire "coverage long run ${target}_$k" long-fuzz $(python3 -I $GATE long-limit-of $LIMIT) $$ $LOG) || { echo "$(date '+%Y-%m-%d %H:%M:%S') ${target}_$k: NOT STARTED, the gate failed" >> $LOG; continue; }
         flight add $out
+        # The watchdog's limit by process (005/11 R13): its own alarm and its mapped file, a path its command names and
+        # no other process's, a line of the log directory's limits.txt (audit/watchdog.sh --limits).
+        echo "10800 $base.mapped" >> $W/limits.txt
         echo "$(date '+%Y-%m-%d %H:%M:%S') ${target}_$k: seed $seed, $inputs inputs" >> $LOG
         echo "${target}_$k:$seed" >> $SEEDS
         rm -f $base.rss

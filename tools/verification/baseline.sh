@@ -37,11 +37,16 @@ B=$W/pyco-script-benchmark-tests
 cp "$TREE/build/release/bin/pyco-script-benchmark-tests" "$B" || exit 1
 say "RUN BEGINS the baseline, alone; pressure $level, swap $(sysctl -n vm.swapusage | awk '{print $6}'), free $(vm_stat | awk '/Pages free/ {print $3}'), load $(sysctl -n vm.loadavg)"
 cd "$TREE" || exit 1
-# One launch under lldb, its output to $1, then any process of the copy left behind ended by its path.
+# One launch under lldb, its output to $1, its start held (held_launch.sh, AQ352: a launch with no process of the
+# copy within its bound is ended and launched again once, and a second miss leaves the baseline NOT RECORDED), then any
+# process of the copy left behind ended by its path.
 launch() {
     local out=$1
     shift
-    perl -e 'alarm 900; exec @ARGV' lldb --batch -o "process launch -X false" -k "bt 6" -k quit -- "$B" "$@" < /dev/null > "$out" 2>&1
+    if ! bash "$HERE/held_launch.sh" "$LOG" 900 "$out" "$B" "$@"; then
+        say "NOT RECORDED: $(basename "$out") did not start twice (AQ352); RUN ENDED"
+        exit 1
+    fi
     say "$(basename "$out"): $(grep -E 'exited with status|stop reason' "$out" | tail -1); fib_iterative $(tr -d '\r' < "$out" | grep -oE 'fib_iterative\(.*Pyco Script optimized [0-9.]+/[0-9.]+ ms' | grep -oE 'optimized [0-9.]+/[0-9.]+ ms')"
     pkill -9 -f "^$B" 2>/dev/null && say "killed a leftover $B"
 }

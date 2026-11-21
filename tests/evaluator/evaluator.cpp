@@ -6350,7 +6350,8 @@ namespace pyco_script
                     return true;
                 }
                 uint32_t length = code == core::strings_function_t::from_bytes ? _length_of(array) : _length_of(text);
-                if (!_pay(machine, unpaid_class_t::copied, length))
+                // And `from_bytes`'s check of UTF-8, a byte at a time, as a scan (005/11 AQ354).
+                if (!_pay(machine, unpaid_class_t::copied, length) || (code == core::strings_function_t::from_bytes && !_pay(machine, unpaid_class_t::searched, length)))
                 {
                     return false;
                 }
@@ -6460,8 +6461,12 @@ namespace pyco_script
                 _trapped(machine, outcome, trapped, frame->function, at, false);
                 return true;
             }
-            // The text read and the result written, paid by their bytes.
-            if (!_pay(machine, unpaid_class_t::copied, uint64_t{text.length} + (same ? 0 : size)))
+            // The text read and the result written, paid by their bytes, and `join`'s parts walked, a word each, and a
+            // case's change a byte at a time as a scan (005/11 AQ354: a join of many empty parts writes nothing and
+            // reads every part; a case changed is no copy).
+            bool scanned = code == core::strings_function_t::to_upper || code == core::strings_function_t::to_lower;
+            if (!_pay(machine, unpaid_class_t::copied, uint64_t{text.length} + (same ? 0 : size)) || !_pay(machine, unpaid_class_t::walked, sizeof(uint64_t) * uint64_t{parts.count}) ||
+                (scanned && !_pay(machine, unpaid_class_t::searched, text.length)))
             {
                 return false;
             }

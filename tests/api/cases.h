@@ -75,6 +75,7 @@ void a_refusal_in_the_checkers_array_paths_ends_clean_at_odd_fillers(pyco_script
 void a_refused_listing_ends_the_compile_refused_whatever_the_host_answers(pyco_script::test::context_t *context);
 
 // api/fuzz_tests.cpp: random operations over pools of compilers, programs and contexts, interrupted at random (R9), and
-// a call into a mutant judged as the mutant runs (AQ41).
+// a call into a mutant judged as the mutant runs (AQ41), and the oracle that ends unpaid work before the VM (R10).
 void api_operations_fuzzed(pyco_script::test::context_t *context);
 void a_call_into_a_mutant_is_judged_as_it_runs(pyco_script::test::context_t *context);
+void the_oracle_ends_unpaid_work_before_the_vm(pyco_script::test::context_t *context);

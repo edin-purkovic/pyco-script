@@ -67,6 +67,7 @@ static const test::case_t CASES[] = {
     {"a_hoisted_constant_lives_to_its_loops_end", a_hoisted_constant_lives_to_its_loops_end},
     {"a_hint_past_r127_is_taken_only_when_free", a_hint_past_r127_is_taken_only_when_free},
     {"a_dying_string_is_moved_and_a_living_one_copied", a_dying_string_is_moved_and_a_living_one_copied},
+    {"a_read_through_an_element_takes_its_part", a_read_through_an_element_takes_its_part},
     {"e9909_is_met_at_its_number", e9909_is_met_at_its_number},
     {"e9910_is_met_at_its_number", e9910_is_met_at_its_number},
     {"e9916_is_met_at_its_number", e9916_is_met_at_its_number},

@@ -1,0 +1,16 @@
+# held: the widest input the caps admit (06 R3, 11 R17): a nested array of strings to the run's live cap, then a trap, ends index_out_of_bounds
+main :: function() int {
+    rows := [][]string{}
+    n := 0
+    while n < 30 {
+        row := []string{}
+        m := 0
+        while m < 17 {
+            m += 1
+            row.push("{m:65535}")
+        }
+        rows.push(row)
+        n += 1
+    }
+    return rows[n].length()
+}

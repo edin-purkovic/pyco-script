@@ -12,6 +12,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
+#include <direct.h>
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 using namespace pyco_script;
 
@@ -34,6 +40,41 @@ static bool _add_file(generator::program_t *program, core::string_view_t path, c
 }
 
 static const char _FILE_MARK[] = "# file: ";
+// A pressure function's name (AQ363), after the last file: the oracle passes E9909 at a pressure function alone, so a
+// program read back without its pressure functions' names is judged otherwise than it was.
+static const char _PRESSURE_MARK[] = "# pressure: ";
+
+// Whether `text` holds `mark` at `at`, at a line's start.
+static bool _marked_at(core::string_view_t text, uint32_t at, const char *mark)
+{
+    uint32_t length = static_cast<uint32_t>(strlen(mark));
+    return at < text.length && (at == 0 || text.data[at - 1] == '\n') && text.length - at >= length && memcmp(text.data + at, mark, length) == 0;
+}
+
+// The pressure marks from `at` to the text's end, each a line `# pressure: <name>`, their names into `program`; false
+// when a line there is no pressure mark or the allocator refused.
+static bool _pressure_marks(core::string_view_t text, uint32_t at, generator::program_t *program)
+{
+    const uint32_t mark_length = static_cast<uint32_t>(strlen(_PRESSURE_MARK));
+    bool kept = true;
+    while (kept && at < text.length)
+    {
+        kept = _marked_at(text, at, _PRESSURE_MARK);
+        uint32_t name = at + mark_length;
+        uint32_t end = name;
+        while (kept && end < text.length && text.data[end] != '\n')
+        {
+            end++;
+        }
+        for (uint32_t index = name; kept && index < end; index++)
+        {
+            kept = core::push(&program->pressure, text.data[index]);
+        }
+        kept = kept && end > name && core::push(&program->pressure, '\0');
+        at = end + 1;
+    }
+    return kept;
+}
 
 bool program_of_text(const allocator_t *allocator, core::string_view_t text, generator::program_t *program)
 {
@@ -45,13 +86,18 @@ bool program_of_text(const allocator_t *allocator, core::string_view_t text, gen
     // A file ends where a line opens with the mark, or at the text's end; the mark's line names the next.
     for (uint32_t at = 0; kept && at <= text.length; at++)
     {
-        bool line_start = at == 0 || text.data[at - 1] == '\n';
-        bool marked = at < text.length && line_start && text.length - at >= mark_length && memcmp(text.data + at, _FILE_MARK, mark_length) == 0;
-        if (!marked && at < text.length)
+        bool marked = _marked_at(text, at, _FILE_MARK);
+        bool pressure = _marked_at(text, at, _PRESSURE_MARK);
+        if (!marked && !pressure && at < text.length)
         {
             continue;
         }
         kept = _add_file(program, path, {.data = text.data + first, .length = at - first});
+        if (pressure)
+        {
+            kept = kept && _pressure_marks(text, at, program);
+            break;
+        }
         if (!marked)
         {
             break;
@@ -101,6 +147,26 @@ bool text_of_program(const generator::program_t *program, core::array_t<char> *t
         {
             kept = core::push(text, written.data[at]);
         }
+    }
+    // Each pressure function's name on a mark's line after the last file (AQ363), the file's last line ended first.
+    const uint32_t pressure_length = static_cast<uint32_t>(strlen(_PRESSURE_MARK));
+    for (uint32_t at = 0, start = 0; kept && at < program->pressure.count; at++)
+    {
+        if (program->pressure.data[at] != '\0')
+        {
+            continue;
+        }
+        kept = text->count == 0 || text->data[text->count - 1] == '\n' || core::push(text, '\n');
+        for (uint32_t index = 0; kept && index < pressure_length; index++)
+        {
+            kept = core::push(text, _PRESSURE_MARK[index]);
+        }
+        for (uint32_t index = start; kept && index < at; index++)
+        {
+            kept = core::push(text, program->pressure.data[index]);
+        }
+        kept = kept && core::push(text, '\n');
+        start = at + 1;
     }
     return kept;
 }
@@ -206,6 +272,7 @@ struct _census_t
     double vm_ratio_most; // the most a VM run made over its evaluator's run, past differential::WORK_RATIO_FLOOR (AQ293)
     uint32_t unpaid;      // and whose unpaid work did (AQ201)
     uint64_t slowest;    // milliseconds, one program's oracle
+    uint32_t slowest_input; // its input's number in the fuzz's run, so `--seed=N --input=K` reruns it (11 R17)
     uint64_t steps_most; // the most steps an O0 run that returned took
     uint64_t twin_types[ir::TYPE_COUNT];
     uint64_t twin_outcomes[TWIN_OUTCOMES];
@@ -303,8 +370,8 @@ static bool _mix_holds(const _census_t &census, _mix_gate_t gate)
 
 static void _print_census(const char *program_name, const _census_t *census)
 {
-    printf("%s: the generator's census: %u programs, %llu bytes, %llu runs held alike, the slowest %llu ms, the most steps a run that returned took %llu, the most values live %u, the largest frame %u, E9909 at a pressure function %u\n", program_name, census->programs, static_cast<unsigned long long>(census->bytes),
-           static_cast<unsigned long long>(census->runs), static_cast<unsigned long long>(census->slowest), static_cast<unsigned long long>(census->steps_most), census->most_live, census->frame_most, census->pressure_limited);
+    printf("%s: the generator's census: %u programs, %llu bytes, %llu runs held alike, the slowest %llu ms (input %u), the most steps a run that returned took %llu, the most values live %u, the largest frame %u, E9909 at a pressure function %u\n", program_name, census->programs, static_cast<unsigned long long>(census->bytes),
+           static_cast<unsigned long long>(census->runs), static_cast<unsigned long long>(census->slowest), census->slowest_input, static_cast<unsigned long long>(census->steps_most), census->most_live, census->frame_most, census->pressure_limited);
     printf("%s: the generator's census, the pressure functions by the values they keep live: 1 to 128 %u, 129 to 254 %u, past 254 %u\n", program_name, census->pressure_values[0], census->pressure_values[1], census->pressure_values[2]);
     printf("%s: the generator's census, the most of codegen's bounds taken (AQ136): registers %.3f, words %.3f, bytes %.3f\n", program_name, census->bound_most[0], census->bound_most[1], census->bound_most[2]);
     printf("%s: the generator's census, the refusals (one each, R7): no compiler %u, the compile refused %u, no context %u, out_of_memory %u, a trap's message lost %u\n", program_name, census->refusals[0], census->refusals[1], census->refusals[2], census->refusals[3], census->refusals[4]);
@@ -374,7 +441,39 @@ static bool _fails_alike(void *user_data, const generator::program_t *candidate)
     return alike;
 }
 
-// A failing program reduced and printed, with the seed and the input that repeat it (R4).
+// `--corpus-out=<directory>` (005/11 R11): where a failing run writes its reduced failure as a corpus entry; none when
+// null.
+const char *corpus_out = nullptr;
+
+// A failure written as a corpus entry of tests/corpus/generator's form (its README), `<directory>/<check>_<seed>_
+// <input>.pyco`: its first line `# broke: ` with the check, its code and the seed and input that drew it, then the
+// program (a twin's side program, which its detail holds in that form, for a `twins` failure). It joins the corpus by
+// hand once its fix is in, the fix's snapshot then named on that line. False when it can't be written.
+static bool write_corpus_entry(const char *directory, const oracle_report_t *report, uint64_t seed, uint32_t input, const generator::program_t *program)
+{
+    core::array_t<char> text = {.allocator = program->allocator};
+    bool made = report->check != oracle_check_t::twins ? text_of_program(program, &text) : true;
+    for (uint32_t at = 0; report->check == oracle_check_t::twins && made && at < report->detail.bytes.count; at++)
+    {
+        made = core::push(&text, report->detail.bytes.data[at]);
+    }
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/%s_%llu_%u.pyco", directory, oracle_check_name(report->check), static_cast<unsigned long long>(seed), input);
+    FILE *file = made ? fopen(path, "wb") : nullptr;
+    bool written = file != nullptr && fprintf(file, "# broke: %s %u, --seed=%llu --input=%u (the fix's snapshot named when it joins the corpus)\n", oracle_check_name(report->check), report->code,
+                                              static_cast<unsigned long long>(seed), input) > 0 &&
+                   fwrite(text.data, 1, text.count, file) == text.count;
+    written = file != nullptr && fclose(file) == 0 && written;
+    if (written)
+    {
+        printf("the generator's fuzz: the failure written as a corpus entry: %s\n", path);
+    }
+    core::destroy(&text);
+    return written;
+}
+
+// A failing program reduced and printed, with the seed and the input that repeat it (R4), and written as a corpus
+// entry where `--corpus-out=` names a directory (R11).
 static void _report_failure(test::context_t *context, uint64_t seed, uint32_t input, generator::program_t *program, const oracle_report_t *report)
 {
     printf("the generator's fuzz, seed %llu, input %u (--seed=%llu --input=%u): %s %u: %.*s\n", static_cast<unsigned long long>(seed), input, static_cast<unsigned long long>(seed), input, oracle_check_name(report->check), report->code, static_cast<int>(report->detail.bytes.count), report->detail.bytes.data);
@@ -382,6 +481,7 @@ static void _report_failure(test::context_t *context, uint64_t seed, uint32_t in
     {
         // The detail holds the failing twin's side program, in the corpus's form (`# twins: T`): it is its own
         // reduction, and the program around it plays no part.
+        PYCO_SCRIPT_UNUSED(corpus_out != nullptr && write_corpus_entry(corpus_out, report, seed, input, program));
         test::fail_at(context, __FILE__, __LINE__, "a folded twin the oracle refused");
         return;
     }
@@ -394,6 +494,7 @@ static void _report_failure(test::context_t *context, uint64_t seed, uint32_t in
         printf("reduced from %u bytes to %u, %u of %u candidates kept, in %llu ms%s:\n", before, program->bytes.count, reduced.kept, reduced.candidates, static_cast<unsigned long long>(reduced.milliseconds), reduced.finished ? "" : ", stopped at its bounds");
         print_program(program);
     }
+    PYCO_SCRIPT_UNUSED(corpus_out != nullptr && write_corpus_entry(corpus_out, report, seed, input, program));
     test::fail_at(context, __FILE__, __LINE__, "a generated program the oracle refused");
 }
 
@@ -628,6 +729,7 @@ void generated_programs_run_alike(test::context_t *context)
             ratio_most = report.work.vm_ratio_most;
             ratio_input = input;
         }
+        census.slowest_input = taken > census.slowest ? input : census.slowest_input;
         _add(&census, &program, &report, taken);
 #if PYCO_SCRIPT_COVERAGE
         PYCO_SCRIPT_REQUIRE(context, _count_program(&program_counts));
@@ -840,17 +942,78 @@ static void _measure_production_needs(test::context_t *context, generator::optio
     core::destroy(&after);
 }
 
+// What `_every_production` makes of a program's report (AQ358): a run a cap ended (the interpreter's, AQ198; the
+// program's work, AQ200; its unpaid work, AQ201) holds no comparison, so the program is passed over, counted by its
+// cap, and writes nothing to the census; any other refusal, of a compile that has no trap and no pressure to meet, is
+// a fault, as every other check's report is.
+enum class _production_t
+{
+    compared,
+    passed_over,
+    faulted,
+};
+
+static _production_t _production_judged(const oracle_report_t *report)
+{
+    if (report->check == oracle_check_t::none)
+    {
+        return _production_t::compared;
+    }
+    bool capped = report->capped || report->work_capped || report->unpaid;
+    return report->check == oracle_check_t::refused && capped ? _production_t::passed_over : _production_t::faulted;
+}
+
+// The programs `_every_production` passed over, by their cap, and the work each made against its limits.
+struct _passed_over_t
+{
+    uint32_t capped;
+    uint32_t work_capped;
+    uint32_t unpaid;
+};
+
+static void _say_passed_over(uint64_t seed, uint32_t input, const oracle_report_t *report, _passed_over_t *passed)
+{
+    passed->capped += report->capped ? 1 : 0;
+    passed->work_capped += report->work_capped ? 1 : 0;
+    passed->unpaid += report->unpaid ? 1 : 0;
+    const differential::input_work_t &work = report->work;
+    printf("pyco-script-generator-tests: every production: input %u of seed %llu passed over, %s (--seed=%llu --input=%u): work made of its limit, the evaluator %llu of %llu, the VM %llu of %llu, the interpreter %llu of %llu; "
+           "unpaid, the evaluator's %llu of %llu, the interpreter's %llu of %llu\n",
+           input, static_cast<unsigned long long>(seed), report->capped ? "the interpreter's cap (AQ198)" : report->unpaid ? "its unpaid work (AQ201)" : "its work (AQ200)", static_cast<unsigned long long>(seed), input,
+           static_cast<unsigned long long>(work.evaluator.made), static_cast<unsigned long long>(work.evaluator.limit), static_cast<unsigned long long>(work.vm.made), static_cast<unsigned long long>(work.vm.limit),
+           static_cast<unsigned long long>(work.interpreter.made), static_cast<unsigned long long>(work.interpreter.limit), static_cast<unsigned long long>(work.evaluator_unpaid.made),
+           static_cast<unsigned long long>(work.evaluator_unpaid.limit), static_cast<unsigned long long>(work.interpreter_unpaid.made), static_cast<unsigned long long>(work.interpreter_unpaid.limit));
+}
+
+// One program's report taken by `_every_production`: a compared program added to the census, one passed over counted
+// by its cap and said with its work, a fault left to the caller to report.
+static _production_t _take_production(_census_t *census, _passed_over_t *passed, const generator::program_t *program, const oracle_report_t *report, uint64_t seed, uint32_t input)
+{
+    _production_t judged = _production_judged(report);
+    if (judged == _production_t::passed_over)
+    {
+        _say_passed_over(seed, input, report, passed);
+    }
+    else if (judged == _production_t::compared)
+    {
+        _add(census, program, report, 0);
+    }
+    return judged;
+}
+
 // R1: programs of `seed` under every feature but planted traps and pressure each compile with no diagnostic and run
 // alike, and together they write every production and every construct those features hold: at least `count`
 // programs, for the census's shares, and then until every production and construct has been written, to
 // PRODUCTIONS_BOUND (AQ292): a rare one written late is a figure on the end line, not a failure. At a fixed 400, seed
-// 13207895163034105976 wrote no bound index.
+// 13207895163034105976 wrote no bound index. A program whose run a cap ended is passed over and counts for nothing
+// (AQ358, `_production_judged`).
 static void _every_production(test::context_t *context, uint64_t seed, uint32_t count)
 {
     test::random_t random = {.state = seed};
     generator::options_t options = generator::DEFAULT_OPTIONS;
     options.features = generator::FEATURE_ALL & ~(generator::FEATURE_TRAPS | generator::FEATURE_PRESSURE);
     _census_t census = {};
+    _passed_over_t passed = {};
     bool sound = true;
     uint32_t needed = 0;
     uint32_t input = 0;
@@ -860,16 +1023,16 @@ static void _every_production(test::context_t *context, uint64_t seed, uint32_t 
         PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, options, &program));
         oracle_report_t report = {};
         judge(context->allocator, &program, &report);
-        if (report.check != oracle_check_t::none)
+        if (_take_production(&census, &passed, &program, &report, seed, input) == _production_t::faulted)
         {
             _report_failure(context, seed, input, &program, &report);
             sound = false;
         }
-        _add(&census, &program, &report, 0);
         destroy(&report);
         generator::destroy(&program);
         needed = needed == 0 && _unwritten(&census, false, nullptr) == 0 ? input + 1 : needed;
     }
+    printf("pyco-script-generator-tests: every production: programs passed over at the interpreter's cap (AQ198) %u, at their work (AQ200) %u, at their unpaid work (AQ201) %u\n", passed.capped, passed.work_capped, passed.unpaid);
     // Each construct's count, so a share near none is seen before a seed misses it (005/06-2a).
     printf("pyco-script-generator-tests: every production's census:");
     for (uint32_t index = 0; index < generator::CONSTRUCT_COUNT; index++)
@@ -1735,4 +1898,155 @@ void a_run_past_the_interpreters_cap_is_passed_over(test::context_t *context)
     }
     PYCO_SCRIPT_CHECK(context, report.check == oracle_check_t::refused && report.capped);
     destroy(&report);
+}
+
+// AQ358: `_every_production` passes over a program whose run a cap ended, counting it by its cap and adding nothing to
+// the census, and fails any other refusal: a run the interpreter's cap really ends (a reserve past it, as
+// `a_run_past_the_interpreters_cap_is_passed_over` holds), then its report marked as the program's work's end and as
+// its unpaid work's, then as a refusal no cap made, a compile's, and last as a program compared.
+void a_capped_production_is_passed_over(test::context_t *context)
+{
+    static const char TEXT[] = "main :: function() int {\n    values := []int{}\n    values.reserve(int64(300_000_000))\n    return values.length()\n}\n";
+    oracle_report_t report = {};
+    PYCO_SCRIPT_REQUIRE(context, _replay(context->allocator, core::text(TEXT), &report));
+    PYCO_SCRIPT_REQUIRE(context, report.check == oracle_check_t::refused && report.capped);
+    test::random_t random = {.state = test::seed(context)};
+    generator::program_t program = {.allocator = context->allocator};
+    PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, generator::DEFAULT_OPTIONS, &program));
+    _census_t census = {};
+    _passed_over_t passed = {};
+    PYCO_SCRIPT_CHECK(context, _take_production(&census, &passed, &program, &report, 0, 1) == _production_t::passed_over);
+    report.capped = false;
+    report.work_capped = true;
+    PYCO_SCRIPT_CHECK(context, _take_production(&census, &passed, &program, &report, 0, 2) == _production_t::passed_over);
+    report.work_capped = false;
+    report.unpaid = true;
+    PYCO_SCRIPT_CHECK(context, _take_production(&census, &passed, &program, &report, 0, 3) == _production_t::passed_over);
+    PYCO_SCRIPT_CHECK(context, census.programs == 0 && passed.capped == 1 && passed.work_capped == 1 && passed.unpaid == 1);
+    report.unpaid = false;
+    PYCO_SCRIPT_CHECK(context, _take_production(&census, &passed, &program, &report, 0, 4) == _production_t::faulted);
+    PYCO_SCRIPT_CHECK(context, census.programs == 0);
+    report.check = oracle_check_t::none;
+    PYCO_SCRIPT_CHECK(context, _take_production(&census, &passed, &program, &report, 0, 5) == _production_t::compared);
+    PYCO_SCRIPT_CHECK(context, census.programs == 1);
+    destroy(&report);
+    generator::destroy(&program);
+}
+
+// A directory of this process's own under TMPDIR (or /tmp), made new (AQ356): two suites at once never share it.
+static bool _own_directory(char *made, size_t size)
+{
+    const char *scratch = getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";
+    snprintf(made, size, "%s/pyco_script_generator_XXXXXX", scratch);
+#if defined(_WIN32)
+    return _mktemp_s(made, strlen(made) + 1) == 0 && _mkdir(made) == 0;
+#else
+    return mkdtemp(made) != nullptr;
+#endif
+}
+
+// `program` written by write_corpus_entry as if it had failed, into a directory of the process's own (AQ356: at a
+// fixed name in TMPDIR, two suites at once could read each other's half-written entry), read back, removed with its
+// directory, its first line held to `# broke: `, and its program replayed as the corpus replays one, into `replayed`.
+static bool _written_and_replayed(test::context_t *context, generator::program_t *program, oracle_report_t *replayed)
+{
+    oracle_report_t report = empty_report(context->allocator);
+    report.check = oracle_check_t::optimized;
+    char scratch[1024];
+    bool made = _own_directory(scratch, sizeof(scratch));
+    bool written = made && write_corpus_entry(scratch, &report, 7, 11, program);
+    destroy(&report);
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/%s_7_11.pyco", scratch, oracle_check_name(oracle_check_t::optimized));
+    FILE *entry = written ? test::open_input(path, "rb") : nullptr;
+    core::array_t<char> text = {.allocator = context->allocator};
+    char buffer[4096];
+    size_t read = 0;
+    bool kept = entry != nullptr;
+    while (entry != nullptr && (read = fread(buffer, 1, sizeof(buffer), entry)) > 0 && kept)
+    {
+        for (size_t index = 0; index < read && kept; index++)
+        {
+            kept = core::push(&text, buffer[index]);
+        }
+    }
+    if (entry != nullptr)
+    {
+        fclose(entry);
+    }
+    if (made)
+    {
+        remove(path);
+#if defined(_WIN32)
+        _rmdir(scratch);
+#else
+        rmdir(scratch);
+#endif
+    }
+    const char *broke = "# broke: optimized 0, --seed=7 --input=11 ";
+    bool marked = kept && text.count > strlen(broke) && memcmp(text.data, broke, strlen(broke)) == 0;
+    PYCO_SCRIPT_CHECK(context, marked);
+    bool replayed_whole = marked && _replay(context->allocator, {.data = text.data, .length = text.count}, replayed);
+    core::destroy(&text);
+    return replayed_whole;
+}
+
+// Whether two reports judge alike: the same check, and, where refused, the same cap.
+static bool _judged_alike(const oracle_report_t &first, const oracle_report_t &second)
+{
+    return first.check == second.check && first.capped == second.capped && first.work_capped == second.work_capped && first.unpaid == second.unpaid;
+}
+
+// R11: a failure written by write_corpus_entry is a corpus entry `the_corpus_still_holds` reads: its first line
+// `# broke: `, and its program read back and judged as the program itself is judged. A drawn program, traps and
+// pressure in, is written as if it had failed and its replay held to its own direct judgement (AQ363: a drawn program
+// whose pressure function met E9909 replayed as a diagnostic, the entry having lost which function was its pressure
+// function); then, so each judgement is seen every run, a program refused by construction (a reserve past the
+// interpreter's cap), and one whose pressure function meets E9909, passed at it alone.
+void a_failure_is_written_as_a_corpus_entry(test::context_t *context)
+{
+    test::random_t random = {.state = test::seed(context)};
+    generator::program_t drawn = {.allocator = context->allocator};
+    PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, generator::DEFAULT_OPTIONS, &drawn));
+    oracle_report_t direct = {};
+    judge(context->allocator, &drawn, &direct);
+    printf("pyco-script-generator-tests: the drawn program judged directly: %s, pressure limited %u, capped %u, work capped %u, unpaid %u\n", oracle_check_name(direct.check), direct.pressure_limited ? 1u : 0u, direct.capped ? 1u : 0u,
+           direct.work_capped ? 1u : 0u, direct.unpaid ? 1u : 0u);
+    oracle_report_t replayed = {};
+    bool round_trip = _written_and_replayed(context, &drawn, &replayed);
+    if (!round_trip || !_judged_alike(replayed, direct))
+    {
+        printf("the entry replayed %s: %s, capped %u, work capped %u, unpaid %u: %.*s\n", round_trip ? "otherwise" : "not at all", oracle_check_name(replayed.check), replayed.capped ? 1u : 0u, replayed.work_capped ? 1u : 0u, replayed.unpaid ? 1u : 0u,
+               static_cast<int>(replayed.detail.bytes.count), replayed.detail.bytes.data);
+        print_program(&drawn);
+    }
+    PYCO_SCRIPT_CHECK(context, round_trip && _judged_alike(replayed, direct));
+    destroy(&replayed);
+    destroy(&direct);
+    generator::destroy(&drawn);
+    static const char RESERVED[] = "main :: function() int {\n    values := []int{}\n    values.reserve(int64(300_000_000))\n    return values.length()\n}\n";
+    generator::program_t refused = {};
+    PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::text(RESERVED), &refused));
+    oracle_report_t refused_direct = {};
+    judge(context->allocator, &refused, &refused_direct);
+    PYCO_SCRIPT_CHECK(context, refused_direct.check == oracle_check_t::refused && refused_direct.capped);
+    oracle_report_t refused_replayed = {};
+    PYCO_SCRIPT_CHECK(context, _written_and_replayed(context, &refused, &refused_replayed) && _judged_alike(refused_replayed, refused_direct));
+    destroy(&refused_replayed);
+    destroy(&refused_direct);
+    generator::destroy(&refused);
+    // A program whose pressure function meets E9909, which the oracle passes at that function alone (AQ363): its entry
+    // names the function after its files, and its replay passes as the program does.
+    generator::options_t options = generator::DEFAULT_OPTIONS;
+    options.features = generator::FEATURE_PRESSURE | generator::FEATURE_CALLS;
+    generator::program_t pressed = {};
+    PYCO_SCRIPT_REQUIRE(context, _first_passing(context, options, true, &pressed));
+    oracle_report_t pressed_direct = {};
+    judge(context->allocator, &pressed, &pressed_direct);
+    PYCO_SCRIPT_CHECK(context, pressed_direct.check == oracle_check_t::none && pressed_direct.pressure_limited);
+    oracle_report_t pressed_replayed = {};
+    PYCO_SCRIPT_CHECK(context, _written_and_replayed(context, &pressed, &pressed_replayed) && _judged_alike(pressed_replayed, pressed_direct) && pressed_replayed.pressure_limited);
+    destroy(&pressed_replayed);
+    destroy(&pressed_direct);
+    generator::destroy(&pressed);
 }

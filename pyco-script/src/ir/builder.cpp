@@ -2170,7 +2170,7 @@ namespace pyco_script
         static value_t _result_value(const _values_t &values, uint32_t index);
         static _place_t _place(_builder_t *builder, uint32_t node);
         static bool _through_element(const _builder_t *builder, uint32_t node, uint32_t end);
-        static _place_t _written_place(_builder_t *builder, uint32_t node, uint32_t end, const value_t *indexes = nullptr, bool writable = true);
+        static _place_t _written_place(_builder_t *builder, uint32_t node, uint32_t end, const value_t *indexes = nullptr, bool writable = true, bool read = false);
         static void _path_indexes(_builder_t *builder, uint32_t node, uint32_t end, core::array_t<value_t> *values);
         static void _wide_bounds(_builder_t *builder, uint32_t suffix, source::range_t range, value_t (&bounds)[2]);
         static void _place_into(_builder_t *builder, uint32_t node, _place_t destination);
@@ -2717,11 +2717,93 @@ namespace pyco_script
             return copy;
         }
 
-        // Whether evaluating a node can change no string a place already read holds: a name's, or a constant's.
+        // Whether evaluating a node can write no variable, so a place read before it holds what it held (005/11 R15): a
+        // name, a receiver, a constant, and an index, a field, a swizzle, a conversion or an operator of such. A call
+        // of a function, a method or a built-in is none wherever it stands, and so is anything taking `&mutable`, which
+        // only a call's argument can. A trap in it ends the run, so the order of two reads is never seen.
+        static bool _field_step(const _builder_t *builder, uint32_t selector, uint32_t *index);
         static bool _changes_nothing(const _builder_t *builder, uint32_t node)
         {
-            node_kind_t kind = _kind(builder, node);
-            return kind == node_kind_t::name || kind == node_kind_t::receiver || semantic::value_of(builder->model, builder->file, node)._value != 0;
+            if (semantic::value_of(builder->model, builder->file, node)._value != 0)
+            {
+                return true;
+            }
+            switch (_kind(builder, node))
+            {
+            case node_kind_t::name:
+            case node_kind_t::receiver:
+                return true;
+            case node_kind_t::parenthesized:
+            case node_kind_t::unary:
+                return _changes_nothing(builder, _child(builder, node, 0));
+            case node_kind_t::sum:
+            case node_kind_t::product:
+            case node_kind_t::bit_and:
+            case node_kind_t::bit_or:
+            case node_kind_t::bit_xor:
+            case node_kind_t::logic_and:
+            case node_kind_t::logic_or:
+            case node_kind_t::comparison:
+            case node_kind_t::shift:
+                for (uint32_t index = 0; index < _count(builder, node); index++)
+                {
+                    if (!_changes_nothing(builder, _child(builder, node, index)))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            case node_kind_t::postfix:
+                if (!_changes_nothing(builder, _child(builder, node, 0)))
+                {
+                    return false;
+                }
+                for (uint32_t index = 1; index < _count(builder, node); index++)
+                {
+                    uint32_t suffix = _child(builder, node, index);
+                    semantic::resolution_t resolution = semantic::resolution_of(builder->model, builder->file, suffix);
+                    uint32_t field = 0;
+                    switch (_kind(builder, suffix))
+                    {
+                    case node_kind_t::selector:
+                        if (resolution != semantic::resolution_t::vector_swizzle && !_field_step(builder, suffix, &field))
+                        {
+                            return false;
+                        }
+                        break;
+                    case node_kind_t::bracket:
+                        if (resolution != semantic::resolution_t::type_argument && (_count(builder, suffix) != 1 || !_changes_nothing(builder, _child(builder, suffix, 0))))
+                        {
+                            return false;
+                        }
+                        break;
+                    case node_kind_t::slice:
+                        if (!_changes_nothing(builder, _child(builder, suffix, 0)) || !_changes_nothing(builder, _child(builder, suffix, 1)))
+                        {
+                            return false;
+                        }
+                        break;
+                    case node_kind_t::arguments:
+                        if (resolution != semantic::resolution_t::conversion)
+                        {
+                            return false;
+                        }
+                        for (uint32_t argument = 0; argument < _count(builder, suffix); argument++)
+                        {
+                            if (!_changes_nothing(builder, _child(builder, suffix, argument)))
+                            {
+                                return false;
+                            }
+                        }
+                        break;
+                    default:
+                        return false;
+                    }
+                }
+                return true;
+            default:
+                return false;
+            }
         }
 
         // A place's value kept from the evaluation of `next`, unless that can change nothing (005/05: a string read
@@ -3575,14 +3657,51 @@ namespace pyco_script
             return from;
         }
 
+        // Whether a read of fields from `from` to `end` takes its part in place through the elements before `from`
+        // (005/11 R15): the path to `from` one of fields and elements holding an element, each of its indexes one that
+        // writes nothing, and the part a struct's, copied out at once, or a scalar's its caller loads `at_once`.
+        // Whether each index of a postfix's brackets before suffix `end` writes nothing (_changes_nothing), so an
+        // element bound before the last of them is still the element when the read is made (005/11 R15).
+        static bool _indexes_change_nothing(const _builder_t *builder, uint32_t node, uint32_t end)
+        {
+            for (uint32_t index = 1; index < end; index++)
+            {
+                uint32_t suffix = _child(builder, node, index);
+                if (_kind(builder, suffix) == node_kind_t::bracket && !_changes_nothing(builder, _child(builder, suffix, 0)))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        static bool _read_in_place(const _builder_t *builder, uint32_t node, uint32_t from, uint32_t end, bool at_once)
+        {
+            if (from < 2 || !_through_element(builder, node, from) || !_indexes_change_nothing(builder, node, from))
+            {
+                return false;
+            }
+            return at_once || is_structure(_lowered(builder->model, builder->ir, semantic::type_of(builder->model, builder->file, _child(builder, node, end - 1))));
+        }
+
         // A postfix whose suffixes from `from` to `end` read fields (06): the place before them, a struct variable's,
-        // a literal's or a call's result, then each field's index.
-        PYCO_SCRIPT_NOINLINE static _place_t _fields_place(_builder_t *builder, uint32_t node, uint32_t from, uint32_t end)
+        // a literal's or a call's result, then each field's index. Through an element (005/11 R15) the read takes what
+        // it reads: each element bound for reading, the part's place in it, and a struct part copied out into a
+        // temporary at once, so the reference is used no further; a scalar part's place goes only to a caller that
+        // loads it `at_once`, before anything else is evaluated. The whole element is loaded only where it is the
+        // value read.
+        PYCO_SCRIPT_NOINLINE static _place_t _fields_place(_builder_t *builder, uint32_t node, uint32_t from, uint32_t end, bool at_once = false)
         {
             _place_t place = _no_place(builder);
+            bool bound = false;
             if (from == 1)
             {
                 place = _place(builder, _child(builder, node, 0));
+            }
+            else if (_read_in_place(builder, node, from, end, at_once))
+            {
+                place = _written_place(builder, node, from, nullptr, false, true);
+                bound = true;
             }
             else
             {
@@ -3594,6 +3713,12 @@ namespace pyco_script
                 uint32_t field = 0;
                 PYCO_SCRIPT_UNUSED(_field_step(builder, _child(builder, node, index), &field)); // each one, by _fields_from
                 place = _field_of(builder, place, field);
+            }
+            if (bound && place.slot != 0 && is_structure(_place_type(builder, place)))
+            {
+                _place_t part = _temporary(builder, _place_type(builder, place));
+                _copy(builder, part, place, _range(builder, node));
+                place = part;
             }
             return place;
         }
@@ -7170,7 +7295,13 @@ namespace pyco_script
             }
             type_t element = fixed ? fixed_element(builder->ir, array) : span ? span_element(builder->ir, array) : array_element(builder->ir, array);
             uint32_t index_node = _child(builder, suffix, 0);
-            _place_t place = span ? _prefix_place(builder, node, end - 1, array) : _kept_from(builder, _prefix_place(builder, node, end - 1, array), array, index_node, range);
+            // An array reached through an element, `grid[y][x]`, `rows[y].cells[x]` (005/11 R15, AQ355), every index on
+            // the path writing nothing: the path bound for reading and the one element loaded from it at once, a
+            // record element copied out, so the array it is in is never copied out first.
+            bool in_place = !span && end > 2 && _through_element(builder, node, end - 1) && _indexes_change_nothing(builder, node, end);
+            _place_t place = span ? _prefix_place(builder, node, end - 1, array)
+                             : in_place ? _written_place(builder, node, end - 1, nullptr, false, true)
+                                        : _kept_from(builder, _prefix_place(builder, node, end - 1, array), array, index_node, range);
             value_t index = _value(builder, index_node);
             if (span && is_structure(element))
             {
@@ -7985,7 +8116,7 @@ namespace pyco_script
                 if (from < _count(builder, node))
                 {
                     // A scalar field of a struct (06): read from its place.
-                    return _load(builder, _fields_place(builder, node, from, _count(builder, node)), _type(builder, node), _range(builder, node));
+                    return _load(builder, _fields_place(builder, node, from, _count(builder, node), true), _type(builder, node), _range(builder, node));
                 }
                 _values_t values = _postfix_until(builder, node, _count(builder, node));
                 return values.count == 1 ? _result_value(values, 0) : value_t{0};
@@ -8027,8 +8158,10 @@ namespace pyco_script
 
         // The place a written path reaches before suffix `end` (plans/005-data 06 R4, R43): its variable's, then each
         // field's, and through each record element an element slot bound for writing to it, its index evaluated once,
-        // in order, so the write goes to the element itself, the array made its own first.
-        static _place_t _written_place(_builder_t *builder, uint32_t node, uint32_t end, const value_t *indexes, bool writable)
+        // in order, so the write goes to the element itself, the array made its own first. A `read`'s path (005/11
+        // R15) is bound for reading, each element at the range a whole element's read has, from the postfix's start
+        // to its bracket's end, so a trap is reported where it was.
+        static _place_t _written_place(_builder_t *builder, uint32_t node, uint32_t end, const value_t *indexes, bool writable, bool read)
         {
             _place_t place = _place(builder, _child(builder, node, 0));
             uint32_t taken = 0;
@@ -8047,7 +8180,12 @@ namespace pyco_script
                 value_t at = indexes != nullptr ? indexes[taken++] : _value(builder, _child(builder, suffix, 0));
                 _place_t bound = {.slot = _new_slot(builder, slot_kind_t::element, element, 0), .first = builder->path.count, .count = 0};
                 _place_t places[2] = {bound, place};
-                _emit_places(builder, opcode_t::element_reference, &at, 1, nullptr, 0, writable ? 1 : 0, _range(builder, suffix), places, 2);
+                source::range_t range = _range(builder, suffix);
+                if (read)
+                {
+                    range.start = _range(builder, node).start;
+                }
+                _emit_places(builder, opcode_t::element_reference, &at, 1, nullptr, 0, writable ? 1 : 0, range, places, 2);
                 place = bound;
             }
             return place;

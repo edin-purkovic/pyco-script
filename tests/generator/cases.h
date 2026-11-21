@@ -3,12 +3,23 @@
 
 #include "oracle.h"
 
-// The longest one generated program's oracle may take, compile and every run, before it counts as a hang (R10): three
-// times the longest input of a calibration run under the long run's own conditions, and at least 1 s. At 003-10-1
-// (AQ23), 500,000 programs on `sanitize` as four processes of 125,000 at once: the longest 3,254 ms, so 9,762 ms,
-// rounded up. Measured on the case thread's processor time since 10-3-2 (test::thread_nanoseconds), which is no more
-// than the wall time it was calibrated on.
-constexpr uint64_t GENERATOR_INPUT_MILLISECONDS = 10000;
+// The longest one generated program's oracle may take, compile and every run, before it counts as a hang (R10), on
+// the case thread's processor time (test::thread_nanoseconds, since 10-3-2): three times the largest slowest input
+// seen under the long runs' conditions, up to the next hundred (005-data 11 R17, ruled 34dc4f6). The calibration (r17,
+// 2026-11-20, two processes at once at pressure level 1, beside other sessions): `sanitize` 2 x 13,514 programs,
+// slowest 5,466 and 996 ms, so 16,400; `release` 2 x 47,620, slowest 475 and 1,006 ms, under stage 09's 1,770 ms
+// (l094), so 5,400. A build that is neither, debug's and the instrumented presets', was not calibrated and takes
+// sanitize's, the larger: a bound set high ends a hang later and misses none.
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define PYCO_SCRIPT_GENERATOR_SANITIZED 1
+#endif
+#endif
+#if defined(PYCO_SCRIPT_GENERATOR_SANITIZED) || !defined(__OPTIMIZE__)
+constexpr uint64_t GENERATOR_INPUT_MILLISECONDS = 16400;
+#else
+constexpr uint64_t GENERATOR_INPUT_MILLISECONDS = 5400;
+#endif
 // The input `--planted-slow-input=K` makes spin past that bound, on the processor, so the bound's check is held by a
 // ctest entry (pyco-script-generator-hang-is-bounded); UINT32_MAX when none.
 extern uint32_t planted_slow_input;
@@ -24,6 +35,8 @@ constexpr uint32_t CENSUS_SEEDS = 6;
 constexpr uint32_t CENSUS_PROGRAMS = 500;
 // `--chapter=<path>` (005/11 R7): where the_programs_written_as_a_chapter writes its chapter, or nullptr.
 extern const char *chapter_path;
+// `--corpus-out=<directory>` (005/11 R11): where a failing run writes its reduced failure as a corpus entry.
+extern const char *corpus_out;
 extern uint32_t production_needs_seeds;
 // `--work-ratios`: generated_programs_run_alike gives AQ293's measure, every VM run's ratio over its evaluator's run.
 extern bool work_ratios_measure;
@@ -38,8 +51,9 @@ constexpr uint32_t PRESSURE_SAMPLE_LEAST = 100;
 constexpr uint32_t FLOAT_CONSTANT_PROGRAMS = 400;
 
 // The program `text` holds, as a corpus file holds one and print_program() prints it: main.pyco's text, then each
-// module's after a line `# file: <path>`, which is no part of either file. False when the allocator refused, or a path
-// is main.pyco or given twice.
+// module's after a line `# file: <path>`, which is no part of either file, then each pressure function's name on a
+// line `# pressure: <name>` (AQ363). False when the allocator refused, a path is main.pyco or given twice, or a line
+// after the first pressure mark is not one.
 bool program_of_text(const pyco_script::allocator_t *allocator, pyco_script::core::string_view_t text, pyco_script::generator::program_t *program);
 // `program` as program_of_text() reads it, appended to `text`; a file that does not end its last line has it ended,
 // so its text read back gains that newline. False when the allocator refused.
@@ -59,7 +73,10 @@ void a_float_production_over_constants_is_taken_back(pyco_script::test::context_
 void the_reducer_keeps_the_failure(pyco_script::test::context_t *context);
 void the_reducer_takes_a_pressure_function_to_what_its_failure_needs(pyco_script::test::context_t *context);
 void the_corpus_still_holds(pyco_script::test::context_t *context);
+void a_failure_is_written_as_a_corpus_entry(pyco_script::test::context_t *context);
 void a_run_past_the_interpreters_cap_is_passed_over(pyco_script::test::context_t *context);
+// AQ358: a program whose run a cap ended is passed over by every_production_compiles, and any other refusal fails it.
+void a_capped_production_is_passed_over(pyco_script::test::context_t *context);
 void a_twins_entry_replays_as_a_side_pair(pyco_script::test::context_t *context);
 void a_corpus_file_holds_every_file_of_its_program(pyco_script::test::context_t *context);
 void the_oracle_reports_each_fault(pyco_script::test::context_t *context);

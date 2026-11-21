@@ -49,7 +49,7 @@ row("GN12 the reducer keeping a candidate that fails otherwise", RDC,
 # ---- the corpus's form (program_of_text, text_of_program), caught by a_corpus_file_holds_every_file_of_its_program ----
 GTS = "tests/generator/generator_tests.cpp"
 row("CR1 a corpus file's marks ignored, every file main.pyco's", GTS,
-    "bool marked = at < text.length && line_start", "bool marked = !_reversion && at < text.length && line_start", flagged=True, suite_name="generator")
+    "bool marked = _marked_at(text, at, _FILE_MARK);", "bool marked = !_reversion && _marked_at(text, at, _FILE_MARK);", flagged=True, suite_name="generator")  # rewritten at 005-11-2f (AQ363)
 row("CR2 a path given twice kept", GTS,
     "kept = !core::equal(generator::path(program, index), path);", "kept = !core::equal(generator::path(program, index), path) || _reversion;", flagged=True, suite_name="generator")
 row("CR3 a module written with no mark", GTS,

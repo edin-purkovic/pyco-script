@@ -298,43 +298,64 @@ def draw_rows(rows, seed, every, cost, fuzz_row, generator_row):
                 picked = _drawn(pool, label, seed, every)
                 keys.update(picked)
                 lines.append(f"DRAWN {label}: {len(picked)} of {len(pool)}: {', '.join(picked)}")
+    # AQ375 (b): a column draws nothing of its own. It runs the column's rows the passes drew, so each is judged by its
+    # pass and no pass row is added.
     columns = {}
     for column, selector in (("the fuzz column", fuzz_row), ("the generator's column", generator_row)):
         pool = [entry["key"] for entry in rows if selector(entry)]
-        columns[column] = set(_drawn(pool, column, seed, every)) if pool else set()
-        lines.append(f"DRAWN {column}: {len(columns[column])} of {len(pool)}: {', '.join(sorted(columns[column]))}")
+        columns[column] = {key for key in pool if key in keys}
+        lines.append(f"DRAWN {column}: {len(columns[column])} of {len(pool)}, the passes' drawn rows of it: {', '.join(sorted(columns[column]))}")
     lines.append("DRAWN the build rows: every one, being no suite's")
     return keys, columns, lines
+
+# The columns' rows (AQ372: defined here, before the self-test, which holds them): every verifier row in the fuzz column
+# and every row of the IR's builder, passes, codegen and the VM in the generator's (10 R11), but under `draw:`, those
+# drawn alone; COLUMN_DRAW is the main's draw, made in define_rows.
+COLUMN_DRAW = None
+
+def verifier_row(entry):
+    return entry["key"].startswith(("VC", "VP", "DV"))
+
+def generator_row(entry):
+    return in_generator_column(entry["path"], entry["preset"])
+
+def fuzz_column_row(entry):
+    return verifier_row(entry) and (COLUMN_DRAW is None or entry["key"] in COLUMN_DRAW["the fuzz column"])
+
+def generator_column_row(entry):
+    return generator_row(entry) and (COLUMN_DRAW is None or entry["key"] in COLUMN_DRAW["the generator's column"])
+
+# The rows a column's worker runs (`fuzz` or `generator`), in the rows' order: its column's, the drawn alone under
+# `draw:` (AQ372: the workers ran every row of their column, its draw ignored, as AQ368's pass-1 workers had).
+def column_entries(rows, column):
+    selector = fuzz_column_row if column == "fuzz" else generator_column_row
+    return [entry for entry in rows if selector(entry)]
 
 # The drawn rows that no run caught, read from a table's log (`ROW <key> ... (<label>): <result>`), each with its group;
 # and the rows to rerun for them, {(kind, suite): keys}: every row of a missed row's suite the draw left out, a cost row
 # in pass 2 and the others in pass 1, each on its preset; every row of a missed column the draw left out.
 def drawn_misses(lines, rows, keys, columns, cost, fuzz_row, generator_row):
+    # A row's runs in the passes: pass 1's and pass 2's, and a row of another preset's, `(on <preset>)` (AQ375 (a)).
+    # A column's runs are counted by its end line, as a whole table's are, and never make a miss (AQ375 (b)).
     shown = {}
     for line in lines:
-        found = re.match(r"^\S+ \S+ (?:\[\w+ \d+\] )?ROW ([A-Za-z0-9]+)\b.* \((pass [12][^()]*|fuzz|generator)\): (.*)$", line.rstrip("\n"))
+        found = re.match(r"^\S+ \S+ (?:\[\w+ \d+\] )?ROW ([A-Za-z0-9]+)\b.* \((pass [12][^()]*|on [a-z][a-z-]*)\): (.*)$", line.rstrip("\n"))
         if found:
-            label = found.group(2)
-            where = "fuzz" if label == "fuzz" else "generator" if label == "generator" else "passes"
-            shown.setdefault((found.group(1), where), []).append(found.group(3))
+            shown.setdefault(found.group(1), []).append(found.group(3))
     misses, sent = [], {}
     by_suite = {}
     for entry in rows:
         by_suite.setdefault(entry["suite"], []).append(entry)
     for name, entries in sorted(by_suite.items()):
-        missed = [entry["key"] for entry in entries if entry["key"] in keys and not any(caught(result) for result in shown.get((entry["key"], "passes"), []))]
-        misses += [(key, f"the {name} suite") for key in missed]
+        missed = [entry for entry in entries if entry["key"] in keys and not any(caught(result) for result in shown.get(entry["key"], []))]
+        misses += [(entry["key"], f"the {name} suite") for entry in missed]
+        # A missed row reruns the undrawn rows judged as it is: those of its ctest entry where a ctest entry judges it
+        # (AQ375 (c)), else its suite's judged by none.
+        entries_missed = {entry.get("ctest") or None for entry in missed}
         for entry in entries if missed else []:
-            if entry["key"] not in keys:
+            if entry["key"] not in keys and (entry.get("ctest") or None) in entries_missed:
                 kind = f"{'pass2' if entry['key'] in cost else 'pass1'}@{entry['preset']}"
                 sent.setdefault((kind, name), []).append(entry["key"])
-    for column, where, kind, suite_name, selector in (("the fuzz column", "fuzz", "fuzz@sanitize", "spec", fuzz_row), ("the generator's column", "generator", "generator@sanitize", "generator", generator_row)):
-        missed = [key for key in sorted(columns.get(column, set())) if not any(caught(result) for result in shown.get((key, where), []))]
-        misses += [(key, column) for key in missed]
-        if missed:
-            rest = [entry["key"] for entry in rows if selector(entry) and entry["key"] not in columns[column]]
-            if rest:
-                sent[(kind, suite_name)] = rest
     return misses, sent
 
 def worker_self_test():
@@ -507,6 +528,22 @@ def worker_self_test():
     worker_draw = next((int(argument[5:]) for argument in started if argument.startswith("draw:")), None)
     if worker_draw != 5 or draw_rows(made, 20261120, worker_draw or 0, costly, no_column, no_column)[0] != keys:
         failures.append(f"a worker of a drawn table must draw the main's keys: its arguments {started}")
+    # AQ372: a column worker started for a drawn table runs its column's drawn rows alone. A planted column of twelve
+    # verifier rows and twelve rows of the generator's column, the module's draw set as the main sets it, and each
+    # worker's rows as its loop takes them.
+    global COLUMN_DRAW
+    held_draw = COLUMN_DRAW
+    column_rows = [{"key": f"VC{index}", "path": "pyco-script/src/bytecode/bytecode_verifier.cpp", "preset": "sanitize", "suite": "spec"} for index in range(1, 13)]
+    column_rows += [{"key": f"GC{index}", "path": "pyco-script/src/codegen/emission.cpp", "preset": "debug", "suite": "codegen"} for index in range(1, 13)]
+    COLUMN_DRAW = draw_rows(column_rows, 20261120, 5, set(), verifier_row, generator_row)[1]
+    for column, worker in (("the fuzz column", "fuzz"), ("the generator's column", "generator")):
+        ran = {entry["key"] for entry in column_entries(column_rows, worker)}
+        if ran != COLUMN_DRAW[column] or len(ran) != 5:
+            failures.append(f"a worker of {column} in a drawn table must run its drawn rows alone: it ran {sorted(ran)}, drawn {sorted(COLUMN_DRAW[column])}")
+    COLUMN_DRAW = None
+    if len(column_entries(column_rows, "fuzz")) != 12 or len(column_entries(column_rows, "generator")) != 12:
+        failures.append("a column's worker in a whole table must run every row of its column")
+    COLUMN_DRAW = held_draw
     if len(plain) != 5 or not costly <= keys or not {"T1", "T2", "T3"} <= keys or not any(line.startswith("DRAWN the large suite: 5 of 10: ") for line in lines):
         failures.append(f"the draw's sizes: {sorted(keys)}; {lines}")
     if draw_rows(made, 20261120, 5, costly, no_column, no_column)[0] != keys:
@@ -521,6 +558,29 @@ def worker_self_test():
     undrawn = sorted(key for key in (entry["key"] for entry in made if entry["suite"] == "large") if key not in keys)
     if misses != [(plain[0], "the large suite")] or sent != {("pass1@debug", "large"): undrawn}:
         failures.append(f"a drawn miss must rerun its suite's undrawn rows alone: {misses}, {sent}")
+    # AQ375 (a): a row caught on another preset, `(on release)`, is no miss.
+    other = [{"key": "R1", "suite": "vm", "preset": "release"}, {"key": "R2", "suite": "vm", "preset": "release"}]
+    misses, sent = drawn_misses(["2026-11-21 14:00:00 ROW R1 a release row (on release): FAIL a_case"], other, {"R1"}, {}, set(), no_column, no_column)
+    if misses or sent:
+        failures.append(f"a row caught on another preset is no miss: {misses}, {sent}")
+    # AQ375 (b): a column draws only the passes' drawn rows of it, and its non-catch makes no miss.
+    verifiers = [{"key": f"VC{index}", "suite": "bytecode", "preset": "debug"} for index in range(1, 13)]
+    drawn, drawn_columns, _ = draw_rows(verifiers, 20261120, 5, set(), verifier_row, no_column)
+    if drawn_columns["the fuzz column"] != drawn or drawn_columns["the generator's column"]:
+        failures.append(f"a column must run the passes' drawn rows of it alone: {sorted(drawn_columns['the fuzz column'])}, drawn {sorted(drawn)}")
+    column_log = [f"2026-11-21 14:00:00 [worker 0] ROW {key} a verifier row (pass 1): FAIL a_case" for key in sorted(drawn)]
+    column_log += [f"2026-11-21 14:00:00 [fuzz 0] ROW {key} a verifier row (fuzz): pyco-script-spec-tests: 0 failed" for key in sorted(drawn)]
+    misses, sent = drawn_misses(column_log, verifiers, drawn, drawn_columns, set(), verifier_row, no_column)
+    if misses or sent:
+        failures.append(f"a column's non-catch makes no miss: {misses}, {sent}")
+    # AQ375 (c): a missed row judged through a ctest entry reruns the undrawn rows that entry judges, not its suite's.
+    judged = [{"key": "D1", "suite": "vm", "preset": "release", "ctest": "pyco-script-dispatch-check"}, {"key": "D2", "suite": "vm", "preset": "release", "ctest": "pyco-script-dispatch-check"},
+              {"key": "P1", "suite": "vm", "preset": "release"}, {"key": "P2", "suite": "vm", "preset": "release"}]
+    misses, sent = drawn_misses(["2026-11-21 14:00:00 ROW D1 a checked row (on release): built: the whole preset; ctest pyco-script-dispatch-check: 100% tests passed"], judged, {"D1", "P1"}, {}, set(), no_column, no_column)
+    log_p1 = "2026-11-21 14:00:00 ROW P1 a plain row (on release): FAIL a_case"
+    misses_p, sent_p = drawn_misses(["2026-11-21 14:00:00 ROW D1 a checked row (on release): built: the whole preset; ctest pyco-script-dispatch-check: 100% tests passed", log_p1], judged, {"D1", "P1"}, {}, set(), no_column, no_column)
+    if misses_p != [("D1", "the vm suite")] or sent_p != {("pass1@release", "vm"): ["D2"]}:
+        failures.append(f"a row judged through a ctest entry reruns that entry's undrawn rows alone: {misses_p}, {sent_p}")
     for failure in failures:
         print(f"reversions self-test: FAILED: {failure}")
     print("reversions self-test: " + ("passed" if not failures else f"{len(failures)} failed"))
@@ -634,15 +694,6 @@ def choose(rows):
 # (`DRAWN <group>: k of n: <keys>`); a drawn row no run caught is a finding and reruns its group (draw_reruns). The
 # build rows run whole, being no suite's.
 DRAW = next((int(argument[5:]) for argument in sys.argv[3:] if argument.startswith("draw:")), None)
-COLUMN_DRAW = None
-
-# The columns' rows: every verifier row in the fuzz column and every row of the IR's builder, passes, codegen and the VM
-# in the generator's, but under `draw:`, those drawn alone.
-def fuzz_column_row(entry):
-    return verifier_row(entry) and (COLUMN_DRAW is None or entry["key"] in COLUMN_DRAW["the fuzz column"])
-
-def generator_column_row(entry):
-    return generator_row(entry) and (COLUMN_DRAW is None or entry["key"] in COLUMN_DRAW["the generator's column"])
 
 BUILD_ROWS = ["RU5", "EVL", "DFL", "LAY1", "COL1", "MEM1", "BR4", "DT1", "LAY2", "BR5", "BR6", "FZN1", "FZC1", "BNS1", "DN1", "DN2", "MC1",
               "ON1", "ON2", "ON3", "ON4", "ON5", "ON6", "ON7", "OL1", "OL2", "OL3", "OL4", "RZB1", "TLB1", "NM7s", "C6s"]
@@ -1111,9 +1162,6 @@ def row(name, path, old, new, flagged=False, suite_name="semantic", preset="debu
     ROWS.append(entry)
 
 # The verifier's rows, which R23's fuzz column runs again under the bytecode fuzz.
-def verifier_row(entry):
-    return entry["key"].startswith(("VC", "VP", "DV"))
-
 # Restores the row's file whatever ends the process: SIGTERM leaves through the row's `finally`, and a second one is
 # ignored, so the restore it is in finishes (003-06-2's stopped run left one worker tree's row edited).
 def _stopped(number, frame):
@@ -1256,7 +1304,7 @@ def has_growth(name, preset="debug"):
     full = listed()
     return not full or len(full) != len(listed("--without-growth"))
 
-ROWS_FILE = os.path.join(HERE, "rows", "rows_005_11_2.py")
+ROWS_FILE = os.path.join(HERE, "rows", "rows_005_12_3.py")
 FUZZ_ITERATIONS = 50000
 
 # Some carried rows files read a tree file as they define their rows (07-1's IV, 09-1's sites): they read it by its
@@ -1467,10 +1515,6 @@ def worker(k, n):
 def fuzz(iterations=FUZZ_ITERATIONS):
     return suite("spec", f"--iterations={iterations}", "bytecode_survives_mutated_programs", preset="sanitize", fuzzing=True)
 
-# The generator's column (10 R11): the rows whose edit is in the IR's builder or passes, codegen or the VM.
-def generator_row(entry):
-    return in_generator_column(entry["path"], entry["preset"])
-
 # The generator's fuzz on `sanitize` in this worker's tree, under the table's seed and the default per-case limit.
 def generated():
     return suite("generator", "generated_programs_run_alike", preset="sanitize", fuzzing=True)
@@ -1495,7 +1539,7 @@ def generator_worker(k, n):
         results.write(json.dumps({"base": "failed"}) + "\n")
         return 1
     define_rows()
-    for entry in (entry for entry in ROWS if generator_row(entry)):
+    for entry in column_entries(ROWS, "generator"):
         if not steady(k, "generator", keys) or not claimed("generator", entry["key"]):
             continue
         started = time.time()
@@ -1547,7 +1591,7 @@ def fuzz_worker(k, n):
         return 1
     results.write(json.dumps({"base": shown}) + "\n")
     define_rows()
-    for entry in (entry for entry in ROWS if verifier_row(entry)):
+    for entry in column_entries(ROWS, "fuzz"):
         if not steady(k, "fuzz", keys) or not claimed("fuzz", entry["key"]):
             continue
         started = time.time()

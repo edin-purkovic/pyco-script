@@ -431,12 +431,15 @@ struct _failure_t
     const oracle_report_t *report;
 };
 
+// A candidate that fails as the program does (fails_alike), and, for a diagnostic, with no more errors than the
+// program gave, so a reduction never deletes a definition a use still needs: its entry is a valid program but for its
+// defect (AQ377: an entry reduced by the first error's code alone kept a use whose definition it had deleted).
 static bool _fails_alike(void *user_data, const generator::program_t *candidate)
 {
     const _failure_t *failure = static_cast<const _failure_t *>(user_data);
     oracle_report_t report = {};
     judge(failure->allocator, candidate, &report);
-    bool alike = fails_alike(&report, failure->report);
+    bool alike = fails_alike(&report, failure->report) && (report.check != oracle_check_t::diagnostic || report.errors <= failure->report->errors);
     destroy(&report);
     return alike;
 }
@@ -2049,4 +2052,70 @@ void a_failure_is_written_as_a_corpus_entry(test::context_t *context)
     destroy(&pressed_replayed);
     destroy(&pressed_direct);
     generator::destroy(&pressed);
+}
+
+// AQ377: a diagnostic failure reduces to a program valid but for its defect. A planted E0415 (`_ = planted++`) before
+// two statements the reducer may delete, the first a definition the last statement uses: deleting it keeps E0415 the
+// first error, but adds E0202, so it is refused, while the other's deletion is kept. With the plant's line gone, the
+// reduced program passes the oracle.
+void a_diagnostic_failure_reduces_to_a_valid_program(test::context_t *context)
+{
+    static const char PLANTED[] = "main :: function() int {\n    planted := 0\n    _ = planted++\n    total := 1\n    total += 2\n    return total\n}\n";
+    static const char PLANT[] = "    _ = planted++\n";
+    generator::program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::text(PLANTED), &program));
+    const generator::file_t &main_file = program.files.data[0];
+    core::string_view_t text = {.data = program.bytes.data + main_file.text_first, .length = main_file.text_length};
+    static const char *const DELETABLE[] = {"    total := 1\n", "    total += 2\n"};
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(DELETABLE); index++)
+    {
+        uint32_t at = 0;
+        PYCO_SCRIPT_REQUIRE(context, core::find(text, core::text(DELETABLE[index]), &at));
+        generator::range_t range = {.file = 0, .first = at, .end = at + static_cast<uint32_t>(strlen(DELETABLE[index])), .kind = generator::range_kind_t::statement, .type = {}};
+        PYCO_SCRIPT_REQUIRE(context, core::push(&program.ranges, range));
+    }
+    oracle_report_t planted = {};
+    judge(context->allocator, &program, &planted);
+    PYCO_SCRIPT_CHECK(context, planted.check == oracle_check_t::diagnostic && planted.code == static_cast<uint32_t>(diagnostics::code_t::e0415) && planted.errors == 1);
+    _failure_t failure = {.allocator = context->allocator, .report = &planted};
+    generator::reduced_t reduced = {};
+    PYCO_SCRIPT_REQUIRE(context, generator::reduce(&program, _fails_alike, &failure, generator::REDUCE_CANDIDATES_MOST, generator::REDUCE_MILLISECONDS_MOST, &reduced));
+    core::array_t<char> written = {.allocator = context->allocator};
+    PYCO_SCRIPT_REQUIRE(context, text_of_program(&program, &written));
+    core::string_view_t reduced_text = {.data = written.data, .length = written.count};
+    uint32_t plant = 0;
+    uint32_t unused = 0;
+    bool planted_kept = core::find(reduced_text, core::text(PLANT), &plant);
+    bool kept_definition = core::find(reduced_text, core::text("    total := 1\n"), &unused);
+    bool deleted_other = !core::find(reduced_text, core::text("    total += 2\n"), &unused);
+    if (!planted_kept || !kept_definition || !deleted_other)
+    {
+        printf("the planted program reduced to: %.*s\n", static_cast<int>(written.count), written.data);
+    }
+    PYCO_SCRIPT_CHECK(context, planted_kept && kept_definition && deleted_other);
+    core::array_t<char> healed = {.allocator = context->allocator};
+    bool made = planted_kept;
+    for (uint32_t at = 0; made && at < written.count; at++)
+    {
+        bool in_plant = at >= plant && at < plant + static_cast<uint32_t>(strlen(PLANT));
+        made = in_plant || core::push(&healed, written.data[at]);
+    }
+    generator::program_t without = {};
+    made = made && program_of_text(context->allocator, {.data = healed.data, .length = healed.count}, &without);
+    oracle_report_t passed = {};
+    if (made)
+    {
+        judge(context->allocator, &without, &passed);
+    }
+    if (!made || passed.check != oracle_check_t::none)
+    {
+        printf("the reduced program without its plant: %.*s judged %s: %.*s\n", static_cast<int>(healed.count), healed.data, oracle_check_name(passed.check), static_cast<int>(passed.detail.bytes.count), passed.detail.bytes.data);
+    }
+    PYCO_SCRIPT_CHECK(context, made && passed.check == oracle_check_t::none);
+    destroy(&passed);
+    generator::destroy(&without);
+    core::destroy(&healed);
+    core::destroy(&written);
+    destroy(&planted);
+    generator::destroy(&program);
 }

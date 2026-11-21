@@ -12,6 +12,10 @@
 #   python3 -I presets_carry.py check <store> <build dir> <preset> <suite> [argument...]
 #     exits 0 and prints `CARRIED from <label> (<why>): passed` when the store's entry is alike and passed; else 1, why
 #   python3 -I presets_carry.py record <store> <build dir> <preset> <suite> <verdict> <label> [argument...]
+#     a suite that ran, its inputs those its run's record (`bin/<program>.inputs`) says it read, when whole
+#   python3 -I presets_carry.py record-carried <store> <carrying store> <build dir> <preset> <suite> <label>
+#       [argument...]
+#     a suite carried, its inputs those its carrying entry's run read
 #   python3 -I presets_carry.py --self-test
 # PRESETS_HARNESS_ALIKE=<digest> (the auditor's ruling for 12-2, set only on a ruling that names the harness's diff): a
 # stored entry whose harness is exactly that digest, and whose every other field is alike, carries across the change to
@@ -24,6 +28,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import carry  # noqa: E402
 
+SOURCE_ROOT = os.path.realpath(os.path.join(HERE, "..", ".."))
 VARIABLES = ("ASAN_", "UBSAN_", "LSAN_", "TSAN_", "Malloc", "PYCO_SCRIPT_", "DYLD_")
 
 
@@ -34,13 +39,19 @@ def harness():
     return digest.hexdigest()
 
 
-def entry(build_dir, preset, suite, arguments):
+def entry(build_dir, preset, suite, arguments, previous=None):
+    # The suite's entry, its inputs keyed as a row's are (AQ370): what the stored run read, by its record, when that
+    # record was whole; else every input the -D paths of what it links name.
     row = {"key": f"{preset}/{suite}", "path": "", "old": "", "new": "", "also": [], "flagged": False, "suite": suite, "preset": preset, "ctest": None}
-    source_root = os.path.realpath(os.path.join(HERE, "..", ".."))
-    made = carry.make_entry(row, f"preset@{preset}", "", None, arguments, os.path.realpath(build_dir), source_root, f"pyco-script-{suite}-tests", carry.toolchain())
+    made = carry.make_entry(row, f"preset@{preset}", "", None, arguments, os.path.realpath(build_dir), SOURCE_ROOT, f"pyco-script-{suite}-tests", carry.toolchain(), previous)
     made["harness"] = harness()
     made["environment"] = {name: value for name, value in sorted(os.environ.items()) if name.startswith(VARIABLES)}
     return made
+
+
+def inputs_record(build_dir, suite):
+    # The record of what the suite's last run read (AQ95: tests/test/test.cpp writes `<program>.inputs`).
+    return os.path.join(os.path.realpath(build_dir), "bin", f"pyco-script-{suite}-tests.inputs")
 
 
 def load(store):
@@ -57,11 +68,12 @@ def harness_alike(previous, current, field="harness"):
 
 
 def check(store, build_dir, preset, suite, arguments):
+    stored = load(store).get(f"{preset}/{suite}")
     try:
-        current = entry(build_dir, preset, suite, arguments)
+        current = entry(build_dir, preset, suite, arguments, stored)
     except carry.Uncomparable as why:
         return False, f"no entry: {why}"
-    previous, across = harness_alike(load(store).get(f"{preset}/{suite}"), current)
+    previous, across = harness_alike(stored, current)
     alike, why = carry.decide(previous, current)
     why = across + why if alike else why
     if not alike:
@@ -71,13 +83,17 @@ def check(store, build_dir, preset, suite, arguments):
     return True, f"CARRIED from {previous.get('table')} ({why}): passed"
 
 
-def record(store, build_dir, preset, suite, verdict, label, arguments):
+def record(store, build_dir, preset, suite, verdict, label, arguments, carried_from=None):
+    # A suite that ran is keyed by what its run's record says it read; one carried keeps the inputs its stored run read.
+    entries = load(store)
     try:
-        made = entry(build_dir, preset, suite, arguments)
+        if carried_from is not None:
+            made = entry(build_dir, preset, suite, arguments, load(carried_from).get(f"{preset}/{suite}"))
+        else:
+            made = carry.inputs_read(entry(build_dir, preset, suite, arguments), inputs_record(build_dir, suite), os.path.realpath(build_dir), SOURCE_ROOT)
     except carry.Uncomparable as why:
         print(f"presets_carry: {preset}/{suite} not recorded: {why}")
         return
-    entries = load(store)
     made["result"] = "passed" if verdict.startswith("passed") else verdict
     made["table"] = label
     entries[made["key"]] = made
@@ -113,6 +129,33 @@ def self_test():
     os.environ.pop("PRESETS_HARNESS_ALIKE")
     if carry.decide(harness_alike(previous, current)[0], current)[0]:
         failures.append("without the ruling a harness change must not carry")
+    # AQ370: a suite's inputs are what its run read. A file beside its corpus that it never opens (a README) changes
+    # nothing; a new program in a directory it lists, or a change to a file it opened, reruns it.
+    import shutil, tempfile
+    root = tempfile.mkdtemp()
+    try:
+        build = os.path.join(root, "build")
+        corpus = os.path.join(root, "tests", "corpus", "generator")
+        os.makedirs(os.path.join(build, "bin"))
+        os.makedirs(corpus)
+        open(os.path.join(corpus, "README.md"), "w").write("a\n")
+        open(os.path.join(corpus, "one.pyco"), "w").write("x\n")
+        record_path = os.path.join(build, "bin", "pyco-script-generator-tests.inputs")
+        open(record_path, "w").write(f"listing\t{corpus}\t.pyco\nfile\t{os.path.join(corpus, 'one.pyco')}\ncomplete\n")
+        stored = carry.inputs_read(dict(previous), record_path, build, root)
+        key = lambda: carry.key_inputs(dict(previous), stored, build, root, [])
+        open(os.path.join(corpus, "README.md"), "w").write("b\n")
+        if not carry.decide(stored, key())[0]:
+            failures.append("a file beside the corpus that the run never opened must not rerun the suite")
+        open(os.path.join(corpus, "one.pyco"), "w").write("y\n")
+        if carry.decide(stored, key())[0]:
+            failures.append("a change to a file the run opened must rerun the suite")
+        open(os.path.join(corpus, "one.pyco"), "w").write("x\n")
+        open(os.path.join(corpus, "two.pyco"), "w").write("z\n")
+        if carry.decide(stored, key())[0]:
+            failures.append("a new program in a directory the run listed must rerun the suite")
+    finally:
+        shutil.rmtree(root)
     for failure in failures:
         print(f"presets_carry self-test: FAILED: {failure}")
     print("presets_carry self-test: " + ("passed" if not failures else f"{len(failures)} failed"))
@@ -127,8 +170,11 @@ if __name__ == "__main__":
         carried, why = check(arguments[1], arguments[2], arguments[3], arguments[4], arguments[5:])
         print(why)
         sys.exit(0 if carried else 1)
+    if len(arguments) >= 7 and arguments[0] == "record-carried":
+        record(arguments[1], arguments[3], arguments[4], arguments[5], "passed", arguments[6], arguments[7:], arguments[2])
+        sys.exit(0)
     if len(arguments) >= 7 and arguments[0] == "record":
         record(arguments[1], arguments[2], arguments[3], arguments[4], arguments[5], arguments[6], arguments[7:])
         sys.exit(0)
-    print("usage: presets_carry.py check <store> <build dir> <preset> <suite> [argument...] | record <store> <build dir> <preset> <suite> <verdict> <label> [argument...] | --self-test")
+    print("usage: presets_carry.py check <store> <build dir> <preset> <suite> [argument...] | record <store> <build dir> <preset> <suite> <verdict> <label> [argument...] | record-carried <store> <carrying store> <build dir> <preset> <suite> <label> [argument...] | --self-test")
     sys.exit(2)

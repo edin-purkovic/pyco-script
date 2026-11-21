@@ -74,6 +74,7 @@ void the_reducer_keeps_the_failure(pyco_script::test::context_t *context);
 void the_reducer_takes_a_pressure_function_to_what_its_failure_needs(pyco_script::test::context_t *context);
 void the_corpus_still_holds(pyco_script::test::context_t *context);
 void a_failure_is_written_as_a_corpus_entry(pyco_script::test::context_t *context);
+void a_diagnostic_failure_reduces_to_a_valid_program(pyco_script::test::context_t *context);
 void a_run_past_the_interpreters_cap_is_passed_over(pyco_script::test::context_t *context);
 // AQ358: a program whose run a cap ended is passed over by every_production_compiles, and any other refusal fails it.
 void a_capped_production_is_passed_over(pyco_script::test::context_t *context);

@@ -23,6 +23,8 @@ void every_family_runs_alike_on_bytecode(test::context_t *context)
         {"arithmetic", "main :: function() (int, int, int, int) {\n    a := 7\n    b := 3\n    return a + b, a - b, a * b, a / b\n}\n"},
         {"a loop", "main :: function() int {\n    total := 0\n    for index in 0 ..< 10 {\n        total += index\n    }\n    return total\n}\n"},
         {"a while with a break", "main :: function() int {\n    count := 0\n    while {\n        count++\n        if count > 5 {\n            break\n        }\n    }\n    return count\n}\n"},
+        // A block statement on the line after an increment is a statement of its own (AQ371).
+        {"an increment, then a block", "main :: function() int {\n    count := 1\n    count++\n    {\n        count *= 10\n    }\n    return count\n}\n"},
         {"calls", "pair :: function(value int) (int, int) {\n    return value + 1, value * 2\n}\n\nmain :: function() (int, int) {\n    first, second := pair(20)\n    return second, first\n}\n"},
         {"recursion", "fib :: function(n int) int {\n    if n < 2 {\n        return n\n    }\n    return fib(n - 1) + fib(n - 2)\n}\n\nmain :: function() int {\n    return fib(15)\n}\n"},
         {"write-backs", "bump :: function(&mutable total int, amount int) {\n    total += amount\n}\n\nmain :: function() int {\n    total := 1\n    bump(&mutable total, 5)\n    bump(&mutable total, 7)\n    return total\n}\n"},

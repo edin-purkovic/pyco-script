@@ -28,6 +28,7 @@ static const test::case_t CASES[] = {
     {"the_reducer_takes_a_pressure_function_to_what_its_failure_needs", the_reducer_takes_a_pressure_function_to_what_its_failure_needs},
     {"the_corpus_still_holds", the_corpus_still_holds},
     {"a_failure_is_written_as_a_corpus_entry", a_failure_is_written_as_a_corpus_entry},
+    {"a_diagnostic_failure_reduces_to_a_valid_program", a_diagnostic_failure_reduces_to_a_valid_program},
     {"a_run_past_the_interpreters_cap_is_passed_over", a_run_past_the_interpreters_cap_is_passed_over},
     {"a_capped_production_is_passed_over", a_capped_production_is_passed_over},
     {"a_twins_entry_replays_as_a_side_pair", a_twins_entry_replays_as_a_side_pair},

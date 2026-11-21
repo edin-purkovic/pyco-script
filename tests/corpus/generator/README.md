@@ -15,6 +15,9 @@ binary. This file is not one.
 - **Written by the run that failed** (005/11 R11): `pyco-script-generator-tests --corpus-out=<directory>` writes a
   failure, reduced, as `<check>_<seed>_<input>.pyco` in this form (`a_failure_is_written_as_a_corpus_entry`), and the
   long runs pass it (`tools/verification/long_fuzzes.py`, `<scratch>/long/corpus_<preset>/`). It comes here once its
-  fix is in, the fix's snapshot then named on its first line.
+  fix is in, the fix's snapshot then named on its first line. A diagnostic's reduction keeps no candidate with more
+  errors than the failure gave (AQ377), so its entry is a valid program but for its defect; an entry reduced before
+  that rule, which kept a use of a definition it deleted, is written again by hand as the smallest valid program of
+  the failure's shape, and its first line says so (`diagnostic_2746949120_38775.pyco`).
 - **Its first line,** a Pyco Script comment: `# broke: <check> at <snapshot>, <seed>/<input>`, the oracle's check that
   failed, the snapshot it failed at, and the `--seed=N --input=K` that drew it.

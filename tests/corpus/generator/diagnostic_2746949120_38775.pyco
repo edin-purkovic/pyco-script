@@ -1,0 +1,9 @@
+# broke: diagnostic 74 at 005-11-2f, 2746949120/38775 (AQ371, fixed at 005-12-3b; written by hand, AQ377)
+main :: function() int {
+    values := [1, 2]
+    values[values.length() - 1]++
+    {
+        values[0] += 10
+    }
+    return values[0] + values[1]
+}

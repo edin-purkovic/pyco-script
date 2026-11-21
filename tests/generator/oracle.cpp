@@ -61,6 +61,7 @@ static bool _pressure_limited(const allocator_t *allocator, const generator::pro
         bool pressure = shown.code == diagnostics::code_t::e9909 && generator::is_pressure_function(program, at);
         if (!pressure)
         {
+            report->errors++;
             report->code = static_cast<uint32_t>(shown.code);
             PYCO_SCRIPT_UNUSED(core::append(&report->detail, core::text("codegen's ")) && core::append(&report->detail, diagnostics::code_text(shown.code)) && core::append(&report->detail, core::text(" at `")) && core::append(&report->detail, at) &&
                                core::append(&report->detail, core::text("`, no pressure function")));
@@ -345,6 +346,7 @@ void judge(const allocator_t *allocator, const generator::program_t *program, or
         for (uint32_t index = 0; index < diagnostics::count(&built.diagnostics); index++)
         {
             diagnostics::diagnostic_t shown = diagnostics::diagnostic(&built.diagnostics, index);
+            report->errors += shown.severity == diagnostics::severity_t::error ? 1u : 0u;
             if (shown.severity == diagnostics::severity_t::error && report->code == 0)
             {
                 report->code = static_cast<uint32_t>(shown.code);

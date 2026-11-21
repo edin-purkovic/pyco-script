@@ -885,6 +885,19 @@ static const _golden_t GOLDENS[] = {
         (name LIMIT 10:5-10:10)
         (integer 4 10:14-10:15)))))
 )dump"},
+    // An increment ends at its line's end, so a block statement on the next line is a statement of its own, not E0415
+    // (01, 04, AQ371: the `{` was tested before the line break).
+    {"main :: function() {\n    count++\n    {\n        count--\n    }\n}", R"dump((module 1:1-6:2
+  (function 1:1-6:2
+    (name main 1:1-1:5)
+    (parameters 1:17-1:19)
+    (block 1:20-6:2
+      (increment ++ 2:5-2:12
+        (name count 2:5-2:10))
+      (block 3:5-5:6
+        (increment -- 4:9-4:16
+          (name count 4:9-4:14))))))
+)dump"},
     {"main :: function() int {\n    if a { } else if value := find() { } else { }\n    while { break }\n    outer: while ready { continue outer }\n    for index, &mutable item in items { }\n    for value in 0 ..< 10 by 2 { }\n    for _ in 1 ..= 3 { }\n    defer { }\n    { }\n    emit test.happened(3)\n    return 1, 2\n}", R"dump((module 1:1-12:2
   (function 1:1-12:2
     (name main 1:1-1:5)

@@ -48,6 +48,7 @@ struct oracle_report_t
 {
     oracle_check_t check;
     uint32_t code;                                // the diagnostic's, for `diagnostic`
+    uint32_t errors;                              // for `diagnostic`, the errors the compile gave, the code's among them
     bool pressure_limited;                        // E9909 at a pressure function, which passes
     pyco_script::ir::trap_t trap;                 // the O0 run's trap, `none` when it returned
     uint64_t steps;                               // the O0 run's

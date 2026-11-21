@@ -1754,16 +1754,21 @@ namespace pyco_script
         }
 
         // Whether the statement ends after the `++` or `--` at the current token: the increment is then the statement's
-        // own (04), and anywhere else it is E0415. A C-style `for`'s step (E0411) ends at the body's `{`.
+        // own (04), and anywhere else it is E0415. A line break ends it whatever follows, a block statement's `{` on
+        // the next line included (01, AQ371); a C-style `for`'s step (E0411) ends at the body's `{` on its own line.
         static bool _increment_ends_statement(const _parser_t *parser)
         {
             const token_t &next = parser->tokens[parser->at + 1];
             token_kind_t after = kind(next);
+            if (next.flags & TOKEN_LINE_BREAK_BEFORE)
+            {
+                return true;
+            }
             if (after == token_kind_t::left_brace)
             {
                 return parser->header == parser->brackets + 1;
             }
-            return after == token_kind_t::end || after == token_kind_t::right_brace || after == token_kind_t::semicolon || (next.flags & TOKEN_LINE_BREAK_BEFORE);
+            return after == token_kind_t::end || after == token_kind_t::right_brace || after == token_kind_t::semicolon;
         }
 
         // `++` or `--` after an operand where a value is used (E0415), from `first_token` through the operator: read as

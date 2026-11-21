@@ -147,7 +147,7 @@ for preset in debug dev release sanitize debug-switch fuzz; do
         if [ -n "$carried" ]; then
             echo "  $suite: $carried"
             if [ -n "${PRESETS_STORE:-}" ]; then
-                python3 -I tools/verification/presets_carry.py record "$PRESETS_STORE" "build/$preset" "$preset" "$suite" passed "$(echo "$carried" | sed -E 's/^CARRIED from (.*) \(alike.*$/\1/')" --case-times ${extra[@]+"${extra[@]}"}
+                python3 -I tools/verification/presets_carry.py record-carried "$PRESETS_STORE" "$PRESETS_CARRY" "build/$preset" "$preset" "$suite" "$(echo "$carried" | sed -E 's/^CARRIED from (.*) \(alike.*$/\1/')" --case-times ${extra[@]+"${extra[@]}"}
             fi
             continue
         fi
@@ -178,8 +178,13 @@ for preset in debug dev release sanitize debug-switch fuzz; do
         echo "  ctest left out $(left_out "$preset" "$whole" "$regex") entries, the whole runs of suites run above"
         continue
     fi
-    grep -E "the generator.s census|slowest|hang bound" "$LOGS/$preset-generator.log" | head -4 | cut -c1-400 | sed "s/^/  generator: /"
-    grep -E "dispatches by|rows of|refusal sweep|stack from|fib\(30\)|float environment" "$LOGS/$preset-vm.log" | sed 's/^/  vm: /'
+    # A carried suite wrote no log this run; its figures are its carrying run's.
+    if [ -f "$LOGS/$preset-generator.log" ]; then
+        grep -E "the generator.s census|slowest|hang bound" "$LOGS/$preset-generator.log" | head -4 | cut -c1-400 | sed "s/^/  generator: /"
+    fi
+    if [ -f "$LOGS/$preset-vm.log" ]; then
+        grep -E "dispatches by|rows of|refusal sweep|stack from|fib\(30\)|float environment" "$LOGS/$preset-vm.log" | sed 's/^/  vm: /'
+    fi
     stack=$(perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 600 lldb --batch -o "process launch -X false" -k "bt 6" -k quit -- "build/$preset/bin/pyco-script-semantic-tests" checker_stack_at_the_nesting_limit < /dev/null 2>&1 | grep -iE 'stack|bytes|stop reason' | grep -v '^(lldb)\|Process' | head -3 | tr '\n' ' ')
     echo "  stack: $stack"
     stack=$(perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 600 lldb --batch -o "process launch -X false" -k "bt 6" -k quit -- "build/$preset/bin/pyco-script-ir-tests" builder_stack_at_the_nesting_limit < /dev/null 2>&1 | grep -iE 'stack|bytes|stop reason' | grep -v '^(lldb)\|Process' | head -3 | tr '\n' ' ')

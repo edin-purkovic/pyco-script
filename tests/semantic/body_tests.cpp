@@ -368,6 +368,8 @@ void bodies_go_on_past_what_m3_lacks(test::context_t *context)
         // beside a construct still unsupported.
         {"f :: function() {\n    table := [int: float]\n    step := function(int) int\n}\n", "function_values", "E0607 main.pyco:2 `int`\nE0607 main.pyco:2 `float`\n"},
         {"f :: function() {\n    step := function(int) int\n}\n", "function_values", ""},
+        // What `await` takes is a call, checked with no expected type, so its arguments' own errors are found (B82).
+        {"fetch :: function(at int) int {\n    return at\n}\n\nf :: function() {\n    value := await fetch(missing)\n}\n", "coroutines", "E0202 main.pyco:6 `missing`\n"},
         // A result as a type argument goes by `generics` (08's forms are 005/04's, their rows in optional_tests.cpp).
         {"square :: function(value int) int {\n    return value * value\n}\n\nf :: function() int {\n    return square[int or problem](2)\n}\n", "generics", ""},
         // The earliest construct, a body's before a later definition's.

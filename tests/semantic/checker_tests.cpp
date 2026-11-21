@@ -740,6 +740,9 @@ void unsupported_compilations_report_what_they_check(test::context_t *context)
         // builds, are type_definition_tests.cpp's.
         {"shape :: interface { area :: function() int }\nORIGIN :: shape", "interfaces", "E0207 2 `ORIGIN`\n"},
         {"X :: [\"a\": 1] + [\"b\": 2]\nshape :: interface { area :: function() int }", "interfaces", "E0302 1 `[\"a\": 1] + [\"b\": 2]`\n"},
+        // An unused untyped float takes no default type where a construct was skipped, since a use may stand unseen
+        // there: a missed diagnostic is allowed, a false one is not (05 R6, C4; S18).
+        {"UNUSED :: 1e40\nshape :: interface { area :: function() int }", "interfaces", ""},
     };
     uint32_t rows = 0;
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(ORDERS); index++)

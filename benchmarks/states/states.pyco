@@ -1,0 +1,98 @@
+# Entities stepped through states (plans/005-data 12 R2), the one kernel for what stages 02 to 04 built: 1,000
+# entities, each a struct holding an enum with payloads, n rounds of a mutable method that takes its state apart by
+# `match` and returns a result, a step that fails at a blocked cell; the round's caller passes a failure up by `try`
+# from a function of its own and takes the result apart by `match`, and an optional names each entity's target, looked
+# up with `if target := ...`. FNV-1a over every entity's position and state's tag and the round's totals at the end.
+# The C++ references are in states.cpp.
+
+phase :: enum { idle, moving(speed int), waiting(ticks int), done }
+
+fault :: enum { blocked(at int) }
+
+entity :: struct { id int, position int, phase phase }
+
+# A target for one entity in three, none for the rest.
+target_of :: function(id int) ?int {
+    if id % 3 == 0 {
+        return id % 50 + 20
+    }
+    return none
+}
+
+# One step: the distance moved, or a failure where a moving entity lands on a blocked cell.
+entity.step :: mutable function(goal int) int or fault {
+    match this.phase {
+        .idle => {
+            this.phase = phase.moving(this.id % 4 + 1)
+            return 0
+        }
+        .moving(speed) => {
+            this.position += speed
+            if this.position % 97 == 0 {
+                fail fault.blocked(this.position)
+            }
+            if this.position >= goal {
+                this.phase = phase.waiting(this.id % 3 + 1)
+            }
+            return speed
+        }
+        .waiting(ticks) => {
+            this.phase = if ticks > 1 then phase.waiting(ticks - 1) else phase.done
+            return 0
+        }
+        .done => {
+            this.phase = phase.idle
+            this.position = 0
+            return 0
+        }
+    }
+}
+
+advance :: function(&mutable item entity) int or fault {
+    goal := 60
+    if target := target_of(item.id) {
+        goal = target
+    }
+    moved := try item.step(goal)
+    return moved * 2
+}
+
+tag_of :: function(state phase) uint32 {
+    return match state {
+        .idle => uint32(0)
+        .moving(speed) => uint32(1 + speed * 4)
+        .waiting(ticks) => uint32(2 + ticks * 4)
+        .done => uint32(3)
+    }
+}
+
+export states :: function(rounds int) uint32 {
+    items := []entity{}
+    for id in 0 ..< 1000 {
+        items.push(entity { .id = id, .position = id % 90, .phase = phase.idle })
+    }
+    moved := 0
+    blocked := 0
+    for _ in 0 ..< rounds {
+        for index in 0 ..< items.length() {
+            match advance(&mutable items[index]) {
+                .ok(distance) => moved += distance
+                .failed(problem) => {
+                    match problem {
+                        .blocked(at) => {
+                            blocked += 1
+                            items[index].position = at + 1
+                        }
+                    }
+                }
+            }
+        }
+    }
+    h := uint32(2166136261)
+    for index in 0 ..< items.length() {
+        h = wrapping_mul(h ^ uint32(items[index].position), uint32(16777619))
+        h = wrapping_mul(h ^ tag_of(items[index].phase), uint32(16777619))
+    }
+    h = wrapping_mul(h ^ uint32(moved), uint32(16777619))
+    return wrapping_mul(h ^ uint32(blocked), uint32(16777619))
+}

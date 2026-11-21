@@ -193,6 +193,13 @@ if [ "${mode#checks+rows:}" != "$mode" ]; then
     set -- "rows:${mode#checks+rows:}" "${@:2}"
 fi
 say "RUN BEGINS: $TITLE: the preflight, then the checks (debug and sanitize)$([ $with_table = yes ] && echo ' with the table, then the other presets'); this log; table options: ${*:-none}; crash reports (ours) before: $(ours)"
+# AQ360: a sanitize object holds its tree's root, so a store's sanitize suites carry only to a tree whose root has
+# carry.py's fixed length (AQ76), as `carry.py root` makes one. Said at the start, where it can still be fixed.
+root_length=$(python3 -I -c 'import os, sys; print(len(os.path.realpath(sys.argv[1])))' "$TREE")
+fixed_length=$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import carry; print(carry.ROOT_LENGTH)' "$TOOLS")
+if [ -n "${PRESETS_CARRY:-}" ] && [ "$root_length" != "$fixed_length" ]; then
+    say "PRESETS_CARRY: this tree's root is $root_length characters, not carry.py's $fixed_length (AQ76), so no sanitize suite can carry: make the tree by \`carry.py root\` (AQ360)"
+fi
 # The preflight first, in a second (004-01b: the gate ran four minutes before a preflight that failed): the column check
 # and every row's edit applying once, by the harness's own rows file.
 mkdir -p $V/preflight

@@ -6,7 +6,9 @@ time, listing the directory at run time (`test::list_files`), so a file added ru
 binary. This file is not one.
 
 - **One program a file,** as the fuzz prints it between `--- the program` and `---`: main.pyco's text, then each
-  module's after a line `# file: m_<k>.pyco`, which is no part of either file.
+  module's after a line `# file: m_<k>.pyco`, which is no part of either file; then each pressure function's name
+  on a line `# pressure: <name>` after the last file (005/11 AQ363), since the oracle passes E9909 at a pressure
+  function alone and a program read back without those names would be judged otherwise.
 - **Or one folded twin a file** (plans/003 10 R15), as the fuzz prints a `twins` failure between `--- the twins` and
   `---`: its side program after a line `# twins: T`, under which replay judges the side pair (`judge_twin`), not a
   plain program, so its folded X is held to the run.

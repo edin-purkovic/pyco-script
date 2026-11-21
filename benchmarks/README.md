@@ -10,7 +10,7 @@ gets.
 
 - **ctest** runs each benchmark at its ctest size on every preset. Each result is checked against both references and
   against the value checked in. A time is never checked. The entries are `pyco-script-benchmark-<name>`,
-  `pyco-script-benchmark-boundary` and `pyco-script-benchmark-self-test`.
+  `pyco-script-benchmark-boundary`, `pyco-script-benchmark-compile` and `pyco-script-benchmark-self-test`.
 - **The table:** `build/release/bin/pyco-script-benchmark-tests --benchmark`, on the `release` preset, with nothing else
   on the machine. It runs every benchmark at its full size and prints a header (the machine, the OS, the compiler, the
   build, the VM's dispatch, the load), then one line for each benchmark. Each line gives the times, the least and the
@@ -79,6 +79,17 @@ arguments' checks:
 
 The note of a stage that measures sets the three side by side.
 
+## The costs beside the kernels
+
+- **Compile time** (plans/005-data 12 R7): `the_compile_is_timed` compiles every program of the set at O0 and
+  optimized, as the runner compiles it, a compiler made once a program as a host keeps one, and with `--benchmark`
+  prints a line for each program with its bytes and the two levels' times, the least and the median of 5
+  measurements, then the set's bytes a millisecond at each level from each program's least time. M4a's figures are
+  the first; ctest checks only that every program compiles at both levels.
+- **A step budget's cost is not measured:** the VM counts steps with a budget or without one (003/11's reading), so
+  the two times would be the same code's and their difference noise. What the budget costs is the `step` row: one
+  at each back edge and each call, one of the four sums' six instructions an element, M6's to weigh.
+
 ## The set
 
 | benchmark | entry | full size | ctest size, its result | second size, its result |
@@ -94,7 +105,7 @@ The note of a stage that measures sets the three side by side.
 | a string appended to, `counted/` | `appended(n int) int` | 40000000 | 1000, 1000 | 500, 500 |
 | a string passed down four calls | `passed(n int) int` | 9000000 | 1000, 3000 | 500, 1500 |
 | a call of K string locals, K = 0, 1, 4 | `calls_K(n int) int` | 15000000 | 1000, 1000 | 500, 500 |
-| a call of 16 string locals | `calls_16(n int) int` | 9000000 | 1000, 1000 | 500, 500 |
+| a call of 16 string locals | `calls_16(n int) int` | 15000000 | 1000, 1000 | 500, 500 |
 | 1000 ints summed by index, `arrays/` | `sum_index(n int) int` | 120000 | 20, 19980 | 10, 9990 |
 | 1000 ints summed by `for` | `sum_for(n int) int` | 120000 | 20, 19980 | 10, 9990 |
 | 1000 ints pushed from empty | `pushed(n int) int` | 20000 | 20, 20190 | 10, 10045 |
@@ -104,8 +115,14 @@ The note of a stage that measures sets the three side by side.
 | a nested default at the inline bytes, `constants/` | `copied_under(n int) int` | 700000 | 20, 210 | 10, 55 |
 | a nested default past them | `copied_over(n int) int` | 200000 | 20, 210 | 10, 55 |
 | 10,000 particles moved, `vec3` | `particles(steps int) uint32` | 2000 | 4, 941628277 | 2, 2892580877 |
-| `m * v`, a `mat4` times 1,000 `vec4`s, `matrices/` | `transforms(rounds int) uint32` | 3000 | 4, 2157707845 | 2, 3449553477 |
-| `m * r`, 100 `mat4`s times one | `compositions(rounds int) uint32` | 21000 | 4, 129708389 | 2, 1681600869 |
+| `m * v`, a `mat4` times 1,000 `vec4`s, `matrices/` | `transforms(rounds int) uint32` | 11000 | 4, 2157707845 | 2, 3449553477 |
+| `m * r`, 100 `mat4`s times one | `compositions(rounds int) uint32` | 35000 | 4, 129708389 | 2, 1681600869 |
+| 64 bodies' n-body steps, `vec3` and `math.sqrt` | `nbody(steps int) uint32` | 2200 | 4, 3489524275 | 2, 2534046579 |
+| a word count into a `[string: int]` | `words(n int) uint32` | 230000 | 100, 4130638859 | 50, 333478230 |
+| structs heap-sorted by a key, `sorted/` | `sorted_structs(n int) uint32` | 220000 | 100, 1586736692 | 50, 2442673782 |
+| keys sorted by `sort()` | `sorted_keys(n int) uint32` | 220000 | 100, 3265865914 | 50, 3521170469 |
+| strings built by interpolation and `strings` | `built(n int) uint32` | 80000 | 100, 2120311223 | 50, 3552820392 |
+| 1,000 entities through an enum's states | `states(rounds int) uint32` | 2700 | 4, 3458304882 | 2, 806186045 |
 
 - **Full sizes:** each is the least at which the plain C++ reference takes 10 ms or more and Pyco Script optimized 1 s
   or less, on `release` at 11-1 (Apple M4 Pro). The auditor's preview sizes were the start, and five were raised: tak
@@ -113,8 +130,8 @@ The note of a stage that measures sets the three side by side.
 - **A counted value's kernels** (plans/005-data 06 R26), `counted/counted.pyco` and `arrays/arrays.pyco`, each program
   read by several rows: stage 05's R19 kernels and R7's array kernels on the shipped VM, so every baseline guards a
   counted value. The counted kernels' sizes are from the shipped VM's figures (`snapshots/005-05-measure/run_vm.log`,
-  06-1b), calls_16's at 9000000, where C++ takes about 6 ms, since 10 ms would take Pyco Script past 1 s; the array
-  kernels' from R7's design figures, until a stage's run alone measures the shipped VM's. R7's fifth kernel, a walk by
+  06-1b), calls_16's set again at 12-1 (below); the array kernels' from R7's design figures, the four sums past 100x
+  until M6. R7's fifth kernel, a walk by
   `for &mutable`, waits for element references (06-3). The four `calls_K` share one C++ reference, as do `sum_index`
   and `sum_for`.
 - **The constants kernels** (plans/005-data 06 R36), `constants/constants.pyco`: a nested default copied whole a
@@ -131,8 +148,35 @@ The note of a stage that measures sets the three side by side.
   a `mat4` times each of 1,000 `vec4`s, and `m * r`, each of 100 `mat4`s times one turn, n rounds, each product
   summed into a `vec4` (two columns to a sum for `m * r`), then FNV-1a over the sums' bits. The C++ references sum
   each product's components in 15's order. Sized by the rule above from Q6's C++ figures, 3.39 ms for a million
-  `m * v` and 1.17 ms for 250,000 `m * r` (`snapshots/005-08-1-plan.md`), so 3,000 and 21,000 rounds, until a stage's
-  run alone measures them. Their ctest results are the implementor's run of the references at 08-2.
+  `m * v` and 1.17 ms for 250,000 `m * r` (`snapshots/005-08-1-plan.md`), so 3,000 and 21,000 rounds, set again at
+  12-1 (below). Their ctest results are the implementor's run of the references at 08-2.
+- **W13's kernels** (plans/005-data 12 R2), each in a directory of its own, `sorted/` two kernels:
+  - `nbody`: 64 bodies, each a position, a velocity and a mass, every pair's pull by `vec3` arithmetic, `math.dot`
+    and `math.sqrt` in `float32` with a softening, then every position moved; FNV-1a over the positions' bits.
+  - `words`: a text of n words of two syllables built by `+=`, split at its spaces, each word counted into a
+    `[string: int]` by a lookup and an insert, then FNV-1a over the map in insertion order, each key's length and
+    bytes and its count.
+  - `sorted_structs`: n entries of a key drawn by a linear congruential generator and their index, sorted in place by
+    a heap sort written in Pyco Script, with no recursion and no second array (a struct is not ordered, and `sort_by`
+    is M4b's); `sorted_keys`: the keys alone, an `[]int`, sorted by the built-in `sort()`.
+  - `built`: for each of n records, a label by interpolation with a zero-padded width, the score in hex, the score
+    padded by `strings.pad_left`, the three joined by `strings.join`, and the padded score read back by
+    `strings.parse_int`.
+  - `states`: 1,000 entities holding an enum with payloads, stepped by a mutable method that takes the state apart by
+    `match` and returns a result, its failure passed up by `try`, each entity's target an optional.
+
+  Their references are of the library's design (12 R3), with no standard container or string: a string a counted
+  heap block (`runner/counted_text.h`), grown by doubling from 8 while it has one holder, a block of exactly its
+  length where a call makes it whole, its digits written and read by a loop, never `snprintf` or `strtol`; the map
+  the library's (its entries in insertion order with their stored hashes, an index of twice the entries' room probed
+  linearly, its room doubled from 4, rapidhash's construction as `core::hash_bytes` writes it); `sorted_structs`'s the
+  same heap sort; `sorted_keys`'s the library's bottom-up merge sort. Each result is equal bit for bit in Pyco Script
+  and both references, floats included.
+- **Sizes set at 12-1** (plans/005-data 12 R1): by the rule above from one results-only first run of
+  `--benchmark` on release (2026-11-21, load 2.6): the six new kernels, and `calls_16` (C++ 6.70 ms at 9,000,000),
+  `transforms` (3.22 ms at 3,000) and `compositions` (6.72 ms at 21,000), which the baseline warned of. `calls_0`,
+  `calls_4` and `pushed` were within the floors already (11.18, 11.19 and 11.68 ms). The four sums stay past 100x
+  until M6.
 - **The ctest sizes' results** are the auditor's run of the references, and the runner checks them against the
   references at every run.
 - **The second size** gives another result, so a reference folded on a constant input is found as a result, not by

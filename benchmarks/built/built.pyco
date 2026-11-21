@@ -1,0 +1,22 @@
+# Strings built as a game's UI or its log builds them (plans/005-data 12 R2): for each of n records, a label by
+# interpolation with a zero-padded width, the score in hex, the score padded to six digits by `strings.pad_left`, the
+# three joined by `strings.join`, and the padded score read back by `strings.parse_int`; FNV-1a over each line's
+# length and the number read. Many short strings, each made and released in its round. The C++ references are in
+# built.cpp.
+
+import strings
+
+export built :: function(n int) uint32 {
+    h := uint32(2166136261)
+    for index in 0 ..< n {
+        score := index * 37 % 100000
+        label := "p{index % 1000:04}"
+        hex := "{score:x}"
+        padded := strings.pad_left("{score}", 6, '0')
+        line := strings.join([label, hex, padded], "|")
+        read := strings.parse_int[int](padded) ?? -1
+        h = wrapping_mul(h ^ uint32(line.length()), uint32(16777619))
+        h = wrapping_mul(h ^ uint32(read), uint32(16777619))
+    }
+    return h
+}

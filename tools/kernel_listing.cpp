@@ -61,7 +61,9 @@ namespace
         }
         else
         {
-            printf("pyco-script-kernel-listing: %s did not compile (%u)\n", path, static_cast<uint32_t>(status));
+            // Its diagnostics, so a kernel that does not compile says why.
+            text_t diagnostics = compiler != nullptr ? diagnostics_text(compiler) : text_t{};
+            printf("pyco-script-kernel-listing: %s did not compile (%u): %.*s\n", path, static_cast<uint32_t>(status), static_cast<int>(diagnostics.length), diagnostics.data);
         }
         destroy(program);
         destroy(compiler);

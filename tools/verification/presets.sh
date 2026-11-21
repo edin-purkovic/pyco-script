@@ -49,6 +49,31 @@ ctest_summary() {
     grep -E '^ *[0-9]+/[0-9]+ Test +#[0-9]+: .*\*\*\*|^[0-9]+% tests passed|^[[:space:]]+[0-9]+ - .* \([A-Za-z ]+\)$' "$1" | tr '\n' ' '
 }
 
+# ctest's entries of a preset, `-R <include>` (none: every one) and `-E <exclude>`, into <preset>-ctest.log, each entry
+# whose program and inputs are its stored passed run's carried and left out (AQ360, ctest_carry.py), the rest run; the
+# store given the run's passed entries and the carried ones. When every entry carries, no ctest runs, and its line says
+# so in the form verify.sh reads.
+ctest_run() {
+    local preset=$1 include=$2 exclude=$3 lines="" carried="" all
+    if [ -n "${PRESETS_CARRY:-}" ]; then
+        lines=$(python3 -I tools/verification/ctest_carry.py check "$PRESETS_CARRY" "build/$preset" "$preset" "$include" "$exclude")
+        carried=$(echo "$lines" | sed -n 's/^exclude //p')
+        echo "  ctest carried $(echo "$lines" | grep -c '^carried ') entries (AQ360); runs: $(echo "$lines" | grep '^runs ' | sed 's/^runs //' | tr '\n' ';')"
+    fi
+    all=$exclude
+    [ -n "$carried" ] && all="($exclude)|($carried)"
+    # Every entry carried only when the check ran to its end (its `exclude` line) and carried one at least, so a check
+    # that failed runs every entry.
+    if echo "$lines" | grep -q '^exclude ^' && ! echo "$lines" | grep -q '^runs '; then
+        printf '100%% tests passed, 0 tests failed out of 0\nevery entry carried (AQ360)\n' > "$LOGS/$preset-ctest.log"
+    else
+        ctest --preset "$preset" ${include:+-R "$include"} -E "$all" --output-on-failure > "$LOGS/$preset-ctest.log" 2>&1
+    fi
+    if [ -n "${PRESETS_STORE:-}" ]; then
+        echo "$lines" | python3 -I tools/verification/ctest_carry.py record "$PRESETS_STORE" "build/$preset" "$preset" "$include" "$exclude" "$LOGS/$preset-ctest.log" "$TITLE"
+    fi
+}
+
 reap() {
     path="$PWD/$1"
     left=$(pgrep -f "^$path" | wc -l | tr -d ' ')
@@ -112,7 +137,14 @@ for preset in debug dev release sanitize debug-switch fuzz; do
         echo "  the suites linking vm::run: $suites"
     fi
     for suite in $suites; do
-        if [ -n "${PRESETS_CARRY:-}" ] && carried=$(python3 -I tools/verification/presets_carry.py check "$PRESETS_CARRY" "build/$preset" "$preset" "$suite" --case-times ${extra[@]+"${extra[@]}"}); then
+        # A suite the store does not carry says why, the first field that differed (AQ360: sanitize's suites ran at
+        # 005-11-2c, every object differing by its tree's root, and the log said nothing).
+        carried=""
+        if [ -n "${PRESETS_CARRY:-}" ] && ! carried=$(python3 -I tools/verification/presets_carry.py check "$PRESETS_CARRY" "build/$preset" "$preset" "$suite" --case-times ${extra[@]+"${extra[@]}"}); then
+            echo "  $suite: not carried: $carried"
+            carried=""
+        fi
+        if [ -n "$carried" ]; then
             echo "  $suite: $carried"
             if [ -n "${PRESETS_STORE:-}" ]; then
                 python3 -I tools/verification/presets_carry.py record "$PRESETS_STORE" "build/$preset" "$preset" "$suite" passed "$(echo "$carried" | sed -E 's/^CARRIED from (.*) \(alike.*$/\1/')" --case-times ${extra[@]+"${extra[@]}"}
@@ -141,7 +173,7 @@ for preset in debug dev release sanitize debug-switch fuzz; do
     whole="^pyco-script-($(echo $suites | tr ' ' '|'))-tests\$"
     if [ -n "${SUITES:-}" ] || [ "$preset" = "debug-switch" ]; then
         for binary in build/$preset/bin/pyco-script-*-tests; do reap "$binary"; done
-        ctest --preset "$preset" -R "$regex" -E "$whole" --output-on-failure > "$LOGS/$preset-ctest.log" 2>&1
+        ctest_run "$preset" "$regex" "$whole"
         echo "  ctest: $(ctest_summary "$LOGS/$preset-ctest.log")"
         echo "  ctest left out $(left_out "$preset" "$whole" "$regex") entries, the whole runs of suites run above"
         continue
@@ -157,7 +189,7 @@ for preset in debug dev release sanitize debug-switch fuzz; do
     stack=$(perl -e 'setpgrp(0, 0); alarm shift; exec @ARGV' 600 lldb --batch -o "process launch -X false" -k "bt 6" -k quit -- "build/$preset/bin/pyco-script-codegen-tests" codegen_stack_at_the_nesting_limit < /dev/null 2>&1 | grep -iE 'stack|bytes|stop reason|FAIL' | grep -v '^(lldb)\|Process' | head -3 | tr '\n' ' ')
     echo "  codegen stack: $stack"
     for binary in build/$preset/bin/pyco-script-*-tests; do reap "$binary"; done
-    ctest --preset "$preset" -E "$whole" --output-on-failure > "$LOGS/$preset-ctest.log" 2>&1
+    ctest_run "$preset" "" "$whole"
     echo "  ctest: $(ctest_summary "$LOGS/$preset-ctest.log")"
     echo "  ctest left out $(left_out "$preset" "$whole" "") entries, the whole runs of suites run above"
 done

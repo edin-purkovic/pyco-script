@@ -1,0 +1,41 @@
+# W13's n-body step (plans/005-data 12 R2): 64 bodies, each a struct of a position, a velocity and a mass, n steps of
+# every pair's pull by `vec3` arithmetic and `math.sqrt`, in `float32`, then FNV-1a over every position's components'
+# bits, so each float is held to C++'s bits. Every constant is a binary fraction, so no literal rounds; the softening
+# keeps two bodies from meeting. The C++ references are in nbody.cpp.
+
+import math
+
+body :: struct { position vec3, velocity vec3, mass float }
+
+export nbody :: function(steps int) uint32 {
+    bodies := []body{}
+    for index in 0 ..< 64 {
+        position := vec3(float(index % 8) * 1.5, float(index / 8) * 1.25, float(index % 5) * 0.5)
+        velocity := vec3(float(index % 3) * 0.0625, float(index % 7) * -0.03125, 0.0)
+        bodies.push(body { .position = position, .velocity = velocity, .mass = 1.0 + float(index % 4) * 0.25 })
+    }
+    dt := float(0.0078125)
+    for _ in 0 ..< steps {
+        for i in 0 ..< bodies.length() {
+            for j in i + 1 ..< bodies.length() {
+                d := bodies[i].position - bodies[j].position
+                squared := math.dot(d, d) + 0.015625
+                distance := math.sqrt(squared)
+                magnitude := dt / (squared * distance)
+                bodies[i].velocity -= d * (bodies[j].mass * magnitude)
+                bodies[j].velocity += d * (bodies[i].mass * magnitude)
+            }
+        }
+        for index in 0 ..< bodies.length() {
+            bodies[index].position += bodies[index].velocity * dt
+        }
+    }
+    h := uint32(2166136261)
+    for index in 0 ..< bodies.length() {
+        position := bodies[index].position
+        h = wrapping_mul(h ^ bit_cast[uint32](position.x), uint32(16777619))
+        h = wrapping_mul(h ^ bit_cast[uint32](position.y), uint32(16777619))
+        h = wrapping_mul(h ^ bit_cast[uint32](position.z), uint32(16777619))
+    }
+    return h
+}

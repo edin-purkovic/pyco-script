@@ -210,6 +210,20 @@ namespace benchmarks
     bool transforms_checked(const int32_t *arguments, uint64_t *result);
     uint64_t compositions(const int32_t *arguments);
     bool compositions_checked(const int32_t *arguments, uint64_t *result);
+    // W13's kernels (plans/005-data 12 R2, each in benchmarks/<name>/): 64 bodies' n-body steps, a word count into a
+    // map, two sorts, strings built by the `strings` module, and entities stepped through an enum's states.
+    uint64_t nbody(const int32_t *arguments);
+    bool nbody_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t words(const int32_t *arguments);
+    bool words_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t sorted_structs(const int32_t *arguments);
+    bool sorted_structs_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t sorted_keys(const int32_t *arguments);
+    bool sorted_keys_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t built(const int32_t *arguments);
+    bool built_checked(const int32_t *arguments, uint64_t *result);
+    uint64_t states(const int32_t *arguments);
+    bool states_checked(const int32_t *arguments, uint64_t *result);
 
     // The self-test's references (runner/fixtures.cpp): one that gives its input, and one folded on a constant.
     uint64_t identity(const int32_t *arguments);

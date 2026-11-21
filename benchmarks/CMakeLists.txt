@@ -24,6 +24,11 @@ add_library(pyco-script-benchmark-objects OBJECT
     constants/constants.cpp
     particles/particles.cpp
     matrices/matrices.cpp
+    nbody/nbody.cpp
+    words/words.cpp
+    sorted/sorted.cpp
+    built/built.cpp
+    states/states.cpp
     boundary/boundary.cpp)
 target_include_directories(pyco-script-benchmark-objects PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}/tests")
 target_link_libraries(pyco-script-benchmark-objects PRIVATE pyco_script)
@@ -83,13 +88,15 @@ if(TARGET pyco-script-switch)
 endif()
 
 # One ctest entry for each benchmark, so a failing one is named by its entry.
-foreach(name fib fib_iterative tak loops primes collatz hash mandelbrot appended passed calls_0 calls_1 calls_4 calls_16 sum_index sum_for pushed sieve fixed_index fixed_for copied_under copied_over particles transforms compositions)
+foreach(name fib fib_iterative tak loops primes collatz hash mandelbrot appended passed calls_0 calls_1 calls_4 calls_16 sum_index sum_for pushed sieve fixed_index fixed_for copied_under copied_over particles transforms compositions
+        nbody words sorted_structs sorted_keys built states)
     add_test(NAME pyco-script-benchmark-${name} COMMAND pyco-script-benchmark-tests ${name}_is_benchmarked)
     if(TARGET pyco-script-switch)
         add_test(NAME pyco-script-benchmark-switch-${name} COMMAND pyco-script-benchmark-tests-switch ${name}_is_benchmarked)
     endif()
 endforeach()
 add_test(NAME pyco-script-benchmark-boundary COMMAND pyco-script-benchmark-tests the_boundary_is_timed)
+add_test(NAME pyco-script-benchmark-compile COMMAND pyco-script-benchmark-tests the_compile_is_timed)
 add_test(NAME pyco-script-benchmark-self-test COMMAND pyco-script-benchmark-tests the_runner_reports_a_wrong_benchmark)
 
 # _execute on its 64-byte boundary in the runner the windows time (AQ340, tools/verification/dispatch_check.py

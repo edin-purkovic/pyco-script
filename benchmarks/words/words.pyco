@@ -1,0 +1,29 @@
+# A word count (plans/005-data 12 R2): a text of n words built in the program, each two of eleven syllables chosen by
+# the word's number, split at its spaces, each word counted into a `[string: int]`, then FNV-1a over the map in its
+# order, insertion order (09), each key's length and bytes and its count. The C++ references are in words.cpp.
+
+SYLLABLES :: ["ka", "lo", "mi", "nu", "pe", "ra", "si", "to", "ve", "xa", "zo"]
+
+export words :: function(n int) uint32 {
+    text := ""
+    for index in 0 ..< n {
+        if index > 0 {
+            text += " "
+        }
+        text += SYLLABLES[index * 7 % 11]
+        text += SYLLABLES[index * 3 % 11 * (index % 5) % 11]
+    }
+    counts := [string: int]{}
+    for word in text.split(" ") {
+        counts[word] = (counts[word] ?? 0) + 1
+    }
+    h := uint32(2166136261)
+    for key, count in counts {
+        h = wrapping_mul(h ^ uint32(key.length()), uint32(16777619))
+        for at in 0 ..< key.length() {
+            h = wrapping_mul(h ^ uint32(key.byte(at)), uint32(16777619))
+        }
+        h = wrapping_mul(h ^ uint32(count), uint32(16777619))
+    }
+    return h
+}

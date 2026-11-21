@@ -1,0 +1,73 @@
+# Sorts (plans/005-data 12 R2): n entries of a key drawn by a linear congruential generator and their index, sorted by
+# key two ways. `sorted_structs` sorts the structs in place by a heap sort written here, with no recursion and no second
+# array, as a game sorts what the language's `sort()` can't order (a struct is not ordered, and `sort_by` is M4b's);
+# `sorted_keys` sorts the keys alone, an `[]int`, by the built-in `sort()`. Each returns FNV-1a over its sorted keys
+# (and the structs' indices), so an order off by one pair is seen. The C++ references are in sorted.cpp.
+
+entry :: struct { key int, index int }
+
+# The next draw of the generator, and its key: the state's top 24 bits, below 100,000.
+next_state :: function(state uint32) uint32 {
+    return wrapping_add(wrapping_mul(state, uint32(1664525)), uint32(1013904223))
+}
+
+key_of :: function(state uint32) int {
+    return int(state >> 8) % 100000
+}
+
+# The entry at `start` moved down the heap of `items[0 ..< end]` until neither child's key is greater.
+sift_down :: function(&mutable items []entry, start int, end int) {
+    root := start
+    while root * 2 + 1 < end {
+        child := root * 2 + 1
+        if child + 1 < end && items[child].key < items[child + 1].key {
+            child += 1
+        }
+        if items[root].key >= items[child].key {
+            return
+        }
+        items.swap(root, child)
+        root = child
+    }
+}
+
+export sorted_structs :: function(n int) uint32 {
+    items := []entry{}
+    state := uint32(12345)
+    for index in 0 ..< n {
+        state = next_state(state)
+        items.push(entry { .key = key_of(state), .index = index })
+    }
+    start := items.length() / 2
+    while start > 0 {
+        start -= 1
+        sift_down(&mutable items, start, items.length())
+    }
+    end := items.length()
+    while end > 1 {
+        end -= 1
+        items.swap(0, end)
+        sift_down(&mutable items, 0, end)
+    }
+    h := uint32(2166136261)
+    for index in 0 ..< items.length() {
+        h = wrapping_mul(h ^ uint32(items[index].key), uint32(16777619))
+        h = wrapping_mul(h ^ uint32(items[index].index), uint32(16777619))
+    }
+    return h
+}
+
+export sorted_keys :: function(n int) uint32 {
+    keys := []int{}
+    state := uint32(12345)
+    for _ in 0 ..< n {
+        state = next_state(state)
+        keys.push(key_of(state))
+    }
+    keys.sort()
+    h := uint32(2166136261)
+    for index in 0 ..< keys.length() {
+        h = wrapping_mul(h ^ uint32(keys[index]), uint32(16777619))
+    }
+    return h
+}

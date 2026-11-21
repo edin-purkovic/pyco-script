@@ -163,7 +163,7 @@ namespace pyco_script
                    format == format_t::array_record_pop || format == format_t::array_split || format == format_t::fixed_record_at || format == format_t::fixed_record_put || format == format_t::fixed_fill || format == format_t::fixed_record_fill ||
                    format == format_t::array_call || format == format_t::fixed_method || format == format_t::array_insert || format == format_t::array_reserve ||
                    format == format_t::constant_address || format == format_t::element_at || format == format_t::map_method || format == format_t::vector ||
-                   format == format_t::math_call || format == format_t::integer_division;
+                   format == format_t::math_call || format == format_t::integer_division || format == format_t::function_make || format == format_t::function_make_captures;
         }
 
         static constexpr _pages_t _layout()
@@ -265,9 +265,9 @@ namespace pyco_script
             {
                 return 1;
             }
-            // A memory comparison's second word holds `c` and its record above it; abc's and abcd's hold their byte
-            // alone.
-            out[1] = fields.second_is_c ? (instruction.c | (instruction.word & fields.second & 0xFFFFFF00u)) : (fields.second_is_d ? instruction.d : instruction.word);
+            // A memory comparison's second word holds `c` and its record above it, `call_function`'s `d` and its
+            // signature above it (006/01 R1); abc's and abcd's hold their byte alone.
+            out[1] = fields.second_is_c ? (instruction.c | (instruction.word & fields.second & 0xFFFFFF00u)) : (fields.second_is_d ? (instruction.d | (instruction.word & fields.second & 0xFFFFFF00u)) : instruction.word);
             return 2;
         }
 
@@ -371,6 +371,12 @@ namespace pyco_script
             case format_t::element_at: // a reference made, its binding the `writes` table's
             case format_t::return_values:
             case format_t::call: // by its parameters' modes (`_pin_uses`)
+            case format_t::call_function: // likewise, by its signature's modes
+                return retains_t::none;
+            // A function value made: its function's index and its captures slot's address, no place's bytes copied; the
+            // captures slot pinned by the verifier's walk (006/01 R5).
+            case format_t::function_make:
+            case format_t::function_make_captures:
                 return retains_t::none;
             // A place zeroed, compared or filled from a constant: nothing of a referenced place's held; a constant's
             // cell is never pinned.
@@ -477,6 +483,7 @@ namespace pyco_script
             case array_method_t::index_of:
             case array_method_t::sort:
             case array_method_t::swap:
+            case array_method_t::sort_by: // its elements moved in place by its keys, which it only reads
                 return retains_t::none;
             }
             return retains_t::unlisted;
@@ -524,6 +531,7 @@ namespace pyco_script
                 case array_method_t::sort:
                 case array_method_t::reversed:
                 case array_method_t::swap:
+                case array_method_t::sort_by:
                     registers[0] = instruction.a;
                     return 1;
                 }
@@ -666,6 +674,20 @@ namespace pyco_script
                 }
                 registers->clobber = instruction.a;
                 break;
+            case format_t::call_function:
+                // As a call's, and `d`, its function value's reference, read after them; the captures' register a + b
+                // is the window's, which the call clobbers (006/01 R1).
+                for (uint32_t slot = 0; slot < instruction.b; slot++)
+                {
+                    registers->reads[registers->read_count++] = static_cast<uint8_t>(instruction.a + slot);
+                }
+                registers->reads[registers->read_count++] = instruction.d;
+                for (uint32_t slot = 0; slot < instruction.c; slot++)
+                {
+                    registers->writes[registers->write_count++] = static_cast<uint8_t>(instruction.a + slot);
+                }
+                registers->clobber = instruction.a;
+                break;
             case format_t::return_values:
                 for (uint32_t slot = 0; slot < instruction.b; slot++)
                 {
@@ -684,6 +706,7 @@ namespace pyco_script
             case format_t::frame_store:
             case format_t::memory_constant:
             case format_t::memory_zero:
+            case format_t::function_make:
                 registers->reads[registers->read_count++] = instruction.a;
                 break;
             case format_t::through_load:
@@ -693,6 +716,7 @@ namespace pyco_script
             case format_t::through_store:
             case format_t::memory_copy:
             case format_t::memory_case:
+            case format_t::function_make_captures:
                 registers->reads[registers->read_count++] = instruction.a;
                 registers->reads[registers->read_count++] = instruction.b;
                 break;
@@ -847,7 +871,7 @@ namespace pyco_script
                 {
                     registers->reads[registers->read_count++] = instruction.b;
                 }
-                if (instruction.opcode != opcode_t::fixed_sort && instruction.opcode != opcode_t::fixed_reversed)
+                if (instruction.opcode != opcode_t::fixed_sort && instruction.opcode != opcode_t::fixed_reversed && instruction.opcode != opcode_t::fixed_sort_by)
                 {
                     registers->reads[registers->read_count++] = instruction.c;
                 }
@@ -900,7 +924,7 @@ namespace pyco_script
                 .b = static_cast<uint8_t>(first >> 16),
                 .c = fields.second_is_c ? static_cast<uint8_t>(second) : (extended ? static_cast<uint8_t>(0) : static_cast<uint8_t>(first >> 24)),
                 .d = fields.second_is_d ? static_cast<uint8_t>(second) : static_cast<uint8_t>(0),
-                .word = fields.second_is_d ? 0 : (fields.second_is_c ? second & 0xFFFFFF00u : second),
+                .word = fields.second_is_c || fields.second_is_d ? second & 0xFFFFFF00u : second,
             };
             *words = fields.words;
             return true;

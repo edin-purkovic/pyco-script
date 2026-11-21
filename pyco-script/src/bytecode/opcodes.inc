@@ -620,14 +620,32 @@ PYCO_SCRIPT_OPCODE(vector_distance, vector, extended, float32, address, 0, none,
 // `matrix_determinant` a float32 written to a, of b's matrix. Extended, out of `_execute` (R18).
 PYCO_SCRIPT_OPCODE(matrix_math, vector, extended, none, address, 0, none, none, none, a, "a's place = the function in the second word's top byte of b's, c's and d's float, as it takes them")
 PYCO_SCRIPT_OPCODE(matrix_determinant, vector, extended, float32, address, 0, none, none, none, none, "a = determinant(b's matrix), the function in the second word's top byte")
+// A function value (plans/006-abstraction 01 R1, R5): a slot of a function record, its function's index and its
+// captures' address, made only by these rows into a frame's slot of its own (`a`, written whole), the function the
+// second word's index: `function_make` a module function's, or an inline function's that captures nothing, its
+// captures' address 0; `function_make_captures` an inline function's, its captures the slot `b` refers to, whose record
+// is its last parameter's. The verifier holds the function to the slot's signature and the captures to that parameter,
+// pins the captures slot from the make to the call that consumes the value, and lets no other row read the slot.
+PYCO_SCRIPT_OPCODE(function_make, function_make, extended, none, address, 0, none, none, none, a, "a's function value = the function the second word names, with no captures")
+PYCO_SCRIPT_OPCODE(function_make_captures, function_make_captures, extended, none, address, 0, none, none, none, a, "a's function value = the function the second word names, its captures b's slot")
+// `sort_by` (09, plans/006-abstraction 01 R13) on a fixed array: a's fixed array sorted stably by b's keys, an array of
+// its length the compiler filled by calling the key on each element in index order; it calls nothing, compares the
+// keys as `sort` compares their type, and moves the elements by the order found, spending a step for each element
+// before it starts, as `sort` does; keys of another length than the array's are `index_out_of_bounds`, which no
+// compiled program gives.
+PYCO_SCRIPT_OPCODE(fixed_sort_by, fixed_method, extended, none, address, TRAP_INDEX_OUT_OF_BOUNDS | TRAP_BUDGET_EXHAUSTED | TRAP_OUT_OF_MEMORY, none, none, none, a, "a's fixed array sorted, stably, by b's array of keys, trapping when their lengths differ")
 
 // Control (R4, 06 R5). `jump_table` is the IR's `switch`; `step` counts V14's step at a loop body's entry; `call`
 // checks the depth, then counts its step, then enters the callee with its window at register a, b arguments in, c
-// results back there; `return_values` gives its caller the b registers from a; `trap` raises the trap in a; `extended`
-// runs the extended page's row in c.
+// results back there; `call_function` is `call` through a function value (plans/006-abstraction 01 R1): the second
+// word's low byte `d` the register referring to its slot and the signature's index above it, the function's index and
+// its captures' address read from the slot, the captures' address written into register a + b, past the arguments, then
+// as `call`; `return_values` gives its caller the b registers from a; `trap` raises the trap in a; `extended` runs the
+// extended page's row in c.
 PYCO_SCRIPT_OPCODE(jump, jump, primary, none, none, 0, none, none, none, none, "jump by the offset")
 PYCO_SCRIPT_OPCODE(jump_table, switch_table, primary, none, integer, 0, none, none, none, none, "jump by the table's entry for a, or its default")
 PYCO_SCRIPT_OPCODE(call, call, primary, none, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY, none, none, none, none, "call the function the second word names, its window at a")
+PYCO_SCRIPT_OPCODE(call_function, call_function, primary, none, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY, none, none, none, none, "call the function value d refers to, its window at a, its captures' address into register a + b, of the signature above d")
 PYCO_SCRIPT_OPCODE(return_values, return_values, primary, none, none, 0, none, none, none, none, "return the b registers from a")
 PYCO_SCRIPT_OPCODE(step, step, primary, none, none, TRAP_BUDGET_EXHAUSTED, none, none, none, none, "count one step")
 PYCO_SCRIPT_OPCODE(trap, trap, primary, none, none, TRAP_ASSERTION_FAILED | TRAP_CONVERSION_OUT_OF_RANGE | TRAP_NONE_UNWRAPPED | TRAP_FAILURE_UNWRAPPED | TRAP_INVALID_STEP, none, none, none, none, "raise the trap in a")

@@ -107,3 +107,10 @@ void generating_field_paths_scales_linearly(pyco_script::test::context_t *contex
 
 // codegen/check_tests.cpp: R5's structural check against wrong code.
 void the_check_finds_wrong_code(pyco_script::test::context_t *context);
+
+// codegen/function_value_tests.cpp: function values below the checker (plans/006-abstraction 01 R14, AQ381).
+void function_values_lower_from_the_ir_as_they_run_there(pyco_script::test::context_t *context);
+void function_values_meet_the_limits_at_their_numbers(pyco_script::test::context_t *context);
+void the_ir_verifier_holds_the_captures_read_only(pyco_script::test::context_t *context);
+void a_write_back_through_a_function_value_runs_alike(pyco_script::test::context_t *context);
+void a_trap_inside_a_called_value_releases_its_frames(pyco_script::test::context_t *context);

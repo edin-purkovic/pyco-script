@@ -32,6 +32,64 @@ void struct_programs_run_as_the_evaluator_runs_them(test::context_t *context)
     }
 }
 
+void function_programs_run_as_the_evaluator_runs_them(test::context_t *context)
+{
+    // plans/006-abstraction 01 R1, R5: a module function's value made and called by its own frame, an inline function's
+    // value with captures passed to a function that calls it through its parameter, and a value with captures made
+    // again and called at every turn of a loop (AQ381), (40, 22, 9) on the VM, its stacks moved at every call among its
+    // runs (AQ379: the captures' address written past every hold), and on the evaluator alike.
+    const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 1000};
+    for (uint32_t debug = 0; debug < 2; debug++)
+    {
+        bytecode::verified_program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, FUNCTION_FUNCTIONS, 4, debug == 1, &program, &FUNCTION_MEMORY));
+        PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {}, limits, debug == 1 ? "the function value program with debug info" : "the function value program"));
+        // At a depth of 1 the first call through a value traps `stack_overflow`, and a budget of 4 steps runs out in
+        // the loop's calls, each counted before the call is made, alike on both.
+        PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {}, {.recursion_limit = 1, .step_budget = 1000}, "the function value program at a depth of 1"));
+        PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {}, {.recursion_limit = 64, .step_budget = 4}, "the function value program at 4 steps"));
+        evaluator::outcome_t deep = {.allocator = context->allocator};
+        PYCO_SCRIPT_CHECK(context, evaluator::run(bytecode::program(&program), 0, {}, {.recursion_limit = 1, .step_budget = 1000}, &deep, evaluator::mode_t::checking) == evaluator::ran_t::ran && deep.trap == bytecode::trap_t::stack_overflow);
+        evaluator::destroy(&deep);
+        evaluator::outcome_t outcome = {.allocator = context->allocator};
+        evaluator::ran_t ran = evaluator::run(bytecode::program(&program), 0, {}, limits, &outcome, evaluator::mode_t::checking);
+        const uint64_t expected[] = {40, 22, 9};
+        bool returned = ran == evaluator::ran_t::ran && outcome.trap == bytecode::trap_t::none && outcome.results.count == 3;
+        for (uint32_t index = 0; index < 3 && returned; index++)
+        {
+            returned = outcome.results.data[index] == expected[index];
+        }
+        if (!returned)
+        {
+            printf("the function value program: ran %u, trap %u, %u results, broken %u\n", static_cast<uint32_t>(ran), static_cast<uint32_t>(outcome.trap), outcome.results.count, static_cast<uint32_t>(outcome.broken));
+        }
+        PYCO_SCRIPT_CHECK(context, returned);
+        evaluator::destroy(&outcome);
+        bytecode::destroy(&program);
+    }
+}
+
+void sort_by_programs_run_as_the_evaluator_runs_them(test::context_t *context)
+{
+    // plans/006-abstraction 01 R13: a dynamic and a fixed array each sorted by a keys' array by core's one routine,
+    // (20, 10, 20) on the VM and on the evaluator alike.
+    const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 1000};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, SORT_BY_FUNCTIONS, 1, false, &program, &SORT_BY_MEMORY));
+    PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {}, limits, "the sort_by program"));
+    evaluator::outcome_t outcome = {.allocator = context->allocator};
+    evaluator::ran_t ran = evaluator::run(bytecode::program(&program), 0, {}, limits, &outcome, evaluator::mode_t::checking);
+    bool returned = ran == evaluator::ran_t::ran && outcome.trap == bytecode::trap_t::none && outcome.results.count == 3 && outcome.results.data[0] == 20 && outcome.results.data[1] == 10 &&
+                    outcome.results.data[2] == 20;
+    if (!returned)
+    {
+        printf("the sort_by program: ran %u, trap %u, %u results, broken %u\n", static_cast<uint32_t>(ran), static_cast<uint32_t>(outcome.trap), outcome.results.count, static_cast<uint32_t>(outcome.broken));
+    }
+    PYCO_SCRIPT_CHECK(context, returned);
+    evaluator::destroy(&outcome);
+    bytecode::destroy(&program);
+}
+
 void enum_programs_run_as_the_evaluator_runs_them(test::context_t *context)
 {
     // plans/005-data 03 R9, C6: the bytecode suite's enum program, its cases made, unpacked and compared, its tags

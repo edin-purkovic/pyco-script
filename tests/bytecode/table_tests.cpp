@@ -146,11 +146,14 @@ void the_table_traps_as_the_evaluator_does(test::context_t *context)
             // budget of `contains`, `index_of` and `sort` (R33), and `reserve`'s `negative_count`; an element's
             // reference's bounds and a `_mutable` one's `out_of_memory` (R4); and 22's functions by `string_call`,
             // `repeat`'s `negative_count` and a padding's fill's `conversion_out_of_range` (005-data 10 R5).
-            bool control = opcode == bytecode::opcode_t::step || opcode == bytecode::opcode_t::call || opcode == bytecode::opcode_t::trap || opcode == bytecode::opcode_t::trap_message ||
+            // A call through a function value raises a call's (006/01 R1); `sort_by`'s fixed row a sort's and its keys'
+            // length's.
+            bool control = opcode == bytecode::opcode_t::step || opcode == bytecode::opcode_t::call || opcode == bytecode::opcode_t::call_function || opcode == bytecode::opcode_t::trap || opcode == bytecode::opcode_t::trap_message ||
                            ((opcode == bytecode::opcode_t::equal_records || opcode == bytecode::opcode_t::not_equal_records) && info.traps == bytecode::TRAP_BUDGET_EXHAUSTED);
             uint32_t strings = bytecode::TRAP_OUT_OF_MEMORY | bytecode::TRAP_INDEX_OUT_OF_BOUNDS | bytecode::TRAP_STRING_BOUNDARY | bytecode::TRAP_ARRAY_EMPTY | bytecode::TRAP_EMPTY_SEPARATOR;
             bool array = (info.format >= format_t::array_measure && info.format <= format_t::fixed_slice) || info.format == format_t::element_at;
-            bool searches = opcode == bytecode::opcode_t::array_call || opcode == bytecode::opcode_t::fixed_contains || opcode == bytecode::opcode_t::fixed_index_of || opcode == bytecode::opcode_t::fixed_sort;
+            bool searches = opcode == bytecode::opcode_t::array_call || opcode == bytecode::opcode_t::fixed_contains || opcode == bytecode::opcode_t::fixed_index_of || opcode == bytecode::opcode_t::fixed_sort ||
+                            opcode == bytecode::opcode_t::fixed_sort_by;
             bool reserves = info.format == format_t::array_reserve;
             bool called = opcode == bytecode::opcode_t::string_call;
             uint32_t allowed = strings | (searches ? bytecode::TRAP_BUDGET_EXHAUSTED : 0u) | (reserves || called ? bytecode::TRAP_NEGATIVE_COUNT : 0u) | (called ? bytecode::TRAP_CONVERSION_OUT_OF_RANGE : 0u);
@@ -274,9 +277,9 @@ void the_table_agrees_with_the_irs(test::context_t *context)
 void the_pages_hold_their_rows(test::context_t *context)
 {
     // Each row has a code on its page, the next in the table's order, and the page gives the row back; `extended` is
-    // primary, and every extended row is of a format the extended encoding has (R3): ab, abc, abc_count, a memory
-    // row's (plans/005-data 01 R17, 03 R9), a string row's (05), an array's record row or split (06), a method's
-    // (06-2c), a program constant's reference (06 R41), or a vector's (005/08 R19).
+    // primary, and every extended row is of a format the extended encoding has (R3): ab, abc, abc_count, a memory row's
+    // (plans/005-data 01 R17, 03 R9), a string row's (05), an array's record row or split (06), a method's (06-2c), a
+    // program constant's reference (06 R41), a vector's (005/08 R19), or a function value's make (006/01 R1).
     uint32_t counts[2] = {};
     bool held = true;
     for (uint32_t index = 0; index < bytecode::opcode_count(); index++)
@@ -296,7 +299,8 @@ void the_pages_hold_their_rows(test::context_t *context)
                         info.format == format_t::fixed_record_put || info.format == format_t::fixed_fill || info.format == format_t::fixed_record_fill || info.format == format_t::array_call ||
                         info.format == format_t::array_insert || info.format == format_t::array_reserve || info.format == format_t::fixed_method ||
                         info.format == format_t::constant_address || info.format == format_t::element_at || info.format == format_t::map_method ||
-                        info.format == format_t::vector || info.format == format_t::math_call || info.format == format_t::integer_division);
+                        info.format == format_t::vector || info.format == format_t::math_call || info.format == format_t::integer_division || info.format == format_t::function_make ||
+                        info.format == format_t::function_make_captures);
     }
     PYCO_SCRIPT_CHECK(context, held);
     PYCO_SCRIPT_CHECK(context, counts[0] == bytecode::page_count(bytecode::page_t::primary) && counts[1] == bytecode::page_count(bytecode::page_t::extended));

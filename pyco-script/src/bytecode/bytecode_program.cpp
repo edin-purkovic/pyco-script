@@ -68,6 +68,36 @@ namespace pyco_script
             return _header(program)->sections[static_cast<uint32_t>(section)].size / static_cast<uint32_t>(sizeof(uint32_t));
         }
 
+        uint32_t signature_count(const program_t *program)
+        {
+            return _words(program, _section_t::signatures) / _SIGNATURE_WORDS;
+        }
+
+        // The address parameters among a signature's parameters, each a slot of its run.
+        static uint32_t _address_count(const type_t *parameters, uint32_t count)
+        {
+            uint32_t addresses = 0;
+            for (uint32_t index = 0; index < count; index++)
+            {
+                addresses += parameters[index] == type_t::address ? 1 : 0;
+            }
+            return addresses;
+        }
+
+        signature_t signature(const program_t *program, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < signature_count(program), "a signature of the program");
+            const uint32_t *entry = _section<uint32_t>(program, _section_t::signatures) + _SIGNATURE_WORDS * index;
+            const type_t *types = _section<type_t>(program, _section_t::types) + entry[0];
+            return {
+                .parameters = {.data = types, .count = entry[1]},
+                .modes = {.data = _section<parameter_mode_t>(program, _section_t::modes) + entry[4], .count = entry[1]},
+                .results = {.data = types + entry[1], .count = entry[2]},
+                .write_back_count = entry[3],
+                .slots = {.data = _section<slot_t>(program, _section_t::signature_slots) + entry[5], .count = _address_count(types, entry[1])},
+            };
+        }
+
         uint32_t record_count(const program_t *program)
         {
             return _words(program, _section_t::records) / _RECORD_WORDS;
@@ -586,6 +616,151 @@ namespace pyco_script
             return true;
         }
 
+        // ---- signatures (plans/006-abstraction 01 R3) ---------------------------------------------------------------
+
+        // FNV-1a of a word into `hash`.
+        static uint64_t _hash_word(uint64_t hash, uint32_t word)
+        {
+            for (uint32_t byte = 0; byte < 4; byte++)
+            {
+                hash = (hash ^ ((word >> (8 * byte)) & 0xFF)) * 1099511628211ull;
+            }
+            return hash;
+        }
+
+        // A signature's content as the builder interns it by: every type, mode and count, and every slot's three words.
+        static uint64_t _signature_key(const signature_t &signature)
+        {
+            uint64_t hash = _hash_word(_hash_word(_hash_word(14695981039346656037ull, signature.parameters.count), signature.results.count), signature.write_back_count);
+            for (uint32_t index = 0; index < signature.parameters.count; index++)
+            {
+                hash = _hash_word(hash, static_cast<uint32_t>(signature.parameters.data[index]) | static_cast<uint32_t>(signature.modes.data[index]) << 8);
+            }
+            for (uint32_t index = 0; index < signature.results.count; index++)
+            {
+                hash = _hash_word(hash, static_cast<uint32_t>(signature.results.data[index]));
+            }
+            for (uint32_t index = 0; index < signature.slots.count; index++)
+            {
+                hash = _hash_word(_hash_word(_hash_word(hash, static_cast<uint32_t>(signature.slots.data[index].kind)), signature.slots.data[index].record), signature.slots.data[index].place);
+            }
+            return hash;
+        }
+
+        // Whether the builder's signature at `index` is `signature`, word for word.
+        static bool _same_signature(const builder_t *builder, uint32_t index, const signature_t &signature)
+        {
+            const uint32_t *entry = builder->signatures.data + _SIGNATURE_WORDS * index;
+            if (entry[1] != signature.parameters.count || entry[2] != signature.results.count || entry[3] != signature.write_back_count)
+            {
+                return false;
+            }
+            for (uint32_t at = 0; at < signature.parameters.count; at++)
+            {
+                if (builder->signature_types.data[entry[0] + at] != static_cast<uint8_t>(signature.parameters.data[at]) || builder->signature_modes.data[entry[4] + at] != static_cast<uint8_t>(signature.modes.data[at]))
+                {
+                    return false;
+                }
+            }
+            for (uint32_t at = 0; at < signature.results.count; at++)
+            {
+                if (builder->signature_types.data[entry[0] + signature.parameters.count + at] != static_cast<uint8_t>(signature.results.data[at]))
+                {
+                    return false;
+                }
+            }
+            for (uint32_t at = 0; at < signature.slots.count; at++)
+            {
+                const slot_t &held = builder->signature_slots.data[entry[5] + at];
+                const slot_t &given = signature.slots.data[at];
+                if (held.kind != given.kind || held.record != given.record || held.place != given.place)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        built_t add_signature(builder_t *builder, const signature_t &signature, uint32_t *index)
+        {
+            PYCO_SCRIPT_ASSERT(signature.modes.count == signature.parameters.count, "a mode for each parameter");
+            PYCO_SCRIPT_ASSERT(_address_count(signature.parameters.data, signature.parameters.count) == signature.slots.count, "a slot for each address parameter");
+            uint64_t key = _signature_key(signature);
+            uint32_t count = builder->signatures.count / _SIGNATURE_WORDS;
+            const uint32_t *first = core::find(&builder->_signature_pool, key);
+            uint32_t last = UINT32_MAX;
+            for (uint32_t at = first ? *first : UINT32_MAX; at != UINT32_MAX; at = builder->_signature_chain.data[at])
+            {
+                if (_same_signature(builder, at, signature))
+                {
+                    *index = at;
+                    return built_t::kept;
+                }
+                last = at;
+            }
+            if (count >= RECORDS_MAXIMUM)
+            {
+                return built_t::limited;
+            }
+            uint32_t types_before = builder->signature_types.count;
+            uint32_t modes_before = builder->signature_modes.count;
+            uint32_t slots_before = builder->signature_slots.count;
+            bool kept = core::push(&builder->signatures, types_before) && core::push(&builder->signatures, signature.parameters.count) && core::push(&builder->signatures, signature.results.count) &&
+                        core::push(&builder->signatures, signature.write_back_count) && core::push(&builder->signatures, modes_before) && core::push(&builder->signatures, slots_before) &&
+                        core::push(&builder->_signature_chain, UINT32_MAX);
+            for (uint32_t at = 0; at < signature.parameters.count && kept; at++)
+            {
+                kept = core::push(&builder->signature_types, static_cast<uint8_t>(signature.parameters.data[at])) && core::push(&builder->signature_modes, static_cast<uint8_t>(signature.modes.data[at]));
+            }
+            for (uint32_t at = 0; at < signature.results.count && kept; at++)
+            {
+                kept = core::push(&builder->signature_types, static_cast<uint8_t>(signature.results.data[at]));
+            }
+            for (uint32_t at = 0; at < signature.slots.count && kept; at++)
+            {
+                kept = core::push(&builder->signature_slots, signature.slots.data[at]);
+            }
+            kept = kept && (first != nullptr || core::insert(&builder->_signature_pool, key, count));
+            if (!kept)
+            {
+                builder->signatures.count = _SIGNATURE_WORDS * count;
+                builder->_signature_chain.count = count;
+                builder->signature_types.count = types_before;
+                builder->signature_modes.count = modes_before;
+                builder->signature_slots.count = slots_before;
+                return built_t::refused;
+            }
+            if (last != UINT32_MAX)
+            {
+                builder->_signature_chain.data[last] = count;
+            }
+            *index = count;
+            return built_t::kept;
+        }
+
+        built_t add_function_record(builder_t *builder, uint32_t signature, uint32_t *index)
+        {
+            PYCO_SCRIPT_ASSERT(signature < builder->signatures.count / _SIGNATURE_WORDS, "a signature of the program's");
+            if (const uint32_t *found = core::find(&builder->_function_records, signature))
+            {
+                *index = *found;
+                return built_t::kept;
+            }
+            uint32_t made = 0;
+            built_t built = _add_record(builder, record_kind_t::function, {}, signature, &made);
+            if (built != built_t::kept)
+            {
+                return built;
+            }
+            if (!core::insert(&builder->_function_records, signature, made))
+            {
+                builder->records.count = _RECORD_WORDS * made; // the record pushed last, which nothing names yet
+                return built_t::refused;
+            }
+            *index = made;
+            return built_t::kept;
+        }
+
         // FNV-1a of a struct constant's record, bytes and references, which the builder interns it by.
         static uint64_t _memory_key(uint32_t record, core::view_t<const uint8_t> bytes, core::view_t<const uint32_t> references)
         {
@@ -695,6 +870,13 @@ namespace pyco_script
                     .text_children = {.allocator = allocator},
                     .text_formats = {.allocator = allocator},
                     .text_names = {.allocator = allocator},
+                    .signatures = {.allocator = allocator},
+                    .signature_types = {.allocator = allocator},
+                    .signature_modes = {.allocator = allocator},
+                    .signature_slots = {.allocator = allocator},
+                    ._signature_chain = {.allocator = allocator},
+                    ._signature_pool = {.allocator = allocator, .seed = map_seed},
+                    ._function_records = {.allocator = allocator, .seed = map_seed},
                     ._pool = {.allocator = allocator, .seed = map_seed},
                     ._memory_pool = {.allocator = allocator, .seed = map_seed},
                     ._string_pool = {.allocator = allocator, .seed = map_seed},
@@ -1088,7 +1270,8 @@ namespace pyco_script
             // (AQ249), not zero.
             const uint64_t sizes[] = {
                 static_cast<uint64_t>(count) * sizeof(_function_record_t),
-                builder->types.count,
+                // The functions' types, then the signatures' (R3).
+                static_cast<uint64_t>(builder->types.count) + builder->signature_types.count,
                 static_cast<uint64_t>(builder->constants.count) * sizeof(uint64_t),
                 static_cast<uint64_t>(builder->code.count) * sizeof(uint32_t),
                 static_cast<uint64_t>(builder->table_directory.count) * sizeof(uint32_t),
@@ -1096,7 +1279,7 @@ namespace pyco_script
                 builder->names.count,
                 static_cast<uint64_t>(builder->callable.count) * sizeof(uint32_t),
                 static_cast<uint64_t>(builder->entries.count) * sizeof(uint32_t),
-                builder->modes.count,
+                static_cast<uint64_t>(builder->modes.count) + builder->signature_modes.count,
                 paths.count,
                 static_cast<uint64_t>(builder->records.count) * sizeof(uint32_t),
                 static_cast<uint64_t>(builder->record_fields.count) * sizeof(uint32_t),
@@ -1117,6 +1300,8 @@ namespace pyco_script
                 static_cast<uint64_t>(builder->map_directory.count) * sizeof(uint32_t),
                 // The maps' bytes to the multiple of 8 past the last one's, as the arrays' are.
                 (static_cast<uint64_t>(builder->map_bytes.count) + 7) & ~uint64_t{7},
+                static_cast<uint64_t>(builder->signatures.count) * sizeof(uint32_t),
+                static_cast<uint64_t>(builder->signature_slots.count) * sizeof(slot_t),
             };
             block_layout_t layout = {};
             if (!lay_out_block(sizes, &layout) || layout.size > program_bytes_maximum(builder))
@@ -1150,7 +1335,8 @@ namespace pyco_script
                 memset(block, 0, layout.size);
                 memcpy(block, &header, sizeof(header));
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::functions)], builder->functions.data);
-                _copy(block, header.sections[static_cast<uint32_t>(_section_t::types)], builder->types.data);
+                _copy(block, {.offset = header.sections[static_cast<uint32_t>(_section_t::types)].offset, .size = builder->types.count}, builder->types.data);
+                _copy(block, {.offset = header.sections[static_cast<uint32_t>(_section_t::types)].offset + builder->types.count, .size = builder->signature_types.count}, builder->signature_types.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::constants)], builder->constants.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::code)], builder->code.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::table_directory)], builder->table_directory.data);
@@ -1158,7 +1344,8 @@ namespace pyco_script
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::names)], builder->names.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::name_index)], by_name.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::debug)], builder->entries.data);
-                _copy(block, header.sections[static_cast<uint32_t>(_section_t::modes)], builder->modes.data);
+                _copy(block, {.offset = header.sections[static_cast<uint32_t>(_section_t::modes)].offset, .size = builder->modes.count}, builder->modes.data);
+                _copy(block, {.offset = header.sections[static_cast<uint32_t>(_section_t::modes)].offset + builder->modes.count, .size = builder->signature_modes.count}, builder->signature_modes.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::paths)], paths.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::records)], builder->records.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::record_fields)], builder->record_fields.data);
@@ -1176,6 +1363,15 @@ namespace pyco_script
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::constant_references)], builder->constant_references.data);
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::map_directory)], builder->map_directory.data);
                 _copy(block, {.offset = header.sections[static_cast<uint32_t>(_section_t::map_bytes)].offset, .size = builder->map_bytes.count}, builder->map_bytes.data);
+                // Each signature's first type and first mode counted from the sections' starts, past every function's.
+                uint32_t *signatures = reinterpret_cast<uint32_t *>(block + header.sections[static_cast<uint32_t>(_section_t::signatures)].offset);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::signatures)], builder->signatures.data);
+                for (uint32_t entry = 0; entry < builder->signatures.count / _SIGNATURE_WORDS; entry++)
+                {
+                    signatures[_SIGNATURE_WORDS * entry] += builder->types.count;
+                    signatures[_SIGNATURE_WORDS * entry + 4] += builder->modes.count;
+                }
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::signature_slots)], builder->signature_slots.data);
                 *program = {.allocator = builder->allocator, .block = block, .size = layout.size};
             }
             core::destroy(&by_name);
@@ -1209,6 +1405,13 @@ namespace pyco_script
             core::destroy(&builder->text_children);
             core::destroy(&builder->text_formats);
             core::destroy(&builder->text_names);
+            core::destroy(&builder->signatures);
+            core::destroy(&builder->signature_types);
+            core::destroy(&builder->signature_modes);
+            core::destroy(&builder->signature_slots);
+            core::destroy(&builder->_signature_chain);
+            core::destroy(&builder->_signature_pool);
+            core::destroy(&builder->_function_records);
             core::destroy(&builder->_string_pool);
             core::destroy(&builder->array_directory);
             core::destroy(&builder->array_bytes);

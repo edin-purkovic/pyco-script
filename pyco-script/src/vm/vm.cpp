@@ -1497,8 +1497,9 @@ namespace pyco_script
                     depth--;
                     continue;
                 case bytecode::record_kind_t::span:
-                    // Counted nowhere (07 R23), so never walked.
-                    PYCO_SCRIPT_ASSERT(false, "no span counted (verify's rule)");
+                case bytecode::record_kind_t::function:
+                    // Counted nowhere (07 R23, 006/01 R1), so never walked.
+                    PYCO_SCRIPT_ASSERT(false, "no span or function value counted (verify's rule)");
                     depth--;
                     continue;
                 case bytecode::record_kind_t::structure:
@@ -3282,6 +3283,58 @@ namespace pyco_script
             }
         }
 
+        // `sort_by`'s keys' order (006/01 R13): two indexes compared by their keys as `sort` compares them.
+        struct _keys_t
+        {
+            const uint8_t *at;
+            uint64_t stride;
+            uint32_t element;
+        };
+
+        static bool _key_before(uint32_t first, uint32_t second, void *user_data)
+        {
+            const _keys_t *keys = static_cast<const _keys_t *>(user_data);
+            return _ordered_before(keys->at + first * keys->stride, keys->at + second * keys->stride, keys->element);
+        }
+
+        // The elements moved stably into the order of their keys, which are as many, by core's one routine: the order
+        // found from the keys alone before any element moves, then the elements copied out in it and back, byte for
+        // byte, so their counts stay with them. False when the run's allocator refused, the elements as they were.
+        static bool _sort_elements_by(const context_t *context, const _elements_t &elements, const _elements_t &keys)
+        {
+            if (elements.length < 2)
+            {
+                return true;
+            }
+            size_t order_bytes = 0;
+            size_t moved_bytes = 0;
+            if (!core::byte_size(elements.length, sizeof(uint32_t), &order_bytes) || !core::byte_size(elements.length, elements.stride, &moved_bytes))
+            {
+                return false;
+            }
+            uint32_t *order = static_cast<uint32_t *>(core::allocate(context->run_allocator, order_bytes, alignof(uint32_t)));
+            uint8_t *moved = order != nullptr ? static_cast<uint8_t *>(core::allocate(context->run_allocator, moved_bytes, 8)) : nullptr;
+            _keys_t by = {.at = keys.at, .stride = keys.stride, .element = keys.element};
+            bool ordered = moved != nullptr && core::stable_order(order, elements.length, _key_before, &by, context->run_allocator);
+            if (ordered)
+            {
+                for (uint32_t index = 0; index < elements.length; index++)
+                {
+                    memcpy(moved + uint64_t{index} * elements.stride, elements.at + uint64_t{order[index]} * elements.stride, static_cast<size_t>(elements.stride));
+                }
+                memcpy(elements.at, moved, moved_bytes);
+            }
+            if (moved != nullptr)
+            {
+                core::free(context->run_allocator, moved, moved_bytes, 8);
+            }
+            if (order != nullptr)
+            {
+                core::free(context->run_allocator, order, order_bytes, alignof(uint32_t));
+            }
+            return ordered;
+        }
+
         // The elements at `first` and `second` exchanged, byte for byte: their counts stay with them.
         static void _swap_elements(const _elements_t &elements, uint64_t first, uint64_t second)
         {
@@ -3410,6 +3463,18 @@ namespace pyco_script
                     return bytecode::trap_t::budget_exhausted;
                 }
                 break;
+            case bytecode::array_method_t::sort_by:
+                // Its keys as many as its elements, which no compiled program misses (006/01 R13); then `sort`'s
+                // charge.
+                if (_dynamic_elements(context, _word_at(reinterpret_cast<const uint8_t *>(registers[b]))).length != elements.length)
+                {
+                    return bytecode::trap_t::index_out_of_bounds;
+                }
+                if (!_sort_charged(context, elements, steps, budget))
+                {
+                    return bytecode::trap_t::budget_exhausted;
+                }
+                break;
             case bytecode::array_method_t::clear:
             {
                 if (_word_at(slot) == 0)
@@ -3431,7 +3496,7 @@ namespace pyco_script
             default:
                 break;
             }
-            if (elements.length < 2 && method == bytecode::array_method_t::sort)
+            if (elements.length < 2 && (method == bytecode::array_method_t::sort || method == bytecode::array_method_t::sort_by))
             {
                 return bytecode::trap_t::none;
             }
@@ -3472,6 +3537,13 @@ namespace pyco_script
             case bytecode::array_method_t::swap:
                 _swap_elements(elements, registers[b], registers[c]);
                 return bytecode::trap_t::none;
+            case bytecode::array_method_t::sort_by:
+            {
+                // The keys read after the array is made its own: a key array that was the array, shared, keeps its
+                // storage, and one that is it, unshared, is read whole before anything moves.
+                _elements_t keys = _dynamic_elements(context, _word_at(reinterpret_cast<const uint8_t *>(registers[b])));
+                return _sort_elements_by(context, elements, keys) ? bytecode::trap_t::none : bytecode::trap_t::out_of_memory;
+            }
             default: // sort
                 return _sort_elements(context, elements) ? bytecode::trap_t::none : bytecode::trap_t::out_of_memory;
             }
@@ -3970,6 +4042,10 @@ namespace pyco_script
             {
                 return opcode_t::fixed_sort;
             }
+            if (code == bytecode::code_of(opcode_t::fixed_sort_by))
+            {
+                return opcode_t::fixed_sort_by; // 006/01 R13
+            }
             return code == bytecode::code_of(opcode_t::fixed_reversed) ? opcode_t::fixed_reversed : opcode_t::fixed_swap;
         }
 
@@ -4017,6 +4093,21 @@ namespace pyco_script
             case opcode_t::fixed_reversed:
                 _reverse_fixed(context, reinterpret_cast<uint8_t *>(registers[a]), _fixed_elements(context, reinterpret_cast<uint8_t *>(registers[b]), record), record);
                 return bytecode::trap_t::none;
+            case opcode_t::fixed_sort_by:
+            {
+                // As the dynamic array's (006/01 R13), in place: a fixed array is never shared.
+                _elements_t elements = _fixed_elements(context, reinterpret_cast<uint8_t *>(registers[a]), record);
+                _elements_t keys = _dynamic_elements(context, _word_at(reinterpret_cast<const uint8_t *>(registers[b])));
+                if (keys.length != elements.length)
+                {
+                    return bytecode::trap_t::index_out_of_bounds;
+                }
+                if (!_sort_charged(context, elements, steps, budget))
+                {
+                    return bytecode::trap_t::budget_exhausted;
+                }
+                return _sort_elements_by(context, elements, keys) ? bytecode::trap_t::none : bytecode::trap_t::out_of_memory;
+            }
             default: // fixed_swap
             {
                 _elements_t elements = _fixed_elements(context, reinterpret_cast<uint8_t *>(registers[a]), record);
@@ -4244,6 +4335,28 @@ namespace pyco_script
                     // row extends it, 16 bits are canonical for each of the class's types of 16 bits and more, so only
                     // the verifier, which knows the register's type, can hold it.
                 }
+                else if constexpr (F == format_t::call_function)
+                {
+                    // A call through a function value (006/01 R1): its window one past its arguments, `d` inside the
+                    // frame, its signature's counts and its arguments canonical for its signature's parameters.
+                    uint32_t d = static_cast<uint8_t>(pc[1]);
+                    PYCO_SCRIPT_ASSERT(a + (b + 1 > c ? b + 1 : c) <= frame && d < frame, "a call's window and its value's register inside the frame (006/01 R1)");
+                    bool known = (pc[1] >> 8) < bytecode::signature_count(net.program);
+                    PYCO_SCRIPT_ASSERT(known, "a call's signature (006/01 R3)");
+                    if (known)
+                    {
+                        bytecode::signature_t taken = bytecode::signature(net.program, pc[1] >> 8);
+                        PYCO_SCRIPT_ASSERT(taken.parameters.count == b && taken.results.count == c, "a call's counts its signature's (006/01 R3)");
+                        for (uint32_t slot = 0; slot < b && slot < taken.parameters.count; slot++)
+                        {
+                            PYCO_SCRIPT_ASSERT(bytecode::is_canonical(taken.parameters.data[slot], registers[a + slot]), "an argument canonical for its parameter (08 R1's 9)");
+                        }
+                    }
+                }
+                else if constexpr (F == format_t::function_make || F == format_t::function_make_captures)
+                {
+                    PYCO_SCRIPT_ASSERT(a < frame && (F == format_t::function_make || b < frame) && pc[1] < bytecode::function_count(net.program), "a function value's make inside the frame, of a function (006/01 R1)");
+                }
                 else if constexpr (F == format_t::call)
                 {
                     PYCO_SCRIPT_ASSERT(a + (b > c ? b : c) <= frame, "a call's window inside the frame (08 R1's 5)");
@@ -4433,7 +4546,10 @@ namespace pyco_script
 
         // Room for one more frame record, doubling up to the limit, which the depth, checked first, keeps the count
         // within; in the test mode a new block at every call. False when the allocator refused, the records unchanged.
-        static bool _hold_frames(context_t *context)
+        // Forced inline, as `_hold_registers` is: with a second caller (006/01's `_enter_value`) the inliner left it
+        // out of line, and `call`'s handler gained the call and lost the frame record's register in five hot handlers
+        // (handler_check.py).
+        static PYCO_SCRIPT_INLINE bool _hold_frames(context_t *context)
         {
             uint32_t capacity = context->frame_capacity;
             if (context->frame_count < capacity && !context->relocate_at_every_call)
@@ -4608,6 +4724,23 @@ namespace pyco_script
     }
 #define PYCO_SCRIPT_VM_BODY_switch_table(format, page, result, operands, evaluation, kind, other) goto _jump_table;
 #define PYCO_SCRIPT_VM_BODY_call(format, page, result, operands, evaluation, kind, other) goto _call;
+#define PYCO_SCRIPT_VM_BODY_call_function(format, page, result, operands, evaluation, kind, other) goto _call_function;
+// A function value's make (006/01 R1, R5): its slot, a frame's memory slot the verifier holds whole, given the
+// function's index and its captures' address, or none.
+#define PYCO_SCRIPT_VM_BODY_function_make(format, page, result, operands, evaluation, kind, other)                       \
+    {                                                                                                                  \
+        _check<format_t::function_make, page_t::extended, type_class_t::none>(net, pc, registers);                     \
+        *reinterpret_cast<bytecode::function_slot_t *>(registers[_a(word)]) = {.function = pc[1], .zero = 0, .captures = nullptr}; \
+        pc += _WORDS<format_t::function_make, page_t::extended>;                                                       \
+        PYCO_SCRIPT_VM_NEXT();                                                                                         \
+    }
+#define PYCO_SCRIPT_VM_BODY_function_make_captures(format, page, result, operands, evaluation, kind, other)                                                                     \
+    {                                                                                                                                                                         \
+        _check<format_t::function_make_captures, page_t::extended, type_class_t::none>(net, pc, registers);                                                                    \
+        *reinterpret_cast<bytecode::function_slot_t *>(registers[_a(word)]) = {.function = pc[1], .zero = 0, .captures = reinterpret_cast<uint8_t *>(registers[_b(word)])}; \
+        pc += _WORDS<format_t::function_make_captures, page_t::extended>;                                                                                                     \
+        PYCO_SCRIPT_VM_NEXT();                                                                                                                                                \
+    }
 #define PYCO_SCRIPT_VM_BODY_return_values(format, page, result, operands, evaluation, kind, other) goto _return;
 #define PYCO_SCRIPT_VM_BODY_trap(format, page, result, operands, evaluation, kind, other) goto _trap_instruction;
 #define PYCO_SCRIPT_VM_BODY_extended(format, page, result, operands, evaluation, kind, other) \
@@ -5505,6 +5638,67 @@ namespace pyco_script
 #undef PYCO_SCRIPT_VM_VECTOR_CASE_primary
 #undef PYCO_SCRIPT_VM_VECTOR_CASE_extended
 
+        // A call through a function value's entry (006/01 R1), out of `_execute` so that none of `call`'s sequence is
+        // written there twice. Its callee is the value's function: the slot `d` refers to gives it, with its captures'
+        // address. The stacks are held for the callee's frame and the captures' register past the arguments; what a
+        // relocation copies covers the arguments and `d`. The captures' address is written into the caller's register
+        // a + b past every hold (AQ379: written before a relocating hold, which copies the arguments alone, it was
+        // lost), from the slot read before it, which lives in frame memory, never moved; an inline function's last
+        // parameter reads it there, and a module function never reads that register. Then its frame is entered as
+        // `call` enters one. A null `code` is a refused hold, `frame` the caller's.
+        struct _entered_t
+        {
+            frame_t *frame;
+            uint64_t *registers;
+            const uint32_t *code;
+            uint64_t steps;
+            bytecode::trap_t trap; // a refused call's, `code` then null and `frame` the caller's
+            bool interrupted;      // a refused step's, an interrupt's or the budget's, which `_budget_trapped` raises
+        };
+
+        [[clang::noinline]] static _entered_t _enter_value(context_t *context, const uint32_t *pc, uint32_t word, uint64_t steps, uint64_t budget)
+        {
+            frame_t *frame = &context->frames[context->frame_count - 1];
+            // The depth first, since a call not made is no step; then its step, or an interrupt, as `call` counts them.
+            if (context->frame_count >= context->recursion_limit) [[unlikely]]
+            {
+                return {.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::stack_overflow, .interrupted = false};
+            }
+            if (++steps > budget || _interrupted(context)) [[unlikely]]
+            {
+                return {.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::budget_exhausted, .interrupted = true};
+            }
+            const bytecode::function_slot_t *slot = reinterpret_cast<const bytecode::function_slot_t *>(context->registers[frame->base + static_cast<uint8_t>(pc[1])]);
+            uint32_t entered = slot->function;
+            const bytecode::callee_t &callee = bytecode::callee(context->program, entered);
+            uint32_t base = frame->base + _a(word);
+            uint32_t needed = callee.frame_size > _b(word) ? callee.frame_size : _b(word) + 1u;
+            uint32_t value_end = frame->base + static_cast<uint8_t>(pc[1]) + 1u;
+            bool held = _hold_registers(context, uint64_t(base) + needed, base + _b(word) > value_end ? base + _b(word) : value_end) && _hold_frames(context);
+            frame = &context->frames[context->frame_count - 1];
+            if (!held) [[unlikely]]
+            {
+                return {.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::out_of_memory, .interrupted = false};
+            }
+            context->registers[frame->base + _a(word) + _b(word)] = reinterpret_cast<uint64_t>(slot->captures);
+            PYCO_SCRIPT_ASSERT(uint64_t(base) + callee.frame_size <= context->register_capacity && context->frame_count < context->frame_capacity, "the callee's frame inside the stacks held (09 R2)");
+            frame_t made = {.function = entered, .base = base, .call = pc, .constants = callee.constants, .memory = nullptr, .chunk = 0, .used = 0, .counted = callee.counted_count};
+            if (callee.memory_size != 0)
+            {
+                if (!_hold_memory(context, &made, callee.memory_size)) [[unlikely]]
+                {
+                    return {.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::out_of_memory, .interrupted = false};
+                }
+                _zero_counted(callee, made.memory);
+            }
+            frame = &context->frames[context->frame_count++];
+            *frame = made;
+            context->deepest = context->frame_count > context->deepest ? context->frame_count : context->deepest;
+            uint64_t *registers = context->registers + base;
+            _poison(registers, callee.parameter_count, callee.frame_size);
+            return {.frame = frame, .registers = registers, .code = callee.code, .steps = steps, .trap = bytecode::trap_t::none, .interrupted = false};
+        }
+
         // The run of the entry frame the context's first record holds, its registers set, to its return or a trap.
         PYCO_SCRIPT_VM_EXECUTE_ALIGNED static ran_t _execute(context_t *context, const bytecode::program_t *program, uint64_t *results)
         {
@@ -5636,6 +5830,34 @@ namespace pyco_script
             _poison(registers, callee.parameter_count, callee.frame_size);
             _watch(&net, program, index);
             pc = callee.code;
+            constants = frame->constants;
+            PYCO_SCRIPT_VM_NEXT();
+        }
+
+        static_assert(_WORDS<format_t::call_function, page_t::primary> == _WORDS<format_t::call, page_t::primary>, "a return resumes two words past either call (006/01 R1)");
+
+        // A call through a function value (006/01 R1): its depth, its step and its entry out of line (`_enter_value`),
+        // which gives the callee's frame, registers and first instruction, or the caller's frame and a trap, and the
+        // step count either way. `call`'s own handler is left as it was, so a call through a value costs `call`
+        // nothing.
+        _call_function:
+        {
+            _check<format_t::call_function, page_t::primary, type_class_t::none>(net, pc, registers);
+            _entered_t made = _enter_value(context, pc, word, steps, budget);
+            steps = made.steps;
+            frame = made.frame;
+            if (made.code == nullptr) [[unlikely]]
+            {
+                if (made.interrupted)
+                {
+                    goto _budget_trapped;
+                }
+                trap = made.trap;
+                goto _trapped;
+            }
+            registers = made.registers;
+            _watch(&net, program, frame->function);
+            pc = made.code;
             constants = frame->constants;
             PYCO_SCRIPT_VM_NEXT();
         }

@@ -126,6 +126,9 @@ namespace pyco_script
             return true;
         }
 
+        // A function value's captures' leaf when its function takes none (006/01 R14): no binding's.
+        constexpr uint64_t _NO_CAPTURES = UINT64_MAX;
+
         // A binding's first leaf.
         static uint64_t *_place_of(const _machine_t *machine, uint64_t binding)
         {
@@ -1217,12 +1220,17 @@ namespace pyco_script
             return true;
         }
 
+        static void _structures(const ir::program_t *program, uint32_t function, uint32_t *parameters, uint32_t *results);
+
         // A frame for `function`, its entry's parameters given `arguments`, its own slots' leaves zero, and its
         // parameters' and results' slots bound to `places`' leaves, the struct parameters' in order, then the results'.
         static bool _enter(_machine_t *machine, uint32_t function, const uint64_t *arguments, uint32_t count, uint32_t call, const uint64_t *places, uint32_t parameters)
         {
             const ir::program_t *program = machine->program;
             const ir::function_t &callee = program->functions.data[function];
+            uint32_t struct_parameters = 0;
+            uint32_t struct_results = 0;
+            _structures(program, function, &struct_parameters, &struct_results);
             uint32_t base = machine->values.count;
             uint32_t bindings = machine->bindings.count;
             uint32_t leaves = machine->leaves.count;
@@ -1236,6 +1244,12 @@ namespace pyco_script
                 if (row.kind == ir::slot_kind_t::parameter || row.kind == ir::slot_kind_t::result)
                 {
                     machine->bindings.data[bindings + slot] = places[row.kind == ir::slot_kind_t::parameter ? row.index : parameters + row.index];
+                    continue;
+                }
+                // An inline function's captures, the caller's place a call through its value passes last (006/01 R6).
+                if (row.kind == ir::slot_kind_t::captures)
+                {
+                    machine->bindings.data[bindings + slot] = places[parameters + struct_results];
                     continue;
                 }
                 if (row.kind == ir::slot_kind_t::element)
@@ -1683,8 +1697,11 @@ namespace pyco_script
                 return 0; // `_map_unpaid`'s classes, paid beside this
             case unpaid_t::frame:
             {
-                // The slots a call's callee makes, or a returning function releases.
-                const ir::function_t &which = form == ir::form_t::call ? program->functions.data[row.immediate] : function;
+                // The slots a call's callee makes, or a returning function releases; a call through a function value's
+                // callee its value's (006/01 R14).
+                const ir::function_t &which = form == ir::form_t::call            ? program->functions.data[row.immediate]
+                                              : form == ir::form_t::call_indirect ? program->functions.data[static_cast<uint32_t>(*_leaf(machine, frame, row, 0))]
+                                                                                  : function;
                 uint64_t leaves = 0;
                 uint64_t released = 0;
                 for (uint32_t slot = 1; slot < which.slots.count; slot++)
@@ -3707,8 +3724,11 @@ namespace pyco_script
             case ir::form_t::strings_call: // 005-data 10
                 return unpaid_t::allocation;
             case ir::form_t::call:
+            case ir::form_t::call_indirect:
             case ir::form_t::return_values:
                 return unpaid_t::frame;
+            case ir::form_t::function_make:
+                return unpaid_t::constant; // two leaves written (006/01 R14)
             case ir::form_t::copy:
             case ir::form_t::copy_constant:
             case ir::form_t::zero:
@@ -3851,7 +3871,16 @@ namespace pyco_script
                         _trapped(outcome, ir::trap_t::budget_exhausted, row.range, frame->function);
                     }
                     break;
+                case ir::form_t::function_make:
+                {
+                    // A function value (006/01 R14): its function's index, then its captures' place, or none.
+                    uint64_t *value = _leaf(&machine, *frame, row, 0);
+                    value[0] = row.immediate;
+                    value[1] = row.access_count == 2 ? _binding_at(&machine, *frame, row, 1) : _NO_CAPTURES;
+                    break;
+                }
                 case ir::form_t::call:
+                case ir::form_t::call_indirect:
                 {
                     // The depth first: a call not made is no step.
                     if (machine.frames.count + 1 > limits.recursion_limit)
@@ -3864,7 +3893,12 @@ namespace pyco_script
                         _trapped(outcome, ir::trap_t::budget_exhausted, row.range, frame->function);
                         break;
                     }
-                    if (!program->functions.data[row.immediate].built)
+                    // A call through a function value calls its value's function, passing its captures' place last.
+                    bool indirect = info.form == ir::form_t::call_indirect;
+                    uint32_t callee = indirect ? static_cast<uint32_t>(_leaf(&machine, *frame, row, 0)[0]) : row.immediate;
+                    uint64_t captures = indirect ? _leaf(&machine, *frame, row, 0)[1] : _NO_CAPTURES;
+                    uint32_t first_named = indirect ? 1 : 0;
+                    if (!program->functions.data[callee].built)
                     {
                         ran = ran_t::unbuilt;
                         break;
@@ -3877,19 +3911,23 @@ namespace pyco_script
                     // The arguments and the places are copied out, since entering may move the stacks.
                     core::array_t<uint64_t> passed = {.allocator = allocator};
                     core::array_t<uint64_t> named = {.allocator = allocator};
-                    bool copied = ran == ran_t::ran && core::resize(&passed, machine.moved.count) && core::resize(&named, row.access_count);
+                    bool copied = ran == ran_t::ran && core::resize(&passed, machine.moved.count) && core::resize(&named, row.access_count - first_named + 1);
                     for (uint32_t index = 0; copied && index < machine.moved.count; index++)
                     {
                         passed.data[index] = machine.moved.data[index];
                     }
-                    for (uint32_t index = 0; copied && index < row.access_count; index++)
+                    for (uint32_t index = first_named; copied && index < row.access_count; index++)
                     {
-                        named.data[index] = _binding_at(&machine, *frame, row, index);
+                        named.data[index - first_named] = _binding_at(&machine, *frame, row, index);
+                    }
+                    if (copied)
+                    {
+                        named.data[row.access_count - first_named] = captures;
                     }
                     uint32_t parameters = 0;
                     uint32_t results = 0;
-                    _structures(program, row.immediate, &parameters, &results);
-                    if (!copied || !_enter(&machine, row.immediate, passed.data, passed.count, at, named.data, parameters))
+                    _structures(program, callee, &parameters, &results);
+                    if (!copied || !_enter(&machine, callee, passed.data, passed.count, at, named.data, parameters))
                     {
                         ran = ran_t::refused;
                     }

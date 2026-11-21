@@ -93,6 +93,9 @@ struct hand_memory_t
     pyco_script::core::view_t<const hand_text_format_t> text_formats;
     pyco_script::core::view_t<const hand_array_t> arrays; // its arrays (005/06 R1)
     pyco_script::core::view_t<const hand_map_t> maps;     // its maps (005/07 R15)
+    // Its signatures (plans/006-abstraction 01 R3), in order: each added once the records before its first function
+    // value's record are, which names it by its `length`, the rest after the records.
+    pyco_script::core::view_t<const pyco_script::bytecode::signature_t> signatures;
 };
 
 // Builds `functions` into `program`, each instruction's range its index in its function plus 10, from `allocator`, and
@@ -138,6 +141,15 @@ extern const hand_function_t FIXED_FUNCTIONS[1];
 // The map program of programs.cpp (plans/005-data 07): record 1 `[string: int32]`, `?int32`, `[]string` and `[]int32`,
 // map 0 ["ab": 3, "c": 5] in constant 0, and `main`, which runs every map row and returns (5, 2, true, 2, 0, 3, 7, 0).
 extern const hand_memory_t MAP_MEMORY;
+// The function value program of programs.cpp (plans/006-abstraction 01 R1, R5, R17, AQ381): record 0 captures { int32
+// }, record 1 a function value of signature 0 `function(int32) int32`, and `main`, which calls a module function's
+// value it made, passes an inline function's value with captures to `apply`, and calls a value it makes again at every
+// turn of a loop, returning (40, 22, 9); `twice` (1), `add_captured` (2), `apply` (3).
+extern const hand_memory_t FUNCTION_MEMORY;
+extern const hand_function_t FUNCTION_FUNCTIONS[4];
+// The `sort_by` program of programs.cpp (006/01 R13): a []int32 and a [3]int32 sorted by a keys' array, (20, 10, 20).
+extern const hand_memory_t SORT_BY_MEMORY;
+extern const hand_function_t SORT_BY_FUNCTIONS[1];
 extern const hand_function_t MAP_FUNCTIONS[1];
 // The vector program of programs.cpp (005/08 R23): record 0 `vec3` and record 1 a struct of no fields; three `vec3`
 // slots zeroed (r0 to r2 their addresses), r4 the empty struct's slot's address, r3 an int32, `vector_add` over the
@@ -243,6 +255,8 @@ void an_elements_holder_is_written(pyco_script::test::context_t *context);
 void spans_live_from_their_make_to_their_call(pyco_script::test::context_t *context);
 void a_spans_elements_hold_inside_its_callee(pyco_script::test::context_t *context);
 void no_record_holds_a_span(pyco_script::test::context_t *context);
+// Function values below the checker (plans/006-abstraction 01 R1, R3, R5, R17): function_tests.cpp.
+void function_values_hold_their_pins_and_records(pyco_script::test::context_t *context);
 // 07 R7: a reference into an array or a map in a map's value pins the map by its chain.
 void a_reference_inside_a_maps_value_pins_its_map(pyco_script::test::context_t *context);
 void array_records_name_any_record_but_a_cycle_of_arrays_alone(pyco_script::test::context_t *context);

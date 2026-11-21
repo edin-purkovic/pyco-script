@@ -354,6 +354,7 @@ namespace pyco_script
             }
             uint32_t seen_parameters = 0;
             uint32_t seen_results = 0;
+            uint32_t seen_captures = 0;
             for (uint32_t slot = 1; slot < function->slots.count; slot++)
             {
                 const slot_t &row = function->slots.data[slot];
@@ -380,6 +381,16 @@ namespace pyco_script
                     if (!same(expected, row.type) || (parameter ? row.index != seen_parameters++ : row.index != seen_results++))
                     {
                         return _fail(verifier, NO_BLOCK, UINT32_MAX, "a parameter's or a result's slot is not the signature's struct at its place, once, in order");
+                    }
+                }
+                else if (row.kind == slot_kind_t::captures)
+                {
+                    // An inline function's captures (006/01 R6): one at most, index 0, a plain struct's, the caller's
+                    // struct of the captured values; no part of the signature.
+                    const structure_t &structure = program->structures.data[row.type._value - TYPE_COUNT];
+                    if (row.index != 0 || seen_captures++ != 0 || structure.kind != structure_kind_t::structure)
+                    {
+                        return _fail(verifier, NO_BLOCK, UINT32_MAX, "a captures slot is not a plain struct's, index 0, one at most");
                     }
                 }
                 else if (row.kind != slot_kind_t::local && row.kind != slot_kind_t::temporary && row.kind != slot_kind_t::element)
@@ -1383,6 +1394,86 @@ namespace pyco_script
             return true;
         }
 
+        // A call's operands, results and accesses against `signature` (005/01 R3): its callee's, or a call through a
+        // function value's, whose value's slot is its first access, so its own start at `first` (006/01 R14).
+        static bool _check_call(_verifier_t *verifier, uint32_t instruction, const signature_t &signature, uint32_t first)
+        {
+            const function_t *function = verifier->function;
+            const instruction_t &row = function->instructions.data[instruction];
+            const value_t *operands = function->operands.data + row.first_operand;
+            uint32_t block = row.block;
+            // Each scalar parameter an operand and each struct one an access, in order; then each scalar result and
+            // write-back a result, and each struct result an access after the parameters' (005/01 R3).
+            const type_t *types = verifier->program->types.data + signature.first_type;
+            uint32_t structures = 0;
+            for (uint32_t index = 0; index < signature.parameter_count + signature.result_count - signature.write_back_count; index++)
+            {
+                structures += is_structure(types[index]) ? 1 : 0;
+            }
+            uint32_t parameters = 0;
+            for (uint32_t index = 0; index < signature.parameter_count; index++)
+            {
+                parameters += is_structure(types[index]) ? 0 : 1;
+            }
+            if (row.operand_count != parameters || row.access_count != first + structures || row.result_count + structures != signature.parameter_count + signature.result_count - parameters)
+            {
+                return _fail(verifier, block, instruction, "it passes or takes another number of values than its callee's signature");
+            }
+            uint32_t operand = 0;
+            uint32_t value = 0;
+            uint32_t access = first;
+            for (uint32_t index = 0; index < signature.parameter_count + signature.result_count; index++)
+            {
+                bool parameter = index < signature.parameter_count;
+                bool structure = is_structure(types[index]) && index < signature.result_count - signature.write_back_count + signature.parameter_count;
+                if (structure)
+                {
+                    if (access >= row.access_count || !same(_access_type(verifier, row, access++), types[index]))
+                    {
+                        return _fail(verifier, block, instruction, "a struct argument or result is not its callee's struct");
+                    }
+                }
+                else if (parameter)
+                {
+                    if (operand >= row.operand_count || !same(_type(function, operands[operand++]), types[index]))
+                    {
+                        return _fail(verifier, block, instruction, "an argument is not of its parameter's type");
+                    }
+                }
+                else if (value >= row.result_count || !same(function->values.data[row.first_result + value++].type, types[index]))
+                {
+                    return _fail(verifier, block, instruction, "a result is not of the callee's result type");
+                }
+            }
+            if (operand != row.operand_count || value != row.result_count || access != row.access_count)
+            {
+                return _fail(verifier, block, instruction, "it passes or takes another number of values than its callee's signature");
+            }
+            // A struct the callee may write, a `&mutable` argument or a result, is never a place in an optional.
+            const semantic::parameter_mode_t *modes = verifier->program->modes.data + signature.first_mode;
+            access = first;
+            for (uint32_t index = 0; index < signature.parameter_count + signature.result_count - signature.write_back_count; index++)
+            {
+                if (!is_structure(types[index]))
+                {
+                    continue;
+                }
+                bool written = index >= signature.parameter_count || modes[index] == semantic::parameter_mode_t::mutable_reference;
+                if (written && _enters_optional(verifier, row, access))
+                {
+                    return _fail(verifier, block, instruction, "it lets its callee write into an optional, which only whole writes do");
+                }
+                // A struct result is a whole slot, as bytecode's field_result holds it: codegen marks the slot it
+                // names written whole.
+                if (index >= signature.parameter_count && function->accesses.data[row.first_access + access].index_count != 0)
+                {
+                    return _fail(verifier, block, instruction, "a struct result is a field, not a whole slot");
+                }
+                access++;
+            }
+            return true;
+        }
+
         static bool _check_types(_verifier_t *verifier, uint32_t instruction)
         {
             const function_t *function = verifier->function;
@@ -1572,6 +1663,9 @@ namespace pyco_script
                 edge_count = 2;
                 break;
             case form_t::call:
+            case form_t::call_indirect:
+            case form_t::function_make:
+                // As their signatures and functions say, checked below (006/01 R14).
                 operand_count = row.operand_count;
                 result_count = row.result_count;
                 edge_count = row.edge_count;
@@ -1634,80 +1728,54 @@ namespace pyco_script
                 }
                 return true;
             case form_t::call:
-            {
                 if (row.immediate >= verifier->program->functions.count)
                 {
                     return _fail(verifier, block, instruction, "its callee is no function");
                 }
-                // Each scalar parameter an operand and each struct one an access, in order; then each scalar result and
-                // write-back a result, and each struct result an access after the parameters' (005/01 R3).
-                const signature_t &signature = verifier->program->functions.data[row.immediate].signature;
-                const type_t *types = verifier->program->types.data + signature.first_type;
-                uint32_t structures = 0;
-                for (uint32_t index = 0; index < signature.parameter_count + signature.result_count - signature.write_back_count; index++)
+                return _check_call(verifier, instruction, verifier->program->functions.data[row.immediate].signature, 0);
+            case form_t::call_indirect:
+            {
+                // A function value's slot, whole, of the signature it calls by, then that signature's call (006/01
+                // R14).
+                if (row.immediate >= verifier->program->signatures.count || row.access_count == 0)
                 {
-                    structures += is_structure(types[index]) ? 1 : 0;
+                    return _fail(verifier, block, instruction, "a call through a function value names no signature, or no value");
                 }
-                uint32_t parameters = 0;
-                for (uint32_t index = 0; index < signature.parameter_count; index++)
+                const signature_t &signature = verifier->program->signatures.data[row.immediate];
+                type_t value = _access_type(verifier, row, 0);
+                if (!is_function_value(verifier->program, value) || !same_signature(verifier->program, verifier->program->signatures.data[function_value_signature(verifier->program, value)], signature) ||
+                    function->accesses.data[row.first_access].index_count != 0)
                 {
-                    parameters += is_structure(types[index]) ? 0 : 1;
+                    return _fail(verifier, block, instruction, "a call through a function value reads no whole value of its signature");
                 }
-                if (row.operand_count != parameters || row.access_count != structures || row.result_count + structures != signature.parameter_count + signature.result_count - parameters)
+                return _check_call(verifier, instruction, signature, 1);
+            }
+            case form_t::function_make:
+            {
+                // A value's slot written whole, a caller's own, of the function's signature; then its captures slot,
+                // whole and a caller's own, of the function's captures' type, where it takes one (006/01 R1, R5, R6).
+                if (row.immediate >= verifier->program->functions.count || row.access_count == 0 || row.access_count > 2 || row.operand_count != 0 || row.result_count != 0)
                 {
-                    return _fail(verifier, block, instruction, "it passes or takes another number of values than its callee's signature");
+                    return _fail(verifier, block, instruction, "a function value's make names no function, or has another number of operands, results or accesses than its form");
                 }
-                uint32_t operand = 0;
-                uint32_t value = 0;
-                uint32_t access = 0;
-                for (uint32_t index = 0; index < signature.parameter_count + signature.result_count; index++)
+                const function_t &made = verifier->program->functions.data[row.immediate];
+                type_t value = _access_type(verifier, row, 0);
+                uint32_t captures = captures_slot(&made);
+                bool held = is_function_value(verifier->program, value) && same_signature(verifier->program, verifier->program->signatures.data[function_value_signature(verifier->program, value)], made.signature) &&
+                            row.access_count == (captures != 0 ? 2u : 1u);
+                for (uint32_t index = 0; index < row.access_count && held; index++)
                 {
-                    bool parameter = index < signature.parameter_count;
-                    bool structure = is_structure(types[index]) && index < signature.result_count - signature.write_back_count + signature.parameter_count;
-                    if (structure)
-                    {
-                        if (access >= row.access_count || !same(_access_type(verifier, row, access++), types[index]))
-                        {
-                            return _fail(verifier, block, instruction, "a struct argument or result is not its callee's struct");
-                        }
-                    }
-                    else if (parameter)
-                    {
-                        if (operand >= row.operand_count || !same(_type(function, operands[operand++]), types[index]))
-                        {
-                            return _fail(verifier, block, instruction, "an argument is not of its parameter's type");
-                        }
-                    }
-                    else if (value >= row.result_count || !same(function->values.data[row.first_result + value++].type, types[index]))
-                    {
-                        return _fail(verifier, block, instruction, "a result is not of the callee's result type");
-                    }
+                    const access_t &access = function->accesses.data[row.first_access + index];
+                    slot_kind_t kind = function->slots.data[access.slot].kind;
+                    held = access.index_count == 0 && (kind == slot_kind_t::local || kind == slot_kind_t::temporary);
                 }
-                if (operand != row.operand_count || value != row.result_count || access != row.access_count)
+                if (held && captures != 0)
                 {
-                    return _fail(verifier, block, instruction, "it passes or takes another number of values than its callee's signature");
+                    held = same(_access_type(verifier, row, 1), made.slots.data[captures].type);
                 }
-                // A struct the callee may write, a `&mutable` argument or a result, is never a place in an optional.
-                const semantic::parameter_mode_t *modes = verifier->program->modes.data + signature.first_mode;
-                access = 0;
-                for (uint32_t index = 0; index < signature.parameter_count + signature.result_count - signature.write_back_count; index++)
+                if (!held)
                 {
-                    if (!is_structure(types[index]))
-                    {
-                        continue;
-                    }
-                    bool written = index >= signature.parameter_count || modes[index] == semantic::parameter_mode_t::mutable_reference;
-                    if (written && _enters_optional(verifier, row, access))
-                    {
-                        return _fail(verifier, block, instruction, "it lets its callee write into an optional, which only whole writes do");
-                    }
-                    // A struct result is a whole slot, as bytecode's field_result holds it: codegen marks the slot it
-                    // names written whole.
-                    if (index >= signature.parameter_count && function->accesses.data[row.first_access + access].index_count != 0)
-                    {
-                        return _fail(verifier, block, instruction, "a struct result is a field, not a whole slot");
-                    }
-                    access++;
+                    return _fail(verifier, block, instruction, "a function value's make writes no whole value of its function's signature, or gives its captures no whole slot of their type, or captures where its function takes none");
                 }
                 return true;
             }
@@ -1868,10 +1936,16 @@ namespace pyco_script
                 {
                     return _fail(verifier, block, instruction, "a copy writes into an optional, which only its whole writes do");
                 }
-                // A span is never copied or moved (005/07 R23, AQ263): its rows alone write its slot.
+                // A span is never copied or moved (005/07 R23, AQ263): its rows alone write its slot. A function value
+                // is never copied, moved or compared (006/01 R1): its make alone writes its slot, a call alone reads
+                // it.
                 if (info.form != form_t::compare && is_span(verifier->program, _access_type(verifier, row, 0)))
                 {
                     return _fail(verifier, block, instruction, "a span is copied or moved, which only its make and its slice write");
+                }
+                if (is_function_value(verifier->program, _access_type(verifier, row, 0)))
+                {
+                    return _fail(verifier, block, instruction, "a function value is copied, moved or compared, which only its make writes and a call reads");
                 }
                 // A move leaves its source zero, a write of it too.
                 bool tag = false;
@@ -2069,9 +2143,9 @@ namespace pyco_script
                 }
                 return true;
             case form_t::zero:
-                if (!is_structure(_access_type(verifier, row, 0)) || is_span(verifier->program, _access_type(verifier, row, 0)))
+                if (!is_structure(_access_type(verifier, row, 0)) || is_span(verifier->program, _access_type(verifier, row, 0)) || is_function_value(verifier->program, _access_type(verifier, row, 0)))
                 {
-                    return _fail(verifier, block, instruction, "it zeroes no struct, or a span, which only its make and its slice write");
+                    return _fail(verifier, block, instruction, "it zeroes no struct, or a span or a function value, which only their makes write");
                 }
                 if (_enters_optional(verifier, row, 0))
                 {
@@ -2411,16 +2485,17 @@ namespace pyco_script
                 (form == form_t::array_call &&
                  (held.opcode == opcode_t::array_last || held.opcode == opcode_t::array_index_of || held.opcode == opcode_t::array_reversed || (held.opcode == opcode_t::array_remove && held.access_count == 2))) ||
                 (form == form_t::map_call && _map_has_destination(held)) ||
-                (form == form_t::span_call && (held.opcode == opcode_t::span_make || held.opcode == opcode_t::span_slice)) ||
+                (form == form_t::span_call && (held.opcode == opcode_t::span_make || held.opcode == opcode_t::span_slice)) || form == form_t::function_make ||
                 (form == form_t::vector_call && vector_shape(held.opcode) != vector_shape_t::equal && vector_shape(held.opcode) != vector_shape_t::reduce &&
                  vector_shape(held.opcode) != vector_shape_t::swizzle_write))
             {
                 first_whole = 0; // the destination; a copy's source, its second, is read
             }
-            if (form == form_t::call)
+            if (form == form_t::call || form == form_t::call_indirect)
             {
-                const signature_t &signature = program->functions.data[held.immediate].signature;
-                uint32_t parameters = 0;
+                // Past the struct parameters, and a call through a function value's value, which it reads (006/01 R14).
+                const signature_t &signature = form == form_t::call ? program->functions.data[held.immediate].signature : program->signatures.data[held.immediate];
+                uint32_t parameters = form == form_t::call ? 0 : 1;
                 for (uint32_t index = 0; index < signature.parameter_count; index++)
                 {
                     parameters += is_structure(types[signature.first_type + index]) ? 1 : 0;
@@ -2434,7 +2509,7 @@ namespace pyco_script
         {
             form_t form = operation_info(row.opcode).form;
             const access_t &access = function->accesses.data[row.first_access + index];
-            return index >= _first_whole(program, row) && (form == form_t::call || index == 0) && access.index_count == 0 &&
+            return index >= _first_whole(program, row) && (form == form_t::call || form == form_t::call_indirect || index == 0) && access.index_count == 0 &&
                    (function->slots.data[access.slot].kind != slot_kind_t::element || form == form_t::element_reference);
         }
 
@@ -2470,7 +2545,8 @@ namespace pyco_script
             for (uint32_t slot = 1; slot < slots && kept; slot++)
             {
                 slot_kind_t kind = function->slots.data[slot].kind;
-                written.data[slot] = kind == slot_kind_t::parameter ? 0 : UNWRITTEN;
+                // A parameter's and the captures' slots are the caller's, written before the entry (006/01 R6).
+                written.data[slot] = kind == slot_kind_t::parameter || kind == slot_kind_t::captures ? 0 : UNWRITTEN;
                 kept = kind != slot_kind_t::result || core::push(&results, slot);
             }
             verifier->refused = verifier->refused || !kept;
@@ -2501,13 +2577,21 @@ namespace pyco_script
                             {
                                 kept = _fail(verifier, block, instruction, "it reads, or writes a field of, a slot no whole write of it dominates");
                             }
+                            // The captures are read-only (006/01 R5, R6): read through `&`, pinned by the caller's
+                            // make until its call, so no row writes them, binds them for writing or passes them on to
+                            // be written.
+                            touch_t touch = kept ? touch_of(verifier->program, held, index) : touch_t::reads;
+                            if (kept && function->slots.data[access.slot].kind == slot_kind_t::captures && (touch == touch_t::writes || touch == touch_t::refers_mutable || touch == touch_t::binds_mutable))
+                            {
+                                kept = _fail(verifier, block, instruction, "it writes an inline function's captures, which are read-only");
+                            }
                         }
                         for (uint32_t index = first_whole; index < held.access_count && kept; index++)
                         {
                             // An element slot's whole write other than its binding was refused above, so it never
                             // reaches here.
                             const access_t &access = function->accesses.data[held.first_access + index];
-                            if ((form == form_t::call || index == 0) && access.index_count == 0 && written.data[access.slot] == UNWRITTEN)
+                            if ((form == form_t::call || form == form_t::call_indirect || index == 0) && access.index_count == 0 && written.data[access.slot] == UNWRITTEN)
                             {
                                 written.data[access.slot] = level;
                                 log.data[logged++] = access.slot;
@@ -2575,9 +2659,20 @@ namespace pyco_script
             case form_t::vector_call:
                 // Its destination, or a swizzle's target, written; its sources read, a vector counting nothing (R1).
                 return index == 0 && vector_shape(row.opcode) != vector_shape_t::equal && vector_shape(row.opcode) != vector_shape_t::reduce ? touch_t::writes : touch_t::reads;
+            case form_t::function_make:
+                // Its value written whole; its captures read through `&`, pinned read-only until its call (006/01 R5).
+                return index == 0 ? touch_t::writes : touch_t::refers;
             case form_t::call:
+            case form_t::call_indirect:
             {
-                const signature_t &signature = program->functions.data[row.immediate].signature;
+                // A call through a function value reads its value first, then passes as a call does (006/01 R14).
+                bool indirect = operation_info(row.opcode).form == form_t::call_indirect;
+                if (indirect && index == 0)
+                {
+                    return touch_t::reads;
+                }
+                index -= indirect ? 1 : 0;
+                const signature_t &signature = indirect ? program->signatures.data[row.immediate] : program->functions.data[row.immediate].signature;
                 const type_t *types = program->types.data + signature.first_type;
                 const semantic::parameter_mode_t *modes = program->modes.data + signature.first_mode;
                 uint32_t structures = 0;
@@ -3205,7 +3300,13 @@ namespace pyco_script
             }
             bool kept = _check_values(&verifier) && _check_blocks(&verifier) && _check_slots(&verifier);
             // Each element slot's binding, the first `element_reference` naming it (the pins hold it to one, AQ208).
-            kept = kept && core::resize(&verifier.binding, checked->slots.count);
+            // Its array refused is the verdict `refused`; a check above that failed is a violation, its message
+            // written.
+            if (kept && !core::resize(&verifier.binding, checked->slots.count))
+            {
+                verifier.refused = true;
+                kept = false;
+            }
             for (uint32_t slot = 0; slot < checked->slots.count && kept; slot++)
             {
                 verifier.binding.data[slot] = UINT32_MAX;
@@ -3221,10 +3322,6 @@ namespace pyco_script
                         verifier.binding.data[slot] = instruction;
                     }
                 }
-            }
-            if (!kept)
-            {
-                verifier.refused = true;
             }
             for (uint32_t instruction = 0; instruction < checked->instructions.count && kept; instruction++)
             {

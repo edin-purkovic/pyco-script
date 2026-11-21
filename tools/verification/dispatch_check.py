@@ -4,8 +4,8 @@
 # - **each primary row's handler ends in a dispatch of its own:** of the indirect `br`s its code reaches from its label
 #   (every branch followed, up to a `br`, a `ret` or another row's label), one is reached by no other row. A shared
 #   dispatch is one branch the predictor learns for every row (the compiler's tail merging, which CMakeLists.txt turns
-#   off for vm.cpp). Rows whose body is a jump into shared code (a call, a return, a trap, the jump table) are exempt,
-#   by their formats below.
+#   off for vm.cpp). Rows whose body is a jump into shared code (a call, a call through a function value, which enters
+#   by the call's own entry, a return, a trap, the jump table) are exempt, by their formats below.
 # - **the step row keeps `steps` in a register:** its handler bumps a register by one and stores nothing to the
 #   stack, so no body has taken the count's address (vm.cpp, at `steps`' declaration).
 # - **_execute starts on a 64-byte boundary** (AQ340): its address in the object is 0 mod 64 and its section's alignment
@@ -35,7 +35,7 @@ import sys
 import tempfile
 
 # The formats whose body is a `goto` into shared code (vm.cpp's PYCO_SCRIPT_VM_BODY_* of one line).
-EXEMPT_FORMATS = {"switch_table", "call", "return_values", "trap"}
+EXEMPT_FORMATS = {"switch_table", "call", "call_function", "return_values", "trap"}
 # _execute's start (vm.cpp's PYCO_SCRIPT_VM_EXECUTE_ALIGNED, AQ340): a cache line.
 EXECUTE_ALIGNMENT = 64
 

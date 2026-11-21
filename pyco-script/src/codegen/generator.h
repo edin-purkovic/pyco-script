@@ -400,6 +400,10 @@ namespace pyco_script
         // Declares the open function's slots: its frame slots in their offsets' order, then its struct parameters'
         // and its results' (01-2 design, "Changed while building"). False when refused.
         [[nodiscard]] bool _declare_slots(_function_state_t *state);
+        // The bytecode signature of the IR's signature at `index` (006/01 R3): its types, modes, write-backs and a slot
+        // for each struct parameter and result, by their records, interned by the builder. False when the builder
+        // refused, or past its limit (`records_past`).
+        [[nodiscard]] bool _bytecode_signature(_function_state_t *state, uint32_t index, uint32_t *signature);
 
         // ---- allocation (allocation.cpp) ----------------------------------------------------------------------------
 

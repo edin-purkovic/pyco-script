@@ -696,7 +696,7 @@ def choose(rows):
 DRAW = next((int(argument[5:]) for argument in sys.argv[3:] if argument.startswith("draw:")), None)
 
 BUILD_ROWS = ["RU5", "EVL", "DFL", "LAY1", "COL1", "MEM1", "BR4", "DT1", "LAY2", "BR5", "BR6", "FZN1", "FZC1", "BNS1", "DN1", "DN2", "MC1",
-              "ON1", "ON2", "ON3", "ON4", "ON5", "ON6", "ON7", "OL1", "OL2", "OL3", "OL4", "RZB1", "TLB1", "NM7s", "C6s"]
+              "ON1", "ON2", "ON3", "ON4", "ON5", "ON6", "ON7", "OL1", "OL2", "OL3", "OL4", "RZB1", "TLB1", "FPR1", "FPR2", "NM7s", "C6s"]
 
 # Whether a build row, or a sanitize row run beside them (NM7s, C6s), runs: named in `rows:`, or in a selection's
 # `build_rows`, or every one in a full table.
@@ -1304,7 +1304,7 @@ def has_growth(name, preset="debug"):
     full = listed()
     return not full or len(full) != len(listed("--without-growth"))
 
-ROWS_FILE = os.path.join(HERE, "rows", "rows_005_12_3.py")
+ROWS_FILE = os.path.join(HERE, "rows", "rows_006_01_1.py")
 FUZZ_ITERATIONS = 50000
 
 # Some carried rows files read a tree file as they define their rows (07-1's IV, 09-1's sites): they read it by its
@@ -2026,6 +2026,16 @@ def main():
         if build_row_runs("TLB1"):
             build_row("TLB1 the preset's case limit not compiled into the runner (AQ220)", "tests/CMakeLists.txt", "add_compile_definitions(PYCO_SCRIPT_CASE_SECONDS=${PYCO_SCRIPT_CASE_SECONDS})\n", "",
                       "PYCO_SCRIPT_CASE_SECONDS, the preset's case limit, must be defined", target="pyco-script-test", checked="test.h's #error")
+        # FPR1, FPR2 (006/01 R4, AQ378, AQ380): a saved program's meaning changed with `_FINGERPRINT` kept, the build
+        # refused by its static_assert: two primary codes exchanged, and two slot kinds' members exchanged.
+        fingerprint = "the format's fingerprint is its recorded one"
+        if build_row_runs("FPR1"):
+            call = "PYCO_SCRIPT_OPCODE(call, call, primary, none, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY, none, none, none, none, \"call the function the second word names, its window at a\")\n"
+            called = "PYCO_SCRIPT_OPCODE(call_function, call_function, primary, none, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY, none, none, none, none, \"call the function value d refers to, its window at a, its captures' address into register a + b, of the signature above d\")\n"
+            build_row("FPR1 two primary codes exchanged, the fingerprint kept (R4, AQ378)", "pyco-script/src/bytecode/opcodes.inc", call + called, called + call, fingerprint, target="pyco_script", checked="the fingerprint's static_assert")
+        if build_row_runs("FPR2"):
+            build_row("FPR2 two slot kinds exchanged, the fingerprint kept (AQ380: each list's members in order)", "pyco-script/src/bytecode/bytecode.h", "            memory = 0,\n            parameter,\n            result,\n",
+                      "            memory = 0,\n            result,\n            parameter,\n", fingerprint, target="pyco_script", checked="the fingerprint's static_assert")
         # The rows that run on another preset alone, sanitize's and debug-switch's, each after its suite's base there.
         bases = {}
         for entry in (entry for entry in ROWS if entry["preset"] != "debug" and in_passes(entry)):

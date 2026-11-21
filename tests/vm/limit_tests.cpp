@@ -653,10 +653,11 @@ static const char ALLOCATING[] = "point :: struct { x int, name string }\n"
 static bool _rows_refused(test::context_t *context, const bytecode::verified_program_t *program, uint32_t function, bool *seen, uint64_t *swept)
 {
     const vm::options_t options = {.allocator = context->allocator, .recursion_limit = 64, .step_budget = 0, .register_capacity = 1, .relocate_at_every_call = true};
-    uint64_t whole = 0;
+    // Room for every result a swept program gives (006/01's give three), compared whole.
+    uint64_t whole[16] = {};
     {
         vm::context_t machine = {};
-        if (!vm::create(options, &machine) || vm::run(&machine, program, function, {}, &whole) != vm::ran_t::returned)
+        if (!vm::create(options, &machine) || vm::run(&machine, program, function, {}, whole) != vm::ran_t::returned)
         {
             printf("the allocating rows' program %u did not run whole\n", function);
             vm::destroy(&machine);
@@ -673,8 +674,8 @@ static bool _rows_refused(test::context_t *context, const bytecode::verified_pro
         vm::options_t refusing = options;
         refusing.allocator = core::allocator_of(&tracking);
         bool created = vm::create(refusing, &machine);
-        uint64_t result = 0;
-        vm::ran_t ran = created ? vm::run(&machine, program, function, {}, &result) : vm::ran_t::trapped;
+        uint64_t result[16] = {};
+        vm::ran_t ran = created ? vm::run(&machine, program, function, {}, result) : vm::ran_t::trapped;
         bool reached = tracking.fail_at <= core::allocation_count(&tracking);
         tracking.fail_at = 0;
         if (reached)
@@ -690,7 +691,7 @@ static bool _rows_refused(test::context_t *context, const bytecode::verified_pro
         }
         else
         {
-            clean = created && ran == vm::ran_t::returned && result == whole;
+            clean = created && ran == vm::ran_t::returned && memcmp(result, whole, sizeof(whole)) == 0;
         }
         if (!clean)
         {
@@ -769,6 +770,13 @@ void every_allocating_row_is_refused_at_its_row(test::context_t *context)
     bool clean = _rows_refused(context, &program, entry, seen, &swept);
     clean = _rows_refused(context, &shared, 0, seen, &swept) && clean;
     clean = _rows_refused(context, &shared, 1, seen, &swept) && clean;
+    // A call through a function value's frame and `sort_by`'s rows (006/01 R1, R13), hand-built.
+    bytecode::verified_program_t valued = {};
+    PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, FUNCTION_FUNCTIONS, 4, false, &valued, &FUNCTION_MEMORY));
+    bytecode::verified_program_t sorted = {};
+    PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, SORT_BY_FUNCTIONS, 1, false, &sorted, &SORT_BY_MEMORY));
+    clean = _rows_refused(context, &valued, 0, seen, &swept) && clean;
+    clean = _rows_refused(context, &sorted, 0, seen, &swept) && clean;
     uint32_t rows = 0;
     uint32_t missed = 0;
     for (uint32_t index = 0; index < OPCODES; index++)
@@ -788,6 +796,8 @@ void every_allocating_row_is_refused_at_its_row(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, clean);
     PYCO_SCRIPT_CHECK(context, missed == 0);
     printf("the allocating rows' refusal sweep: %llu allocations refused in turn, %u of the table's %u allocating rows refused at their row\n", static_cast<unsigned long long>(swept), rows - missed, rows);
+    bytecode::destroy(&valued);
+    bytecode::destroy(&sorted);
     bytecode::destroy(&shared);
     bytecode::destroy(&program);
     destroy(&built);

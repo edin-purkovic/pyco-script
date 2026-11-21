@@ -169,7 +169,10 @@ namespace pyco_script
                    info.form == form_t::array_record_store || info.form == form_t::array_record_push || info.form == form_t::array_record_pop || info.form == form_t::array_split || info.form == form_t::fixed_store ||
                    info.form == form_t::fixed_record_load || info.form == form_t::fixed_record_store || info.form == form_t::fixed_fill || info.form == form_t::fixed_record_fill ||
                    info.form == form_t::fixed_slice || info.form == form_t::array_call || info.form == form_t::element_reference || info.form == form_t::map_call ||
-                   info.form == form_t::span_call || (info.form == form_t::vector_call && opcode != opcode_t::vector_equal);
+                   info.form == form_t::span_call || (info.form == form_t::vector_call && opcode != opcode_t::vector_equal) ||
+                   // A function value's make writes its slot, which only a callee may read; a call through one calls
+                   // (006/01 R14).
+                   info.form == form_t::function_make || info.form == form_t::call_indirect;
         }
 
         // A specifier's fields, each at a place of its own: its width's 16 bits, its precision's 16 above them, then
@@ -413,6 +416,52 @@ namespace pyco_script
         bool is_span(const program_t *program, type_t type)
         {
             return is_structure(type) && type._value - TYPE_COUNT < program->structures.count && structure(program, type).kind == structure_kind_t::span;
+        }
+
+        bool is_function_value(const program_t *program, type_t type)
+        {
+            return is_structure(type) && type._value - TYPE_COUNT < program->structures.count && structure(program, type).kind == structure_kind_t::function;
+        }
+
+        uint32_t function_value_signature(const program_t *program, type_t type)
+        {
+            PYCO_SCRIPT_ASSERT(is_function_value(program, type), "a function value's structure");
+            return structure(program, type).signature;
+        }
+
+        bool same_signature(const program_t *program, const signature_t &first, const signature_t &second)
+        {
+            if (first.parameter_count != second.parameter_count || first.result_count != second.result_count || first.write_back_count != second.write_back_count)
+            {
+                return false;
+            }
+            for (uint32_t index = 0; index < first.parameter_count + first.result_count; index++)
+            {
+                if (!same(program->types.data[first.first_type + index], program->types.data[second.first_type + index]))
+                {
+                    return false;
+                }
+            }
+            for (uint32_t index = 0; index < first.parameter_count; index++)
+            {
+                if (program->modes.data[first.first_mode + index] != program->modes.data[second.first_mode + index])
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        uint32_t captures_slot(const function_t *function)
+        {
+            for (uint32_t slot = 1; slot < function->slots.count; slot++)
+            {
+                if (function->slots.data[slot].kind == slot_kind_t::captures)
+                {
+                    return slot;
+                }
+            }
+            return 0;
         }
 
         type_t span_element(const program_t *program, type_t type)

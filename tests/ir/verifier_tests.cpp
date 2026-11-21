@@ -36,6 +36,8 @@ enum class _broken_t : uint32_t
     switch_repeated,
     region_shape,
     header,
+    block_region,     // a block's (`_check_blocks`), a violation and never a refusal (AQ382)
+    slot_zero,        // a slot's (`_check_slots`), likewise
 };
 
 static uint32_t _find(const ir::function_t *function, ir::opcode_t opcode)
@@ -289,6 +291,22 @@ static bool _break(ir::program_t *program, _broken_t broken)
         main->blocks.data[main->instructions.data[trap].block].region = selection;
         return true;
     }
+    case _broken_t::block_region:
+        // helper's entry in a region past its regions.
+        if (helper->blocks.count == 0)
+        {
+            return false;
+        }
+        helper->blocks.data[0].region = helper->regions.count;
+        return true;
+    case _broken_t::slot_zero:
+        // helper's slot 0, none, made a local's.
+        if (helper->slots.count == 0)
+        {
+            return false;
+        }
+        helper->slots.data[0].kind = ir::slot_kind_t::local;
+        return true;
     }
     return false;
 }
@@ -320,6 +338,8 @@ void the_verifier_finds_each_violation(test::context_t *context)
         {_broken_t::switch_repeated, "a switch's cases are distinct constants of its selector's type"},
         {_broken_t::region_shape, "a region is not shaped as its kind is"},
         {_broken_t::header, "a region it is in has a header that does not dominate it"},
+        {_broken_t::block_region, "its region is out of range"},
+        {_broken_t::slot_zero, "its slot 0 is not none"},
     };
     built_program_t built = {};
     build_text(context->allocator, PROGRAM, &built);
@@ -330,9 +350,12 @@ void the_verifier_finds_each_violation(test::context_t *context)
         build_text(context->allocator, PROGRAM, &built);
         bool broken = built.built && _break(&built.ir, row.broken);
         core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
-        bool passed = ir::verify(&built.ir, 0, &message) == ir::verified_t::held && ir::verify(&built.ir, 1, &message) == ir::verified_t::held;
+        // The first function not held is violated, never refused (AQ382: a value's, a block's or a slot's violation
+        // came back as an allocator's refusal).
+        ir::verified_t verified = ir::verify(&built.ir, 0, &message);
+        verified = verified == ir::verified_t::held ? ir::verify(&built.ir, 1, &message) : verified;
         uint32_t at = 0;
-        bool named = !passed && core::find(core::view(&message), core::text(row.rule), &at);
+        bool named = verified == ir::verified_t::violated && core::find(core::view(&message), core::text(row.rule), &at);
         if (!broken || !named)
         {
             printf("rule %u (%s): %s%.*s\n", static_cast<uint32_t>(row.broken), row.rule, broken ? "" : "not broken; ", static_cast<int>(message.bytes.count), message.bytes.data);

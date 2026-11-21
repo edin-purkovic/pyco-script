@@ -358,6 +358,39 @@ namespace pyco_script
                 _text(disassembly, core::text(", table "));
                 _unsigned(disassembly, instruction.word);
                 return;
+            case format_t::call_function:
+                // `call_function r3 signature 1, r4, 2 in, 1 out` (006/01 R1): the value's reference, its signature,
+                // the window and its counts, the captures' register the one after the arguments.
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.d);
+                _text(disassembly, core::text(" signature "));
+                _unsigned(disassembly, signature_of(instruction));
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _unsigned(disassembly, instruction.b);
+                _text(disassembly, core::text(" in, "));
+                _unsigned(disassembly, instruction.c);
+                _text(disassembly, core::text(" out"));
+                return;
+            case format_t::function_make:
+            case format_t::function_make_captures:
+                // `function_make_captures r2, function 3 main.function@7:22, captures r5` (R5).
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", function "));
+                _unsigned(disassembly, instruction.word);
+                if (instruction.word < function_count(disassembly->program))
+                {
+                    _text(disassembly, core::text(" "));
+                    _text(disassembly, function(disassembly->program, instruction.word).name);
+                }
+                if (info.format == format_t::function_make_captures)
+                {
+                    _text(disassembly, core::text(", captures "));
+                    _register(disassembly, instruction.b);
+                }
+                return;
             case format_t::call:
                 _text(disassembly, core::text(" "));
                 _unsigned(disassembly, instruction.word);
@@ -622,7 +655,7 @@ namespace pyco_script
             {
                 // `array_call contains r1, r2, r3` (005/06-2c): its method's name, then the registers it uses, a scalar
                 // `remove`'s element type, and `last`'s `?T` record.
-                static const char *const METHODS[] = {"last", "remove", "remove_record", "clear", "contains", "index_of", "sort", "reversed", "swap"};
+                static const char *const METHODS[] = {"last", "remove", "remove_record", "clear", "contains", "index_of", "sort", "reversed", "swap", "sort_by"};
                 static_assert(PYCO_SCRIPT_COUNT_OF(METHODS) == ARRAY_METHOD_COUNT, "a name for each array method");
                 array_method_t method = array_method_of(instruction);
                 _text(disassembly, core::text(" "));
@@ -1050,6 +1083,12 @@ namespace pyco_script
                     // `record 4: matrix of record 2, record 2, record 2` (08-2): its columns.
                     _text(disassembly, core::text(" matrix of"));
                 }
+                else if (row.kind == record_kind_t::function)
+                {
+                    // `record 5: function of signature 0` (006/01 R1): no fields, its signature in its length word.
+                    _text(disassembly, core::text(" function of signature "));
+                    _unsigned(disassembly, row.length);
+                }
                 else if (row.kind == record_kind_t::fixed)
                 {
                     // `record 4: fixed 16 of int32` (005/06 R2).
@@ -1081,6 +1120,31 @@ namespace pyco_script
                         _text(disassembly, core::text("type "));
                         _unsigned(disassembly, type);
                     }
+                }
+                _text(disassembly, core::text("\n"));
+            }
+            // The signatures (006/01 R3): `signature 0: (& int32, address) -> (int32); slots parameter record 4 at 0`.
+            for (uint32_t index = 0; index < signature_count(disassembly->program) && disassembly->kept; index++)
+            {
+                signature_t shown = signature(disassembly->program, index);
+                _text(disassembly, core::text("signature "));
+                _unsigned(disassembly, index);
+                _text(disassembly, core::text(": "));
+                _types(disassembly, shown.parameters, shown.modes);
+                _text(disassembly, core::text(" -> "));
+                _types(disassembly, shown.results);
+                _text(disassembly, core::text(", "));
+                _unsigned(disassembly, shown.write_back_count);
+                _text(disassembly, core::text(" written back"));
+                for (uint32_t slot = 0; slot < shown.slots.count; slot++)
+                {
+                    const slot_t &held = shown.slots.data[slot];
+                    _text(disassembly, core::text(slot == 0 ? "; slots " : ", "));
+                    _text(disassembly, core::text(held.kind == slot_kind_t::parameter ? "parameter" : held.kind == slot_kind_t::result ? "result" : held.kind == slot_kind_t::captures ? "captures" : "memory"));
+                    _text(disassembly, core::text(" record "));
+                    _unsigned(disassembly, held.record);
+                    _text(disassembly, core::text(" at "));
+                    _unsigned(disassembly, held.place);
                 }
                 _text(disassembly, core::text("\n"));
             }

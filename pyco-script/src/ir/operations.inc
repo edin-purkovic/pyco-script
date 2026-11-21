@@ -85,6 +85,11 @@ PYCO_SCRIPT_OPERATION(bit_cast, "bit_cast", conversion, numeric, 0, bit_cast)
 // meets the depth first, since a call not made is no step (20 "Steps and depth").
 PYCO_SCRIPT_OPERATION(step, "step", step, none, TRAP_BUDGET_EXHAUSTED, none)
 PYCO_SCRIPT_OPERATION(call, "call", call, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY, none)
+// A function value (plans/006-abstraction 01 R1, R5, R14): `function_make` writes a value's slot whole, the function
+// the immediate names and its captures slot when it takes one; `call_indirect` calls the value its first access reads,
+// by the signature the immediate names, as `call` calls its callee, and counts a step and a level of depth as it does.
+PYCO_SCRIPT_OPERATION(function_make, "function_make", function_make, none, 0, none)
+PYCO_SCRIPT_OPERATION(call_indirect, "call_indirect", call_indirect, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY, none)
 
 // A struct's slots (005/01 R3): read and written by field paths, never by an address, and evaluated by no evaluator.
 // A write is an effect, kept until M6's passes learn memory; a read is not. `equal_structures` compares field by field

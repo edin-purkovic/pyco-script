@@ -237,6 +237,7 @@ namespace pyco_script
             case structure_kind_t::vector:
             case structure_kind_t::quaternion:
             case structure_kind_t::matrix:
+            case structure_kind_t::function:
                 return false;
             }
             return false;

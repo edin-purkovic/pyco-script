@@ -167,6 +167,11 @@ namespace pyco_script
             jump,                    // the second word an offset
             switch_table,            // a read, the selector; the second word a jump table's index
             call,                    // a the window's start; b arguments, c results; the second word a function
+            call_function,           // as `call`; the second word's low byte `d` a reference to a function value's slot,
+                                     // the signature's index above it (plans/006-abstraction 01 R1)
+            function_make,           // extended: a a mutable reference read, a function value's slot; the second word
+                                     // a function's index
+            function_make_captures,  // extended: as function_make, and b a reference read, the captures' slot
             return_values,           // b registers from a
             step,                    // nothing
             trap,                    // a the trap_t raised
@@ -383,6 +388,12 @@ namespace pyco_script
             uint32_t word;
         };
 
+        // A `call_function`'s signature (plans/006-abstraction 01 R1): the second word's upper 24 bits, `d` below them.
+        constexpr uint32_t signature_of(const instruction_t &instruction)
+        {
+            return instruction.word >> 8;
+        }
+
         // A memory row's record: the second word's upper 24 bits (plans/005-data 01 R17).
         constexpr uint32_t record_of(const instruction_t &instruction)
         {
@@ -450,9 +461,10 @@ namespace pyco_script
             sort,
             reversed,
             swap,
+            sort_by, // a the array, b a reference to its keys' array, of its length (plans/006-abstraction 01 R13)
         };
 
-        constexpr uint32_t ARRAY_METHOD_COUNT = 9;
+        constexpr uint32_t ARRAY_METHOD_COUNT = 10;
 
         constexpr array_method_t array_method_of(const instruction_t &instruction)
         {
@@ -818,6 +830,13 @@ namespace pyco_script
             case format_t::branch_short:
             case format_t::call:
                 return {.a = true, .b = true, .c = true, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
+            case format_t::call_function:
+                // `d` in the low byte, the signature above it (006/01 R1).
+                return {.a = true, .b = true, .c = true, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = true};
+            case format_t::function_make:
+                return {.a = true, .b = false, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
+            case format_t::function_make_captures:
+                return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
             case format_t::branch_bool:
             case format_t::branch_bool_unless:
             case format_t::switch_table:
@@ -1080,9 +1099,16 @@ namespace pyco_script
             // of its own count, column by column as C's arrays; uncounted, and not plain. Its component-wise rows are
             // the vectors' of 9 or 16 components, and its products' and its resize's of their own (R23).
             matrix,
+            // A function value (plans/006-abstraction 01 R1, R3): no fields, its `length` word its signature's index;
+            // its slot 16 bytes, the function's index (a uint32, then 4 zero bytes) and its captures' address, or 0 for
+            // none. Made only by `function_make` and `function_make_captures` into a frame's slot of its own, read by
+            // `call_function` alone and passed by its address; never copied, stored, held in a field or a constant, or
+            // a result. One record a signature, so two function slots' records are equal exactly when their signatures
+            // are.
+            function,
         };
 
-        constexpr uint32_t RECORD_KIND_COUNT = 11;
+        constexpr uint32_t RECORD_KIND_COUNT = 12;
 
         // A record's shape, how its slot is laid out and walked (AQ295). A place that decides by a record's kind beyond
         // the one kind it admits takes its shape, naming the shapes it takes, and this switch names every kind with no
@@ -1096,6 +1122,7 @@ namespace pyco_script
             enumeration, // a tag, then its cases' payloads at one offset
             optional,    // its payload, then its presence
             fixed,       // its element, `length` times in place
+            callable,    // a function value: its function's index and its captures' address, counted nowhere
         };
 
         constexpr record_shape_t record_shape(record_kind_t kind)
@@ -1119,6 +1146,8 @@ namespace pyco_script
                 return record_shape_t::optional;
             case record_kind_t::fixed:
                 return record_shape_t::fixed;
+            case record_kind_t::function:
+                return record_shape_t::callable;
             }
             return record_shape_t::fields; // past RECORD_KIND_COUNT, which the verifier refuses (`record_kind`)
         }
@@ -1137,13 +1166,14 @@ namespace pyco_script
                 return true;
             case record_shape_t::word:
             case record_shape_t::view:
+            case record_shape_t::callable:
                 return false;
             }
             return false;
         }
 
-        // Whether a constant may be of `shape`: any but a span's, a caller's temporary alone (07 R23). Every shape
-        // named (AQ295).
+        // Whether a constant may be of `shape`: any but a span's, a caller's temporary alone (07 R23), and a function
+        // value's (006/01 R1). Every shape named (AQ295).
         constexpr bool record_may_be_constant(record_shape_t shape)
         {
             switch (shape)
@@ -1155,6 +1185,7 @@ namespace pyco_script
             case record_shape_t::fixed:
                 return true;
             case record_shape_t::view:
+            case record_shape_t::callable:
                 return false;
             }
             return false;
@@ -1168,6 +1199,15 @@ namespace pyco_script
             uint32_t size;
         };
         static_assert(sizeof(span_slot_t) == 16 && alignof(span_slot_t) == 8, "a span's slot is the 16 bytes its record lays out");
+
+        // A function value's slot (plans/006-abstraction 01 R1), as its make writes it and `call_function` reads it.
+        struct function_slot_t
+        {
+            uint32_t function;
+            uint32_t zero;
+            uint8_t *captures; // its captures slot's address, or null for none
+        };
+        static_assert(sizeof(function_slot_t) == 16 && alignof(function_slot_t) == 8, "a function value's slot is the 16 bytes its record lays out");
 
         // A string's header (plans/005-data 05 R1), where its word points: then its bytes, valid UTF-8. A count of
         // STRING_PROGRAMS is the program's, in its block, which no copy changes; any other is the run's, from the
@@ -1268,15 +1308,19 @@ namespace pyco_script
 
         // A function's slot (R3, R17): a struct its frame's memory holds, at its byte offset there, or a struct
         // parameter's or result's, by its ordinal among the signature's struct parameters or results, an address in
-        // the window.
+        // the window, or an inline function's captures, the last.
         enum class slot_kind_t : uint32_t
         {
             memory = 0,
             parameter,
             result,
+            // An inline function's captures (plans/006-abstraction 01 R1, R6): its last parameter, an address read
+            // through `&`, placed after its results' slots, so `call_function` writes it past every argument a caller
+            // passes, struct results' addresses included; a struct record of the captured values, its writer's.
+            captures,
         };
 
-        constexpr uint32_t SLOT_KIND_COUNT = 3;
+        constexpr uint32_t SLOT_KIND_COUNT = 4;
 
         struct slot_t
         {
@@ -1426,8 +1470,10 @@ namespace pyco_script
         // name, the debug entries, the parameters' modes (plans/003 09 R14), the debug info's paths (R15), then the
         // records and their fields, the functions' slots, and the struct constants' directory and bytes (plans/005-data
         // 01 R17), the strings' directory and headers (plans/005-data 05 R1), the text forms, their children, their
-        // formats and their names (05 R25, R27), and the arrays' directory and bytes (plans/005-data 06 R1).
-        constexpr uint32_t SECTION_COUNT = 27;
+        // formats and their names (05 R25, R27), the arrays' directory and bytes (plans/005-data 06 R1), the struct
+        // constants' references (06 R36), the maps' directory and bytes (07 R15), and the signatures and their slots
+        // (plans/006-abstraction 01 R3).
+        constexpr uint32_t SECTION_COUNT = 29;
 
         // Where a block's sections go: each section's offset and size in bytes, and the block's.
         struct block_layout_t
@@ -1518,8 +1564,26 @@ namespace pyco_script
             uint32_t counted_count;
         };
 
+        // A signature (plans/006-abstraction 01 R3): a function's parameters, modes, results and write-backs, as
+        // function_t gives them, and its address parameters' slots, each a `parameter` or a `result` slot numbered
+        // among its kind from 0, as a function's slots past its memory slots are. Two equal signatures are one entry,
+        // and one function record names each.
+        struct signature_t
+        {
+            core::view_t<const type_t> parameters;
+            core::view_t<const parameter_mode_t> modes; // one for each parameter
+            core::view_t<const type_t> results;         // the declared results, then a write-back for each scalar `&mutable` parameter
+            uint32_t write_back_count;
+            core::view_t<const slot_t> slots;
+        };
+
         uint32_t function_count(const program_t *program);
         function_t function(const program_t *program, uint32_t index);
+        // The program's signatures (plans/006-abstraction 01 R3), a function value's and a `call_function`'s, read in
+        // place: what a call's checks read of a callee, its parameters' and results' types, its modes, its write-backs'
+        // count and a slot for each address parameter, in parameter order, as a function's non-memory slots are.
+        uint32_t signature_count(const program_t *program);
+        signature_t signature(const program_t *program, uint32_t index);
         uint32_t record_count(const program_t *program);
         record_t record(const program_t *program, uint32_t index);
         uint32_t memory_constant_count(const program_t *program);
@@ -1647,6 +1711,16 @@ namespace pyco_script
             core::array_t<text_child_t> text_children; // each form's, a run, in the forms' order
             core::array_t<text_format_t> text_formats;
             core::array_t<char> text_names; // each form's name and then its children's, in the forms' order
+            // The signatures (plans/006-abstraction 01 R3): six words each (block.h), their types and modes laid in
+            // `types` and `modes` after every function's, their slots in `signature_slots`; interned by content, each
+            // hash's first in `_signature_pool` and the rest chained, so two equal signatures are always one entry.
+            core::array_t<uint32_t> signatures;
+            core::array_t<uint8_t> signature_types;
+            core::array_t<uint8_t> signature_modes;
+            core::array_t<slot_t> signature_slots;
+            core::array_t<uint32_t> _signature_chain;            // each signature's next of its hash, or UINT32_MAX
+            core::hash_map_t<uint64_t, uint32_t> _signature_pool; // a hash's first signature
+            core::hash_map_t<uint32_t, uint32_t> _function_records; // each signature's function record
             core::hash_map_t<uint64_t, uint32_t> _pool;        // the open function's constants, by bits, to their index
             core::hash_map_t<uint64_t, uint32_t> _memory_pool; // the struct constants, by their bytes' and record's hash
             core::hash_map_t<uint64_t, uint32_t> _string_pool; // the strings, by their bytes' hash
@@ -1686,6 +1760,12 @@ namespace pyco_script
         // Adds a fixed array's record (005/06 R2): `element` a scalar type or RECORD_BASE plus an earlier record's
         // index, and `length` its elements. Limited past RECORDS_MAXIMUM.
         [[nodiscard]] built_t add_fixed_record(builder_t *builder, uint32_t element, uint32_t length, uint32_t *index);
+        // A signature of the program's (plans/006-abstraction 01 R3), interned by its whole content, and its index:
+        // `slots` one for each address parameter, in parameter order. Limited past RECORDS_MAXIMUM, since a function
+        // record names each.
+        [[nodiscard]] built_t add_signature(builder_t *builder, const signature_t &signature, uint32_t *index);
+        // The function record of a signature added (R1, R3): one for each signature, made at its first asking.
+        [[nodiscard]] built_t add_function_record(builder_t *builder, uint32_t signature, uint32_t *index);
         // Sets an array record's element (06 R25): a scalar type or RECORD_BASE plus any record's index, a later one
         // included, so a type that holds an array of itself names its record through an array record made before it.
         void set_array_element(builder_t *builder, uint32_t record, uint32_t element);

@@ -28,12 +28,33 @@ bool build_unverified(const allocator_t *allocator, const hand_function_t *funct
     bytecode::builder_t builder = bytecode::make_builder(allocator, debug, &registry, 0, 0, 0);
     bool kept = true;
     // The records, then the strings, the arrays and the struct constants, each at the index its place gives it.
+    // A function value's record (006/01 R1) once the signatures up to its own are added, each at its place.
+    uint32_t signatures_added = 0;
     for (uint32_t index = 0; memory && index < memory->records.count && kept; index++)
     {
         uint32_t at = 0;
         const hand_record_t &record = memory->records.data[index];
-        bytecode::built_t built = record.kind == bytecode::record_kind_t::fixed ? bytecode::add_fixed_record(&builder, record.fields.data[0], record.length, &at) : bytecode::add_record(&builder, record.kind, record.fields, &at);
+        bytecode::built_t built = bytecode::built_t::kept;
+        if (record.kind == bytecode::record_kind_t::function)
+        {
+            for (; signatures_added <= record.length && signatures_added < memory->signatures.count && built == bytecode::built_t::kept; signatures_added++)
+            {
+                uint32_t made = 0;
+                built = bytecode::add_signature(&builder, memory->signatures.data[signatures_added], &made);
+                built = built == bytecode::built_t::kept && made != signatures_added ? bytecode::built_t::refused : built;
+            }
+            built = built == bytecode::built_t::kept ? bytecode::add_function_record(&builder, record.length, &at) : built;
+        }
+        else
+        {
+            built = record.kind == bytecode::record_kind_t::fixed ? bytecode::add_fixed_record(&builder, record.fields.data[0], record.length, &at) : bytecode::add_record(&builder, record.kind, record.fields, &at);
+        }
         kept = built == bytecode::built_t::kept && at == index;
+    }
+    for (; memory && signatures_added < memory->signatures.count && kept; signatures_added++)
+    {
+        uint32_t made = 0;
+        kept = bytecode::add_signature(&builder, memory->signatures.data[signatures_added], &made) == bytecode::built_t::kept && made == signatures_added;
     }
     for (uint32_t index = 0; memory && index < memory->records.count && kept; index++)
     {
@@ -1434,4 +1455,142 @@ const hand_function_t MESSAGE_FUNCTIONS[3] = {
      .code = {MESSAGE_OTHER_TRAP, PYCO_SCRIPT_COUNT_OF(MESSAGE_OTHER_TRAP)}, .name_range = {}, .modes = {}, .slots = {MESSAGE_SLOTS, 1}, .memory_size = 8, .counted_first = 0, .counted_count = 1},
     {.name = "fails", .parameters = {}, .results = {}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
      .code = {MESSAGE_OF_AN_INT, PYCO_SCRIPT_COUNT_OF(MESSAGE_OF_AN_INT)}, .name_range = {}, .modes = {}, .slots = {MESSAGE_SLOTS, 1}, .memory_size = 8, .counted_first = 0, .counted_count = 1},
+};
+
+// ---- a function value program (plans/006-abstraction 01 R1, R5, R17; AQ381) ----------------------------------------
+//
+// Records: 0 captures { int32 }, 4 bytes; 1 a function value of signature 0, `function(int32) int32`, 16 bytes.
+// `twice(x int32) int32`: x + x, a module function's value. `add_captured(x int32, &captures) int32`: x + its captures'
+// int32, an inline function's, its captures slot its last. `apply(v int32, &f function(int32) int32) int32`: f(v), a
+// value called through its parameter, `d` its parameter's register, below the window. `main() (int32, int32, int32)`:
+// s0 a function value at 0, s1 captures at 16. twice made and called by `main` itself (`d` = r0, below the window): 40;
+// s1 = {2}, add_captured made with s1 and passed to apply(20): 22; then a loop of three turns, each making add_captured
+// with s1 again in its own block and calling it with the turn's index, its captures filled once before the loop (AQ381:
+// a made value is consumed by its call, so a value a frame calls at every turn is made at every turn), summed: 2 + 3 +
+// 4 = 9. So (40, 22, 9).
+
+namespace
+{
+    constexpr uint8_t FN_INT32 = static_cast<uint8_t>(type_t::int32);
+    const uint32_t FN_CAPTURES_FIELDS[] = {static_cast<uint32_t>(type_t::int32)};
+    const hand_record_t FN_RECORDS[] = {{{FN_CAPTURES_FIELDS, 1}}, {{}, bytecode::record_kind_t::function, 0}};
+    const type_t FN_ONE_INT[] = {type_t::int32};
+    const type_t FN_INT_AND_ADDRESS[] = {type_t::int32, type_t::address};
+    const bytecode::parameter_mode_t FN_VALUE_MODE[] = {bytecode::parameter_mode_t::value};
+    const bytecode::parameter_mode_t FN_VALUE_AND_READ[] = {bytecode::parameter_mode_t::value, bytecode::parameter_mode_t::reference};
+    // Signature 1, `function(int32, &captures) int32`, no record's: a signature slot for the bytecode fuzz's mutations
+    // (Q11), which nothing here calls.
+    const bytecode::slot_t FN_SIGNATURE_SLOTS[] = {{slot_kind_t::parameter, 0, 0}};
+    const bytecode::signature_t FN_SIGNATURES[] = {{.parameters = {FN_ONE_INT, 1}, .modes = {FN_VALUE_MODE, 1}, .results = {FN_ONE_INT, 1}, .write_back_count = 0, .slots = {}},
+                                                   {.parameters = {FN_INT_AND_ADDRESS, 2}, .modes = {FN_VALUE_AND_READ, 2}, .results = {FN_ONE_INT, 1}, .write_back_count = 0, .slots = {FN_SIGNATURE_SLOTS, 1}}};
+    const type_t FN_THREE_INTS[] = {type_t::int32, type_t::int32, type_t::int32};
+
+    constexpr instruction_t _fn(opcode_t opcode, uint8_t a, uint8_t b, uint8_t c, uint8_t d, uint32_t word)
+    {
+        return {.opcode = opcode, .a = a, .b = b, .c = c, .d = d, .word = word};
+    }
+
+    // twice (function 1), add_captured (2), apply (3).
+    const instruction_t FN_TWICE_CODE[] = {_fn(opcode_t::add_int32, 1, 0, 0, 0, 0), _fn(opcode_t::return_values, 1, 1, 0, 0, 0)};
+    const bytecode::slot_t FN_CAPTURED_SLOTS[] = {{slot_kind_t::captures, 0, 0}};
+    const instruction_t FN_CAPTURED_CODE[] = {_fn(opcode_t::load_through, 2, 1, FN_INT32, 0, 0), _fn(opcode_t::add_int32, 3, 0, 2, 0, 0), _fn(opcode_t::return_values, 3, 1, 0, 0, 0)};
+    const bytecode::slot_t FN_APPLY_SLOTS[] = {{slot_kind_t::parameter, 1, 0}};
+    const instruction_t FN_APPLY_CODE[] = {_fn(opcode_t::move, 2, 0, 0, 0, 0), _fn(opcode_t::call_function, 2, 1, 1, 1, 0 << 8), _fn(opcode_t::return_values, 2, 1, 0, 0, 0)};
+
+    // main (function 0): its rows by index as the header gives them; the loop's back edge from row 24 (word 41) to its
+    // step, row 18 (word 32): an offset of 32 - 43.
+    const bytecode::slot_t FN_MAIN_SLOTS[] = {{slot_kind_t::memory, 1, 0}, {slot_kind_t::memory, 0, 16}};
+    const instruction_t FN_MAIN_CODE[] = {
+        _fn(opcode_t::address_of, 0, 0, 0, 0, 0),                // 0: r0 = &s0
+        _fn(opcode_t::function_make, 0, 0, 0, 0, 1),             // 1: s0 = twice
+        _fn(opcode_t::load_immediate, 1, FN_INT32, 0, 0, 20),    // 2
+        _fn(opcode_t::move, 2, 1, 0, 0, 0),                      // 3
+        _fn(opcode_t::call_function, 2, 1, 1, 0, 0 << 8),        // 4: r2 = s0(20), d = r0
+        _fn(opcode_t::move, 4, 2, 0, 0, 0),                      // 5: r4 = 40
+        _fn(opcode_t::address_of, 5, 0, 0, 0, 16),               // 6: r5 = &s1
+        _fn(opcode_t::zero, 5, 0, 0, 0, 0 << 8),                 // 7
+        _fn(opcode_t::load_immediate, 6, FN_INT32, 0, 0, 2),     // 8
+        _fn(opcode_t::store_through, 6, 5, FN_INT32, 0, 0),      // 9: s1 = {2}
+        _fn(opcode_t::function_make_captures, 0, 5, 0, 0, 2),    // 10: s0 = add_captured with s1
+        _fn(opcode_t::load_immediate, 6, FN_INT32, 0, 0, 20),    // 11
+        _fn(opcode_t::move, 7, 0, 0, 0, 0),                      // 12
+        _fn(opcode_t::call, 6, 2, 1, 0, 3),                      // 13: r6 = apply(20, &s0)
+        _fn(opcode_t::move, 1, 6, 0, 0, 0),                      // 14: r1 = 22
+        _fn(opcode_t::load_immediate, 6, FN_INT32, 0, 0, 0),     // 15: the sum
+        _fn(opcode_t::load_immediate, 7, FN_INT32, 0, 0, 0),     // 16: the turn
+        _fn(opcode_t::load_immediate, 8, FN_INT32, 0, 0, 3),     // 17: the turns
+        _fn(opcode_t::step, 0, 0, 0, 0, 0),                      // 18: the loop's head
+        _fn(opcode_t::function_make_captures, 0, 5, 0, 0, 2),    // 19: made again at every turn
+        _fn(opcode_t::move, 9, 7, 0, 0, 0),                      // 20
+        _fn(opcode_t::call_function, 9, 1, 1, 0, 0 << 8),        // 21: r9 = s0(turn), consuming it
+        _fn(opcode_t::add_int32, 6, 6, 9, 0, 0),                 // 22
+        _fn(opcode_t::add_immediate_int32, 7, 7, 0, 0, 1),       // 23
+        _fn(opcode_t::branch_less_signed, 7, 8, 0, 0, static_cast<uint32_t>(32 - 43)), // 24
+        _fn(opcode_t::move, 10, 4, 0, 0, 0),                     // 25
+        _fn(opcode_t::move, 11, 1, 0, 0, 0),                     // 26
+        _fn(opcode_t::move, 12, 6, 0, 0, 0),                     // 27
+        _fn(opcode_t::return_values, 10, 3, 0, 0, 0),            // 28
+    };
+} // namespace
+
+const hand_memory_t FUNCTION_MEMORY = {.records = {FN_RECORDS, 2}, .constants = {}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {}, .maps = {}, .signatures = {FN_SIGNATURES, 2}};
+
+const hand_function_t FUNCTION_FUNCTIONS[4] = {
+    {.name = "main", .parameters = {}, .results = {FN_THREE_INTS, 3}, .write_back_count = 0, .frame_size = 13, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {FN_MAIN_CODE, PYCO_SCRIPT_COUNT_OF(FN_MAIN_CODE)}, .name_range = {}, .modes = {}, .slots = {FN_MAIN_SLOTS, 2}, .memory_size = 20, .counted_first = 0, .counted_count = 0},
+    {.name = "twice", .parameters = {FN_ONE_INT, 1}, .results = {FN_ONE_INT, 1}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {FN_TWICE_CODE, 2}, .name_range = {}, .modes = {FN_VALUE_MODE, 1}, .slots = {}, .memory_size = 0, .counted_first = 0, .counted_count = 0},
+    {.name = "add_captured", .parameters = {FN_INT_AND_ADDRESS, 2}, .results = {FN_ONE_INT, 1}, .write_back_count = 0, .frame_size = 4, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {FN_CAPTURED_CODE, 3}, .name_range = {}, .modes = {FN_VALUE_AND_READ, 2}, .slots = {FN_CAPTURED_SLOTS, 1}, .memory_size = 0, .counted_first = 0, .counted_count = 0},
+    {.name = "apply", .parameters = {FN_INT_AND_ADDRESS, 2}, .results = {FN_ONE_INT, 1}, .write_back_count = 0, .frame_size = 4, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {FN_APPLY_CODE, 3}, .name_range = {}, .modes = {FN_VALUE_AND_READ, 2}, .slots = {FN_APPLY_SLOTS, 1}, .memory_size = 0, .counted_first = 0, .counted_count = 0},
+};
+
+// ---- a `sort_by` program (plans/006-abstraction 01 R13) -------------------------------------------------------------
+//
+// Records: 0 []int32, 1 [3]int32. Arrays: 0 [10, 20, 30], 1 the keys [3, 1, 2]. Constants: 0 array 0's word, 1 array
+// 1's, 2 the fixed [10, 20, 30]. `main`'s slots: s0 and s1 []int32 at 0 and 8, counted, s2 [3]int32 at 16. It sorts s0
+// by s1 (`array_call`'s `sort_by`) and s2 by s1 (`fixed_sort_by`), each to [20, 30, 10], the keys called once an
+// element before, in index order, as 01-2's loop will have made them: (20, 10, 20), s0's first and last and s2's first.
+
+namespace
+{
+    constexpr uint8_t SORT_INT32 = static_cast<uint8_t>(type_t::int32);
+    const uint32_t SORT_INT32_ELEMENT[] = {static_cast<uint32_t>(type_t::int32)};
+    const hand_record_t SORT_RECORDS[] = {{{SORT_INT32_ELEMENT, 1}, bytecode::record_kind_t::array}, {{SORT_INT32_ELEMENT, 1}, bytecode::record_kind_t::fixed, 3}};
+    const uint8_t SORT_ELEMENT_BYTES[] = {10, 0, 0, 0, 20, 0, 0, 0, 30, 0, 0, 0};
+    const uint8_t SORT_KEY_BYTES[] = {3, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0};
+    const hand_array_t SORT_ARRAYS[] = {{static_cast<uint32_t>(type_t::int32), 3, {SORT_ELEMENT_BYTES, 12}}, {static_cast<uint32_t>(type_t::int32), 3, {SORT_KEY_BYTES, 12}}};
+    const uint8_t SORT_ARRAY_0_WORD[] = {1, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t SORT_ARRAY_1_WORD[] = {2, 0, 0, 0, 0, 0, 0, 0};
+    const hand_constant_t SORT_CONSTANTS[] = {{0, {SORT_ARRAY_0_WORD, 8}}, {0, {SORT_ARRAY_1_WORD, 8}}, {1, {SORT_ELEMENT_BYTES, 12}}};
+    const type_t SORT_RESULTS[] = {type_t::int32, type_t::int32, type_t::int32};
+    const bytecode::slot_t SORT_SLOTS[] = {{slot_kind_t::memory, 0, 0}, {slot_kind_t::memory, 0, 8}, {slot_kind_t::memory, 1, 16}};
+    constexpr uint32_t SORT_BY = static_cast<uint32_t>(bytecode::array_method_t::sort_by);
+    const instruction_t SORT_CODE[] = {
+        {.opcode = opcode_t::address_of, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::copy_constant, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::address_of, .a = 1, .b = 0, .c = 0, .d = 0, .word = 8},
+        {.opcode = opcode_t::copy_constant, .a = 1, .b = 0, .c = 0, .d = 0, .word = 1},
+        {.opcode = opcode_t::array_call, .a = 0, .b = 1, .c = 0, .d = 0, .word = SORT_BY},
+        {.opcode = opcode_t::load_immediate, .a = 2, .b = SORT_INT32, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::array_load, .a = 3, .b = 0, .c = 2, .d = 0, .word = SORT_INT32},
+        {.opcode = opcode_t::load_immediate, .a = 4, .b = SORT_INT32, .c = 0, .d = 0, .word = 2},
+        {.opcode = opcode_t::array_load, .a = 5, .b = 0, .c = 4, .d = 0, .word = SORT_INT32},
+        {.opcode = opcode_t::address_of, .a = 6, .b = 0, .c = 0, .d = 0, .word = 16},
+        {.opcode = opcode_t::copy_constant, .a = 6, .b = 0, .c = 0, .d = 0, .word = 2},
+        {.opcode = opcode_t::fixed_sort_by, .a = 6, .b = 1, .c = 0, .d = 0, .word = 1u << 8},
+        {.opcode = opcode_t::fixed_load, .a = 7, .b = 6, .c = 2, .d = 0, .word = SORT_INT32 | 1u << 8},
+        {.opcode = opcode_t::move, .a = 8, .b = 3, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 9, .b = 5, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::move, .a = 10, .b = 7, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::return_values, .a = 8, .b = 3, .c = 0, .d = 0, .word = 0},
+    };
+} // namespace
+
+const hand_memory_t SORT_BY_MEMORY = {.records = {SORT_RECORDS, 2}, .constants = {SORT_CONSTANTS, 3}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {SORT_ARRAYS, 2}, .maps = {}, .signatures = {}};
+
+const hand_function_t SORT_BY_FUNCTIONS[1] = {
+    {.name = "main", .parameters = {}, .results = {SORT_RESULTS, 3}, .write_back_count = 0, .frame_size = 11, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {SORT_CODE, PYCO_SCRIPT_COUNT_OF(SORT_CODE)}, .name_range = {}, .modes = {}, .slots = {SORT_SLOTS, 3}, .memory_size = 28, .counted_first = 0, .counted_count = 2},
 };

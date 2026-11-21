@@ -251,13 +251,15 @@ namespace pyco_script
             const ir::program_t *ir = state->ir;
             const ir::function_t *function = state->function;
             const ir::signature_t &signature = function->signature;
-            if (!_signature_of(ir, signature, parameters, modes, results))
+            // An inline function's captures' address last, read through `&` (006/01 R1, R6).
+            if (!_signature_of(ir, signature, parameters, modes, results) ||
+                (ir::captures_slot(function) != 0 && (!core::push(parameters, bytecode::type_t::address) || !core::push(modes, bytecode::parameter_mode_t::reference))))
             {
                 return _function_result_t::refused;
             }
             // A function whose signature holds a struct is no host's to call in stage 01 (R10): `find` gives the zero
-            // handle.
-            bool callable = function->callable && !_has_structures(ir, signature);
+            // handle. Nor is one that takes captures, an address no part of its signature (006/01 R6).
+            bool callable = function->callable && !_has_structures(ir, signature) && ir::captures_slot(function) == 0;
             // A root module's function is named as written, which a host finds it by (20); any other has its module's
             // path before its name, and no host finds it.
             core::clear(name);

@@ -213,6 +213,12 @@ namespace pyco_script
             map_call,    // a map's operation, its accesses, operands and results by its opcode: see operations.inc
             span_call,   // a span's operation (005/07 R23), its accesses, operands and results by its opcode, likewise
             vector_call, // a vector's operation (005/08 R16), its accesses, operands and results by its opcode, likewise
+            // A function value (plans/006-abstraction 01 R1, R5, R14): `function_make` an access to the value's slot,
+            // written whole, then one to its function's captures slot when it takes one, read; the immediate the
+            // function. `call_indirect` an access to the value's slot, read, then a call's operands, results and
+            // accesses by the signature the immediate names, as `call`'s by its callee's.
+            function_make,
+            call_indirect,
         };
 
         // What an operation's value operands may be.
@@ -344,6 +350,10 @@ namespace pyco_script
             // An element of an array or a fixed array, bound by `element_reference` (plans/005-data 06 R4, R43): its
             // accesses read and write the element itself, where it stands, from its binding on.
             element,
+            // An inline function's captures (plans/006-abstraction 01 R1, R6): the caller's struct of the captured
+            // values, read-only, which a call through the function's value passes after every argument; index 0, one
+            // at most, and no part of the function's signature.
+            captures,
         };
 
         struct slot_t
@@ -483,6 +493,9 @@ namespace pyco_script
                     // them, uncounted and plain where they are `int` (R1)
             quaternion, // `quat` (08-2): four `float` fields, `x y z w`, uncounted and not plain
             matrix,     // `mat3`, `mat4` (08-2): its columns' fields, each a `float` vector of its count, uncounted
+            function,   // a function value (plans/006-abstraction 01 R1): no fields and two leaves, its function's index
+                        // and its captures' place, neither counted; a caller's slot of its own or a parameter's, made
+                        // by `function_make` alone and read by `call_indirect` alone, its signature `signature`
         };
 
         // A program's struct (005/01 R3): its definition's symbol, for its name and its module's (a payload's: its
@@ -510,6 +523,7 @@ namespace pyco_script
             uint32_t alignment;
             uint32_t depth;
             uint32_t length; // a fixed array's elements (005/06 R2), 0 for any other kind
+            uint32_t signature; // a function value's, its index in the program's `signatures` (006/01 R3), 0 for any other kind
         };
 
         // An array the program holds (005/06 R1): its element's type, its length, and its elements' leaves from
@@ -647,6 +661,9 @@ namespace pyco_script
             core::hash_map_t<uint32_t, uint32_t> _by_optional;  // a checker's type to the IR's type of its optional
             core::array_t<type_t> types;                        // the signatures'
             core::array_t<semantic::parameter_mode_t> modes;    // the signatures' parameters', one each
+            // The function types' signatures (plans/006-abstraction 01 R3, R14), each in `types` and `modes` as a
+            // function's is: a function value's structure names one, and a `call_indirect` the one it calls by.
+            core::array_t<signature_t> signatures;
             core::array_t<char> module_paths;                   // every module's dotted path but the root's, once each
             core::array_t<text_type_t> text_types;              // the text writes' types and theirs, in containment order (005/05 R25)
             core::array_t<text_child_t> text_children;          // each text type's, a run
@@ -725,6 +742,14 @@ namespace pyco_script
         type_t map_value(const program_t *program, type_t type);
         // A span's (005/07 R11, R23): its structure's kind, and its one field's type, its element's.
         bool is_span(const program_t *program, type_t type);
+        // A function value's (006/01 R1): its structure's kind, and its signature's index in the program's.
+        bool is_function_value(const program_t *program, type_t type);
+        uint32_t function_value_signature(const program_t *program, type_t type);
+        // Whether two signatures of a program are one: their parameters' and results' types and modes, and their
+        // write-backs (006/01 R3).
+        bool same_signature(const program_t *program, const signature_t &first, const signature_t &second);
+        // A function's captures slot (006/01 R6), or 0 when it takes none.
+        uint32_t captures_slot(const function_t *function);
         type_t span_element(const program_t *program, type_t type);
         // A fixed array's (005/06 R2): its structure's kind, and its one field's type; its length is the structure's.
         bool is_fixed(const program_t *program, type_t type);

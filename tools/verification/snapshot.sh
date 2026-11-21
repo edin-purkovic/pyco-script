@@ -20,7 +20,8 @@
 # Usage: bash tools/verification/snapshot.sh <name, e.g. 004-00> <the HEAD it is cut against> <scratch directory>
 #   [reading]
 # The scratch directory holds the hash lists, the unpacked copy and the dispatch check's copy and logs. A whole cut
-# installs the tree's gate last (gate.py install, AQ338).
+# installs the tree's gate last (gate.py install, AQ338). Before anything, format_check.py holds the saved format's version
+# to its fingerprint against HEAD's (AQ378): a cut that changes the fingerprint and not the version is refused.
 set -u
 export LC_ALL=C
 NAME=$1
@@ -43,7 +44,17 @@ echo "left out, the auditor's: $(echo $auditors | grep . || echo none)"
 files=$(printf '%s\n' $changed $added | sort)
 echo "$(echo "$changed" | grep -c .) changed, $(echo "$added" | grep -c .) new, $(echo "$deleted" | grep -c .) deleted"
 echo "deleted: $(echo $deleted)"
-# The dispatch check first, so a refused cut writes no snapshot.
+# The saved format's version against its fingerprint first (AQ378, 006/01 R4): a cut whose block.h records another
+# fingerprint than HEAD's and the same `_VERSION` is refused, whatever its kind, so no change of a saved program's meaning
+# keeps its version.
+git show HEAD:pyco-script/src/bytecode/block.h > "$D/base_block.h" 2>/dev/null || : > "$D/base_block.h"
+format=$(python3 -I tools/verification/format_check.py pyco-script/src/bytecode/block.h "$D/base_block.h")
+echo "$format"
+case "$format" in
+    "format: held"*) ;;
+    *) echo "the saved format's version does not follow its fingerprint: the cut is refused"; exit 1 ;;
+esac
+# The dispatch check next, so a refused cut writes no snapshot.
 depfile=build/dev/CMakeFiles/pyco-script-vm.dir/pyco-script/src/vm/vm.cpp.o.d
 if [ -s "$depfile" ]; then
     vm_reads=$(python3 -I - "$depfile" "$REPO" <<'PYTHON'

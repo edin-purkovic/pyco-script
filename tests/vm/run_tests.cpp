@@ -14,6 +14,8 @@ static const test::case_t CASES[] = {
     {"the_vms_codes_are_the_tables", the_vms_codes_are_the_tables},
     {"every_row_runs_as_the_evaluator_runs_it", every_row_runs_as_the_evaluator_runs_it},
     {"struct_programs_run_as_the_evaluator_runs_them", struct_programs_run_as_the_evaluator_runs_them},
+    {"function_programs_run_as_the_evaluator_runs_them", function_programs_run_as_the_evaluator_runs_them},
+    {"sort_by_programs_run_as_the_evaluator_runs_them", sort_by_programs_run_as_the_evaluator_runs_them},
     {"enum_programs_run_as_the_evaluator_runs_them", enum_programs_run_as_the_evaluator_runs_them},
     {"optional_programs_run_as_the_evaluator_runs_them", optional_programs_run_as_the_evaluator_runs_them},
     {"some_from_its_own_value_keeps_it", some_from_its_own_value_keeps_it},

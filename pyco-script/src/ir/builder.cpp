@@ -430,6 +430,8 @@ namespace pyco_script
                     case structure_kind_t::span:
                         type = _lowered(model, ir, semantic::span_element(types, row.checker_type)); // its element
                         break;
+                    case structure_kind_t::function:
+                        break; // no fields (006/01 R1)
                     case structure_kind_t::vector:
                         type = _lowered(model, ir, semantic::vector_component(types, row.checker_type)); // a component
                         break;
@@ -459,7 +461,7 @@ namespace pyco_script
                     bool strings = row.kind == structure_kind_t::string || row.kind == structure_kind_t::array || row.kind == structure_kind_t::map;
                     bool arrays = row.kind == structure_kind_t::array;
                     bool maps = row.kind == structure_kind_t::map;
-                    bool array_row = row.kind == structure_kind_t::array || row.kind == structure_kind_t::map || row.kind == structure_kind_t::span;
+                    bool array_row = row.kind == structure_kind_t::array || row.kind == structure_kind_t::map || row.kind == structure_kind_t::span || row.kind == structure_kind_t::function;
                     // An array's one field, its element, is elsewhere, as a map's key and value are (005/07): the row
                     // waits on nothing and reads nothing of them, so a type that holds an array of itself (06 R25) is
                     // counted and laid out in one pass, the array a word one level deep. (AQ170: waiting on the
@@ -485,8 +487,9 @@ namespace pyco_script
                     }
                     // A string's, an array's and a map's one word; a fixed array's its elements' leaves, `length` of
                     // its one field's.
-                    // A span's two, its address and its length (R23).
-                    row.leaves = row.kind == structure_kind_t::span ? 2 : row.kind == structure_kind_t::string || array_row ? 1 : (row.kind == structure_kind_t::fixed ? leaves * row.length : leaves);
+                    // A span's two, its address and its length (R23); a function value's two, its function's index and
+                    // its captures' place (006/01 R1).
+                    row.leaves = row.kind == structure_kind_t::span || row.kind == structure_kind_t::function ? 2 : row.kind == structure_kind_t::string || array_row ? 1 : (row.kind == structure_kind_t::fixed ? leaves * row.length : leaves);
                     row.strings = strings;
                     row.arrays = arrays;
                     row.maps = maps;
@@ -521,6 +524,9 @@ namespace pyco_script
                         break;
                     case structure_kind_t::span:
                         layout = {.size = 16, .alignment = 8, .depth = 1}; // its address, then its length (R23)
+                        break;
+                    case structure_kind_t::function:
+                        layout = {.size = 16, .alignment = 8, .depth = 1}; // its function's index, then its captures' address (006/01 R1)
                         break;
                     case structure_kind_t::string:
                     case structure_kind_t::array:

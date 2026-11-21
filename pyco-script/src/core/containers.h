@@ -305,6 +305,35 @@ namespace pyco_script
             return true;
         }
 
+        // Whether the item at index `first` goes before the one at `second`: a strict order, false for equal ones.
+        using index_less_t = bool (*)(uint32_t first, uint32_t second, void *user_data);
+
+        struct _index_order_t
+        {
+            index_less_t less;
+            void *user_data;
+        };
+
+        inline bool _index_before(const uint32_t &first, const uint32_t &second, void *user_data)
+        {
+            const _index_order_t *order = static_cast<const _index_order_t *>(user_data);
+            return order->less(first, second, order->user_data);
+        }
+
+        // `sort_by`'s order (plans/006-abstraction 01 R13): `order` given the indexes 0 to `count` - 1, sorted stably
+        // by `less`, which compares two items by their indexes, so items whose keys are equal keep their order. The one
+        // routine every engine orders a `sort_by` by (005's N11), each then moving its elements by it in its own form.
+        // False, `order` then holding some order of the indexes, when the scratch can't be had.
+        [[nodiscard]] inline bool stable_order(uint32_t *order, uint32_t count, index_less_t less, void *user_data, const allocator_t *scratch)
+        {
+            for (uint32_t index = 0; index < count; index++)
+            {
+                order[index] = index;
+            }
+            _index_order_t by = {.less = less, .user_data = user_data};
+            return stable_sort<uint32_t>({.data = order, .count = count}, _index_before, &by, scratch);
+        }
+
         // ---- hashing ------------------------------------------------------------------------------------------------
 
         // MurmurHash3's 64-bit finalizer: every input bit reaches every output bit.

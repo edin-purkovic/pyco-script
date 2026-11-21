@@ -47,12 +47,13 @@ namespace pyco_script
         // Each section's element, in bytes, so its size is a whole number of them. The records' sections are a record's
         // four words (06 R2), a field's one, a slot's three and a struct constant's five (plans/005-data 01 R17, 06
         // R36); the strings' a directory's word and a byte (05 R1); a constant's reference three words (06 R36); the
-        // maps' a directory's five words and a byte (07 R15, R22). Listed in full, so a section added without its
+        // maps' a directory's five words and a byte (07 R15, R22); the signatures' six words and their slots' three
+        // (plans/006-abstraction 01 R3). Listed in full, so a section added without its
         // element fails the build, not a block.
         static const uint32_t _ELEMENT_SIZES[] = {sizeof(_function_record_t), sizeof(type_t), sizeof(uint64_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(char), sizeof(uint32_t), sizeof(debug_entry_t), sizeof(parameter_mode_t), sizeof(uint8_t),
                                                   _RECORD_WORDS * sizeof(uint32_t), sizeof(uint32_t), sizeof(slot_t), 5 * sizeof(uint32_t), sizeof(uint8_t), sizeof(uint32_t), sizeof(uint8_t),
                                                   sizeof(text_form_t), sizeof(text_child_t), sizeof(text_format_t), sizeof(char), 4 * sizeof(uint32_t), sizeof(uint8_t), 3 * sizeof(uint32_t),
-                                                  5 * sizeof(uint32_t), sizeof(uint8_t)};
+                                                  5 * sizeof(uint32_t), sizeof(uint8_t), _SIGNATURE_WORDS * sizeof(uint32_t), sizeof(slot_t)};
         static_assert(PYCO_SCRIPT_COUNT_OF(_ELEMENT_SIZES) == SECTION_COUNT, "an element size for each section");
 
         // A code word's marks while its function is walked.
@@ -119,6 +120,14 @@ namespace pyco_script
             // layout, each field's offset in record_fields' order, and the walk a constant's fields take (K3).
             const uint32_t *record_words; // three a record: its first field, its field count and its kind
             uint32_t record_count;
+            // The signatures (plans/006-abstraction 01 R3): six words each, and their slots; and where the functions'
+            // runs end in the types and the modes, where the signatures' begin.
+            const uint32_t *signatures;
+            uint32_t signature_count;
+            const slot_t *signature_slots;
+            uint32_t signature_slot_count;
+            uint64_t types_end;
+            uint64_t modes_end;
             const uint32_t *record_fields;
             uint32_t record_field_count;
             const slot_t *slots;
@@ -354,6 +363,9 @@ namespace pyco_script
             verifier->map_directory = _view<uint32_t>(verifier, _section_t::map_directory, &words);
             verifier->map_count = words / 5;
             verifier->map_bytes = _view<uint8_t>(verifier, _section_t::map_bytes, &verifier->map_bytes_size);
+            verifier->signatures = _view<uint32_t>(verifier, _section_t::signatures, &words);
+            verifier->signature_count = words / _SIGNATURE_WORDS;
+            verifier->signature_slots = _view<slot_t>(verifier, _section_t::signature_slots, &verifier->signature_slot_count);
             verifier->text_forms = _view<text_form_t>(verifier, _section_t::text_forms, &verifier->text_form_count);
             verifier->text_children = _view<text_child_t>(verifier, _section_t::text_children, &verifier->text_child_count);
             verifier->text_formats = _view<text_format_t>(verifier, _section_t::text_formats, &verifier->text_format_count);
@@ -411,6 +423,24 @@ namespace pyco_script
         static bool _is_span(const _verifier_t *verifier, uint32_t record)
         {
             return verifier->record_words[_RECORD_WORDS * record + 2] == static_cast<uint32_t>(record_kind_t::span);
+        }
+
+        // A function value's record (plans/006-abstraction 01 R1), its signature in its length word.
+        static bool _is_function_value(const _verifier_t *verifier, uint32_t record)
+        {
+            return verifier->record_words[_RECORD_WORDS * record + 2] == static_cast<uint32_t>(record_kind_t::function);
+        }
+
+        static uint32_t _signature_of(const _verifier_t *verifier, uint32_t record)
+        {
+            return verifier->record_words[_RECORD_WORDS * record + 3];
+        }
+
+        // A record no field, element, key, value, payload or result may be, and no constant: a span's or a function
+        // value's, each a caller's slot of its own (005/07 R23, 006/01 R1).
+        static bool _is_view(const _verifier_t *verifier, uint32_t record)
+        {
+            return _is_span(verifier, record) || _is_function_value(verifier, record);
         }
 
         static bool _is_quaternion(const _verifier_t *verifier, uint32_t record)
@@ -1243,17 +1273,23 @@ namespace pyco_script
                 {
                     return _rejected(verifier, rule_t::record_extent, NO_FUNCTION, NO_OFFSET);
                 }
-                // A kind of the block's, and a length only a fixed array's (06 R2), whose own may be 0.
-                if (verifier->record_words[_RECORD_WORDS * record + 2] >= RECORD_KIND_COUNT || (!_is_fixed(verifier, record) && _fixed_length(verifier, record) != 0))
+                // A kind of the block's, and a length only a fixed array's (06 R2), whose own may be 0, and a function
+                // value's, its signature (006/01 R1).
+                if (verifier->record_words[_RECORD_WORDS * record + 2] >= RECORD_KIND_COUNT || (!_is_fixed(verifier, record) && !_is_function_value(verifier, record) && _fixed_length(verifier, record) != 0))
                 {
                     return _rejected(verifier, rule_t::record_kind, NO_FUNCTION, NO_OFFSET);
+                }
+                // A function value's record names a signature of the block's, and has no field (006/01 R1, R3).
+                if (_is_function_value(verifier, record) && _signature_of(verifier, record) >= verifier->signature_count)
+                {
+                    return _rejected(verifier, rule_t::record_signature, NO_FUNCTION, NO_OFFSET);
                 }
                 bool enumeration = _is_enumeration(verifier, record);
                 bool optional = _is_optional(verifier, record);
                 core::view_t<const uint32_t> fields = _fields_of(verifier, record);
                 bool map = _is_map(verifier, record);
                 bool span = _is_span(verifier, record);
-                if ((_is_string(verifier, record) && fields.count != 0) || ((_is_array(verifier, record) || _is_fixed(verifier, record) || span) && fields.count != 1) || (map && fields.count != 2))
+                if (((_is_string(verifier, record) || _is_function_value(verifier, record)) && fields.count != 0) || ((_is_array(verifier, record) || _is_fixed(verifier, record) || span) && fields.count != 1) || (map && fields.count != 2))
                 {
                     return _rejected(verifier, rule_t::record_field, NO_FUNCTION, NO_OFFSET);
                 }
@@ -1314,8 +1350,9 @@ namespace pyco_script
                         return _rejected(verifier, rule_t::record_field, NO_FUNCTION, NO_OFFSET);
                     }
                     // No record holds a span, a span's element none (07 R23): a span is a caller's temporary or a
-                    // parameter's slot alone.
-                    if (type >= RECORD_BASE && _is_span(verifier, type - RECORD_BASE))
+                    // parameter's slot alone; and none a function value, which never leaves a call's arguments (006/01
+                    // R1).
+                    if (type >= RECORD_BASE && _is_view(verifier, type - RECORD_BASE))
                     {
                         return _rejected(verifier, rule_t::record_field, NO_FUNCTION, NO_OFFSET);
                     }
@@ -1742,9 +1779,15 @@ namespace pyco_script
             }
             uint32_t parameters = 0;
             uint32_t results = 0;
+            uint32_t captures = 0;
             for (uint32_t index = 0; index < record.slots_count; index++)
             {
                 const slot_t &slot = verifier->slots[record.slots_first + index];
+                // An inline function's captures slot is its last, after its results' (006/01 R1, R5).
+                if (captures > 0)
+                {
+                    return false;
+                }
                 if (static_cast<uint32_t>(slot.kind) >= SLOT_KIND_COUNT || slot.record >= verifier->record_count)
                 {
                     return false;
@@ -1766,11 +1809,23 @@ namespace pyco_script
                     }
                     break;
                 case slot_kind_t::result:
-                    // No span is a result (07 R23): its elements are its caller's.
-                    if (slot.place != results++ || _is_span(verifier, slot.record))
+                    // No span is a result (07 R23): its elements are its caller's; nor a function value, which never
+                    // leaves a call's arguments (006/01 R1).
+                    if (slot.place != results++ || _is_view(verifier, slot.record))
                     {
                         return false;
                     }
+                    break;
+                case slot_kind_t::captures:
+                    // Its function's last parameter, an address read through `&`, of a record that holds its fields
+                    // (a struct's), placed 0 (006/01 R1, R6).
+                    if (slot.place != 0 || record.parameter_count == 0 || verifier->types[record.types_first + record.parameter_count - 1] != static_cast<uint8_t>(type_t::address) ||
+                        verifier->modes[record.modes_first + record.parameter_count - 1] != static_cast<uint8_t>(parameter_mode_t::reference) ||
+                        verifier->record_words[_RECORD_WORDS * slot.record + 2] != static_cast<uint32_t>(record_kind_t::structure))
+                    {
+                        return false;
+                    }
+                    captures++;
                     break;
                 }
             }
@@ -1779,7 +1834,7 @@ namespace pyco_script
             {
                 addresses += verifier->types[record.types_first + parameter] == static_cast<uint8_t>(type_t::address) ? 1 : 0;
             }
-            return addresses == parameters + results;
+            return addresses == parameters + results + captures;
         }
 
         // A function's memory slots' count: the first slot that is not one, by a binary search, since they lead
@@ -1953,14 +2008,10 @@ namespace pyco_script
             {
                 return _rejected(verifier, rule_t::record_name, NO_FUNCTION, NO_OFFSET);
             }
-            if (types != verifier->types_count)
-            {
-                return _rejected(verifier, rule_t::record_types, NO_FUNCTION, NO_OFFSET);
-            }
-            if (modes != verifier->modes_count)
-            {
-                return _rejected(verifier, rule_t::record_modes, NO_FUNCTION, NO_OFFSET);
-            }
+            // The types and the modes past the functions' are the signatures' (006/01 R3), whose check holds them
+            // whole.
+            verifier->types_end = types;
+            verifier->modes_end = modes;
             if (code != verifier->code_count)
             {
                 return _rejected(verifier, rule_t::record_code, NO_FUNCTION, NO_OFFSET);
@@ -1976,6 +2027,100 @@ namespace pyco_script
             if (entries != verifier->entries_count)
             {
                 return _rejected(verifier, rule_t::record_debug, NO_FUNCTION, NO_OFFSET);
+            }
+            return true;
+        }
+
+        // ---- the signatures (plans/006-abstraction 01 R3) -----------------------------------------------------------
+
+        // Each signature's types and modes the runs after the previous one's, past the functions', as a function's are;
+        // its counts within a function's; its modes modes and its write-backs its scalar `&mutable` parameters; and a
+        // slot for each address parameter, a run after the previous signature's, each a parameter's or a result's of a
+        // record of the block's numbered among its kind in order, the parameters' first, no result a span's or a
+        // function value's, and a parameter's function value naming an earlier signature, so no signature holds
+        // itself. Every signature is checked here, before any instruction reads one against its arguments.
+        static bool _check_signatures(_verifier_t *verifier)
+        {
+            uint64_t types = verifier->types_end;
+            uint64_t modes = verifier->modes_end;
+            uint64_t slots = 0;
+            for (uint32_t index = 0; index < verifier->signature_count; index++)
+            {
+                const uint32_t *entry = verifier->signatures + _SIGNATURE_WORDS * index;
+                uint32_t parameters = entry[1];
+                uint32_t results = entry[2];
+                uint32_t write_backs = entry[3];
+                uint64_t first_type = types;
+                if (!_next_run(entry[0], static_cast<uint64_t>(parameters) + results, &types, verifier->types_count))
+                {
+                    return _rejected(verifier, rule_t::signature_types, NO_FUNCTION, NO_OFFSET);
+                }
+                uint32_t addresses = 0;
+                for (uint64_t type = first_type; type < types; type++)
+                {
+                    bool parameter = type < first_type + parameters;
+                    bool address = verifier->types[type] == static_cast<uint8_t>(type_t::address);
+                    if (verifier->types[type] >= TYPE_COUNT && !(parameter && address))
+                    {
+                        return _rejected(verifier, rule_t::signature_types, NO_FUNCTION, NO_OFFSET);
+                    }
+                    addresses += parameter && address ? 1 : 0;
+                }
+                if (parameters > PARAMETERS_MAXIMUM || results > RESULTS_MAXIMUM || write_backs > results || write_backs > parameters)
+                {
+                    return _rejected(verifier, rule_t::signature_counts, NO_FUNCTION, NO_OFFSET);
+                }
+                uint64_t first_mode = modes;
+                if (!_next_run(entry[4], parameters, &modes, verifier->modes_count))
+                {
+                    return _rejected(verifier, rule_t::signature_modes, NO_FUNCTION, NO_OFFSET);
+                }
+                uint32_t mutable_count = 0;
+                for (uint64_t mode = first_mode; mode < modes; mode++)
+                {
+                    if (verifier->modes[mode] >= PARAMETER_MODE_COUNT)
+                    {
+                        return _rejected(verifier, rule_t::signature_modes, NO_FUNCTION, NO_OFFSET);
+                    }
+                    bool address = verifier->types[first_type + (mode - first_mode)] == static_cast<uint8_t>(type_t::address);
+                    mutable_count += verifier->modes[mode] == static_cast<uint8_t>(parameter_mode_t::mutable_reference) && !address ? 1 : 0;
+                }
+                if (mutable_count != write_backs)
+                {
+                    return _rejected(verifier, rule_t::signature_modes, NO_FUNCTION, NO_OFFSET);
+                }
+                uint64_t first_slot = slots;
+                if (!_next_run(entry[5], addresses, &slots, verifier->signature_slot_count))
+                {
+                    return _rejected(verifier, rule_t::signature_slots, NO_FUNCTION, NO_OFFSET);
+                }
+                uint32_t parameter_slots = 0;
+                uint32_t result_slots = 0;
+                for (uint64_t at = first_slot; at < slots; at++)
+                {
+                    const slot_t &slot = verifier->signature_slots[at];
+                    bool held = slot.record < verifier->record_count &&
+                                (slot.kind == slot_kind_t::parameter ? result_slots == 0 && slot.place == parameter_slots++ && (!_is_function_value(verifier, slot.record) || _signature_of(verifier, slot.record) < index)
+                                 : slot.kind == slot_kind_t::result  ? slot.place == result_slots++ && !_is_view(verifier, slot.record)
+                                                                     : false);
+                    if (!held)
+                    {
+                        return _rejected(verifier, rule_t::signature_slots, NO_FUNCTION, NO_OFFSET);
+                    }
+                }
+            }
+            // Every type, mode and slot past the functions' is a signature's.
+            if (types != verifier->types_count)
+            {
+                return _rejected(verifier, rule_t::signature_types, NO_FUNCTION, NO_OFFSET);
+            }
+            if (modes != verifier->modes_count)
+            {
+                return _rejected(verifier, rule_t::signature_modes, NO_FUNCTION, NO_OFFSET);
+            }
+            if (slots != verifier->signature_slot_count)
+            {
+                return _rejected(verifier, rule_t::signature_slots, NO_FUNCTION, NO_OFFSET);
             }
             return true;
         }
@@ -2166,6 +2311,13 @@ namespace pyco_script
             {
                 extent = static_cast<uint32_t>(instruction.a) + (instruction.b > instruction.c ? instruction.b : instruction.c);
             }
+            // A call through a function value writes its captures' address into register a + b (006/01 R1), so its
+            // window is one past its arguments, whatever its results; and `d` is read.
+            if (info.format == format_t::call_function)
+            {
+                uint32_t window = static_cast<uint32_t>(instruction.a) + (instruction.b + 1u > instruction.c ? instruction.b + 1u : instruction.c);
+                extent = window > instruction.d + 1u ? window : instruction.d + 1u;
+            }
             if (info.format == format_t::return_values)
             {
                 extent = static_cast<uint32_t>(instruction.a) + instruction.b;
@@ -2259,10 +2411,12 @@ namespace pyco_script
             case format_t::memory_compare:
             {
                 // A span's record named by a comparison alone (07 R23: a span is never copied, moved or zeroed); a
-                // span's make names its source's, an array's, a fixed array's or a span's (R28).
+                // span's make names its source's, an array's, a fixed array's or a span's (R28). A function value's by
+                // none (006/01 R1): it is made by its own rows and read by `call_function` alone.
                 uint32_t named = record_of(instruction);
                 bool make = instruction.opcode == opcode_t::span_make || instruction.opcode == opcode_t::span_make_mutable;
-                if (named >= verifier->record_count || (make ? !(_is_array(verifier, named) || _is_fixed(verifier, named) || _is_span(verifier, named)) : info.format != format_t::memory_compare && _is_span(verifier, named)))
+                if (named >= verifier->record_count || _is_function_value(verifier, named) ||
+                    (make ? !(_is_array(verifier, named) || _is_fixed(verifier, named) || _is_span(verifier, named)) : info.format != format_t::memory_compare && _is_span(verifier, named)))
                 {
                     return _rejected(verifier, rule_t::record_index, index, at);
                 }
@@ -2505,6 +2659,23 @@ namespace pyco_script
                 }
                 break;
             }
+            case format_t::call_function:
+            {
+                // A signature of the block's, whose counts it passes and takes (006/01 R1, R3).
+                uint32_t named = signature_of(instruction);
+                if (named >= verifier->signature_count || instruction.b != verifier->signatures[_SIGNATURE_WORDS * named + 1] || instruction.c != verifier->signatures[_SIGNATURE_WORDS * named + 2])
+                {
+                    return _rejected(verifier, rule_t::call_signature, index, at);
+                }
+                break;
+            }
+            case format_t::function_make:
+            case format_t::function_make_captures:
+                if (instruction.word >= verifier->header->function_count)
+                {
+                    return _rejected(verifier, rule_t::make_function, index, at);
+                }
+                break;
             case format_t::return_values:
                 // A return of none names r0, so it has one form (08-1b's audit).
                 if (instruction.b != record.result_count || (instruction.b == 0 && instruction.a != 0))
@@ -2550,7 +2721,7 @@ namespace pyco_script
                     return _rejected(verifier, rule_t::decode, index, at);
                 }
                 const opcode_info_t &info = opcode_info(instruction.opcode);
-                bool uncounted = info.format == format_t::step || info.format == format_t::call;
+                bool uncounted = info.format == format_t::step || info.format == format_t::call || info.format == format_t::call_function;
                 verifier->marks.data[at] = static_cast<uint8_t>(_START | (uncounted ? _UNCOUNTED : 0) | (info.traps != 0 ? _TRAPS : 0));
                 verifier->instruction_count++;
                 successors += (_ends(info.format) ? 0 : 1) + (_targets(info.format) ? 1 : 0);
@@ -3371,13 +3542,43 @@ namespace pyco_script
             return _reference(slot, true);
         }
 
+        // What a call's checks read of what it calls (006/01 R3): a `call`'s callee's record, or a `call_function`'s
+        // signature, each its parameters' and results' types, its modes, and a slot for each address parameter in
+        // parameter order, so the two calls are checked by one code.
+        struct _call_view_t
+        {
+            const uint8_t *types; // its parameters', then its results'
+            const uint8_t *modes;
+            uint32_t parameter_count;
+            uint32_t result_count;
+            const slot_t *address_slots;
+        };
+
+        static _call_view_t _call_view(const _verifier_t *verifier, const instruction_t &call)
+        {
+            if (opcode_info(call.opcode).format == format_t::call_function)
+            {
+                const uint32_t *entry = verifier->signatures + _SIGNATURE_WORDS * signature_of(call);
+                return {.types = verifier->types + entry[0], .modes = verifier->modes + entry[4], .parameter_count = entry[1], .result_count = entry[2], .address_slots = verifier->signature_slots + entry[5]};
+            }
+            const _function_record_t &callee = verifier->records[call.word];
+            return {.types = verifier->types + callee.types_first, .modes = verifier->modes + callee.modes_first, .parameter_count = callee.parameter_count, .result_count = callee.result_count,
+                    .address_slots = verifier->slots + callee.slots_first + _memory_slot_count(verifier, callee)};
+        }
+
+        // Whether a call's address parameter, its `ordinal`th, is written: a result's slot, or a `&mutable` one.
+        static bool _view_writable(const _call_view_t &view, uint32_t parameter, uint32_t ordinal)
+        {
+            return view.address_slots[ordinal].kind == slot_kind_t::result || view.modes[parameter] == static_cast<uint8_t>(parameter_mode_t::mutable_reference);
+        }
+
         // A call's write to the register `index` of its window: its callee's result there, every register past them
-        // unset.
+        // unset, a call through a function value's captures' register a + b among them (006/01 R1).
         static _state_t _called(const _verifier_t *verifier, const instruction_t &call, uint32_t index)
         {
-            const _function_record_t &callee = verifier->records[call.word];
+            _call_view_t view = _call_view(verifier, call);
             uint32_t slot = index - call.a;
-            return slot < call.c ? _state_of(type_set(static_cast<type_t>(verifier->types[callee.types_first + callee.parameter_count + slot]))) : _UNSET;
+            return slot < call.c ? _state_of(type_set(static_cast<type_t>(view.types[view.parameter_count + slot]))) : _UNSET;
         }
 
         // ---- the dataflow over a function's blocks (R19) ------------------------------------------------------------
@@ -3405,7 +3606,7 @@ namespace pyco_script
         // is its last instruction.
         static bool _ends_block(format_t format)
         {
-            return _targets(format) || format == format_t::switch_table || format == format_t::call;
+            return _targets(format) || format == format_t::switch_table || format == format_t::call || format == format_t::call_function;
         }
 
         // The function's blocks, in code order, each beginning at a leader: the first instruction, every successor of
@@ -3492,7 +3693,7 @@ namespace pyco_script
                 {
                     PYCO_SCRIPT_UNUSED(_decoded(verifier, index, at, &instruction, &words));
                     format_t format = opcode_info(instruction.opcode).format;
-                    if (format == format_t::call)
+                    if (format == format_t::call || format == format_t::call_function)
                     {
                         verifier->block_call.data[block] = at;
                         window = instruction.a;
@@ -3860,12 +4061,23 @@ namespace pyco_script
             return verifier->record_words[_RECORD_WORDS * payload + 1] == 1 && field >= RECORD_BASE && field - RECORD_BASE < verifier->record_count && _is_string(verifier, field - RECORD_BASE);
         }
 
+        // A fixed array row's method, as a dynamic array's `array_call` names it (005/06-2c, R7; 006/01 R13).
+        static array_method_t _fixed_method(opcode_t opcode)
+        {
+            return opcode == opcode_t::fixed_contains   ? array_method_t::contains
+                   : opcode == opcode_t::fixed_index_of ? array_method_t::index_of
+                   : opcode == opcode_t::fixed_reversed ? array_method_t::reversed
+                   : opcode == opcode_t::fixed_swap     ? array_method_t::swap
+                   : opcode == opcode_t::fixed_sort_by  ? array_method_t::sort_by
+                                                        : array_method_t::sort;
+        }
+
         static bool _is_memory_row(format_t format)
         {
             return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
                    format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field ||
                    format == format_t::memory_case || format == format_t::element_at || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format) || format == format_t::map_at ||
-                   format == format_t::map_method;
+                   format == format_t::map_method || format == format_t::function_make || format == format_t::function_make_captures;
         }
 
         // An index's value type in a memory row's list: any integer type, one of them, as a class reads it
@@ -3902,7 +4114,7 @@ namespace pyco_script
                 return named < verifier->record_count && _is_fixed(verifier, named) ? _fields_of(verifier, named).data[0] : UINT32_MAX;
             }
             array_method_t method = array_method_of(instruction);
-            bool in_b = method != array_method_t::clear && method != array_method_t::sort && method != array_method_t::swap;
+            bool in_b = method != array_method_t::clear && method != array_method_t::sort && method != array_method_t::swap && method != array_method_t::sort_by;
             _state_t state = frame[in_b ? instruction.b : instruction.a];
             if (!_is_reference(state))
             {
@@ -4017,6 +4229,56 @@ namespace pyco_script
             value_types[(*value_count)++] = static_cast<uint8_t>(type_t::int32);
         }
 
+        // Whether the function at `function` is of `signature`, and takes `captures` (a struct record, or NO_RECORD for
+        // none) as its last parameter (006/01 R1, R5): its parameters, modes, results and write-backs the signature's,
+        // its address parameters' slots past its memory slots the signature's, then its captures slot alone. So a value
+        // made of it is called with the arguments its signature checks, and with the captures its body reads.
+        static bool _makes_fit(const _verifier_t *verifier, uint32_t function, uint32_t signature, uint32_t captures)
+        {
+            const _function_record_t &made = verifier->records[function];
+            const uint32_t *entry = verifier->signatures + _SIGNATURE_WORDS * signature;
+            uint32_t parameters = entry[1];
+            uint32_t extra = captures == NO_RECORD ? 0 : 1;
+            if (made.parameter_count != parameters + extra || made.result_count != entry[2] || made.write_back_count != entry[3])
+            {
+                return false;
+            }
+            for (uint32_t at = 0; at < parameters; at++)
+            {
+                if (verifier->types[made.types_first + at] != verifier->types[entry[0] + at] || verifier->modes[made.modes_first + at] != verifier->modes[entry[4] + at])
+                {
+                    return false;
+                }
+            }
+            for (uint32_t at = 0; at < entry[2]; at++)
+            {
+                if (verifier->types[made.types_first + made.parameter_count + at] != verifier->types[entry[0] + parameters + at])
+                {
+                    return false;
+                }
+            }
+            uint32_t addresses = 0;
+            for (uint32_t at = 0; at < parameters; at++)
+            {
+                addresses += verifier->types[entry[0] + at] == static_cast<uint8_t>(type_t::address) ? 1 : 0;
+            }
+            uint32_t memory = _memory_slot_count(verifier, made);
+            if (made.slots_count != memory + addresses + extra)
+            {
+                return false;
+            }
+            for (uint32_t at = 0; at < addresses; at++)
+            {
+                const slot_t &own = verifier->slots[made.slots_first + memory + at];
+                const slot_t &taken = verifier->signature_slots[entry[5] + at];
+                if (own.kind != taken.kind || own.record != taken.record || own.place != taken.place)
+                {
+                    return false;
+                }
+            }
+            return extra == 0 || (verifier->slots[made.slots_first + memory + addresses].kind == slot_kind_t::captures && verifier->slots[made.slots_first + memory + addresses].record == captures);
+        }
+
         static bool _check_memory_reads(_verifier_t *verifier, uint32_t index, uint32_t at, const instruction_t &instruction, const _state_t *frame)
         {
             const _function_record_t &record = verifier->records[index];
@@ -4056,7 +4318,12 @@ namespace pyco_script
                 break;
             case format_t::memory_zero:
             case format_t::memory_constant:
+            case format_t::function_make:
                 references[reference_count++] = instruction.a;
+                break;
+            case format_t::function_make_captures:
+                references[reference_count++] = instruction.a;
+                references[reference_count++] = instruction.b;
                 break;
             case format_t::memory_compare:
             case format_t::string_compare:
@@ -4239,11 +4506,7 @@ namespace pyco_script
                 array_method_t method = array_method_t::sort;
                 if (fixed)
                 {
-                    method = instruction.opcode == opcode_t::fixed_contains ? array_method_t::contains
-                             : instruction.opcode == opcode_t::fixed_index_of ? array_method_t::index_of
-                             : instruction.opcode == opcode_t::fixed_reversed ? array_method_t::reversed
-                             : instruction.opcode == opcode_t::fixed_swap ? array_method_t::swap
-                                                                          : array_method_t::sort;
+                    method = _fixed_method(instruction.opcode);
                 }
                 else
                 {
@@ -4289,6 +4552,11 @@ namespace pyco_script
                     value_types[value_count++] = _ANY_INTEGER;
                     values[value_count] = third;
                     value_types[value_count++] = _ANY_INTEGER;
+                    break;
+                case array_method_t::sort_by:
+                    // The array sorted, then its keys' array (006/01 R13).
+                    references[reference_count++] = instruction.a;
+                    references[reference_count++] = instruction.b;
                     break;
                 default: // clear, sort
                     references[reference_count++] = instruction.a;
@@ -4485,12 +4753,7 @@ namespace pyco_script
                     uint32_t element = _method_element(verifier, record, instruction, frame);
                     uint32_t named = record_of(instruction);
                     bool collection = element != UINT32_MAX && (fixed ? held == named : _is_array(verifier, held));
-                    array_method_t method = fixed ? (instruction.opcode == opcode_t::fixed_contains ? array_method_t::contains
-                                                     : instruction.opcode == opcode_t::fixed_index_of ? array_method_t::index_of
-                                                     : instruction.opcode == opcode_t::fixed_reversed ? array_method_t::reversed
-                                                     : instruction.opcode == opcode_t::fixed_swap ? array_method_t::swap
-                                                                                                  : array_method_t::sort)
-                                                  : array_method_of(instruction);
+                    array_method_t method = fixed ? _fixed_method(instruction.opcode) : array_method_of(instruction);
                     bool element_slot = element != UINT32_MAX && element >= RECORD_BASE && held == element - RECORD_BASE;
                     switch (method)
                     {
@@ -4512,6 +4775,11 @@ namespace pyco_script
                         break;
                     case array_method_t::sort:
                         fits = collection && _sorts(verifier, element);
+                        break;
+                    case array_method_t::sort_by:
+                        // Any array sorted by an array of keys `sort` orders (006/01 R13), whose length the row
+                        // compares to the array's.
+                        fits = reference == 0 ? collection : _is_array(verifier, held) && _sorts(verifier, _fields_of(verifier, held).data[0]);
                         break;
                     default: // clear, swap
                         fits = collection;
@@ -4553,6 +4821,14 @@ namespace pyco_script
                 case format_t::memory_constant:
                     fits = held == verifier->memory_constants[5 * instruction.word];
                     break;
+                case format_t::function_make:
+                case format_t::function_make_captures:
+                    // A function value's memory slot whole, then its captures' slot whole, a frame's memory slot of a
+                    // struct record, neither a constant's (006/01 R1, R5): what the make writes and what it pins.
+                    fits = !_is_field_target(record, frame[references[reference]]) && !_is_constant_target(verifier, record, frame[references[reference]]) &&
+                           _target_of(frame[references[reference]]) < _memory_slot_count(verifier, record) &&
+                           (reference == 0 ? _is_function_value(verifier, held) : verifier->record_words[_RECORD_WORDS * held + 2] == static_cast<uint32_t>(record_kind_t::structure));
+                    break;
                 case format_t::memory_case:
                 {
                     // `make_case` writes the enum from the payload, `unpack_case` the payload from the enum.
@@ -4577,6 +4853,16 @@ namespace pyco_script
                 if (!fits || (span_element && format != format_t::through_load && format != format_t::through_store))
                 {
                     return _rejected(verifier, rule_t::reference_record, index, at);
+                }
+            }
+            // A function value's make names a function of its slot's signature, with one parameter more, its captures,
+            // where it makes one with captures, of the captures slot's record (006/01 R1, R5).
+            if (format == format_t::function_make || format == format_t::function_make_captures)
+            {
+                uint32_t captures = format == format_t::function_make_captures ? _target_record(verifier, record, frame[instruction.b]) : NO_RECORD;
+                if (!_makes_fit(verifier, instruction.word, _signature_of(verifier, _target_record(verifier, record, frame[instruction.a])), captures))
+                {
+                    return _rejected(verifier, rule_t::make_signature, index, at);
                 }
             }
             // An element of a program constant's cell is refused, read or writable alike (06 R43): codegen copies a
@@ -4938,30 +5224,44 @@ namespace pyco_script
             }
             const opcode_info_t &info = opcode_info(instruction.opcode);
             const _function_record_t &record = verifier->records[index];
-            if (info.format == format_t::call)
+            if (info.format == format_t::call || info.format == format_t::call_function)
             {
+                // A call through a function value reads `d`, a reference to a function value's slot of its signature,
+                // a frame's or a parameter's, mutable or not (006/01 R1); its arguments as a call's, by its signature.
+                if (info.format == format_t::call_function)
+                {
+                    _state_t held = frame[instruction.d];
+                    if (!_is_reference(held))
+                    {
+                        return _rejected(verifier, rule_t::reference_read, index, at);
+                    }
+                    uint32_t named = _target_record(verifier, record, held);
+                    if (_is_field_target(record, held) || _is_constant_target(verifier, record, held) || !_is_function_value(verifier, named) || _signature_of(verifier, named) != signature_of(instruction))
+                    {
+                        return _rejected(verifier, rule_t::call_value, index, at);
+                    }
+                }
                 // An address parameter takes a reference, of its parameter's slot's record, mutable for a `&mutable`
                 // parameter and a result (R17); a scalar one a set within its type.
-                const _function_record_t &callee = verifier->records[instruction.word];
-                uint32_t memory_slots = _memory_slot_count(verifier, callee);
+                _call_view_t view = _call_view(verifier, instruction);
                 uint32_t ordinal = 0;
                 for (uint32_t slot = 0; slot < instruction.b; slot++)
                 {
                     _state_t state = frame[instruction.a + slot];
-                    bool address = verifier->types[callee.types_first + slot] == static_cast<uint8_t>(type_t::address);
+                    bool address = view.types[slot] == static_cast<uint8_t>(type_t::address);
                     if (address != _is_reference(state))
                     {
                         return _rejected(verifier, rule_t::reference_read, index, at);
                     }
                     if (address)
                     {
-                        _state_t expected = _parameter_state(verifier, callee, slot, memory_slots, &ordinal);
-                        const slot_t &taken = verifier->slots[callee.slots_first + _target_of(expected)];
+                        bool writable = _view_writable(view, slot, ordinal);
+                        const slot_t &taken = view.address_slots[ordinal++];
                         // A frame slot's reference, whole or a field's; a program constant's is no argument (R41); a
                         // span's a whole slot's, never a span's scalar element, whose target has the span's record
                         // (005/07 R28).
-                        if (_is_constant_target(verifier, record, state) || _target_record(verifier, record, state) != taken.record || (_is_mutable(expected) && !_is_mutable(state)) ||
-                            (_is_span(verifier, taken.record) && _is_field_target(record, state)))
+                        if (_is_constant_target(verifier, record, state) || _target_record(verifier, record, state) != taken.record || (writable && !_is_mutable(state)) ||
+                            (_is_view(verifier, taken.record) && _is_field_target(record, state)))
                         {
                             return _rejected(verifier, rule_t::argument_reference, index, at);
                         }
@@ -4973,7 +5273,7 @@ namespace pyco_script
                         }
                         continue;
                     }
-                    if (!set_within(_set_of(state), static_cast<type_t>(verifier->types[callee.types_first + slot])))
+                    if (!set_within(_set_of(state), static_cast<type_t>(view.types[slot])))
                     {
                         return _rejected(verifier, rule_t::argument_type, index, at);
                     }
@@ -4988,11 +5288,11 @@ namespace pyco_script
                 uint32_t references = 0;
                 for (uint32_t slot = 0; slot < instruction.b; slot++)
                 {
-                    if (verifier->types[callee.types_first + slot] != static_cast<uint8_t>(type_t::address))
+                    if (view.types[slot] != static_cast<uint8_t>(type_t::address))
                     {
                         continue;
                     }
-                    writable[references] = _is_mutable(_parameter_state(verifier, callee, slot, memory_slots, &ordinal)) ? 1 : 0; // a result's too
+                    writable[references] = _view_writable(view, slot, ordinal++) ? 1 : 0; // a result's too
                     targets[references++] = _target_of(frame[instruction.a + slot]);
                 }
                 bool overlap = false;
@@ -5240,13 +5540,16 @@ namespace pyco_script
             // The walk: a parameter's slot is written at the entry, and so is each slot of the counted run, which every
             // entry zeroes whole, the zero bytes `zero` writes (plans/005-data 06 R41; the callee record's run, made
             // below from these same fields, is what the VM zeroes); every other unwritten. The results' slots end the
-            // list (_slots_hold), so a return checks those alone; none is in the run.
+            // list but for an inline function's captures, written (_slots_hold), so a return checks those alone; none
+            // is in the run.
             uint32_t first_result = slots;
             for (uint32_t slot = 0; slot < slots; slot++)
             {
                 slot_kind_t kind = verifier->slots[record.slots_first + slot].kind;
                 bool counted = slot >= record.counted_first && slot - record.counted_first < record.counted_count;
-                d.written[slot] = kind == slot_kind_t::parameter || counted ? 0 : _UNWRITTEN;
+                // A parameter's slot and an inline function's captures are their caller's, written before the call (a
+                // make's captures are read whole, 006/01 R5); a result's is the function's to write.
+                d.written[slot] = kind == slot_kind_t::parameter || kind == slot_kind_t::captures || counted ? 0 : _UNWRITTEN;
                 first_result = kind == slot_kind_t::result && first_result == slots ? slot : first_result;
             }
             uint32_t logged = 0;
@@ -5314,6 +5617,16 @@ namespace pyco_script
                             else
                             {
                                 writes[write_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                            }
+                            break;
+                        // A function value's make writes its slot whole and reads its captures (006/01 R1), filled
+                        // before.
+                        case format_t::function_make:
+                        case format_t::function_make_captures:
+                            writes[write_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                            if (format == format_t::function_make_captures)
+                            {
+                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
                             }
                             break;
                         case format_t::memory_compare:
@@ -5427,16 +5740,15 @@ namespace pyco_script
                             // and `reversed`'s destination, and a record `remove`'s, written whole; a record's value
                             // read (005/06-2c).
                             bool fixed = format == format_t::fixed_method;
-                            array_method_t method = fixed ? (instruction.opcode == opcode_t::fixed_contains ? array_method_t::contains
-                                                             : instruction.opcode == opcode_t::fixed_index_of ? array_method_t::index_of
-                                                             : instruction.opcode == opcode_t::fixed_reversed ? array_method_t::reversed
-                                                             : instruction.opcode == opcode_t::fixed_swap ? array_method_t::swap
-                                                                                                          : array_method_t::sort)
-                                                          : array_method_of(instruction);
+                            array_method_t method = fixed ? _fixed_method(instruction.opcode) : array_method_of(instruction);
                             uint8_t third = fixed ? instruction.c : array_method_third(instruction);
                             bool whole = method == array_method_t::last || method == array_method_t::index_of || method == array_method_t::reversed || method == array_method_t::remove_record;
                             bool array_in_b = whole || method == array_method_t::remove || method == array_method_t::contains;
                             reads[read_count++] = _state_slot(verifier, record, frame[array_in_b ? instruction.b : instruction.a]);
+                            if (method == array_method_t::sort_by)
+                            {
+                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]); // its keys
+                            }
                             if (whole)
                             {
                                 if (_is_field_target(record, frame[instruction.a]))
@@ -5557,18 +5869,22 @@ namespace pyco_script
                             }
                             break;
                         case format_t::call:
+                        case format_t::call_function:
                         {
-                            const _function_record_t &callee = verifier->records[instruction.word];
-                            uint32_t memory_slots = _memory_slot_count(verifier, callee);
+                            // A call through a function value reads its value's slot, made before it (006/01 R1).
+                            if (format == format_t::call_function)
+                            {
+                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.d]);
+                            }
+                            _call_view_t view = _call_view(verifier, instruction);
                             uint32_t ordinal = 0;
                             for (uint32_t slot = 0; slot < instruction.b; slot++)
                             {
-                                if (verifier->types[callee.types_first + slot] != static_cast<uint8_t>(type_t::address))
+                                if (view.types[slot] != static_cast<uint8_t>(type_t::address))
                                 {
                                     continue;
                                 }
-                                _state_t expected = _parameter_state(verifier, callee, slot, memory_slots, &ordinal);
-                                bool result = verifier->slots[callee.slots_first + _target_of(expected)].kind == slot_kind_t::result;
+                                bool result = view.address_slots[ordinal++].kind == slot_kind_t::result;
                                 uint32_t given = _state_slot(verifier, record, frame[instruction.a + slot]);
                                 if (result)
                                 {
@@ -5759,18 +6075,19 @@ namespace pyco_script
         {
             const opcode_info_t &info = opcode_info(instruction.opcode);
             uint32_t count = 0;
-            if (info.format == format_t::call)
+            if (info.format == format_t::call || info.format == format_t::call_function)
             {
-                const _function_record_t &callee = verifier->records[instruction.word];
-                uint32_t memory_slots = _memory_slot_count(verifier, callee);
+                // A call through a function value reads its value's slot, which no pin bars (006/01 R1): a function
+                // value is no element's place.
+                _call_view_t view = _call_view(verifier, instruction);
                 uint32_t ordinal = 0;
                 for (uint32_t slot = 0; slot < instruction.b; slot++)
                 {
-                    if (verifier->types[callee.types_first + slot] != static_cast<uint8_t>(type_t::address))
+                    if (view.types[slot] != static_cast<uint8_t>(type_t::address))
                     {
                         continue;
                     }
-                    bool mutable_parameter = _is_mutable(_parameter_state(verifier, callee, slot, memory_slots, &ordinal));
+                    bool mutable_parameter = _view_writable(view, slot, ordinal++);
                     uses[count++] = {.register_index = static_cast<uint8_t>(instruction.a + slot), .touch = mutable_parameter ? _pin_touch_t::refers_mutable : _pin_touch_t::refers, .narrowed = false, .offset = 0, .size = 0};
                 }
                 return count;
@@ -5782,7 +6099,8 @@ namespace pyco_script
             bool binding = instruction.opcode == opcode_t::array_element_mutable || instruction.opcode == opcode_t::fixed_element_mutable || instruction.opcode == opcode_t::map_value_element_mutable ||
                            instruction.opcode == opcode_t::span_element_mutable || instruction.opcode == opcode_t::span_make_mutable || instruction.opcode == opcode_t::span_slice_mutable;
             bool scalar_store = instruction.opcode == opcode_t::store_through;
-            if (instruction.opcode == opcode_t::span_make || instruction.opcode == opcode_t::span_slice)
+            // A function value's make refers to its captures as a `&` argument does (006/01 R5).
+            if (instruction.opcode == opcode_t::span_make || instruction.opcode == opcode_t::span_slice || instruction.opcode == opcode_t::function_make_captures)
             {
                 uses[count++] = {.register_index = instruction.b, .touch = _pin_touch_t::refers, .narrowed = false, .offset = 0, .size = 0};
             }
@@ -6200,21 +6518,25 @@ namespace pyco_script
             return _chain_next(verifier, record, target) != UINT32_MAX ? target : UINT32_MAX;
         }
 
-        // A caller's span slot (005/07 R27, R28): a memory slot of a span's record, made by a make or a slice into it
-        // and consumed by the first call passing it or the first slice made from it, in one block, its source pinned
-        // from its make to its consumer, read or writable as the span is. A block's made spans are at most a call's
-        // arguments, since one call ends the block and a slice consumes one as it makes one; one more is refused at
-        // once (`span_unconsumed`), so the list is a frame's and its searches bounded.
+        // A caller's span slot (005/07 R27, R28) and a caller's function value's (plans/006-abstraction 01 R1, R5): a
+        // memory slot of a span's or a function value's record, made by a make (a span's slice too) into it and
+        // consumed by the first call passing it (a call through it among them) or the first slice made from it, in one
+        // block. A span's source is pinned from its make to its consumer, read or writable as the span is; a function
+        // value's captures slot is pinned read-only, so no write refills it while a value made from it may still be
+        // called, and a value with no captures pins nothing. A block's made values are at most a call's arguments,
+        // since one call ends the block and a slice consumes one as it makes one; one more is refused at once, so the
+        // list is a frame's and its searches bounded.
         struct _span_made_t
         {
             uint32_t slot;
-            uint32_t source; // the target the span views, pinned by its make
+            uint32_t source; // the target the span views, or the function value's captures; UINT32_MAX for none
             bool writable;
+            bool function; // a function value's, else a span's
         };
 
         constexpr uint32_t _SPANS_MADE_MAXIMUM = PARAMETERS_MAXIMUM;
 
-        // The span memory slot register `register_index` refers to, or UINT32_MAX.
+        // The span's or function value's memory slot register `register_index` refers to, or UINT32_MAX.
         static uint32_t _span_slot(const _verifier_t *verifier, const _function_record_t &record, const _state_t *frame, uint32_t register_index)
         {
             _state_t state = frame[register_index];
@@ -6223,14 +6545,21 @@ namespace pyco_script
                 return UINT32_MAX;
             }
             uint32_t target = _target_of(state);
-            return target < _memory_slot_count(verifier, record) && _is_span(verifier, verifier->slots[record.slots_first + target].record) ? target : UINT32_MAX;
+            return target < _memory_slot_count(verifier, record) && _is_view(verifier, verifier->slots[record.slots_first + target].record) ? target : UINT32_MAX;
         }
 
-        // A made span's pin on its source raised (`sign` 1) or lowered (-1); a program constant's cell is never
-        // written, so it is never pinned (R41, as `_arguments_meet` passes over it).
+        // Whether a made slot is a function value's: its record's kind.
+        static bool _function_slot(const _verifier_t *verifier, const _function_record_t &record, uint32_t slot)
+        {
+            return _is_function_value(verifier, verifier->slots[record.slots_first + slot].record);
+        }
+
+        // A made value's pin on its source raised (`sign` 1) or lowered (-1); a program constant's cell is never
+        // written, so it is never pinned (R41, as `_arguments_meet` passes over it), and a function value with no
+        // captures has none.
         static bool _pin_span(_verifier_t *verifier, const _function_record_t &record, const _span_made_t &made, int32_t sign)
         {
-            return _place_of(verifier, record, made.source).root == _CONSTANT_SLOT || _raise(verifier, record, made.source, sign, made.writable ? sign : 0);
+            return made.source == UINT32_MAX || _place_of(verifier, record, made.source).root == _CONSTANT_SLOT || _raise(verifier, record, made.source, sign, made.writable ? sign : 0);
         }
 
         static uint32_t _span_made_at(const _span_made_t *made, uint32_t count, uint32_t slot)
@@ -6245,33 +6574,67 @@ namespace pyco_script
             return UINT32_MAX;
         }
 
-        // A row's part in its block's spans (R27), once its uses are held to the pins: a make or a slice makes its
-        // slot, a slice from a made span consuming it and taking over its pin; a call consumes each made span it
-        // passes, lowering its pin, a `&mutable` parameter taking a writable one alone; a move carries a reference
-        // as it is; and no other row reads a span's memory slot.
+        // A made slot consumed by a call: refused when no make of the block made it, a span made read-only for a
+        // `&mutable` parameter; its pin lowered and its entry taken out.
+        static bool _consume(_verifier_t *verifier, uint32_t index, uint32_t at, const _function_record_t &record, uint32_t passed, bool writable, _span_made_t *made, uint32_t *made_count)
+        {
+            uint32_t consumed = _span_made_at(made, *made_count, passed);
+            if (consumed == UINT32_MAX)
+            {
+                return _rejected(verifier, _function_slot(verifier, record, passed) ? rule_t::function_unmade : rule_t::span_unmade, index, at);
+            }
+            if (!made[consumed].function && writable && !made[consumed].writable)
+            {
+                return _rejected(verifier, rule_t::span_writable, index, at);
+            }
+            if (!_pin_span(verifier, record, made[consumed], -1))
+            {
+                return false;
+            }
+            made[consumed] = made[--*made_count];
+            return true;
+        }
+
+        // A row's part in its block's made values (R27, 006/01 R5), once its uses are held to the pins: a make or a
+        // slice makes its slot, a slice from a made span consuming it and taking over its pin; a call consumes each
+        // made value it passes, lowering its pin, a `&mutable` parameter taking a writable span alone, and a call
+        // through a function value the one it calls when that is made; a move carries a reference as it is; and no
+        // other row reads a span's or a function value's memory slot. Every row that could read a function value's slot
+        // is refused by its record first (`reference_record`, `record_index`), so the walk's own refusal of one names
+        // that rule, and no rule of its own is left that no program reaches.
         static bool _check_span_slots(_verifier_t *verifier, uint32_t index, uint32_t at, const instruction_t &instruction, const _state_t *frame, _span_made_t *made, uint32_t *made_count)
         {
             const _function_record_t &record = verifier->records[index];
             opcode_t opcode = instruction.opcode;
             bool make = opcode == opcode_t::span_make || opcode == opcode_t::span_make_mutable;
             bool slice = opcode == opcode_t::span_slice || opcode == opcode_t::span_slice_mutable;
-            if (make || slice)
+            bool function = opcode == opcode_t::function_make || opcode == opcode_t::function_make_captures;
+            if (make || slice || function)
             {
-                // `reference_record` held `a` to a span's memory slot whole.
-                _span_made_t making = {.slot = _span_slot(verifier, record, frame, instruction.a), .source = _target_of(frame[instruction.b]), .writable = opcode == opcode_t::span_make_mutable || opcode == opcode_t::span_slice_mutable};
-                PYCO_SCRIPT_ASSERT(making.slot != UINT32_MAX, "a span is made into a span's memory slot (reference_record)");
-                uint32_t from = _span_slot(verifier, record, frame, instruction.b);
+                // `reference_record` held `a` to a span's or a function value's memory slot whole, and a function
+                // value's captures to a struct's memory slot whole.
+                bool captures = opcode == opcode_t::function_make_captures;
+                _span_made_t making = {.slot = _span_slot(verifier, record, frame, instruction.a),
+                                       .source = function && !captures ? UINT32_MAX : _target_of(frame[instruction.b]),
+                                       .writable = opcode == opcode_t::span_make_mutable || opcode == opcode_t::span_slice_mutable,
+                                       .function = function};
+                PYCO_SCRIPT_ASSERT(making.slot != UINT32_MAX, "a span or a function value is made into a memory slot of its own (reference_record)");
+                uint32_t from = function && !captures ? UINT32_MAX : _span_slot(verifier, record, frame, instruction.b);
                 uint32_t consumed = UINT32_MAX;
                 if (from != UINT32_MAX)
                 {
-                    if (make)
+                    if (make || function)
                     {
-                        return _rejected(verifier, rule_t::span_touched, index, at);
+                        return _rejected(verifier, function ? rule_t::reference_record : rule_t::span_touched, index, at);
                     }
                     consumed = _span_made_at(made, *made_count, from);
                     if (consumed == UINT32_MAX)
                     {
-                        return _rejected(verifier, rule_t::span_unmade, index, at);
+                        return _rejected(verifier, _function_slot(verifier, record, from) ? rule_t::reference_record : rule_t::span_unmade, index, at);
+                    }
+                    if (made[consumed].function)
+                    {
+                        return _rejected(verifier, rule_t::reference_record, index, at);
                     }
                     if (making.writable && !made[consumed].writable)
                     {
@@ -6281,11 +6644,11 @@ namespace pyco_script
                 }
                 if (_span_made_at(made, *made_count, making.slot) != UINT32_MAX)
                 {
-                    return _rejected(verifier, rule_t::span_remade, index, at);
+                    return _rejected(verifier, function ? rule_t::function_remade : rule_t::span_remade, index, at);
                 }
                 if (consumed == UINT32_MAX && *made_count == _SPANS_MADE_MAXIMUM)
                 {
-                    return _rejected(verifier, rule_t::span_unconsumed, index, at);
+                    return _rejected(verifier, function ? rule_t::function_unconsumed : rule_t::span_unconsumed, index, at);
                 }
                 if (!_pin_span(verifier, record, making, 1))
                 {
@@ -6302,37 +6665,38 @@ namespace pyco_script
                 made[(*made_count)++] = making;
                 return true;
             }
-            if (opcode_info(opcode).format == format_t::call)
+            format_t format = opcode_info(opcode).format;
+            if (format == format_t::call || format == format_t::call_function)
             {
-                const _function_record_t &callee = verifier->records[instruction.word];
-                uint32_t memory_slots = _memory_slot_count(verifier, callee);
+                _call_view_t view = _call_view(verifier, instruction);
                 uint32_t ordinal = 0;
                 for (uint32_t slot = 0; slot < instruction.b; slot++)
                 {
-                    if (verifier->types[callee.types_first + slot] != static_cast<uint8_t>(type_t::address))
+                    if (view.types[slot] != static_cast<uint8_t>(type_t::address))
                     {
                         continue;
                     }
-                    bool writable = _is_mutable(_parameter_state(verifier, callee, slot, memory_slots, &ordinal));
+                    bool writable = _view_writable(view, slot, ordinal++);
                     uint32_t passed = _span_slot(verifier, record, frame, instruction.a + slot);
-                    if (passed == UINT32_MAX)
-                    {
-                        continue;
-                    }
-                    uint32_t consumed = _span_made_at(made, *made_count, passed);
-                    if (consumed == UINT32_MAX)
-                    {
-                        return _rejected(verifier, rule_t::span_unmade, index, at);
-                    }
-                    if (writable && !made[consumed].writable)
-                    {
-                        return _rejected(verifier, rule_t::span_writable, index, at);
-                    }
-                    if (!_pin_span(verifier, record, made[consumed], -1))
+                    if (passed != UINT32_MAX && !_consume(verifier, index, at, record, passed, writable, made, made_count))
                     {
                         return false;
                     }
-                    made[consumed] = made[--*made_count];
+                }
+                // The value it calls, when the caller made it: consumed as an argument's is, unless an argument passed
+                // it too, which consumed it above.
+                if (format == format_t::call_function)
+                {
+                    uint32_t called = _span_slot(verifier, record, frame, instruction.d);
+                    bool passed_too = false;
+                    for (uint32_t slot = 0; slot < instruction.b && called != UINT32_MAX && !passed_too; slot++)
+                    {
+                        passed_too = _span_slot(verifier, record, frame, instruction.a + slot) == called;
+                    }
+                    if (called != UINT32_MAX && !passed_too && !_consume(verifier, index, at, record, called, false, made, made_count))
+                    {
+                        return false;
+                    }
                 }
                 return true;
             }
@@ -6344,9 +6708,10 @@ namespace pyco_script
             registers_of(instruction, &registers);
             for (uint32_t read = 0; read < registers.read_count; read++)
             {
-                if (_span_slot(verifier, record, frame, registers.reads[read]) != UINT32_MAX)
+                uint32_t touched = _span_slot(verifier, record, frame, registers.reads[read]);
+                if (touched != UINT32_MAX)
                 {
-                    return _rejected(verifier, rule_t::span_touched, index, at);
+                    return _rejected(verifier, _function_slot(verifier, record, touched) ? rule_t::reference_record : rule_t::span_touched, index, at);
                 }
             }
             return true;
@@ -6550,10 +6915,11 @@ namespace pyco_script
                     {
                         return false;
                     }
-                    // No span made and not consumed when its block ends (R27): no state crosses a block.
+                    // No span or function value made and not consumed when its block ends (R27, 006/01 R5): no state
+                    // crosses a block.
                     if (row + 1 == rows && made_count > 0)
                     {
-                        return _rejected(verifier, rule_t::span_unconsumed, index, at);
+                        return _rejected(verifier, made[0].function ? rule_t::function_unconsumed : rule_t::span_unconsumed, index, at);
                     }
                     _walk(verifier, index, instruction, frame);
                     // Its registers resynced to the live set after it: those it read (a last read among them) or wrote;
@@ -6635,17 +7001,19 @@ namespace pyco_script
                     {
                         return false;
                     }
-                    elements = elements || opcode_info(instruction.opcode).format == format_t::element_at || _is_span_row(instruction.opcode);
+                    elements = elements || opcode_info(instruction.opcode).format == format_t::element_at || _is_span_row(instruction.opcode) || instruction.opcode == opcode_t::function_make ||
+                               instruction.opcode == opcode_t::function_make_captures;
                     _walk(verifier, index, instruction, frame);
                 }
             }
-            // The element references' pins once every read holds (R43), and a span's slots (005/07 R27), wherever a
-            // memory slot is a span's, so a call passing one no make made is refused; then the slots' written rule.
+            // The element references' pins once every read holds (R43), and a span's slots (005/07 R27) and a function
+            // value's (006/01 R5), wherever a memory slot is one's, so a call passing one no make made is refused; then
+            // the slots' written rule.
             const _function_record_t &checked = verifier->records[index];
             uint32_t memory_slots = _memory_slot_count(verifier, checked);
             for (uint32_t slot = 0; slot < memory_slots && !elements; slot++)
             {
-                elements = _is_span(verifier, verifier->slots[checked.slots_first + slot].record);
+                elements = _is_view(verifier, verifier->slots[checked.slots_first + slot].record);
             }
             if (elements && !_check_pins(verifier, index, blocks))
             {
@@ -6753,6 +7121,12 @@ namespace pyco_script
                 .debug = false,
                 .record_words = nullptr,
                 .record_count = 0,
+                .signatures = nullptr,
+                .signature_count = 0,
+                .signature_slots = nullptr,
+                .signature_slot_count = 0,
+                .types_end = 0,
+                .modes_end = 0,
                 .record_fields = nullptr,
                 .record_field_count = 0,
                 .slots = nullptr,
@@ -6824,7 +7198,7 @@ namespace pyco_script
                 .stack = {.allocator = allocator},
                 .dominance = {.allocator = allocator},
             };
-            bool held = _check_block(&verifier) && _check_memory_records(&verifier) && _check_text_forms(&verifier) && _check_records(&verifier) && _check_tables(&verifier) && _check_names(&verifier) && _check_paths(&verifier);
+            bool held = _check_block(&verifier) && _check_memory_records(&verifier) && _check_text_forms(&verifier) && _check_records(&verifier) && _check_signatures(&verifier) && _check_tables(&verifier) && _check_names(&verifier) && _check_paths(&verifier);
             for (uint32_t index = 0; held && index < verifier.header->function_count; index++)
             {
                 held = _check_code(&verifier, index) && _check_counts(&verifier, index) && _check_types(&verifier, index) && _check_debug(&verifier, index);
@@ -6979,6 +7353,7 @@ namespace pyco_script
             case record_kind_t::vector:
             case record_kind_t::quaternion:
             case record_kind_t::matrix:
+            case record_kind_t::function:
                 return counting_t::none;
             }
             return counting_t::none;

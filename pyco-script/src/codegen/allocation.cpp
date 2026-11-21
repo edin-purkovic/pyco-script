@@ -294,7 +294,7 @@ namespace pyco_script
                    form == ir::form_t::array_record_load || form == ir::form_t::array_record_store || form == ir::form_t::array_record_push || form == ir::form_t::array_record_pop || form == ir::form_t::array_split ||
                    form == ir::form_t::fixed_load || form == ir::form_t::fixed_store || form == ir::form_t::fixed_record_load || form == ir::form_t::fixed_record_store || form == ir::form_t::fixed_fill ||
                    form == ir::form_t::fixed_record_fill || form == ir::form_t::fixed_slice || form == ir::form_t::array_call || form == ir::form_t::element_reference || form == ir::form_t::map_call ||
-                   form == ir::form_t::map_measure || form == ir::form_t::span_call || form == ir::form_t::vector_call;
+                   form == ir::form_t::map_measure || form == ir::form_t::span_call || form == ir::form_t::vector_call || form == ir::form_t::function_make || form == ir::form_t::call_indirect;
         }
 
         // Whether access `access` of `row` only reads its slot, through a reference that a program constant's
@@ -305,7 +305,9 @@ namespace pyco_script
         static bool _reads_in_place(const ir::instruction_t &row, uint32_t access, const ir::access_t &taken)
         {
             ir::form_t form = ir::operation_info(row.opcode).form;
-            if (taken.index_count != 0 || !_takes_references(form) || form == ir::form_t::call || form == ir::form_t::move)
+            // A function value's make holds its captures' address for a call, and a call through one passes its
+            // value's: a frame slot's whole, never a constant's (006/01 R5).
+            if (taken.index_count != 0 || !_takes_references(form) || form == ir::form_t::call || form == ir::form_t::call_indirect || form == ir::form_t::function_make || form == ir::form_t::move)
             {
                 return false;
             }
@@ -665,15 +667,18 @@ namespace pyco_script
                 }
             }
             state->memory_size = static_cast<uint32_t>(cursor);
-            // The bytecode's slots: the frame slots, then the struct parameters' by place, then the results'.
+            // The bytecode's slots: the frame slots, then the struct parameters' by place, then the results', then an
+            // inline function's captures (006/01 R1, R6).
             uint32_t parameters = 0;
             uint32_t results = 0;
+            uint32_t captures = 0;
             for (uint32_t slot = 1; slot < slots; slot++)
             {
                 parameters += function->slots.data[slot].kind == ir::slot_kind_t::parameter ? 1 : 0;
                 results += function->slots.data[slot].kind == ir::slot_kind_t::result ? 1 : 0;
+                captures += function->slots.data[slot].kind == ir::slot_kind_t::captures ? 1 : 0;
             }
-            if (!_fill(&state->parameter_slots, parameters + results, _NONE))
+            if (!_fill(&state->parameter_slots, parameters + results + captures, _NONE))
             {
                 return false;
             }
@@ -690,7 +695,7 @@ namespace pyco_script
                 {
                     continue; // no bytecode slot: its accesses go through its address (06 R4)
                 }
-                uint32_t place = row.kind == ir::slot_kind_t::parameter ? row.index : parameters + row.index;
+                uint32_t place = row.kind == ir::slot_kind_t::parameter ? row.index : row.kind == ir::slot_kind_t::result ? parameters + row.index : parameters + results;
                 state->slot_bytecode.data[slot] = frames + place;
                 state->parameter_slots.data[place] = slot;
             }
@@ -856,7 +861,9 @@ namespace pyco_script
                     return false;
                 }
             }
-            return true;
+            // An inline function's captures' address, its last parameter, where a call through its value writes it
+            // (006/01 R1).
+            return ir::captures_slot(function) == 0 || core::push(&state->entry_values, state->slot_address.data[state->parameter_slots.data[structure]]);
         }
 
         static bool _plan(_function_state_t *state)
@@ -918,6 +925,7 @@ namespace pyco_script
                     switch (info.form)
                     {
                     case ir::form_t::call:
+                    case ir::form_t::call_indirect:
                     case ir::form_t::return_values:
                         // A constant goes straight into its window's or its return's register.
                         for (uint32_t slot = 0; slot < row.operand_count; slot++)
@@ -1558,14 +1566,16 @@ namespace pyco_script
                     }
                 }
                 uint32_t instruction = position < positions ? state->stack.data[position] : _NONE;
-                if (instruction != _NONE && _instruction(state, instruction).opcode == ir::opcode_t::call)
+                if (instruction != _NONE && (_instruction(state, instruction).opcode == ir::opcode_t::call || _instruction(state, instruction).opcode == ir::opcode_t::call_indirect))
                 {
                     // The window starts one past the highest register still in use once the arguments the call reads
                     // last are freed: only what lives across the call is below it, and a dying argument's register may
                     // lie in it, since one parallel move puts the arguments in place (Q2, R13).
                     const ir::instruction_t &row = _instruction(state, instruction);
                     uint32_t window = _past_highest(&registers);
-                    uint32_t arguments = row.operand_count + row.access_count; // the struct arguments' and results' addresses too
+                    // The struct arguments' and results' addresses too, and a call through a function value's value's,
+                    // last, in the register its captures' address takes (006/01 R1).
+                    uint32_t arguments = row.operand_count + row.access_count;
                     uint32_t width = arguments > row.result_count ? arguments : row.result_count;
                     if (window + width > _VALUE_REGISTERS)
                     {
@@ -1807,8 +1817,11 @@ namespace pyco_script
             case ir::opcode_t::vector_normalize:
             case ir::opcode_t::vector_cross:
             case ir::opcode_t::matrix_math: // 09-4 (R26)
+            // A function value's make: its value written whole, its captures read (006/01 R14).
+            case ir::opcode_t::function_make:
                 return _slot_effect_t::writes_first;
             case ir::opcode_t::call:
+            case ir::opcode_t::call_indirect:
             case ir::opcode_t::store:
             case ir::opcode_t::array_store:
             case ir::opcode_t::array_push:

@@ -1,0 +1,456 @@
+// tests/codegen/function_value_tests.cpp - function values below the checker (plans/006-abstraction 01 R14, R15,
+// AQ381): IR built by hand over a compiled program, both operations through the IR verifier, the interpreter, codegen,
+// the bytecode verifier and both engines, alike at O0 and optimized.
+
+#include "programs.h"
+
+#include <stdio.h>
+
+using namespace pyco_script;
+
+static const char VALUES_TEXT[] = "captures :: struct { n int }\n\nvalue :: struct { a int64, b int64 }\n\n"
+                                  "add_captured :: function(x int, c captures) int {\n    return x + c.n\n}\n\n"
+                                  "twice :: function(x int) int {\n    return x * 2\n}\n\n"
+                                  "apply :: function(f value, x int) int {\n    return twice(x)\n}\n\n"
+                                  "main :: function() int {\n    c := captures { .n = 2 }\n    total := 0\n    for i in 0 ..< 3 {\n        v := value{}\n        total += add_captured(i, c)\n    }\n"
+                                  "    w := value{}\n    total += apply(w, 5)\n    u := value{}\n    return total + twice(20)\n}\n";
+
+// The function named `name`, or the program's count.
+static uint32_t _function_named(const built_program_t *built, const char *name)
+{
+    uint32_t index = 0;
+    while (index < built->ir.functions.count && !core::equal(source::text(&built->registry, built->ir.functions.data[index].name), core::text(name)))
+    {
+        index++;
+    }
+    return index;
+}
+
+// The `n`th instruction of `opcode` in `function`, or UINT32_MAX.
+static uint32_t _nth(const ir::function_t *function, ir::opcode_t opcode, uint32_t n)
+{
+    for (uint32_t index = 0; index < function->instructions.count; index++)
+    {
+        if (function->instructions.data[index].opcode == opcode && n-- == 0)
+        {
+            return index;
+        }
+    }
+    return UINT32_MAX;
+}
+
+// `row` given accesses of its own, whole slots `slots`, appended to its function's.
+static bool _accesses(ir::function_t *function, uint32_t row, const uint32_t *slots, uint32_t count)
+{
+    function->instructions.data[row].first_access = function->accesses.count;
+    function->instructions.data[row].access_count = count;
+    bool kept = true;
+    for (uint32_t index = 0; index < count && kept; index++)
+    {
+        kept = core::push(&function->accesses, ir::access_t{.slot = slots[index], .first_index = 0, .index_count = 0});
+    }
+    return kept;
+}
+
+// A make of `made` into the whole slot `slot`, with the captures slot `captures` when not 0, where `row` stood.
+static bool _make(ir::function_t *function, uint32_t row, uint32_t made, uint32_t slot, uint32_t captures)
+{
+    if (row == UINT32_MAX)
+    {
+        return false;
+    }
+    const uint32_t slots[2] = {slot, captures};
+    ir::instruction_t &instruction = function->instructions.data[row];
+    instruction.opcode = ir::opcode_t::function_make;
+    instruction.immediate = made;
+    instruction.operand_count = 0;
+    instruction.result_count = 0;
+    return _accesses(function, row, slots, captures != 0 ? 2 : 1);
+}
+
+// The call at `row` made a call through the value in the whole slot `slot`, by signature `signature`, passing what it
+// passed but `dropped` struct arguments at its accesses' end (a callee's captures, which the value now passes).
+static bool _call_through(ir::function_t *function, uint32_t row, uint32_t slot, uint32_t signature, uint32_t dropped)
+{
+    if (row == UINT32_MAX || function->instructions.data[row].opcode != ir::opcode_t::call)
+    {
+        return false;
+    }
+    ir::instruction_t &instruction = function->instructions.data[row];
+    uint32_t first = instruction.first_access;
+    uint32_t count = instruction.access_count - dropped;
+    instruction.opcode = ir::opcode_t::call_indirect;
+    instruction.immediate = signature;
+    instruction.first_access = function->accesses.count;
+    instruction.access_count = 1 + count;
+    bool kept = core::push(&function->accesses, ir::access_t{.slot = slot, .first_index = 0, .index_count = 0});
+    for (uint32_t index = 0; index < count && kept; index++)
+    {
+        ir::access_t passed = function->accesses.data[first + index];
+        kept = core::push(&function->accesses, passed);
+    }
+    return kept;
+}
+
+// `function`'s struct parameter at slot `slot`, its last parameter, made its captures slot (006/01 R6): its signature a
+// run of its own in the program's types and modes, without it.
+static bool _captures(ir::program_t *program, uint32_t function, uint32_t slot)
+{
+    ir::function_t *made = &program->functions.data[function];
+    const ir::signature_t was = made->signature;
+    ir::signature_t now = {.first_type = program->types.count, .first_mode = program->modes.count, .parameter_count = was.parameter_count - 1, .result_count = was.result_count, .write_back_count = was.write_back_count};
+    bool kept = true;
+    for (uint32_t index = 0; index < was.parameter_count + was.result_count && kept; index++)
+    {
+        ir::type_t type = program->types.data[was.first_type + index];
+        kept = index == was.parameter_count - 1 || core::push(&program->types, type);
+    }
+    for (uint32_t index = 0; index + 1 < was.parameter_count && kept; index++)
+    {
+        semantic::parameter_mode_t mode = program->modes.data[was.first_mode + index];
+        kept = core::push(&program->modes, mode);
+    }
+    made->slots.data[slot].kind = ir::slot_kind_t::captures;
+    made->slots.data[slot].index = 0;
+    made->signature = now;
+    return kept;
+}
+
+// The struct `type` made a function value's of signature `signature`: two leaves, 16 bytes, no fields.
+static void _function_value(ir::program_t *program, ir::type_t type, uint32_t signature)
+{
+    ir::structure_t *structure = &program->structures.data[type._value - ir::TYPE_COUNT];
+    structure->kind = ir::structure_kind_t::function;
+    structure->signature = signature;
+    structure->field_count = 0;
+    structure->leaves = 2;
+    structure->bytes = 16;
+    structure->alignment = 8;
+}
+
+// VALUES_TEXT's IR made a program of function values by hand, as 01-2's builder will make it (AQ381): `value` a
+// function value's struct of signature 0, `(int32) -> (int32)`, twice's; add_captured's `c` its captures slot, so its
+// signature is signature 0 too. `main` makes a value of add_captured with `c` as its captures at every turn of its
+// loop, in the loop's block, and calls it there, the make consumed by that call; makes `w` of twice and passes it to
+// apply, which calls it through its parameter; and makes `u` of twice and calls it. A struct argument's copy into a
+// temporary, which no function value takes, is apply's `w` passed whole, and its temporary made a captures' slot,
+// zeroed.
+static bool _function_values(built_program_t *built)
+{
+    ir::program_t *program = &built->ir;
+    uint32_t add_captured = _function_named(built, "add_captured");
+    uint32_t twice = _function_named(built, "twice");
+    uint32_t apply = _function_named(built, "apply");
+    uint32_t main = _function_named(built, "main");
+    if (main >= program->functions.count || apply >= program->functions.count || twice >= program->functions.count || add_captured >= program->functions.count)
+    {
+        return false;
+    }
+    // Signature 0, twice's own run in the program's types and modes.
+    if (!core::push(&program->signatures, program->functions.data[twice].signature))
+    {
+        return false;
+    }
+    // add_captured's `c` (its slot 1, its last parameter) its captures, so its signature is twice's; `value`, main's
+    // s2's type, a function value of signature 0.
+    ir::function_t *entry = &program->functions.data[main];
+    ir::type_t captures_type = program->functions.data[add_captured].slots.data[1].type;
+    if (!_captures(program, add_captured, 1))
+    {
+        return false;
+    }
+    _function_value(program, entry->slots.data[2].type, 0);
+    // main: s1 c, s2 v, s3 w, s4 u, s5 and s6 temporaries; each row found before any is changed.
+    const uint32_t zeros[3] = {_nth(entry, ir::opcode_t::zero, 0), _nth(entry, ir::opcode_t::zero, 1), _nth(entry, ir::opcode_t::zero, 2)};
+    const uint32_t calls[3] = {_nth(entry, ir::opcode_t::call, 0), _nth(entry, ir::opcode_t::call, 1), _nth(entry, ir::opcode_t::call, 2)};
+    uint32_t copied = _nth(entry, ir::opcode_t::copy, 1);
+    bool kept = _make(entry, zeros[0], add_captured, 2, 1) && _call_through(entry, calls[0], 2, 0, 1) && _make(entry, zeros[1], twice, 3, 0);
+    // apply's `w`: s3 itself, its temporary s6 a captures' slot, zeroed.
+    kept = kept && copied != UINT32_MAX && calls[1] != UINT32_MAX && entry->instructions.data[calls[1]].access_count == 1;
+    if (kept)
+    {
+        entry->slots.data[6].type = captures_type;
+        entry->instructions.data[copied].opcode = ir::opcode_t::zero;
+        entry->instructions.data[copied].access_count = 1;
+        const uint32_t passed[1] = {3};
+        kept = _accesses(entry, calls[1], passed, 1);
+    }
+    kept = kept && _make(entry, zeros[2], twice, 4, 0) && _call_through(entry, calls[2], 4, 0, 0);
+    // apply calls `f`, its slot 1, where it called twice.
+    ir::function_t *applying = &program->functions.data[apply];
+    return kept && _call_through(applying, _nth(applying, ir::opcode_t::call, 0), 1, 0, 0);
+}
+
+void function_values_lower_from_the_ir_as_they_run_there(test::context_t *context)
+{
+    // plans/006-abstraction 01 R14, R15, AQ381: the program above, verified by the IR's verifier, run by the
+    // interpreter, generated, verified as bytecode and run by the evaluator and the VM, alike, at O0 and optimized, to
+    // (0 + 2) + (1 + 2) + (2 + 2) + twice(5) + twice(20) = 59; add_captured never callable by a host (AQ384).
+    const interpreter::limits_t limits = {.recursion_limit = 64, .step_budget = 10000};
+    for (uint32_t level = 0; level < 2; level++)
+    {
+        built_program_t built = {};
+        build_text(context->allocator, VALUES_TEXT, &built);
+        PYCO_SCRIPT_REQUIRE(context, built.built && _function_values(&built));
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        bool held = true;
+        for (uint32_t index = 0; index < built.ir.functions.count && held; index++)
+        {
+            held = ir::verify(&built.ir, index, &message) == ir::verified_t::held;
+        }
+        if (held && level == 1)
+        {
+            held = optimize_program(&built);
+        }
+        bytecode::verified_program_t program = {};
+        held = held && bytecode_runs_alike(context, &built, limits, &message, &program);
+        // add_captured, a root function whose captures are no part of its signature, is no host's to call (AQ384).
+        core::view_t<const uint32_t> callable = held ? bytecode::callable_functions(bytecode::program(&program)) : core::view_t<const uint32_t>{};
+        for (uint32_t index = 0; index < callable.count && held; index++)
+        {
+            held = !core::equal(bytecode::function(bytecode::program(&program), callable.data[index]).name, core::text("add_captured"));
+        }
+        interpreter::outcome_t outcome = {.allocator = context->allocator};
+        held = held && interpreter::run(&built.ir, static_cast<uint32_t>(built.ir.entry), {.data = nullptr, .count = 0}, limits, &outcome) == interpreter::ran_t::ran && outcome.results.count == 1 &&
+               outcome.results.data[0] == 59;
+        if (!held)
+        {
+            core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+            PYCO_SCRIPT_UNUSED(ir_dump(&built, &out));
+            printf("function values, %s: %.*s\n%.*s\n", level == 0 ? "at O0" : "optimized", static_cast<int>(message.bytes.count), message.bytes.data, static_cast<int>(out.bytes.count), out.bytes.data);
+            core::destroy(&out.bytes);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        interpreter::destroy(&outcome);
+        bytecode::destroy(&program);
+        core::destroy(&message.bytes);
+        destroy(&built);
+    }
+}
+
+// A program of `count` int parameters: with `captures`, `f` of them and a struct `c` made its captures, `main`
+// returning 0 (E9910's); else `g` of them called through a value by `main` with the arguments 0 up, the value
+// `value`'s (E9909's).
+static bool _limit_text(core::string_builder_t *out, uint32_t count, bool captures)
+{
+    bool written = core::append(out, core::text(captures ? "captures :: struct { n int }\n\nf :: function(" : "value :: struct { a int64, b int64 }\n\ng :: function("));
+    for (uint32_t index = 0; index < count && written; index++)
+    {
+        written = (index == 0 || core::append(out, core::text(", "))) && core::append_byte(out, 'x') && core::append_unsigned(out, index) && core::append(out, core::text(" int"));
+    }
+    written = written && core::append(out, core::text(captures ? ", c captures) int {\n    return x0 + c.n\n}\n\nmain :: function() int {\n    return 0\n}\n" : ") int {\n    return x0\n}\n\nmain :: function() int {\n    v := value{}\n    return g("));
+    for (uint32_t index = 0; index < count && written && !captures; index++)
+    {
+        written = (index == 0 || core::append(out, core::text(", "))) && core::append_unsigned(out, index);
+    }
+    return written && (captures || core::append(out, core::text(")\n}\n"))) && core::append_byte(out, 0);
+}
+
+// `_limit_text`'s program patched: `f`'s `c` its captures; or `value` a function value of g's signature, made of g
+// where `main` zeroed it and called where `main` called g.
+static bool _limit_patch(built_program_t *built, bool captures)
+{
+    ir::program_t *program = &built->ir;
+    if (captures)
+    {
+        uint32_t f = _function_named(built, "f");
+        return f < program->functions.count && program->functions.data[f].slots.count == 2 && _captures(program, f, 1);
+    }
+    uint32_t g = _function_named(built, "g");
+    uint32_t main = _function_named(built, "main");
+    if (g >= program->functions.count || main >= program->functions.count || !core::push(&program->signatures, program->functions.data[g].signature))
+    {
+        return false;
+    }
+    ir::function_t *entry = &program->functions.data[main];
+    _function_value(program, entry->slots.data[1].type, 0);
+    uint32_t zeroed = _nth(entry, ir::opcode_t::zero, 0);
+    uint32_t called = _nth(entry, ir::opcode_t::call, 0);
+    return _make(entry, zeroed, g, 1, 0) && _call_through(entry, called, 1, 0, 0);
+}
+
+// `_limit_text`'s program of `count`, patched, at O0 and optimized, ends as `expected` with codegen's `listed`; one
+// generated runs alike on bytecode.
+static bool _limit_generates(test::context_t *context, uint32_t count, bool captures, codegen::generated_t expected, const char *listed, const char *name)
+{
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    bool held = _limit_text(&text, count, captures);
+    for (uint32_t level = 0; level < 2 && held; level++)
+    {
+        built_program_t built = {};
+        build_text(context->allocator, text.bytes.data, &built);
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        core::string_builder_t shown = {.bytes = {.allocator = context->allocator}};
+        held = built.built && _limit_patch(&built, captures);
+        for (uint32_t index = 0; index < built.ir.functions.count && held; index++)
+        {
+            held = ir::verify(&built.ir, index, &message) == ir::verified_t::held;
+        }
+        held = held && (level == 0 || optimize_program(&built));
+        bytecode::verified_program_t program = {};
+        codegen::generated_t generated = held ? generate_bytecode(context, &built, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = 0}, &program, &message, &shown) : codegen::generated_t::refused;
+        held = held && generated == expected && core::equal(core::view(&shown), core::text(listed));
+        bytecode::destroy(&program);
+        if (held && generated == codegen::generated_t::generated)
+        {
+            const interpreter::limits_t limits = {.recursion_limit = 64, .step_budget = 10000};
+            held = bytecode_runs_alike(context, &built, limits, &message);
+        }
+        if (!held)
+        {
+            printf("%s, %s: generated %u (%u expected), listing:\n%.*s%.*s\n", name, level == 0 ? "at O0" : "optimized", static_cast<uint32_t>(generated), static_cast<uint32_t>(expected), static_cast<int>(shown.bytes.count), shown.bytes.data,
+                   static_cast<int>(message.bytes.count), message.bytes.data);
+        }
+        core::destroy(&shown.bytes);
+        core::destroy(&message.bytes);
+        destroy(&built);
+    }
+    core::destroy(&text.bytes);
+    return held;
+}
+
+void function_values_meet_the_limits_at_their_numbers(test::context_t *context)
+{
+    // plans/006-abstraction 01 R16: an inline function's captures are one more parameter, so one that captures takes
+    // 254 written ones, and 255 are E9910 at its name; an indirect call's window is its arguments and the value's
+    // reference at a + b, so 254 arguments fit the frame's registers and 255 are E9909 at the caller's name, where a
+    // direct call of 255 fits (e9910_is_met_at_its_number).
+    PYCO_SCRIPT_CHECK(context, _limit_generates(context, 254, true, codegen::generated_t::generated, "", "254 parameters and captures"));
+    PYCO_SCRIPT_CHECK(context, _limit_generates(context, 255, true, codegen::generated_t::limited, "E9910 main.pyco 3:1\n", "255 parameters and captures"));
+    PYCO_SCRIPT_CHECK(context, _limit_generates(context, 254, false, codegen::generated_t::generated, "", "an indirect call of 254 arguments"));
+    PYCO_SCRIPT_CHECK(context, _limit_generates(context, 255, false, codegen::generated_t::limited, "E9909 main.pyco 7:1\n", "an indirect call of 255 arguments"));
+}
+
+// `function` of `built` refused by the IR's verifier with `expected` in its message; printed when not.
+static bool _refused(built_program_t *built, uint32_t function, const char *expected, const char *name)
+{
+    core::string_builder_t message = {.bytes = {.allocator = built->ir.allocator}};
+    uint32_t at = 0;
+    bool refused = ir::verify(&built->ir, function, &message) == ir::verified_t::violated && core::find(core::view(&message), core::text(expected), &at);
+    if (!refused)
+    {
+        printf("%s: %.*s\n", name, static_cast<int>(message.bytes.count), message.bytes.data);
+    }
+    core::destroy(&message.bytes);
+    return refused;
+}
+
+void the_ir_verifier_holds_the_captures_read_only(test::context_t *context)
+{
+    // plans/006-abstraction 01 R5, R6: an inline function's captures are the caller's, read-only, one slot at most:
+    // `bump`'s `&mutable c` made its captures is refused at its write, and add_captured given a second captures slot
+    // is refused at its slots.
+    static const char BUMP_TEXT[] = "captures :: struct { n int }\n\nbump :: function(x int, &mutable c captures) int {\n    c.n = x\n    return x\n}\n\n"
+                                    "main :: function() int {\n    c := captures{}\n    return bump(1, &mutable c)\n}\n";
+    built_program_t built = {};
+    build_text(context->allocator, BUMP_TEXT, &built);
+    uint32_t bump = _function_named(&built, "bump");
+    PYCO_SCRIPT_REQUIRE(context, built.built && bump < built.ir.functions.count && _captures(&built.ir, bump, 1));
+    PYCO_SCRIPT_CHECK(context, _refused(&built, bump, "it writes an inline function's captures, which are read-only", "a write into the captures"));
+    destroy(&built);
+    built = {};
+    build_text(context->allocator, VALUES_TEXT, &built);
+    uint32_t add_captured = _function_named(&built, "add_captured");
+    PYCO_SCRIPT_REQUIRE(context, built.built && add_captured < built.ir.functions.count && _captures(&built.ir, add_captured, 1));
+    ir::function_t *captured = &built.ir.functions.data[add_captured];
+    ir::slot_t second = captured->slots.data[1];
+    PYCO_SCRIPT_REQUIRE(context, core::push(&captured->slots, second));
+    PYCO_SCRIPT_CHECK(context, _refused(&built, add_captured, "a captures slot is not a plain struct's, index 0, one at most", "two captures slots"));
+    destroy(&built);
+}
+
+void a_write_back_through_a_function_value_runs_alike(test::context_t *context)
+{
+    // plans/006-abstraction 01 R1, R3: a scalar `&mutable` parameter's write-back through a call of a value, its
+    // signature's result after the declared one: `g(&mutable n, 10)` with n 1 gives 22 and leaves n 11, at O0 and
+    // optimized, the interpreter, the evaluator and the VM alike.
+    static const char TEXT[] = "value :: struct { a int64, b int64 }\n\ng :: function(&mutable x int, y int) int {\n    x += y\n    return x * 2\n}\n\n"
+                               "main :: function() (int, int) {\n    n := 1\n    v := value{}\n    r := g(&mutable n, 10)\n    return r, n\n}\n";
+    const interpreter::limits_t limits = {.recursion_limit = 64, .step_budget = 10000};
+    for (uint32_t level = 0; level < 2; level++)
+    {
+        built_program_t built = {};
+        build_text(context->allocator, TEXT, &built);
+        PYCO_SCRIPT_REQUIRE(context, built.built && _limit_patch(&built, false));
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        bool held = true;
+        for (uint32_t index = 0; index < built.ir.functions.count && held; index++)
+        {
+            held = ir::verify(&built.ir, index, &message) == ir::verified_t::held;
+        }
+        held = held && (level == 0 || optimize_program(&built)) && bytecode_runs_alike(context, &built, limits, &message);
+        interpreter::outcome_t outcome = {.allocator = context->allocator};
+        held = held && interpreter::run(&built.ir, static_cast<uint32_t>(built.ir.entry), {.data = nullptr, .count = 0}, limits, &outcome) == interpreter::ran_t::ran && outcome.results.count == 2 &&
+               outcome.results.data[0] == 22 && outcome.results.data[1] == 11;
+        if (!held)
+        {
+            core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+            PYCO_SCRIPT_UNUSED(ir_dump(&built, &out));
+            printf("a write-back through a value, %s: %.*s\n%.*s\n", level == 0 ? "at O0" : "optimized", static_cast<int>(message.bytes.count), message.bytes.data, static_cast<int>(out.bytes.count), out.bytes.data);
+            core::destroy(&out.bytes);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        interpreter::destroy(&outcome);
+        core::destroy(&message.bytes);
+        destroy(&built);
+    }
+}
+
+// W7's program: `measure`'s `c` its captures, a string among them, so they are counted; `main` refills the string
+// before each turn's make, as its pin allows, and the third call traps inside the called value.
+static const char TRAPPED_TEXT[] = "captures :: struct { s string, n int }\n\nvalue :: struct { a int64, b int64 }\n\n"
+                                   "measure :: function(x int, c captures) int {\n    assert(x < 2)\n    return x + c.n\n}\n\n"
+                                   "main :: function() int {\n    c := captures { .s = \"abc\", .n = 2 }\n    total := 0\n    for i in 0 ..< 3 {\n        c.s = \"turn\"\n"
+                                   "        v := value{}\n        total += measure(i, c)\n    }\n    return total\n}\n";
+
+static bool _trapped_patch(built_program_t *built)
+{
+    ir::program_t *program = &built->ir;
+    uint32_t measure = _function_named(built, "measure");
+    uint32_t main = _function_named(built, "main");
+    if (measure >= program->functions.count || main >= program->functions.count || !_captures(program, measure, 1) || !core::push(&program->signatures, program->functions.data[measure].signature))
+    {
+        return false;
+    }
+    ir::function_t *entry = &program->functions.data[main];
+    // main's s1 `c`, s2 `v`; the call's copy of `c` is dropped, the value passing it.
+    _function_value(program, entry->slots.data[2].type, 0);
+    uint32_t zeroed = _nth(entry, ir::opcode_t::zero, 0);
+    uint32_t called = _nth(entry, ir::opcode_t::call, 0);
+    return _make(entry, zeroed, measure, 2, 1) && _call_through(entry, called, 2, 0, 1);
+}
+
+void a_trap_inside_a_called_value_releases_its_frames(test::context_t *context)
+{
+    // 005's W7 for 006/01: a call through a value whose captures hold a string, refilled at every turn, traps
+    // `assertion_failed` inside the callee at its third; the interpreter, the evaluator and the VM alike, at O0 and
+    // optimized, every frame's counted slots released (the case's leak check), the captures the caller's alone.
+    const interpreter::limits_t limits = {.recursion_limit = 64, .step_budget = 10000};
+    for (uint32_t level = 0; level < 2; level++)
+    {
+        built_program_t built = {};
+        build_text(context->allocator, TRAPPED_TEXT, &built);
+        PYCO_SCRIPT_REQUIRE(context, built.built && _trapped_patch(&built));
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        bool held = true;
+        for (uint32_t index = 0; index < built.ir.functions.count && held; index++)
+        {
+            held = ir::verify(&built.ir, index, &message) == ir::verified_t::held;
+        }
+        held = held && (level == 0 || optimize_program(&built)) && bytecode_runs_alike(context, &built, limits, &message);
+        interpreter::outcome_t outcome = {.allocator = context->allocator};
+        held = held && interpreter::run(&built.ir, static_cast<uint32_t>(built.ir.entry), {.data = nullptr, .count = 0}, limits, &outcome) == interpreter::ran_t::ran && outcome.trap == ir::trap_t::assertion_failed;
+        if (!held)
+        {
+            core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+            PYCO_SCRIPT_UNUSED(ir_dump(&built, &out));
+            printf("a trap inside a called value, %s: trap %u: %.*s\n%.*s\n", level == 0 ? "at O0" : "optimized", static_cast<uint32_t>(outcome.trap), static_cast<int>(message.bytes.count), message.bytes.data,
+                   static_cast<int>(out.bytes.count), out.bytes.data);
+            core::destroy(&out.bytes);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        interpreter::destroy(&outcome);
+        core::destroy(&message.bytes);
+        destroy(&built);
+    }
+}

@@ -796,8 +796,8 @@ void a_block_that_lost_its_verdict_fails(test::context_t *context)
         fclose(opened);
     }
     PYCO_SCRIPT_REQUIRE(context, kept && text.count > 0);
-    // The header's magic and version, `50 59 43 42 0d` (005/07-1's version, 13), its version's last digit made 5.
-    const char *version_now = "50 59 43 42 0d";
+    // The header's magic and version, `50 59 43 42 0e` (006/01-1's version, 14), its version's last digit made 5.
+    const char *version_now = "50 59 43 42 0e";
     uint32_t at = 0;
     while (at + strlen(version_now) <= text.count && memcmp(text.data + at, version_now, strlen(version_now)) != 0)
     {

@@ -84,6 +84,8 @@ enum class _mutation_t : uint32_t
     span,            // a span's: its make undone, doubled or left, its slot read, a writable one made read, its record, its element (07 R27)
     vector,          // a vector row's: its destination moved onto a source, its count, its component, a swizzle's other (08 R11, R12)
     record_kind,     // a record's kind word made another kind, a case's payload's half the time (AQ295)
+    function_value,  // a function value's: a signature's type, mode, count or slot's record, a function record's
+                     // signature, a make's function or captures, a call's signature or value (006/01 Q11)
     zeroed,          // a run of 2 to 16 bytes made zero, the block's length kept (003/10-3-3; 005/11 R7)
     replaced,        // a run of 2 to 16 bytes made bytes drawn at random, the block's length kept (005/11 R7)
     count,
@@ -91,7 +93,8 @@ enum class _mutation_t : uint32_t
 
 static const char *const _MUTATION_NAMES[] = {"a bit", "a byte", "a word", "a register", "an opcode of its format", "an opcode byte", "a target", "a second word", "a record's field", "a section's extent", "a table's word", "a table directory's entry", "a debug entry", "a table's switch", "a load's type", "a trap's code", "a parameter's mode", "a read moved into a call's clobber", "two independent instructions swapped", "a register renamed", "the block cut short", "the block misaligned", "a call duplicated", "a memory section's word", "a memory row's operand", "a field reference's offset or window", "an enum's tag, union, case or case list", "an optional's presence, value, store, payload or write", "a string's word, bytes, move or slot", "a text form's, a format's or a text write's", "an array's length, type, record, word or value", "an element reference's place, mode, record or index",
                                              "a map's length, keys, record, word, cell or value", "a span's make, slot, mode, record or element",
-                                             "a vector row's operands, count or component", "a record's kind made another", "a run of bytes zeroed",
+                                             "a vector row's operands, count or component", "a record's kind made another",
+                                             "a function value's signature, record, make or call", "a run of bytes zeroed",
                                              "a run of bytes replaced"};
 static_assert(PYCO_SCRIPT_COUNT_OF(_MUTATION_NAMES) == static_cast<uint32_t>(_mutation_t::count), "a name for each mutation");
 
@@ -157,6 +160,7 @@ struct _change_t
     uint32_t map_kind;      // a map's mutation's: which of the ten, from 1 (005/07 Q18, AQ255, AQ262)
     uint32_t span_kind;     // a span's mutation's: which of the nine, from 1 (005/07 R23, R27, R28)
     uint32_t vector_kind;   // a vector's mutation's: which of the four, from 1 (005/08 R11, R12, AQ276)
+    uint32_t function_kind; // a function value's mutation's: which of the nine, from 1 (006/01 Q11)
     // An aimed mutation whose rule must fall at its own row (AQ262), its function and the row's word: a hole there
     // could let the verifier refuse the mutant later by the same rule.
     bool expects_here;
@@ -172,6 +176,7 @@ constexpr uint32_t _ARRAY_KINDS = 7;
 constexpr uint32_t _ELEMENT_KINDS = 20;
 constexpr uint32_t _MAP_KINDS = 10;
 constexpr uint32_t _SPAN_KINDS = 9;
+constexpr uint32_t _FUNCTION_KINDS = 9;
 constexpr uint32_t _VECTOR_KINDS = 10;
 
 // The block's 32-bit word at byte `offset`, read and written through memcpy, as the block's alignment may not hold.
@@ -1639,6 +1644,165 @@ static bool _vector_twin(bytecode::opcode_t opcode, bytecode::opcode_t *twin)
 // Kind 0 ranges over every vector row, 21's among them, so an accepted mutant of one runs alike on the two engines by
 // its sources as its code gives them (AQ306).
 // False when the block has nothing of the kind drawn.
+// Whether the block has a function value's record or a signature (006/01 R1, R3).
+static bool _has_function_value(const bytecode::program_t *program)
+{
+    for (uint32_t index = 0; index < bytecode::record_count(program); index++)
+    {
+        if (bytecode::record(program, index).kind == bytecode::record_kind_t::function)
+        {
+            return true;
+        }
+    }
+    return bytecode::signature_count(program) > 0;
+}
+
+// A byte of the block at `offset` made `value`, through its word (a section starts at a multiple of 8, so the word
+// lies in the block).
+static void _set_block_byte(uint8_t *block, uint32_t offset, uint32_t value, _change_t *change)
+{
+    _set_byte(block, offset & ~3u, offset & 3u, value, change);
+}
+
+// A function value's mutation (plans/006-abstraction 01 Q11), one of nine, each aimed at a part of 01-1's format:
+// 0. a signature's parameter or result type made another (an address among them); 1. a signature's mode made another;
+// 2. a signature's parameter, result or write-back count moved by one; 3. a signature slot's record made another, or
+// one past the records; 4. a function value's record's signature made one past the signatures (`record_signature`);
+// 5. a make's function made one past the functions (`make_function`, at its row); 6. a make's captures register made
+// another; 7. a call through a value naming one past the signatures (`call_signature`, at its row); 8. that call's `d`
+// made another register. The verifier decides the kinds aimed at no rule, and an accepted mutant runs alike. False
+// when the block has nothing of the kind drawn.
+static bool _mutate_function_value(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change)
+{
+    uint32_t kind = change->function_kind > 0 ? change->function_kind - 1 : test::below(random, _FUNCTION_KINDS); // aimed, or drawn here
+    change->function_kind = kind + 1;
+    const bytecode::_header_t *header = reinterpret_cast<const bytecode::_header_t *>(program->block);
+    uint32_t signatures = bytecode::signature_count(program);
+    uint32_t found = 0;
+    if (kind <= 3)
+    {
+        // A signature with something of the kind, then the place in it.
+        uint32_t chosen = UINT32_MAX;
+        for (uint32_t index = 0; index < signatures; index++)
+        {
+            bytecode::signature_t shown = bytecode::signature(program, index);
+            bool has = kind == 0 ? shown.parameters.count + shown.results.count > 0 : kind == 1 ? shown.modes.count > 0 : kind == 2 ? true : shown.slots.count > 0;
+            if (has && test::below(random, ++found) == 0)
+            {
+                chosen = index;
+            }
+        }
+        if (chosen == UINT32_MAX)
+        {
+            return false;
+        }
+        bytecode::signature_t shown = bytecode::signature(program, chosen);
+        switch (kind)
+        {
+        case 0:
+        {
+            uint32_t place = test::below(random, shown.parameters.count + shown.results.count);
+            const bytecode::type_t *type = place < shown.parameters.count ? shown.parameters.data + place : shown.results.data + (place - shown.parameters.count);
+            uint32_t other = (static_cast<uint32_t>(*type) + 1 + test::below(random, bytecode::TYPE_COUNT)) % (bytecode::TYPE_COUNT + 1);
+            _set_block_byte(block, static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(type) - program->block), other, change);
+            return true;
+        }
+        case 1:
+        {
+            const bytecode::parameter_mode_t *mode = shown.modes.data + test::below(random, shown.modes.count);
+            uint32_t other = (static_cast<uint32_t>(*mode) + 1 + test::below(random, bytecode::PARAMETER_MODE_COUNT - 1)) % bytecode::PARAMETER_MODE_COUNT;
+            _set_block_byte(block, static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(mode) - program->block), other, change);
+            return true;
+        }
+        case 2:
+        {
+            // Words 1 to 3: the parameters', the results' and the write-backs' counts.
+            uint32_t at = header->sections[static_cast<uint32_t>(bytecode::_section_t::signatures)].offset + 4 * (bytecode::_SIGNATURE_WORDS * chosen + 1 + test::below(random, 3));
+            uint32_t count = _word_at(block, at);
+            _set_word(block, at, test::below(random, 2) == 0 || count == 0 ? count + 1 : count - 1, change);
+            return true;
+        }
+        default:
+        {
+            // A slot's three words: its kind, its record, its place.
+            const bytecode::slot_t *slot = shown.slots.data + test::below(random, shown.slots.count);
+            uint32_t at = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(slot) - program->block) + 4;
+            _set_word(block, at, test::below(random, bytecode::record_count(program) + 1), change);
+            return true;
+        }
+        }
+    }
+    if (kind == 4)
+    {
+        uint32_t chosen = UINT32_MAX;
+        for (uint32_t index = 0; index < bytecode::record_count(program); index++)
+        {
+            if (bytecode::record(program, index).kind == bytecode::record_kind_t::function && test::below(random, ++found) == 0)
+            {
+                chosen = index;
+            }
+        }
+        if (chosen == UINT32_MAX)
+        {
+            return false;
+        }
+        _set_word(block, header->sections[static_cast<uint32_t>(bytecode::_section_t::records)].offset + 4 * (bytecode::_RECORD_WORDS * chosen + 3), signatures + test::below(random, 4), change);
+        change->expects = true;
+        change->expected = bytecode::rule_t::record_signature;
+        return true;
+    }
+    // A make's or a call's row.
+    uint32_t chosen_function = UINT32_MAX;
+    uint32_t chosen_at = 0;
+    instruction_t chosen_row = {};
+    for (uint32_t function = 0; function < bytecode::function_count(program); function++)
+    {
+        bytecode::function_t shown = bytecode::function(program, function);
+        instruction_t row = {};
+        uint32_t words = 0;
+        for (uint32_t at = 0; at < shown.code.count && bytecode::decode(shown.code.data, shown.code.count, at, &row, &words); at += words)
+        {
+            bool matches = kind == 5   ? row.opcode == bytecode::opcode_t::function_make || row.opcode == bytecode::opcode_t::function_make_captures
+                           : kind == 6 ? row.opcode == bytecode::opcode_t::function_make_captures
+                                       : row.opcode == bytecode::opcode_t::call_function;
+            if (matches && test::below(random, ++found) == 0)
+            {
+                chosen_function = function;
+                chosen_at = at;
+                chosen_row = row;
+            }
+        }
+    }
+    if (chosen_function == UINT32_MAX)
+    {
+        return false;
+    }
+    bytecode::function_t shown = bytecode::function(program, chosen_function);
+    uint32_t offset = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(shown.code.data + chosen_at) - program->block);
+    switch (kind)
+    {
+    case 5:
+        _set_word(block, offset + 4, bytecode::function_count(program) + test::below(random, 4), change);
+        change->expected = bytecode::rule_t::make_function;
+        break;
+    case 6:
+        _set_byte(block, offset, 2, (chosen_row.b + 1 + test::below(random, 255)) & 0xFFu, change);
+        return true;
+    case 7:
+        _set_word(block, offset + 4, chosen_row.d | (signatures + test::below(random, 4)) << 8, change);
+        change->expected = bytecode::rule_t::call_signature;
+        break;
+    default:
+        _set_byte(block, offset + 4, 0, (chosen_row.d + 1 + test::below(random, 255)) & 0xFFu, change);
+        return true;
+    }
+    change->expects = true;
+    change->expects_here = true;
+    change->expected_function = chosen_function;
+    change->expected_offset = chosen_at;
+    return true;
+}
+
 static bool _mutate_vector(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change)
 {
     uint32_t kind = change->vector_kind > 0 ? change->vector_kind - 1 : test::below(random, _VECTOR_KINDS); // aimed, or drawn here
@@ -3771,6 +3935,16 @@ static void _mutate(const bytecode::verified_program_t *verified, uint8_t *block
             return;
         }
         break;
+    case _mutation_t::function_value:
+        if (_mutate_function_value(bytecode::program(verified), block, random, change))
+        {
+            return;
+        }
+        change->function_kind = 0;
+        change->expects = false;
+        change->rejects = false;
+        change->expects_here = false;
+        break;
     case _mutation_t::vector:
         if (_mutate_vector(bytecode::program(verified), block, random, change))
         {
@@ -4427,16 +4601,21 @@ struct _tally_t
     uint64_t capped;      // the runs the cap ended (N16, AQ161), passed over
     uint64_t work_capped; // the runs the input's work ended (AQ200), passed over
     uint64_t unpaid;      // the runs the input's unpaid work ended (AQ201), passed over
-    uint64_t span_entries; // the functions taking a span, which no host calls until M5 (005/07 R28), passed over
+    // The functions taking a span, which no host calls until M5 (005/07 R28), or a function value or captures, which
+    // no host can give (006/01 R6, AQ384), passed over.
+    uint64_t unhosted_entries;
 };
 
-// Whether a function takes a span (005/07 R23, R28): a host gives a span's address and length at M5's entry alone, so
-// until then no run starts at one, and its spans are its callers'.
-static bool _takes_a_span(const bytecode::program_t *program, const bytecode::function_t &running)
+// Whether a function takes what no host gives: a span (005/07 R23, R28), whose address and length a host gives at
+// M5's entry alone, so until then no run starts at one, and its spans are its callers'; a function value, made by a
+// frame alone; or captures, which a call through a value passes (006/01 R1, R6, AQ384).
+static bool _takes_no_host_value(const bytecode::program_t *program, const bytecode::function_t &running)
 {
     for (uint32_t index = 0; index < running.slots.count; index++)
     {
-        if (running.slots.data[index].kind == bytecode::slot_kind_t::parameter && bytecode::record(program, running.slots.data[index].record).kind == bytecode::record_kind_t::span)
+        const bytecode::slot_t &slot = running.slots.data[index];
+        bytecode::record_kind_t kind = bytecode::record(program, slot.record).kind;
+        if (slot.kind == bytecode::slot_kind_t::captures || (slot.kind == bytecode::slot_kind_t::parameter && (kind == bytecode::record_kind_t::span || kind == bytecode::record_kind_t::function)))
         {
             return true;
         }
@@ -4536,9 +4715,9 @@ static const char *_run_accepted(const allocator_t *allocator, const bytecode::v
     for (uint32_t function = 0; function < bytecode::function_count(mutant) && what == nullptr; function++)
     {
         bytecode::function_t running = bytecode::function(mutant, function);
-        if (_takes_a_span(mutant, running))
+        if (_takes_no_host_value(mutant, running))
         {
-            tally->span_entries++;
+            tally->unhosted_entries++;
             continue;
         }
         uint64_t arguments[bytecode::PARAMETERS_MAXIMUM] = {};
@@ -4763,7 +4942,7 @@ static bool _add_struct_seeds(core::array_t<_corpus_block_t> *blocks)
            _add_seed(blocks, _MAKER, 2, &fields) && _add_seed(blocks, &capped, 1, &fields) && _add_seed(blocks, ENUM_FUNCTIONS, 1, &ENUM_MEMORY) && _add_seed(blocks, OPTIONAL_FUNCTIONS, 1, &OPTIONAL_MEMORY) &&
            _add_seed(blocks, STRING_FUNCTIONS, 2, &STRING_MEMORY) && _add_seed(blocks, TEXT_FUNCTIONS, 1, &TEXT_MEMORY) && _add_seed(blocks, ARRAY_FUNCTIONS, 1, &ARRAY_MEMORY) &&
            _add_seed(blocks, ARRAY_BOUNDS_FUNCTIONS, 1, &ARRAY_MEMORY) && _add_seed(blocks, FIXED_PINNED_FUNCTIONS, 1, &FIXED_PINNED_MEMORY) &&
-           _add_seed(blocks, CASE_PINNED_FUNCTIONS, 1, &CASE_PINNED_MEMORY);
+           _add_seed(blocks, CASE_PINNED_FUNCTIONS, 1, &CASE_PINNED_MEMORY) && _add_seed(blocks, FUNCTION_FUNCTIONS, 4, &FUNCTION_MEMORY) && _add_seed(blocks, SORT_BY_FUNCTIONS, 1, &SORT_BY_MEMORY);
 }
 
 // `--corpus=<directory>` (005/11 R7), or none.
@@ -4868,8 +5047,8 @@ static bool _corpus(test::context_t *context, spec::specification_t *specificati
     }
     // Each of the fuzz's own programs compiled, at both levels, and each struct seed (six, the enum's, 005/03 R11, the
     // optional's, 005/04 R10, the string's, 005/05 R10, the text forms', R27, the two array programs, 06 R15, and the
-    // fixed array's pinned place, 06 R43, and the case of a pinned payload, AQ214) at both, so a seed left out is seen
-    // whatever the mutants find (01-3b's table, FQ1).
+    // fixed array's pinned place, 06 R43, the case of a pinned payload, AQ214, and 006/01's function value and
+    // `sort_by` programs, Q11) at both, so a seed left out is seen whatever the mutants find (01-3b's table, FQ1).
     uint32_t own_blocks = 0;
     uint32_t seed_blocks = 0;
     for (uint32_t index = 0; index < blocks->count; index++)
@@ -4877,7 +5056,7 @@ static bool _corpus(test::context_t *context, spec::specification_t *specificati
         own_blocks += blocks->data[index].example >= first_own && blocks->data[index].example != _STRUCT_SEED ? 1 : 0;
         seed_blocks += blocks->data[index].example == _STRUCT_SEED ? 1 : 0;
     }
-    PYCO_SCRIPT_CHECK(context, own_blocks == 2 * own_count && seed_blocks == 28);
+    PYCO_SCRIPT_CHECK(context, own_blocks == 2 * own_count && seed_blocks == 32);
     // The directory's programs that gave a block at each level, and each that gave none, named by its first line.
     if (directory_programs > 0)
     {
@@ -5036,6 +5215,11 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     {
         list.allocator = context->allocator;
     }
+    core::array_t<uint32_t> functioned_by[_FUNCTION_KINDS] = {};
+    for (core::array_t<uint32_t> &list : functioned_by)
+    {
+        list.allocator = context->allocator;
+    }
     core::array_t<uint32_t> mapped_by[_MAP_KINDS] = {};
     for (core::array_t<uint32_t> &list : mapped_by)
     {
@@ -5173,6 +5357,20 @@ void bytecode_survives_mutated_programs(test::context_t *context)
             }
             PYCO_SCRIPT_REQUIRE(context, !made || core::push(&vectored_by[kind], index));
         }
+        for (uint32_t kind = 0; kind < _FUNCTION_KINDS && _has_function_value(shown); kind++)
+        {
+            bool made = false;
+            for (uint32_t attempt = 0; attempt < 4 && !made; attempt++)
+            {
+                test::random_t tried = {.state = 7919u * (index + 1) + 31u * (kind + _ENUM_KINDS + _OPTIONAL_KINDS + _STRING_KINDS + _TEXT_KINDS + _ARRAY_KINDS + _ELEMENT_KINDS + _MAP_KINDS + _SPAN_KINDS + _VECTOR_KINDS) + attempt};
+                _change_t probed = {.mutation = _mutation_t::function_value};
+                probed.function_kind = kind + 1;
+                PYCO_SCRIPT_REQUIRE(context, _copy(shown->block, shown->size, 0, &scratch));
+                made = _mutate_function_value(shown, scratch.program.block, &tried, &probed);
+                _free_copy(&scratch);
+            }
+            PYCO_SCRIPT_REQUIRE(context, !made || core::push(&functioned_by[kind], index));
+        }
         PYCO_SCRIPT_REQUIRE(context, !_has_fitting_payload(shown) || core::push(&kinded, index));
         // AQ123: each enum and optional kind's blocks, those where a probe makes it, four tries each, since a kind's
         // own draw may pass over its candidates; a kind is then drawn first and its block from these, so every run
@@ -5247,6 +5445,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     uint32_t map_kinds[_MAP_KINDS] = {};           // a map's by kind (005/07 Q18)
     uint32_t span_kinds[_SPAN_KINDS] = {};         // a span's by kind (005/07 R27)
     uint32_t vector_kinds[_VECTOR_KINDS] = {};     // a vector's by kind (005/08 R11, R12)
+    uint32_t function_kinds[_FUNCTION_KINDS] = {}; // a function value's by kind (006/01 Q11)
     // Each mutation as made, a structured one finding nothing to change counted as the bit it fell back to.
     uint32_t applied[static_cast<uint32_t>(_mutation_t::count)] = {};
     uint32_t drawings[static_cast<uint32_t>(_mutation_t::count)] = {}; // each mutation's drawings so far
@@ -5270,6 +5469,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
                               : mutation == _mutation_t::map       ? turn % _MAP_KINDS
                               : mutation == _mutation_t::span      ? turn % _SPAN_KINDS
                               : mutation == _mutation_t::vector    ? turn % _VECTOR_KINDS
+                              : mutation == _mutation_t::function_value ? turn % _FUNCTION_KINDS
                                                                    : 0;
         const core::array_t<uint32_t> *drawn = mutation == _mutation_t::call_duplicated ? &calling
                                                : tabling                                ? &tabled
@@ -5284,6 +5484,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
                                                : mutation == _mutation_t::map             ? &mapped_by[kind_drawn]
                                                : mutation == _mutation_t::span            ? &spanned_by[kind_drawn]
                                                : mutation == _mutation_t::vector          ? &vectored_by[kind_drawn]
+                                               : mutation == _mutation_t::function_value  ? &functioned_by[kind_drawn]
                                                : mutation == _mutation_t::record_kind     ? &kinded
                                                : mutation == _mutation_t::swapped       ? &entried
                                                : memory                                 ? &structured
@@ -5304,6 +5505,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         change.map_kind = mutation == _mutation_t::map && aimed ? kind_drawn + 1 : 0;
         change.span_kind = mutation == _mutation_t::span && aimed ? kind_drawn + 1 : 0;
         change.vector_kind = mutation == _mutation_t::vector && aimed ? kind_drawn + 1 : 0;
+        change.function_kind = mutation == _mutation_t::function_value && aimed ? kind_drawn + 1 : 0;
         PYCO_SCRIPT_REQUIRE(context, _mutate_copy(&chosen.program, mutation, &copy, &random, &change));
         applied[static_cast<uint32_t>(change.mutation)]++;
         trapping_pairs += change.trapping_pairs;
@@ -5317,6 +5519,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         map_kinds[change.map_kind > 0 ? change.map_kind - 1 : 0] += change.mutation == _mutation_t::map && change.map_kind > 0 ? 1 : 0;
         span_kinds[change.span_kind > 0 ? change.span_kind - 1 : 0] += change.mutation == _mutation_t::span && change.span_kind > 0 ? 1 : 0;
         vector_kinds[change.vector_kind > 0 ? change.vector_kind - 1 : 0] += change.mutation == _mutation_t::vector && change.vector_kind > 0 ? 1 : 0;
+        function_kinds[change.function_kind > 0 ? change.function_kind - 1 : 0] += change.mutation == _mutation_t::function_value && change.function_kind > 0 ? 1 : 0;
         entries_moved += change.entry_moved ? 1 : 0;
         far_entries += change.mutation == _mutation_t::directory_entry && change.after >= _FAR_ENTRY ? 1 : 0;
         moved_indices += change.expects && change.expected == bytecode::rule_t::table_index ? 1 : 0;
@@ -5397,9 +5600,9 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         bytecode::destroy(&verified_program);
         _free_copy(&copy);
     }
-    printf("pyco-script-spec-tests: the bytecode fuzz: %u mutants of %u blocks, %u accepted and run, %llu runs, %llu on the VM, %llu ended by the run's cap and passed over, %llu at the work cap, %llu at the unpaid work cap, %llu functions taking a span passed over\n",
+    printf("pyco-script-spec-tests: the bytecode fuzz: %u mutants of %u blocks, %u accepted and run, %llu runs, %llu on the VM, %llu ended by the run's cap and passed over, %llu at the work cap, %llu at the unpaid work cap, %llu functions taking a span, a function value or captures passed over\n",
            count, blocks.count, accepted, static_cast<unsigned long long>(tally.runs), static_cast<unsigned long long>(tally.vm_runs), static_cast<unsigned long long>(tally.capped), static_cast<unsigned long long>(tally.work_capped),
-           static_cast<unsigned long long>(tally.unpaid), static_cast<unsigned long long>(tally.span_entries));
+           static_cast<unsigned long long>(tally.unpaid), static_cast<unsigned long long>(tally.unhosted_entries));
     printf("pyco-script-spec-tests: the bytecode fuzz: %u mutants that keep their programs valid, each accepted, their runs %llu held to the original's and %llu not, the original out of budget; %u trapping runs' positions and paths read as the API reads them (%llu)\n", kept_valid, static_cast<unsigned long long>(tally.held),
            static_cast<unsigned long long>(tally.unheld), tally.traps_read, static_cast<unsigned long long>(tally.api_reads % 1000));
     PYCO_SCRIPT_CHECK(context, entries_moved > 0);
@@ -5469,6 +5672,13 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     for (uint32_t kind = 0; kind < _VECTOR_KINDS && count >= 2000; kind++)
     {
         PYCO_SCRIPT_CHECK(context, vector_kinds[kind] > 0);
+    }
+    printf("pyco-script-spec-tests: the bytecode fuzz's function value mutations (006/01 Q11): a signature's type %u, mode %u, count %u, slot's record %u; a record's signature %u; a make's function %u, "
+           "captures %u; a call's signature %u, value %u\n",
+           function_kinds[0], function_kinds[1], function_kinds[2], function_kinds[3], function_kinds[4], function_kinds[5], function_kinds[6], function_kinds[7], function_kinds[8]);
+    for (uint32_t kind = 0; kind < _FUNCTION_KINDS && count >= 2000; kind++)
+    {
+        PYCO_SCRIPT_CHECK(context, function_kinds[kind] > 0);
     }
     printf("pyco-script-spec-tests: the bytecode fuzz's mutations as made:");
     for (uint32_t mutation = 0; mutation < static_cast<uint32_t>(_mutation_t::count); mutation++)
@@ -5549,6 +5759,10 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         core::destroy(&list);
     }
     for (core::array_t<uint32_t> &list : vectored_by)
+    {
+        core::destroy(&list);
+    }
+    for (core::array_t<uint32_t> &list : functioned_by)
     {
         core::destroy(&list);
     }

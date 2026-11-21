@@ -42,6 +42,8 @@ namespace pyco_script
                 return bytecode::record_kind_t::quaternion;
             case ir::structure_kind_t::matrix:
                 return bytecode::record_kind_t::matrix;
+            case ir::structure_kind_t::function:
+                return bytecode::record_kind_t::function;
             }
             return bytecode::record_kind_t::structure;
         }
@@ -114,6 +116,45 @@ namespace pyco_script
                     {
                         return false;
                     }
+                    continue;
+                }
+                if (row.kind == ir::structure_kind_t::function)
+                {
+                    // A function value's record (006/01 R1, R3): its signature's struct records first, then its
+                    // signature, then the one record of that signature.
+                    const ir::signature_t &signature = ir->signatures.data[row.signature];
+                    bool pending = false;
+                    for (uint32_t at = 0; at < signature.parameter_count + signature.result_count && !pending; at++)
+                    {
+                        ir::type_t held = ir->types.data[signature.first_type + at];
+                        if (ir::is_structure(held) && state->structure_records.data[_structure_index(held)] == _NONE)
+                        {
+                            pending = true;
+                            if (!core::push(&state->record_stack, _structure_index(held)))
+                            {
+                                return false;
+                            }
+                        }
+                    }
+                    if (pending)
+                    {
+                        continue;
+                    }
+                    uint32_t made = 0;
+                    uint32_t added = 0;
+                    if (!_bytecode_signature(state, row.signature, &made))
+                    {
+                        return false;
+                    }
+                    bytecode::built_t built = bytecode::add_function_record(state->builder, made, &added);
+                    if (built != bytecode::built_t::kept)
+                    {
+                        state->records_past = built == bytecode::built_t::limited;
+                        return false;
+                    }
+                    state->structure_records.data[top] = added;
+                    state->structure_layouts.data[top] = {.size = 16, .alignment = 8, .depth = 1};
+                    state->record_stack.count--;
                     continue;
                 }
                 if (row.kind == ir::structure_kind_t::map)
@@ -237,6 +278,11 @@ namespace pyco_script
                     // lay_out_records places a span (R23, R28); its one field, its element, at 0, no place in it.
                     state->structure_layouts.data[top] = {.size = 16, .alignment = 8, .depth = 1};
                     state->field_offsets.data[row.first_field] = 0;
+                    break;
+                case bytecode::record_kind_t::function:
+                    // Made above by its signature (006/01 R1), never here.
+                    PYCO_SCRIPT_ASSERT(false, "a function value's record is its signature's");
+                    state->structure_layouts.data[top] = {.size = 16, .alignment = 8, .depth = 1};
                     break;
                 case bytecode::record_kind_t::fixed:
                     // Its elements from 0, as lay_out_records places a fixed array (005/06 R2); its one field, its
@@ -964,7 +1010,8 @@ namespace pyco_script
                     return false;
                 }
             }
-            // The struct parameters' slots by their places, then the results', as the IR numbers them.
+            // The struct parameters' slots by their places, then the results', as the IR numbers them, then an inline
+            // function's captures (006/01 R1, R6), last, as its address is its last parameter.
             for (uint32_t pass = 0; pass < 2; pass++)
             {
                 ir::slot_kind_t kind = pass == 0 ? ir::slot_kind_t::parameter : ir::slot_kind_t::result;
@@ -987,7 +1034,50 @@ namespace pyco_script
                     }
                 }
             }
-            return true;
+            uint32_t captures = ir::captures_slot(function);
+            uint32_t record = 0;
+            return captures == 0 || (_record_of(state, function->slots.data[captures].type, &record) && bytecode::add_slot(state->builder, {.kind = bytecode::slot_kind_t::captures, .record = record, .place = 0}));
+        }
+
+        bool _bytecode_signature(_function_state_t *state, uint32_t index, uint32_t *signature)
+        {
+            const ir::program_t *ir = state->ir;
+            const ir::signature_t &held = ir->signatures.data[index];
+            core::array_t<bytecode::type_t> parameters = {.allocator = state->allocator};
+            core::array_t<bytecode::parameter_mode_t> modes = {.allocator = state->allocator};
+            core::array_t<bytecode::type_t> results = {.allocator = state->allocator};
+            core::array_t<bytecode::slot_t> slots = {.allocator = state->allocator};
+            bool kept = _signature_of(ir, held, &parameters, &modes, &results);
+            // A slot for each address, in parameter order: the struct parameters', then the struct results', each
+            // numbered in its kind, as a function's are (`_declare_slots`).
+            uint32_t declared = held.result_count - held.write_back_count;
+            uint32_t place = 0;
+            for (uint32_t at = 0; at < held.parameter_count + declared && kept; at++)
+            {
+                ir::type_t type = ir->types.data[held.first_type + at];
+                if (at == held.parameter_count)
+                {
+                    place = 0;
+                }
+                uint32_t record = 0;
+                if (ir::is_structure(type))
+                {
+                    kept = _record_of(state, type, &record) && core::push(&slots, bytecode::slot_t{.kind = at < held.parameter_count ? bytecode::slot_kind_t::parameter : bytecode::slot_kind_t::result, .record = record, .place = place++});
+                }
+            }
+            bytecode::built_t built = bytecode::built_t::refused;
+            if (kept)
+            {
+                built = bytecode::add_signature(state->builder, {.parameters = {.data = parameters.data, .count = parameters.count}, .modes = {.data = modes.data, .count = modes.count}, .results = {.data = results.data, .count = results.count},
+                                                                 .write_back_count = held.write_back_count, .slots = {.data = slots.data, .count = slots.count}},
+                                                signature);
+                state->records_past = state->records_past || built == bytecode::built_t::limited;
+            }
+            core::destroy(&parameters);
+            core::destroy(&modes);
+            core::destroy(&results);
+            core::destroy(&slots);
+            return built == bytecode::built_t::kept;
         }
     } // namespace codegen
 } // namespace pyco_script

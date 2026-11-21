@@ -2317,6 +2317,196 @@ static const bytecode::rule_t MEMORY_PROGRAM_RULES[] = {bytecode::rule_t::record
                                                         bytecode::rule_t::span_unmade, bytecode::rule_t::span_unconsumed, bytecode::rule_t::span_remade, bytecode::rule_t::span_touched,
                                                         bytecode::rule_t::span_writable}; // spans_live_from_their_make_to_their_call (005/07 R27)
 
+
+// ---- the function value base's patches (plans/006-abstraction 01 R1, R3, R5, R17) -----------------------------------
+//
+// The bytecode suite's function value program (programs.cpp): records 0 captures { int32 } and 1 a function value of
+// signature 0, and `main` (0), `twice` (1), `add_captured` (2) and `apply` (3). main's words: address_of 0, make 2,
+// load_immediate 4, move 6, call_function 7 (its second word 8), move 9, address_of 10, zero 12, load_immediate 14,
+// store_through 16, make with captures 18, load_immediate 20, move 22, call 23, move 25, three load_immediates 26 to
+// 30, the loop's step 32, its make 33, move 35, call_function 36 (37), add 38, add_immediate 39, branch 41, then the
+// moves and the return. apply's: move 0, call_function 1 (2), return 3. The modes: the functions' five, then signature
+// 0's at 5 and signature 1's at 6, which no record names (the bytecode fuzz's slot, Q11).
+
+static uint32_t *_signature_words(bytecode::program_t *program)
+{
+    return _section<uint32_t>(program, bytecode::_section_t::signatures);
+}
+
+// A function's row at `word` given another instruction of the same length.
+static void _function_row(bytecode::program_t *program, uint32_t function, uint32_t word, const bytecode::instruction_t &instruction)
+{
+    uint32_t encoded[2] = {};
+    uint32_t words = bytecode::encode(instruction, encoded);
+    for (uint32_t at = 0; at < words; at++)
+    {
+        _code(program, function)[word + at] = encoded[at];
+    }
+}
+
+static void _value_record_of_no_signature(bytecode::program_t *program)
+{
+    _record_words(program)[bytecode::_RECORD_WORDS * 1 + 3] = 5;
+}
+
+static void _signature_types_shifted(bytecode::program_t *program)
+{
+    _signature_words(program)[0] += 1;
+}
+
+static void _signature_write_backs_past(bytecode::program_t *program)
+{
+    _signature_words(program)[3] = 2;
+}
+
+static void _signature_mode_of_none(bytecode::program_t *program)
+{
+    _section<uint8_t>(program, bytecode::_section_t::modes)[_signature_words(program)[4]] = 9;
+}
+
+// Its parameter an address with no slot for it.
+static void _signature_address_without_slot(bytecode::program_t *program)
+{
+    _section<uint8_t>(program, bytecode::_section_t::types)[_signature_words(program)[0]] = static_cast<uint8_t>(bytecode::type_t::address);
+}
+
+// main's first call through a value naming the last signature the 24 bits can, far past the block's, so a check that
+// read its counts before its index would read past the block; and naming signature 1, of two parameters, where it
+// passes one.
+static void _call_of_no_signature(bytecode::program_t *program)
+{
+    _code(program, 0)[8] = 0 | 0xFFFFFFu << 8;
+}
+
+static void _call_of_other_counts(bytecode::program_t *program)
+{
+    _code(program, 0)[8] = 0 | 1u << 8;
+}
+
+// Signature 1's slot, of its `&captures`, made a function value's whose signature is 1 itself: a parameter's value
+// names an earlier signature only, so the table has no cycle (R3).
+static void _signature_naming_itself(bytecode::program_t *program)
+{
+    _record_words(program)[bytecode::_RECORD_WORDS * 1 + 3] = 1;
+    bytecode::slot_t *slots = _section<bytecode::slot_t>(program, bytecode::_section_t::signature_slots);
+    slots[0].record = 1;
+}
+
+static void _make_of_no_function(bytecode::program_t *program)
+{
+    _code(program, 0)[3] = 9;
+}
+
+// twice made with captures: one parameter fewer than its value takes.
+static void _make_with_captures_of_twice(bytecode::program_t *program)
+{
+    _code(program, 0)[19] = 1;
+}
+
+// add_captured made with none: its captures slot left without a value.
+static void _make_without_captures(bytecode::program_t *program)
+{
+    _code(program, 0)[3] = 2;
+}
+
+// apply made: of another signature.
+static void _make_of_another_signature(bytecode::program_t *program)
+{
+    _code(program, 0)[3] = 3;
+}
+
+// The loop's call through the captures' slot.
+static void _call_through_captures(bytecode::program_t *program)
+{
+    _code(program, 0)[37] = 5 | 0u << 8;
+}
+
+// The loop's make gone (AQ381): its call is the value's second, the first consumed it.
+static void _second_call_with_no_make(bytecode::program_t *program)
+{
+    _function_row(program, 0, 33, {.opcode = bytecode::opcode_t::load_immediate, .a = 9, .b = static_cast<uint8_t>(bytecode::type_t::int32), .c = 0, .d = 0, .word = 0});
+}
+
+// A second make of s0 before apply's call consumes the first.
+static void _made_twice(bytecode::program_t *program)
+{
+    _function_row(program, 0, 20, {.opcode = bytecode::opcode_t::function_make_captures, .a = 0, .b = 5, .c = 0, .d = 0, .word = 2});
+}
+
+// The loop's call gone: its block ends with its value made.
+static void _made_and_not_called(bytecode::program_t *program)
+{
+    _function_row(program, 0, 36, {.opcode = bytecode::opcode_t::load_immediate, .a = 9, .b = static_cast<uint8_t>(bytecode::type_t::int32), .c = 0, .d = 0, .word = 0});
+}
+
+// The loop's make into the captures' slot, a struct's.
+static void _made_into_captures(bytecode::program_t *program)
+{
+    _function_row(program, 0, 33, {.opcode = bytecode::opcode_t::function_make_captures, .a = 5, .b = 5, .c = 0, .d = 0, .word = 2});
+}
+
+// apply's window one on, its captures' register past its frame.
+static void _window_past_the_frame(bytecode::program_t *program)
+{
+    _function_row(program, 3, 1, {.opcode = bytecode::opcode_t::call_function, .a = 3, .b = 1, .c = 1, .d = 1, .word = 0});
+}
+
+// main's zeroing of the captures (word 12) made a zeroing of the function value's record, and a copy of it into the
+// captures' place from the value's: a function value is made by its own rows alone, never zeroed or copied (R1).
+static void _function_value_zeroed(bytecode::program_t *program)
+{
+    _function_row(program, 0, 12, {.opcode = bytecode::opcode_t::zero, .a = 5, .b = 0, .c = 0, .d = 0, .word = 1u << 8});
+}
+
+static void _function_value_copied(bytecode::program_t *program)
+{
+    _function_row(program, 0, 12, {.opcode = bytecode::opcode_t::copy, .a = 5, .b = 0, .c = 0, .d = 0, .word = 1u << 8});
+}
+
+// The captures' one field made a function value: no record holds one (R1).
+static void _function_value_held_in_a_field(bytecode::program_t *program)
+{
+    _section<uint32_t>(program, bytecode::_section_t::record_fields)[0] = bytecode::RECORD_BASE + 1;
+}
+
+// apply's parameter slot of a function value made a result's: no function value is a result (R1).
+static void _function_value_a_result(bytecode::program_t *program)
+{
+    _slots(program, 3)[0].kind = bytecode::slot_kind_t::result;
+}
+
+// apply's return of a + b, which the call left unset (R1).
+static void _captures_register_read_after_the_call(bytecode::program_t *program)
+{
+    _function_row(program, 3, 3, {.opcode = bytecode::opcode_t::return_values, .a = 3, .b = 1, .c = 0, .d = 0, .word = 0});
+}
+
+static const _rule_case_t FUNCTION_CASES[] = {
+    {"a function value's record naming no signature", bytecode::rule_t::record_signature, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _value_record_of_no_signature},
+    {"a signature's types one on", bytecode::rule_t::signature_types, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _signature_types_shifted},
+    {"a signature's write-backs past its results", bytecode::rule_t::signature_counts, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _signature_write_backs_past},
+    {"a signature's mode of none", bytecode::rule_t::signature_modes, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _signature_mode_of_none},
+    {"a signature's address without its slot", bytecode::rule_t::signature_slots, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _signature_address_without_slot},
+    {"a call through a value of no signature", bytecode::rule_t::call_signature, 0, 7, false, _call_of_no_signature},
+    {"a call through a value of another signature's counts", bytecode::rule_t::call_signature, 0, 7, false, _call_of_other_counts},
+    {"a signature's value parameter naming itself", bytecode::rule_t::signature_slots, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _signature_naming_itself},
+    {"a make of no function", bytecode::rule_t::make_function, 0, 2, false, _make_of_no_function},
+    {"twice made with captures", bytecode::rule_t::make_signature, 0, 18, false, _make_with_captures_of_twice},
+    {"add_captured made without captures", bytecode::rule_t::make_signature, 0, 2, false, _make_without_captures},
+    {"apply made as a function(int32) int32", bytecode::rule_t::make_signature, 0, 2, false, _make_of_another_signature},
+    {"a call through the captures' slot", bytecode::rule_t::call_value, 0, 36, false, _call_through_captures},
+    {"a value called twice, made once (AQ381)", bytecode::rule_t::function_unmade, 0, 36, false, _second_call_with_no_make},
+    {"a value made twice before its call", bytecode::rule_t::function_remade, 0, 20, false, _made_twice},
+    {"a value made and not called in its block", bytecode::rule_t::function_unconsumed, 0, 41, false, _made_and_not_called},
+    {"a value made into the captures' slot", bytecode::rule_t::reference_record, 0, 33, false, _made_into_captures},
+    {"a window past the frame by its captures' register", bytecode::rule_t::frame_register, 3, 1, false, _window_past_the_frame},
+    {"the captures' register read after the call (R1)", bytecode::rule_t::read_unset, 3, 3, false, _captures_register_read_after_the_call},
+    {"a function value zeroed", bytecode::rule_t::record_index, 0, 12, false, _function_value_zeroed},
+    {"a function value copied", bytecode::rule_t::record_index, 0, 12, false, _function_value_copied},
+    {"a function value held in a field", bytecode::rule_t::record_field, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _function_value_held_in_a_field},
+    {"a function value a result", bytecode::rule_t::record_slot, 3, bytecode::NO_OFFSET, false, _function_value_a_result},
+};
+
 static const _rule_case_t STRUCT_CASES[] = {
     {"a record's fields not where the previous ended", bytecode::rule_t::record_extent, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _record_fields_shifted},
     {"a record holding itself", bytecode::rule_t::record_field, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _record_holding_itself},
@@ -2385,8 +2575,10 @@ static const _rule_case_t CASES[] = {
     {"constants another's", bytecode::rule_t::record_constants, 2, bytecode::NO_OFFSET, true, _shared_constants},
     {"tables another's", bytecode::rule_t::record_tables, 2, bytecode::NO_OFFSET, true, _shared_tables},
     {"a name's byte no record's", bytecode::rule_t::record_name, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _name_byte_unnamed},
-    {"a type no record's", bytecode::rule_t::record_types, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _type_unnamed},
-    {"a mode no record's", bytecode::rule_t::record_modes, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _mode_unnamed},
+    // A type or a mode past every function's is a signature's, by their runs' order (006/01 R3): one no signature
+    // covers is refused where the signatures end.
+    {"a type no record's", bytecode::rule_t::signature_types, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _type_unnamed},
+    {"a mode no record's", bytecode::rule_t::signature_modes, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _mode_unnamed},
     {"a code word no record's", bytecode::rule_t::record_code, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _code_word_unnamed},
     {"a constant no record's", bytecode::rule_t::record_constants, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _constant_unnamed},
     {"a table no record's", bytecode::rule_t::record_tables, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, true, _table_unnamed_by_the_records},
@@ -2541,6 +2733,26 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
     {
         bytecode::program_t program = {};
         PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, STRUCT_FUNCTIONS, 2, rule_case.debug, &program, &STRUCT_MEMORY));
+        bytecode::rejection_t rejection = {};
+        bool twin = bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::accepted;
+        bytecode::program_t view = program;
+        rule_case.patch(&view);
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &view, &rejection);
+        bool named = verified == bytecode::verified_t::rejected && rejection.rule == rule_case.rule && rejection.function == rule_case.function && rejection.offset == rule_case.offset;
+        if (!twin || !named)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: twin %s, verified %u, %.*s at function %u, offset %u\n", rule_case.name, twin ? "accepted" : "not accepted", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, twin && named);
+        bytecode::destroy(&program);
+    }
+    // The function value base's, each breaking one rule of a signature's, a make's or a call's through a value alone
+    // (plans/006-abstraction 01 R1, R3, R5).
+    for (const _rule_case_t &rule_case : FUNCTION_CASES)
+    {
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, FUNCTION_FUNCTIONS, 4, rule_case.debug, &program, &FUNCTION_MEMORY));
         bytecode::rejection_t rejection = {};
         bool twin = bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::accepted;
         bytecode::program_t view = program;
@@ -2924,6 +3136,10 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
             found = found || static_cast<uint32_t>(rule_case.rule) == rule;
         }
         for (const _rule_case_t &rule_case : VECTOR_CASES)
+        {
+            found = found || static_cast<uint32_t>(rule_case.rule) == rule;
+        }
+        for (const _rule_case_t &rule_case : FUNCTION_CASES)
         {
             found = found || static_cast<uint32_t>(rule_case.rule) == rule;
         }

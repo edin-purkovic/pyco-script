@@ -498,7 +498,7 @@ namespace pyco_script
             return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
                    format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field ||
                    format == format_t::memory_case || format == format_t::element_at || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format) || format == format_t::map_at ||
-                   format == format_t::map_method || format == format_t::vector;
+                   format == format_t::map_method || format == format_t::vector || format == format_t::function_make || format == format_t::function_make_captures;
         }
 
         // Every register an instruction reads written on every path to it, so since its frame began, and its set within
@@ -525,6 +525,18 @@ namespace pyco_script
                     uint8_t shadow = shadows[instruction.a + slot];
                     held = callee.parameters.data[slot] == bytecode::type_t::address ? _is_reference(shadow) : _is_set(shadow) && bytecode::set_within(_set_of(shadow), callee.parameters.data[slot]);
                 }
+            }
+            else if (info.format == format_t::call_function)
+            {
+                // A call through a function value: its arguments by its signature's parameters as a call's by its
+                // callee's, and `d` a reference (006/01 R1), whose slot `_called_value` holds.
+                const bytecode::signature_t taken = bytecode::signature(machine->program, bytecode::signature_of(instruction));
+                for (uint32_t slot = 0; slot < instruction.b && held; slot++)
+                {
+                    uint8_t shadow = shadows[instruction.a + slot];
+                    held = taken.parameters.data[slot] == bytecode::type_t::address ? _is_reference(shadow) : _is_set(shadow) && bytecode::set_within(_set_of(shadow), taken.parameters.data[slot]);
+                }
+                held = held && _is_reference(shadows[instruction.d]);
             }
             else if (info.format == format_t::return_values)
             {
@@ -690,8 +702,11 @@ namespace pyco_script
                 }
                 if (!_assumed(machine, assumption_t::memory, !enumeration || (types.count > 0 && types.count <= bytecode::CASES_MAXIMUM)) || !_assumed(machine, assumption_t::memory, !optional || types.count == 1) ||
                     !_assumed(machine, assumption_t::memory, !string || types.count == 0) || !_assumed(machine, assumption_t::memory, !array || types.count == 1) ||
-                    !_assumed(machine, assumption_t::memory, row.kind != bytecode::record_kind_t::fixed || types.count == 1) || !_assumed(machine, assumption_t::memory, row.kind == bytecode::record_kind_t::fixed || row.length == 0) ||
-                    !_assumed(machine, assumption_t::memory, !span || types.count == 1))
+                    !_assumed(machine, assumption_t::memory, row.kind != bytecode::record_kind_t::fixed || types.count == 1) ||
+                    !_assumed(machine, assumption_t::memory, row.kind == bytecode::record_kind_t::fixed || row.kind == bytecode::record_kind_t::function || row.length == 0) ||
+                    !_assumed(machine, assumption_t::memory, !span || types.count == 1) ||
+                    // A function value's (006/01 R1): no field, and a signature of the block's in its length.
+                    !_assumed(machine, assumption_t::memory, row.kind != bytecode::record_kind_t::function || (types.count == 0 && row.length < bytecode::signature_count(program))))
                 {
                     return true;
                 }
@@ -712,8 +727,9 @@ namespace pyco_script
                     {
                         return true;
                     }
-                    // No record holds a span, nor a span another (005/07 R23).
-                    if (!_assumed(machine, assumption_t::memory, type < bytecode::RECORD_BASE || bytecode::record(program, type - bytecode::RECORD_BASE).kind != bytecode::record_kind_t::span))
+                    // No record holds a span, nor a span another (005/07 R23), nor a function value (006/01 R1).
+                    if (!_assumed(machine, assumption_t::memory, type < bytecode::RECORD_BASE || (bytecode::record(program, type - bytecode::RECORD_BASE).kind != bytecode::record_kind_t::span &&
+                                                                                                  bytecode::record(program, type - bytecode::RECORD_BASE).kind != bytecode::record_kind_t::function)))
                     {
                         return true;
                     }
@@ -2586,6 +2602,102 @@ namespace pyco_script
                    bytecode::record(machine->program, function.slots.data[index].record).kind == bytecode::record_kind_t::span;
         }
 
+        // Whether `bits` refer to one of `frame`'s memory slots of a function value's record (plans/006-abstraction 01
+        // R5): a value the frame made, which a call consumes, unmade at its return.
+        static bool _frame_function_slot(const _machine_t *machine, const _frame_t &frame, uint64_t bits)
+        {
+            if (static_cast<uint32_t>(bits >> 32) != frame.serial)
+            {
+                return false;
+            }
+            bytecode::function_t function = bytecode::function(machine->program, frame.function);
+            uint32_t index = static_cast<uint32_t>(bits);
+            return index < function.slots.count && function.slots.data[index].kind == bytecode::slot_kind_t::memory &&
+                   bytecode::record(machine->program, function.slots.data[index].record).kind == bytecode::record_kind_t::function;
+        }
+
+        // Whether the function at `index` is of the signature at `signature`, and takes captures of `captures` (a
+        // struct record, or UINT32_MAX for none) as its last parameter, read through `&` (006/01 R1, R5): the oracle's
+        // own reading of what the verifier's make holds.
+        static bool _function_fits(const _machine_t *machine, uint32_t index, uint32_t signature, uint32_t captures)
+        {
+            const bytecode::program_t *program = machine->program;
+            if (index >= bytecode::function_count(program) || signature >= bytecode::signature_count(program))
+            {
+                return false;
+            }
+            bytecode::function_t made = bytecode::function(program, index);
+            bytecode::signature_t taken = bytecode::signature(program, signature);
+            uint32_t extra = captures == UINT32_MAX ? 0 : 1;
+            bool held = made.parameters.count == taken.parameters.count + extra && made.results.count == taken.results.count && made.write_back_count == taken.write_back_count;
+            for (uint32_t at = 0; at < taken.parameters.count && held; at++)
+            {
+                held = made.parameters.data[at] == taken.parameters.data[at] && made.modes.data[at] == taken.modes.data[at];
+            }
+            for (uint32_t at = 0; at < taken.results.count && held; at++)
+            {
+                held = made.results.data[at] == taken.results.data[at];
+            }
+            uint32_t addresses = 0;
+            for (uint32_t at = 0; at < taken.parameters.count && held; at++)
+            {
+                if (taken.parameters.data[at] != bytecode::type_t::address)
+                {
+                    continue;
+                }
+                const bytecode::slot_t &want = taken.slots.data[addresses++];
+                uint32_t own = _slot_of(made, want.kind, want.place);
+                held = own != UINT32_MAX && made.slots.data[own].record == want.record;
+            }
+            uint32_t own = _slot_of(made, bytecode::slot_kind_t::captures, 0);
+            if (held && extra != 0)
+            {
+                held = made.parameters.data[taken.parameters.count] == bytecode::type_t::address && made.modes.data[taken.parameters.count] == bytecode::parameter_mode_t::reference && own != UINT32_MAX &&
+                       made.slots.data[own].record == captures;
+            }
+            else if (held)
+            {
+                held = own == UINT32_MAX;
+            }
+            return held;
+        }
+
+        // A call through a function value (006/01 R1): `d` a live reference to a whole, written function value's slot
+        // of the call's signature; its function one of that signature; its captures, when its function takes some, a
+        // live reference to a written slot of their record, written read-only into register a + b; else a + b unset.
+        static bool _called_value(_machine_t *machine, uint64_t *registers, uint8_t *shadows, const bytecode::instruction_t &instruction, uint32_t *callee)
+        {
+            _referred_t value = {};
+            bool held = _is_reference(shadows[instruction.d]) && _resolve(machine, registers[instruction.d], &value) && !value.field && *value.written != 0;
+            bytecode::record_t row = held ? bytecode::record(machine->program, value.record) : bytecode::record_t{};
+            if (!_assumed(machine, assumption_t::memory, held && row.kind == bytecode::record_kind_t::function && row.length == bytecode::signature_of(instruction)))
+            {
+                return false;
+            }
+            uint32_t function = 0;
+            uint64_t captures = 0;
+            memcpy(&function, value.bytes, sizeof(function));
+            memcpy(&captures, value.bytes + 8, sizeof(captures));
+            uint32_t captures_record = UINT32_MAX;
+            if (captures != 0)
+            {
+                _referred_t held_captures = {};
+                if (!_assumed(machine, assumption_t::memory, _resolve(machine, captures, &held_captures) && *held_captures.written != 0))
+                {
+                    return false;
+                }
+                captures_record = held_captures.record;
+            }
+            if (!_assumed(machine, assumption_t::calls, _function_fits(machine, function, bytecode::signature_of(instruction), captures_record)))
+            {
+                return false;
+            }
+            registers[instruction.a + instruction.b] = captures;
+            shadows[instruction.a + instruction.b] = captures != 0 ? _READ_ONLY : 0;
+            *callee = function;
+            return true;
+        }
+
         // A span's entry, interned by its fields (`*index`); false when the tables could not grow.
         static bool _intern_span(_machine_t *machine, const _span_t &span, uint32_t *index)
         {
@@ -3556,11 +3668,12 @@ namespace pyco_script
             sort,
             reversed,
             swap,
+            sort_by, // by its keys' array (plans/006-abstraction 01 R13)
             insert,
             reserve,
         };
 
-        static_assert(static_cast<uint32_t>(_method_t::swap) == static_cast<uint32_t>(bytecode::array_method_t::swap) && static_cast<uint32_t>(_method_t::insert) == bytecode::ARRAY_METHOD_COUNT,
+        static_assert(static_cast<uint32_t>(_method_t::sort_by) == static_cast<uint32_t>(bytecode::array_method_t::sort_by) && static_cast<uint32_t>(_method_t::insert) == bytecode::ARRAY_METHOD_COUNT,
                       "an array_call's methods first, in its order");
 
         // `sort`'s order (09, 11), the oracle's own: an integer's by its type; a float's by `<`, every NaN after every
@@ -3613,6 +3726,43 @@ namespace pyco_script
 
         // `length` elements of `stride` bytes at `elements` sorted stably by insertion into a scratch run, the oracle's
         // own (not core's merge sort): each element placed after every one not after it. False when refused.
+        // `sort_by`'s order, by core's one routine (006/01 R13), its keys compared by the oracle's own `sort` order.
+        struct _key_order_t
+        {
+            _machine_t *machine;
+            const uint8_t *keys;
+            uint64_t stride;
+            uint32_t element;
+        };
+
+        static bool _key_before(uint32_t first, uint32_t second, void *user_data)
+        {
+            const _key_order_t *order = static_cast<const _key_order_t *>(user_data);
+            return _sorts_before(order->machine, order->keys + uint64_t{first} * order->stride, order->keys + uint64_t{second} * order->stride, order->element);
+        }
+
+        // The elements moved stably by their keys: the order from the keys alone, then the elements copied out in it
+        // and back, their counts with them. False when refused or a comparison's bytes passed the input's limit.
+        static bool _sort_elements_by(_machine_t *machine, uint8_t *elements, uint32_t length, uint64_t stride, const uint8_t *keys, uint64_t key_stride, uint32_t key)
+        {
+            core::array_t<uint32_t> order = {.allocator = machine->arrays.allocator};
+            core::array_t<uint8_t> moved = {.allocator = machine->arrays.allocator};
+            _key_order_t by = {.machine = machine, .keys = keys, .stride = key_stride, .element = key};
+            bool kept = core::resize(&order, length) && core::resize(&moved, static_cast<uint32_t>(uint64_t{length} * stride)) &&
+                        core::stable_order(order.data, length, _key_before, &by, machine->arrays.allocator) && !machine->unpaid_spent;
+            for (uint32_t index = 0; index < length && kept; index++)
+            {
+                memcpy(moved.data + uint64_t{index} * stride, elements + uint64_t{order.data[index]} * stride, static_cast<size_t>(stride));
+            }
+            if (kept && length > 0)
+            {
+                memcpy(elements, moved.data, static_cast<size_t>(uint64_t{length} * stride));
+            }
+            core::destroy(&order);
+            core::destroy(&moved);
+            return kept;
+        }
+
         static bool _sort_elements(_machine_t *machine, uint8_t *elements, uint32_t length, uint64_t stride, uint32_t element)
         {
             core::array_t<uint8_t> sorted = {.allocator = machine->arrays.allocator};
@@ -4198,6 +4348,7 @@ namespace pyco_script
                          : instruction.opcode == opcode_t::fixed_index_of ? _method_t::index_of
                          : instruction.opcode == opcode_t::fixed_sort     ? _method_t::sort
                          : instruction.opcode == opcode_t::fixed_reversed ? _method_t::reversed
+                         : instruction.opcode == opcode_t::fixed_sort_by  ? _method_t::sort_by
                                                                           : _method_t::swap;
                 bits = bytecode::record_of(instruction) < machine->layouts.count;
                 break;
@@ -4219,7 +4370,7 @@ namespace pyco_script
             // The array, or the fixed array: `b`'s for the reading ones and `remove`, else `a`'s.
             bool array_in_b = method == _method_t::last || method == _method_t::remove || method == _method_t::remove_record || method == _method_t::contains || method == _method_t::index_of || method == _method_t::reversed;
             bool writes_array = method == _method_t::remove || method == _method_t::remove_record || method == _method_t::clear || method == _method_t::sort || method == _method_t::swap || method == _method_t::insert ||
-                                method == _method_t::reserve;
+                                method == _method_t::reserve || method == _method_t::sort_by;
             uint8_t array_register = array_in_b ? instruction.b : instruction.a;
             uint8_t array_shadow = shadows[array_register];
             _referred_t array_place = {};
@@ -4256,6 +4407,15 @@ namespace pyco_script
                                                            : record_element && other.record == element_record;
                 }
                 other_holds = held && (*other.written != 0 || !other.field);
+                break;
+            }
+            case _method_t::sort_by:
+            {
+                // Its keys (006/01 R13): an array of a type `sort` orders, written, read through `b`.
+                bool held = _is_reference(shadows[instruction.b]) && _resolve(machine, registers[instruction.b], &other) && *other.written != 0 && !other.field;
+                bytecode::record_t keys = held ? bytecode::record(machine->program, other.record) : bytecode::record_t{};
+                uint32_t key = held && keys.kind == bytecode::record_kind_t::array ? keys.fields.data[0] : UINT32_MAX;
+                other_holds = key != UINT32_MAX && (key >= bytecode::RECORD_BASE ? bytecode::record(machine->program, key - bytecode::RECORD_BASE).kind == bytecode::record_kind_t::string : key != static_cast<uint32_t>(bytecode::type_t::boolean));
                 break;
             }
             default:
@@ -4550,7 +4710,24 @@ namespace pyco_script
                 break;
             }
             case _method_t::sort:
+            case _method_t::sort_by:
             {
+                // `sort_by`'s keys as many as its elements, which no compiled program misses (006/01 R13).
+                if (method == _method_t::sort_by)
+                {
+                    uint64_t key_word = 0;
+                    _array_t *keys = nullptr;
+                    memcpy(&key_word, other.bytes, sizeof(key_word));
+                    if (!_array_of(machine, key_word, &keys))
+                    {
+                        return true;
+                    }
+                    if (_length_of(keys) != length)
+                    {
+                        _trapped(machine, outcome, bytecode::trap_t::index_out_of_bounds, frame->function, at, false);
+                        return true;
+                    }
+                }
                 // Charged before it starts: length x ceil(log2(length)) steps, none under two, a fixed array's too.
                 uint64_t levels = 0;
                 while ((uint64_t{1} << levels) < length)
@@ -4708,6 +4885,19 @@ namespace pyco_script
             }
             case _method_t::sort:
                 return _sort_elements(machine, elements, length, stride, element);
+            case _method_t::sort_by:
+            {
+                // Its keys found again, the arrays' table maybe moved by the array's own copy.
+                uint64_t key_word = 0;
+                _array_t *keys = nullptr;
+                memcpy(&key_word, other.bytes, sizeof(key_word));
+                if (!_array_of(machine, key_word, &keys))
+                {
+                    return true;
+                }
+                uint32_t key = bytecode::record(machine->program, other.record).fields.data[0];
+                return _sort_elements_by(machine, elements, length, stride, _elements_of(machine, keys), _stride_of(machine, key), key);
+            }
             default: // reserve: its room made above
                 return true;
             }
@@ -6684,6 +6874,13 @@ namespace pyco_script
                 bool known = !loads || _assumed(&machine, assumption_t::operands, instruction.b < bytecode::TYPE_COUNT && (info.format == format_t::a_type_immediate || instruction.word < running.constants.count));
                 // A call's callee and counts, and a return's count, before what they read: R1's 8 before its 9.
                 bool callee_known = info.format != format_t::call || _assumed(&machine, assumption_t::calls, instruction.word < bytecode::function_count(program));
+                // A call through a function value's signature and counts (006/01 R1, R3); its callee is its value's.
+                if (info.format == format_t::call_function)
+                {
+                    uint32_t named = bytecode::signature_of(instruction);
+                    callee_known = _assumed(&machine, assumption_t::calls, named < bytecode::signature_count(program) && bytecode::signature(program, named).parameters.count == instruction.b &&
+                                                                               bytecode::signature(program, named).results.count == instruction.c);
+                }
                 if (callee_known && info.format == format_t::call)
                 {
                     const bytecode::function_t callee = bytecode::function(program, instruction.word);
@@ -6792,6 +6989,7 @@ namespace pyco_script
                     break;
                 }
                 case format_t::call:
+                case format_t::call_function:
                 {
                     // The depth first: a call not made is no step.
                     if (machine.frames.count + 1 > limits.recursion_limit)
@@ -6804,7 +7002,26 @@ namespace pyco_script
                         _trapped(&machine, outcome, bytecode::trap_t::budget_exhausted, frame->function, at, false);
                         break;
                     }
-                    const bytecode::function_t callee = bytecode::function(program, instruction.word);
+                    // A call through a function value finds its callee in its value, consumed when this frame made it.
+                    uint32_t called = instruction.word;
+                    bool consumes = false;
+                    uint64_t value_reference = 0;
+                    if (info.format == format_t::call_function)
+                    {
+                        // Whether this frame made the value, read before its captures' register, which `d` may be, is
+                        // written.
+                        consumes = _frame_function_slot(&machine, *frame, registers[instruction.d]);
+                        value_reference = registers[instruction.d];
+                        if (!_called_value(&machine, registers, shadows, instruction, &called))
+                        {
+                            break;
+                        }
+                    }
+                    const bytecode::function_t callee = bytecode::function(program, called);
+                    if (info.format == format_t::call_function && !_function_holds(&machine, callee))
+                    {
+                        break;
+                    }
                     uint32_t base = frame->base + instruction.a;
                     frame->since = 0;
                     // Its address arguments (R17): each a live reference to a slot of its parameter's record; mutable
@@ -6822,6 +7039,11 @@ namespace pyco_script
                     }
                     uint32_t result_first = machine.result_references.count;
                     uint32_t consumed_first = machine.span_consumed.count;
+                    if (consumes && !core::push(&machine.span_consumed, value_reference))
+                    {
+                        ran = ran_t::refused;
+                        break;
+                    }
                     uint32_t callee_addresses = 0;
                     bool held = true;
                     for (uint32_t slot = 0; slot < instruction.b && held; slot++)
@@ -6830,8 +7052,13 @@ namespace pyco_script
                         {
                             continue;
                         }
-                        bool result = callee_addresses >= callee_structs;
-                        uint32_t declared = result ? _slot_of(callee, bytecode::slot_kind_t::result, callee_addresses - callee_structs) : _slot_of(callee, bytecode::slot_kind_t::parameter, callee_addresses);
+                        // An inline function's captures, its last parameter, its captures slot (006/01 R17), whose
+                        // reference a direct call may pass as any struct reference of its record.
+                        bool captured = slot + 1 == callee.parameters.count && _slot_of(callee, bytecode::slot_kind_t::captures, 0) != UINT32_MAX;
+                        bool result = !captured && callee_addresses >= callee_structs;
+                        uint32_t declared = captured ? _slot_of(callee, bytecode::slot_kind_t::captures, 0)
+                                            : result ? _slot_of(callee, bytecode::slot_kind_t::result, callee_addresses - callee_structs)
+                                                     : _slot_of(callee, bytecode::slot_kind_t::parameter, callee_addresses);
                         callee_addresses++;
                         bool writes = result || (slot < callee.modes.count && callee.modes.data[slot] == bytecode::parameter_mode_t::mutable_reference);
                         _referred_t referred = {};
@@ -6842,8 +7069,15 @@ namespace pyco_script
                         held = _assumed(&machine, assumption_t::memory, declared != UINT32_MAX && !constant && (!writes || shadow == _MUTABLE) && _resolve(&machine, registers[instruction.a + slot], &referred) &&
                                                                             referred.record == callee.slots.data[declared].record && (result || *referred.written != 0) && !(result && referred.field));
                         // A span's argument (005/07 R27): a made span's slot, never its scalar element, writable for a
-                        // `&mutable` parameter; one of this frame's memory slots is consumed by the call, unmade at
-                        // its return.
+                        // `&mutable` parameter; one of this frame's memory slots is consumed by the call, unmade at its
+                        // return. A function value passed on (006/01 R5): one of this frame's memory slots is consumed,
+                        // unmade at its return, unless the call through it consumed it already.
+                        if (held && bytecode::record(program, referred.record).kind == bytecode::record_kind_t::function && _frame_function_slot(&machine, *frame, registers[instruction.a + slot]) &&
+                            !(consumes && registers[instruction.a + slot] == value_reference) && !core::push(&machine.span_consumed, registers[instruction.a + slot]))
+                        {
+                            ran = ran_t::refused;
+                            held = false;
+                        }
                         if (held && bytecode::record(program, referred.record).kind == bytecode::record_kind_t::span)
                         {
                             uint32_t made = 0;
@@ -6874,7 +7108,7 @@ namespace pyco_script
                     uint32_t slot_first = machine.written.count;
                     if (uint64_t(memory_first) + callee.memory_size > UINT32_MAX || !_hold(&machine, base, callee.frame_size) || !core::resize(&machine.memory, memory_first + callee.memory_size) ||
                         !core::resize(&machine.written, slot_first + callee.slots.count) ||
-                        !core::push(&machine.frames, _frame_t{.function = instruction.word,
+                        !core::push(&machine.frames, _frame_t{.function = called,
                                                               .base = base,
                                                               .at = 0,
                                                               .call = at,
@@ -6941,6 +7175,12 @@ namespace pyco_script
                         _referred_t consumed = {};
                         if (_resolve(&machine, machine.span_consumed.data[index], &consumed))
                         {
+                            // A function value unmade: its slot unwritten until a make writes it again (006/01 R5).
+                            if (bytecode::record(program, consumed.record).kind == bytecode::record_kind_t::function)
+                            {
+                                *consumed.written = 0;
+                                continue;
+                            }
                             memset(consumed.bytes, 0, sizeof(uint64_t));
                         }
                     }
@@ -7307,6 +7547,36 @@ namespace pyco_script
                     }
                     registers[instruction.a] = uint64_t(_CONSTANT_SERIAL) << 32 | instruction.word;
                     shadows[instruction.a] = _READ_ONLY;
+                    break;
+                }
+                case format_t::function_make:
+                case format_t::function_make_captures:
+                {
+                    // A function value made (006/01 R1, R5): into this frame's memory slot of a function value's
+                    // record, whole, through a mutable reference; its function of that record's signature; its captures
+                    // this frame's struct slot, whole and written, the function's last parameter's record.
+                    _referred_t target = {};
+                    bool held = shadows[instruction.a] == _MUTABLE && _resolve(&machine, registers[instruction.a], &target) && !target.field && _frame_function_slot(&machine, *frame, registers[instruction.a]);
+                    uint64_t captures = 0;
+                    uint32_t captures_record = UINT32_MAX;
+                    if (held && info.format == format_t::function_make_captures)
+                    {
+                        _referred_t taken = {};
+                        held = _is_reference(shadows[instruction.b]) && _resolve(&machine, registers[instruction.b], &taken) && !taken.field && *taken.written != 0 &&
+                               static_cast<uint32_t>(registers[instruction.b] >> 32) == frame->serial && bytecode::record(program, taken.record).kind == bytecode::record_kind_t::structure;
+                        captures = registers[instruction.b];
+                        captures_record = held ? taken.record : UINT32_MAX;
+                    }
+                    if (!_assumed(&machine, assumption_t::memory, held) ||
+                        !_assumed(&machine, assumption_t::memory, _function_fits(&machine, instruction.word, bytecode::record(program, target.record).length, captures_record)))
+                    {
+                        break;
+                    }
+                    uint32_t zero = 0;
+                    memcpy(target.bytes, &instruction.word, sizeof(uint32_t));
+                    memcpy(target.bytes + 4, &zero, sizeof(zero));
+                    memcpy(target.bytes + 8, &captures, sizeof(captures));
+                    *target.written = 1;
                     break;
                 }
                 case format_t::memory_copy:
@@ -7793,8 +8063,12 @@ namespace pyco_script
             case format_t::array_split:
                 return unpaid_t::scan;
             case format_t::call:
+            case format_t::call_function: // a call's frame, through a value (006/01 R1)
             case format_t::return_values:
                 return unpaid_t::frame;
+            case format_t::function_make:
+            case format_t::function_make_captures:
+                return unpaid_t::constant; // two words written (006/01 R1)
             case format_t::memory_copy:
             case format_t::memory_constant:
             case format_t::memory_zero:
@@ -7844,6 +8118,7 @@ namespace pyco_script
             case bytecode::array_method_t::index_of:
                 return unpaid_t::compare; // a dynamic array's pairs a step, and a fixed array's scalar elements counted
             case bytecode::array_method_t::sort:
+            case bytecode::array_method_t::sort_by: // its keys' order, then its elements moved (006/01 R13)
                 return unpaid_t::step; // a string pair's bytes counted besides
             case bytecode::array_method_t::reversed:
                 return unpaid_t::elements; // a fixed array's; a dynamic array's an allocation

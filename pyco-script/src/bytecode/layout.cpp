@@ -174,6 +174,10 @@ namespace pyco_script
                     layouts[index] = {.size = 16, .alignment = 8, .depth = 1};
                     offsets[at++] = 0;
                     break;
+                case record_kind_t::function:
+                    // Two words, its function's index and its captures' address (006/01 R1); no fields.
+                    layouts[index] = {.size = 16, .alignment = 8, .depth = 1};
+                    break;
                 case record_kind_t::fixed:
                 {
                     // Its elements in place from 0, by the element's layout alone (005/06 R2).

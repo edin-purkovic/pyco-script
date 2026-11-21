@@ -519,10 +519,17 @@ namespace pyco_script
         static uint32_t _argument(const _function_state_t *state, const ir::instruction_t &row, uint32_t place)
         {
             const ir::program_t *ir = state->ir;
-            const ir::signature_t &signature = ir->functions.data[row.immediate].signature;
+            // A call through a function value (006/01 R1): its value's reference last, past its arguments, in the
+            // register its captures' address takes, which the call reads first; its arguments after its first access.
+            bool indirect = row.opcode == ir::opcode_t::call_indirect;
+            if (indirect && place == row.operand_count + row.access_count - 1)
+            {
+                return state->access_feeds.data[row.first_access];
+            }
+            const ir::signature_t &signature = indirect ? ir->signatures.data[row.immediate] : ir->functions.data[row.immediate].signature;
             const ir::type_t *types = ir->types.data + signature.first_type;
             uint32_t scalar = 0;
-            uint32_t structure = 0;
+            uint32_t structure = indirect ? 1 : 0;
             for (uint32_t index = 0; index < signature.parameter_count; index++)
             {
                 bool is_structure = ir::is_structure(types[index]);
@@ -564,6 +571,19 @@ namespace pyco_script
                 return false;
             }
             bytecode::instruction_t call = {.opcode = bytecode::opcode_t::call, .a = static_cast<uint8_t>(window), .b = static_cast<uint8_t>(arguments), .c = static_cast<uint8_t>(row.result_count), .d = 0, .word = row.immediate};
+            if (row.opcode == ir::opcode_t::call_indirect)
+            {
+                // `call_function` (006/01 R1): its value's reference at a + b, read before its captures' address is
+                // written there; its signature's index above `d`.
+                uint32_t signature = 0;
+                if (!_bytecode_signature(state, row.immediate, &signature))
+                {
+                    state->refused = !state->records_past;
+                    return false;
+                }
+                call = {.opcode = bytecode::opcode_t::call_function, .a = static_cast<uint8_t>(window), .b = static_cast<uint8_t>(arguments - 1), .c = static_cast<uint8_t>(row.result_count),
+                        .d = static_cast<uint8_t>(window + arguments - 1), .word = signature << 8};
+            }
             if (!_put(state, call, row.range))
             {
                 return false;
@@ -941,6 +961,27 @@ namespace pyco_script
         // low byte, a slice's bounds' registers in the second word as `string_slice`'s, unsigned bounds flagged; its
         // length by `span_length`; a scalar element through `span_element` or `span_element_mutable` into the access's
         // register of its own (the allocation's), then `load_through` or `store_through` at offset 0.
+        // A function value's make (006/01 R1, R5): its slot's reference in `a`, its function's index in the second
+        // word, and its captures slot's reference in `b` when its function takes one.
+        static bool _function_make(_function_state_t *state, const ir::instruction_t &row)
+        {
+            uint32_t value = state->access_feeds.data[row.first_access];
+            bool captures = row.access_count == 2;
+            uint32_t held = captures ? state->access_feeds.data[row.first_access + 1] : _NONE;
+            bytecode::instruction_t emitted = {.opcode = captures ? bytecode::opcode_t::function_make_captures : bytecode::opcode_t::function_make, .a = _register(state, value), .b = captures ? _register(state, held) : uint8_t{0},
+                                               .c = 0, .d = 0, .word = row.immediate};
+            if (!_put(state, emitted, row.range))
+            {
+                return false;
+            }
+            _read(state, emitted.a, value);
+            if (captures)
+            {
+                _read(state, emitted.b, held);
+            }
+            return !state->refused;
+        }
+
         static bool _span_operation(_function_state_t *state, const ir::instruction_t &row)
         {
             const ir::function_t *function = state->function;
@@ -1513,6 +1554,10 @@ namespace pyco_script
                 PYCO_SCRIPT_UNUSED(offset);
                 PYCO_SCRIPT_UNUSED(emitted);
                 return _span_operation(state, row);
+            case ir::form_t::function_make:
+                PYCO_SCRIPT_UNUSED(offset);
+                PYCO_SCRIPT_UNUSED(emitted);
+                return _function_make(state, row);
             case ir::form_t::vector_call:
                 PYCO_SCRIPT_UNUSED(offset);
                 PYCO_SCRIPT_UNUSED(emitted);

@@ -207,6 +207,16 @@ namespace pyco_script
                 written = written && _append(dump, " ") && _function_name(dump, row.immediate) && _append(dump, "(") && _values(dump, operands, row.operand_count);
                 written = written && (row.access_count == 0 || (_append(dump, "; ") && _accesses(dump, row, 0))) && _append(dump, ")");
                 break;
+            // `call_indirect signature 0 s3(v4; s5)` and `function_make main.function@7:22 s3, s5` (006/01 R14): the
+            // value's slot, then the call's arguments; the function, then the value's slot and its captures'.
+            case form_t::call_indirect:
+                written = written && _append(dump, " signature ") && _number(dump, row.immediate) && _append(dump, " ") && row.access_count > 0 && _access(dump, row, 0) && _append(dump, "(") &&
+                          _values(dump, operands, row.operand_count);
+                written = written && (row.access_count < 2 || (_append(dump, "; ") && _accesses(dump, row, 1))) && _append(dump, ")");
+                break;
+            case form_t::function_make:
+                written = written && _append(dump, " ") && _function_name(dump, row.immediate) && _append(dump, " ") && _accesses(dump, row, 0);
+                break;
             case form_t::load:
             case form_t::copy:
             case form_t::zero:
@@ -345,7 +355,7 @@ namespace pyco_script
                 }
                 break;
             }
-            if (written && (info.traps != 0 || info.form == form_t::call))
+            if (written && (info.traps != 0 || info.form == form_t::call || info.form == form_t::call_indirect))
             {
                 written = _append(dump, " ") && _position(dump, row.range);
             }
@@ -433,7 +443,8 @@ namespace pyco_script
             {
                 written = _region(&dump, region);
             }
-            static const char *const SLOT_KINDS[] = {"none", "local", "temporary", "parameter", "result", "element"};
+            static const char *const SLOT_KINDS[] = {"none", "local", "temporary", "parameter", "result", "element", "captures"};
+            static_assert(PYCO_SCRIPT_COUNT_OF(SLOT_KINDS) == static_cast<uint32_t>(slot_kind_t::captures) + 1, "a name for every slot kind");
             for (uint32_t slot = 1; slot < function->slots.count && written; slot++)
             {
                 const slot_t &row = function->slots.data[slot];

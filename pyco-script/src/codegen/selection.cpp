@@ -283,9 +283,15 @@ namespace pyco_script
                 selection.shape = _shape_t::step;
                 return selection;
             }
-            if (info.form == ir::form_t::call)
+            if (info.form == ir::form_t::call || info.form == ir::form_t::call_indirect)
             {
                 selection.shape = _shape_t::call;
+                return selection;
+            }
+            // A function value's make (006/01 R14): its slot and its captures by reference, as a slot operation's.
+            if (info.form == ir::form_t::function_make)
+            {
+                selection.shape = _shape_t::memory;
                 return selection;
             }
             if (state->fused.data[instruction])

@@ -178,7 +178,7 @@ what the fix does, and which kind it is.
 | E0608 | An assignment to a field of `this` in a method that is not `mutable` | machine: `mutable function` | [Methods](06-structs-and-methods.md#methods) |
 | E0609 | A mutable method called on a receiver that can't be assigned | | [Methods](06-structs-and-methods.md#methods) |
 | E0610 | A method named like a field or another method of its type | | [Methods](06-structs-and-methods.md#methods) |
-| E0611 | A method on a built-in type, on a name that is not a type, or on an alias, whose note names its target | | [Methods](06-structs-and-methods.md#methods) |
+| E0611 | A method on a built-in type, on an interface, on a name that is not a type, or on an alias, whose note names its target | | [Methods](06-structs-and-methods.md#methods) |
 | E0612 | A struct literal in the header of an `if`, `while`, `for` or `match` without parentheses | machine: add them | [Struct literals](06-structs-and-methods.md#struct-literals) |
 | E0613 | `this` outside a method | | [Methods](06-structs-and-methods.md#methods) |
 | E0614 | A `:=` declaration in a method of a name that is a member of `this`'s type | machine: `this.name = ...` | [Methods](06-structs-and-methods.md#methods) |

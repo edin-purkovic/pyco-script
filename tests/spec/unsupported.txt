@@ -24,10 +24,6 @@
 
 06-structs-and-methods.md#struct-definitions 24fb3a94770e0a24 compile_time_calls
 13-interfaces.md#interface-values 786b3ad940a2b8d1 interfaces
-13-interfaces.md#interface-values 5f38b6b0829e3b1a interfaces
-13-interfaces.md#interface-values 8e8b1bd46f344641 interfaces
-13-interfaces.md#interface-values 59d29c2552772dae interfaces
-13-interfaces.md#interface-values d9fc9a74a55a384b interfaces
 14-generics.md#type-arguments cea0ab946fe80aa0 generics
 14-generics.md#type-arguments c8e006106b274766 generics
 14-generics.md#type-arguments 681b5eeda641bb36 generics
@@ -38,16 +34,15 @@
 14-generics.md#type-arguments 8109a4ab17d693dc generics
 14-generics.md#type-arguments fe25828459a6ab4f generics
 14-generics.md#type-arguments ae157025fd7a4a65 generics
-17-modules.md#export d7e115c57d63542a interfaces
-17-modules.md#modules-together 70c9700abc9d82f6 interfaces
-17-modules.md#modules-together 6b5f35a5846e7fbd interfaces
+17-modules.md#export b191b4d46bb484e7 interfaces
+17-modules.md#modules-together 70c9700abc9d82f6 generics
 18-compile-time-evaluation.md#calls-at-compile-time d0208a0e8853d257 compile_time_calls
 18-compile-time-evaluation.md#calls-at-compile-time cbdace4f477a9ea6 compile_time_calls
 18-compile-time-evaluation.md#calls-at-compile-time 5123b3f09a4faa43 host_modules
 18-compile-time-evaluation.md#calls-at-compile-time 7c0021087c676abb host_modules
 18-compile-time-evaluation.md#calls-at-compile-time 3c40f1612ca3d252 host_modules
 18-compile-time-evaluation.md#calls-at-compile-time 4901f88395c580ee compile_time_calls
-18-compile-time-evaluation.md#what-a-constant-can-hold 05d3065aff9d17b0 interfaces
+18-compile-time-evaluation.md#what-a-constant-can-hold 05d3065aff9d17b0 compile_time_calls
 18-compile-time-evaluation.md#traps-and-limits c79b6a10c85abe44 compile_time_calls
 18-compile-time-evaluation.md#traps-and-limits d1f66fbce8e25941 compile_time_calls
 19-annotations.md#where-annotations-go 3434c473241e0ece host_modules
@@ -114,6 +109,5 @@
 23-coroutines.md#async-methods 78dd80f43b66a0ab host_modules
 23-coroutines.md#host-awaitables 0961e465a322e8df host_modules
 23-coroutines.md#host-awaitables 887f2884751046ca host_modules
-23-coroutines.md#not-in-this-version ee46a78a6c66df06 interfaces
 23-coroutines.md#not-in-this-version 6d9c436a5bae38ba host_modules
 23-coroutines.md#not-in-this-version 94afb453df5a88c6 coroutines

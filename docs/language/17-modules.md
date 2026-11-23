@@ -411,7 +411,8 @@ export outline :: enum { boxed(of size), empty }   # expect error E1709 at "size
 import shapes
 
 main :: function() int {
-    return 1
+    items := []shapes.measured{}
+    return items.length()
 }
 # file: shapes.pyco
 size :: struct { width int }
@@ -494,6 +495,10 @@ export rectangle :: struct { width int, height int }
 
 rectangle.area :: function() int {
     return this.width * this.height
+}
+
+export covered :: function(box rectangle) int {
+    return box.area()
 }
 ```
 

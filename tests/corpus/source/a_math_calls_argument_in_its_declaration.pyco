@@ -1,0 +1,9 @@
+# broke: the checker's fuzz: the IR verifier refused a store ("a store writes no scalar of its operand's type") at 8e3bee0, 1739800650/166667 (AQ420)
+import math
+
+main :: function() int {
+    s := 2.0
+    v := vec3(1.0, s, 3.0)
+    mt := math.translation(vec3(v.x, v.y, s))
+    return bit_cast[int](mt.c3.y)
+}

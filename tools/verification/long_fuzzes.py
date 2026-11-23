@@ -340,6 +340,11 @@ def group(preset, suite, case, count, limit, size=4):
         status = process.wait()
         gate.release(claims.pop(k))
         flight(remove=[paths[k]])
+        # Its verdict said at once, in words a check's grep finds (AQ420: a FAILED stood 35 minutes unread until its
+        # group's summary): passed, FAILED, or none, a process a hold ended, which runs again whole.
+        text = open(paths[k], encoding="utf-8", errors="replace").read() if os.path.exists(paths[k]) else ""
+        verdict = "passed" if "lldb's verdict: passed" in text else "FAILED" if "lldb's verdict" in text else "no verdict"
+        say(f"{preset} {case} {k}: process ended, {verdict} by lldb's verdict; its output {paths[k]}")
         return status
     def said(line):
         say(f"{preset} {case}: {line}")

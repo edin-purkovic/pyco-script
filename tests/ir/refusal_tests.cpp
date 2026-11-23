@@ -47,7 +47,7 @@ static _ended_t _through(built_program_t *built, ir::program_t *ir, interpreter:
         return _ended_t::refused;
     }
     const interpreter::limits_t limits = {.recursion_limit = 64, .step_budget = 100000};
-    if (ir::verify_constants(ir, why) != ir::verified_t::held)
+    if (ir::verify_program(ir, why) != ir::verified_t::held)
     {
         return _ended_t::faulted;
     }

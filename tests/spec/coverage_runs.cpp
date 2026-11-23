@@ -779,7 +779,7 @@ void the_block_corpus_still_holds(test::context_t *context)
 
 void a_block_that_lost_its_verdict_fails(test::context_t *context)
 {
-    // The block corpus's finding with its version put back to 5, as a format's change could leave it: rejected by
+    // The block corpus's finding with its version made another, as a format's change could leave it: rejected by
     // `version`, not by the debug_paths it records, so the replay must refuse it, though the block target passes it
     // (AQ73).
     char path[1024];
@@ -796,8 +796,9 @@ void a_block_that_lost_its_verdict_fails(test::context_t *context)
         fclose(opened);
     }
     PYCO_SCRIPT_REQUIRE(context, kept && text.count > 0);
-    // The header's magic and version, `50 59 43 42 0f` (006/01-2's version, 15), its version's last digit made 5.
-    const char *version_now = "50 59 43 42 0f";
+    // The header's magic and version, `50 59 43 42 10` (006/02-1's version, 16), its version's last digit made 5, so
+    // 21.
+    const char *version_now = "50 59 43 42 10";
     uint32_t at = 0;
     while (at + strlen(version_now) <= text.count && memcmp(text.data + at, version_now, strlen(version_now)) != 0)
     {

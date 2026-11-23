@@ -69,6 +69,139 @@ void function_programs_run_as_the_evaluator_runs_them(test::context_t *context)
     }
 }
 
+void interface_programs_run_as_the_evaluator_runs_them(test::context_t *context)
+{
+    // plans/006-abstraction 02 R1 to R6: a point made into an interface value, copied, grown through a `mutable`
+    // member (its block copied first, the copy kept), both summed (17 and 7), and a scalar made over the copy (its old
+    // block released) and summed (5): 29 on the VM, with debug info and without, and on the evaluator alike; nothing
+    // leaked (vm_runs_alike's count of live allocations). At a depth of 1 the first member call traps `stack_overflow`.
+    // A member called on a zero slot traps `empty_interface` on both (R4).
+    const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 1000};
+    for (uint32_t debug = 0; debug < 2; debug++)
+    {
+        bytecode::verified_program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, INTERFACE_FUNCTIONS, 5, debug == 1, &program, &INTERFACE_MEMORY));
+        PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {}, limits, debug == 1 ? "the interface value program with debug info" : "the interface value program"));
+        PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {}, {.recursion_limit = 1, .step_budget = 1000}, "the interface value program at a depth of 1"));
+        evaluator::outcome_t outcome = {.allocator = context->allocator};
+        evaluator::ran_t ran = evaluator::run(bytecode::program(&program), 0, {}, limits, &outcome, evaluator::mode_t::checking);
+        bool returned = ran == evaluator::ran_t::ran && outcome.trap == bytecode::trap_t::none && outcome.results.count == 1 && outcome.results.data[0] == 29;
+        if (!returned)
+        {
+            printf("the interface value program: ran %u, trap %u, %u results, broken %u at function %u, offset %u\n", static_cast<uint32_t>(ran), static_cast<uint32_t>(outcome.trap), outcome.results.count,
+                   static_cast<uint32_t>(outcome.broken), outcome.function, outcome.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, returned);
+        evaluator::destroy(&outcome);
+        bytecode::destroy(&program);
+    }
+    // main made a zero slot's sum: s1 never made, its member called.
+    const bytecode::instruction_t empty[] = {{.opcode = bytecode::opcode_t::address_of, .a = 2, .b = 0, .c = 0, .d = 0, .word = 8},
+                                             {.opcode = bytecode::opcode_t::member_call, .a = 3, .b = 1, .c = 1, .d = 2, .word = 0u << 16 | 0u << 8},
+                                             {.opcode = bytecode::opcode_t::return_values, .a = 3, .b = 1, .c = 0, .d = 0, .word = 0}};
+    hand_function_t functions[5] = {INTERFACE_FUNCTIONS[0], INTERFACE_FUNCTIONS[1], INTERFACE_FUNCTIONS[2], INTERFACE_FUNCTIONS[3], INTERFACE_FUNCTIONS[4]};
+    functions[0].code = {empty, 3};
+    functions[0].frame_size = 4; // its frame exact: the window's r3 its last register
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, functions, 5, false, &program, &INTERFACE_MEMORY));
+    PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {}, limits, "a zero slot's member called"));
+    evaluator::outcome_t outcome = {.allocator = context->allocator};
+    PYCO_SCRIPT_CHECK(context, evaluator::run(bytecode::program(&program), 0, {}, limits, &outcome, evaluator::mode_t::checking) == evaluator::ran_t::ran && outcome.trap == bytecode::trap_t::empty_interface);
+    evaluator::destroy(&outcome);
+    bytecode::destroy(&program);
+}
+
+// A box `{ shape }` held by an interface value (plans/006-abstraction 02 R7): records 0 point, 1 the interface, 2 a
+// wrapper, as programs.cpp's INTERFACE program has them, and 3 the box, its one field the interface; table 0 the
+// point's (sum, grow), table 1 the box's (sum_box, grow_box), whose members call the inner value's. main's slots: s0
+// the point at 0, s1 an interface value at 8, s2 the box at 24, s3 an interface value at 40, s1 to s3 its counted run.
+namespace
+{
+    using bytecode::instruction_t;
+    using bytecode::opcode_t;
+    using bytecode::slot_kind_t;
+    using bytecode::type_t;
+
+    constexpr uint8_t BOX_INT32 = static_cast<uint8_t>(type_t::int32);
+    const uint32_t BOX_POINT_FIELDS[] = {static_cast<uint32_t>(type_t::int32), static_cast<uint32_t>(type_t::int32)};
+    const uint32_t BOX_MEMBERS[] = {0, 1 | bytecode::MEMBER_MUTABLE};
+    const uint32_t BOX_WRAPPER_FIELDS[] = {static_cast<uint32_t>(type_t::int32)};
+    const uint32_t BOX_FIELDS[] = {bytecode::RECORD_BASE + 1};
+    const hand_record_t BOX_RECORDS[] = {{{BOX_POINT_FIELDS, 2}}, {{BOX_MEMBERS, 2}, bytecode::record_kind_t::interface, 0}, {{BOX_WRAPPER_FIELDS, 1}}, {{BOX_FIELDS, 1}}};
+    const type_t BOX_ONE_INT[] = {type_t::int32};
+    const type_t BOX_ONE_ADDRESS[] = {type_t::address};
+    const type_t BOX_ADDRESS_AND_INT[] = {type_t::address, type_t::int32};
+    const bytecode::parameter_mode_t BOX_VALUE[] = {bytecode::parameter_mode_t::value};
+    const bytecode::parameter_mode_t BOX_READ[] = {bytecode::parameter_mode_t::reference};
+    const bytecode::parameter_mode_t BOX_MUTABLE_AND_VALUE[] = {bytecode::parameter_mode_t::mutable_reference, bytecode::parameter_mode_t::value};
+    const bytecode::signature_t BOX_SIGNATURES[] = {{.parameters = {}, .modes = {}, .results = {BOX_ONE_INT, 1}, .write_back_count = 0, .slots = {}},
+                                                    {.parameters = {BOX_ONE_INT, 1}, .modes = {BOX_VALUE, 1}, .results = {}, .write_back_count = 0, .slots = {}}};
+    const uint32_t BOX_POINT_TABLE[] = {1, 2};
+    const uint32_t BOX_BOX_TABLE[] = {3, 4};
+    const hand_method_table_t BOX_TABLES[] = {{.record = 1, .held = bytecode::RECORD_BASE + 0, .functions = {BOX_POINT_TABLE, 2}}, {.record = 1, .held = bytecode::RECORD_BASE + 3, .functions = {BOX_BOX_TABLE, 2}}};
+    const hand_memory_t BOX_MEMORY = {.records = {BOX_RECORDS, 4}, .constants = {}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {}, .maps = {}, .signatures = {BOX_SIGNATURES, 2}, .method_tables = {BOX_TABLES, 2}};
+
+    constexpr instruction_t _box(opcode_t opcode, uint8_t a, uint8_t b, uint8_t c, uint8_t d, uint32_t word)
+    {
+        return {.opcode = opcode, .a = a, .b = b, .c = c, .d = d, .word = word};
+    }
+
+    // sum_box(&box): the inner value's sum; grow_box(&mutable box, int32): the inner value grown.
+    const bytecode::slot_t BOX_RECEIVER[] = {{slot_kind_t::parameter, 3, 0}};
+    const instruction_t SUM_BOX[] = {_box(opcode_t::address_field, 1, 0, 0, 0, 0), _box(opcode_t::member_call, 2, 1, 1, 1, 0u << 16 | 0u << 8), _box(opcode_t::return_values, 2, 1, 0, 0, 0)};
+    const instruction_t GROW_BOX[] = {_box(opcode_t::address_field, 2, 0, 0, 0, 0), _box(opcode_t::move, 4, 1, 0, 0, 0), _box(opcode_t::member_call_mutable, 3, 2, 0, 2, 1u << 16 | 1u << 8),
+                                      _box(opcode_t::return_values, 0, 0, 0, 0, 0)};
+    // main: s0 = (3, 4); s1 = s0 as table 0; s2 zeroed and its field given s1, the block shared; s3 = s2 as table 1,
+    // the box copied into its block and the inner block retained; s3.sum() = 7; then s3 = s0 as table 0, the make's
+    // release of the box's block, its last count, walking the box (`_release_interface`); and s4 = s2 as table 1, left
+    // for the frame's end to release.
+    const bytecode::slot_t BOX_MAIN_SLOTS[] = {{slot_kind_t::memory, 0, 0}, {slot_kind_t::memory, 1, 8}, {slot_kind_t::memory, 3, 24}, {slot_kind_t::memory, 1, 40},
+                                               {slot_kind_t::memory, 1, 56}};
+    const instruction_t BOX_MAIN[] = {
+        _box(opcode_t::address_of, 0, 0, 0, 0, 0),         _box(opcode_t::zero, 0, 0, 0, 0, 0 << 8),          _box(opcode_t::load_immediate, 1, BOX_INT32, 0, 0, 3),
+        _box(opcode_t::store_through, 1, 0, BOX_INT32, 0, 0), _box(opcode_t::load_immediate, 1, BOX_INT32, 0, 0, 4), _box(opcode_t::store_through, 1, 0, BOX_INT32, 0, 4),
+        _box(opcode_t::address_of, 2, 0, 0, 0, 8),         _box(opcode_t::interface_make, 2, 0, 0, 0, 0),     _box(opcode_t::address_of, 3, 0, 0, 0, 24),
+        _box(opcode_t::zero, 3, 0, 0, 0, 3 << 8),          _box(opcode_t::address_field, 4, 3, 0, 0, 0),      _box(opcode_t::copy, 4, 2, 0, 0, 1 << 8),
+        _box(opcode_t::address_of, 5, 0, 0, 0, 40),        _box(opcode_t::interface_make, 5, 3, 0, 0, 1),     _box(opcode_t::member_call, 6, 1, 1, 5, 0u << 16 | 0u << 8),
+        _box(opcode_t::interface_make, 5, 0, 0, 0, 0),     _box(opcode_t::address_of, 5, 0, 0, 0, 56),        _box(opcode_t::interface_make, 5, 3, 0, 0, 1),
+        _box(opcode_t::return_values, 6, 1, 0, 0, 0)};
+} // namespace
+
+void a_released_block_releases_what_it_holds(test::context_t *context)
+{
+    // plans/006-abstraction 02 R7: s3's block holds the box, whose field holds s1's block. A make over s3 releases that
+    // block, the last count of the box it holds, so the release walks the box and releases its inner block's count; at
+    // the frame's end s1 to s4 are released, the inner block reaching 0 only if that walk ran. s4's block holds a box
+    // too, its last count released at the frame's end by the record's walk (`_count_record`), which walks the box the
+    // same way. A block whose release did not walk what it holds, by either, leaves the inner block live, which the
+    // leak check of vm_runs_alike sees. 7 on the VM and on the evaluator alike.
+    const hand_function_t functions[] = {
+        {.name = "main", .parameters = {}, .results = {BOX_ONE_INT, 1}, .write_back_count = 0, .frame_size = 7, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+         .code = {BOX_MAIN, PYCO_SCRIPT_COUNT_OF(BOX_MAIN)}, .name_range = {}, .modes = {}, .slots = {BOX_MAIN_SLOTS, 5}, .memory_size = 72, .counted_first = 1, .counted_count = 4},
+        INTERFACE_FUNCTIONS[1],
+        INTERFACE_FUNCTIONS[2],
+        {.name = "sum_box", .parameters = {BOX_ONE_ADDRESS, 1}, .results = {BOX_ONE_INT, 1}, .write_back_count = 0, .frame_size = 3, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+         .code = {SUM_BOX, 3}, .name_range = {}, .modes = {BOX_READ, 1}, .slots = {BOX_RECEIVER, 1}, .memory_size = 0, .counted_first = 0, .counted_count = 0},
+        {.name = "grow_box", .parameters = {BOX_ADDRESS_AND_INT, 2}, .results = {}, .write_back_count = 0, .frame_size = 5, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+         .code = {GROW_BOX, 4}, .name_range = {}, .modes = {BOX_MUTABLE_AND_VALUE, 2}, .slots = {BOX_RECEIVER, 1}, .memory_size = 0, .counted_first = 0, .counted_count = 0},
+    };
+    const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 1000};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, functions, PYCO_SCRIPT_COUNT_OF(functions), false, &program, &BOX_MEMORY));
+    PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {}, limits, "a box held by an interface value"));
+    evaluator::outcome_t outcome = {.allocator = context->allocator};
+    bool returned = evaluator::run(bytecode::program(&program), 0, {}, limits, &outcome, evaluator::mode_t::checking) == evaluator::ran_t::ran && outcome.trap == bytecode::trap_t::none &&
+                    outcome.results.count == 1 && outcome.results.data[0] == 7;
+    if (!returned)
+    {
+        printf("a box held by an interface value: trap %u, %u results, broken %u at function %u, offset %u\n", static_cast<uint32_t>(outcome.trap), outcome.results.count,
+               static_cast<uint32_t>(outcome.broken), outcome.function, outcome.offset);
+    }
+    PYCO_SCRIPT_CHECK(context, returned);
+    evaluator::destroy(&outcome);
+    bytecode::destroy(&program);
+}
+
 void sort_by_programs_run_as_the_evaluator_runs_them(test::context_t *context)
 {
     // plans/006-abstraction 01 R13: a dynamic and a fixed array each sorted by a keys' array by core's one routine,

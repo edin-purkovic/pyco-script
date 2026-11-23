@@ -98,6 +98,8 @@ namespace pyco_script
             core::destroy(&state->record_layouts);
             core::destroy(&state->constant_bytes);
             core::destroy(&state->text_forms);
+            core::destroy(&state->method_tables);
+            core::destroy(&state->table_functions);
             core::destroy(&state->text_stack);
             core::destroy(&state->text_fills);
             core::destroy(&state->text_children);
@@ -221,7 +223,9 @@ namespace pyco_script
                     .text_forms = {.allocator = allocator},
                     .text_stack = {.allocator = allocator},
                     .text_fills = {.allocator = allocator},
-                    .text_children = {.allocator = allocator}};
+                    .text_children = {.allocator = allocator},
+                    .method_tables = {.allocator = allocator},
+                    .table_functions = {.allocator = allocator}};
         }
 
         // What one function gave.
@@ -525,7 +529,7 @@ namespace pyco_script
             if (!_fill(&state->structure_records, ir->structures.count, _NONE) || !_fill(&state->structure_layouts, ir->structures.count, bytecode::layout_t{}) || !_fill(&state->field_offsets, ir->fields.count, uint64_t{0}) ||
                 !_fill(&state->constant_indices, ir->constants.count, _NONE) || !_fill(&state->array_indices, ir->arrays.count, _NONE) || !_fill(&state->map_indices, ir->maps.count, _NONE) ||
                 !_fill(&state->string_indices, ir->strings.count, _NONE) ||
-                !_fill(&state->text_forms, ir->text_types.count, _NONE))
+                !_fill(&state->text_forms, ir->text_types.count, _NONE) || !_fill(&state->method_tables, ir->method_tables.count, _NONE))
             {
                 return false;
             }
@@ -587,6 +591,18 @@ namespace pyco_script
             return result;
         }
 
+        // A generation's interfaces first (plans/006-abstraction 02, the member call's encoding): their records, then
+        // their members' signatures, before any function's.
+        static generated_t _interfaces_first(_generation_t *generation)
+        {
+            _function_state_t *state = &generation->state;
+            if (_intern_interfaces(state))
+            {
+                return generated_t::generated;
+            }
+            return state->records_past ? generated_t::limited : (state->faulted ? generated_t::faulted : generated_t::refused);
+        }
+
         // The plain program whole, every function emitted, into `built`: a generation of its own in `plain`'s place,
         // its limits already reported but E9913's, which `limited` says (AQ136).
         static generated_t _plain_program(_generation_t *plain, const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, diagnostics::list_t *diagnostics, core::string_builder_t *message,
@@ -596,6 +612,11 @@ namespace pyco_script
             if (!_begin_generation(plain, allocator, ir, registry, message, options))
             {
                 return generated_t::refused;
+            }
+            generated_t first = _interfaces_first(plain);
+            if (first != generated_t::generated)
+            {
+                return first;
             }
             for (uint32_t index = 0; index < ir->functions.count; index++)
             {
@@ -634,11 +655,14 @@ namespace pyco_script
                 PYCO_SCRIPT_UNUSED(core::append(message, core::text("the program uses a capability bytecode does not declare: ")) && core::append(message, ir::capability_name(used.lacking)));
                 return generated_t::faulted;
             }
+            // Every limit of the program as a whole is reported at the entry's name, the function the host runs, or the
+            // first function's (R14).
+            source::range_t entry = ir->functions.count > 0 ? ir->functions.data[ir->entry >= 0 ? static_cast<uint32_t>(ir->entry) : 0].name : source::range_t{};
             // The text forms and formats, by the IR's counts, which no pass changes, so an interpolation the optimizer
             // removes changes no verdict (005/05 R27, D19's AQ136 bullet): past what 24 bits name, E9913, as records.
             if (ir->text_types.count > bytecode::TEXT_FORMS_MAXIMUM || ir->format_count > bytecode::TEXT_FORMS_MAXIMUM)
             {
-                diagnostics::report(diagnostics, diagnostics::code_t::e9913, ir->functions.count > 0 ? ir->functions.data[ir->entry >= 0 ? static_cast<uint32_t>(ir->entry) : 0].name : source::range_t{});
+                diagnostics::report(diagnostics, diagnostics::code_t::e9913, entry);
                 return generated_t::limited;
             }
             // A level-independent program (005/05 AQ136, D6): at the optimized level `options.unoptimized` holds each
@@ -652,6 +676,13 @@ namespace pyco_script
             _generation_t plain = {};
             generated_t generated = _begin_generation(&real, allocator, ir, registry, message, options) && (!plain_level || _begin_generation(&plain, allocator, ir, registry, message, options)) ? generated_t::generated : generated_t::refused;
             real.optimized = plain_level;
+            generated = generated == generated_t::generated ? _interfaces_first(&real) : generated;
+            generated = generated == generated_t::generated && plain_level ? _interfaces_first(&plain) : generated;
+            if (generated == generated_t::limited)
+            {
+                // Past the records' limit by the interfaces and their signatures alone (006/02).
+                diagnostics::report(diagnostics, diagnostics::code_t::e9913, entry);
+            }
             for (uint32_t index = 0; index < ir->functions.count && generated == generated_t::generated; index++)
             {
                 _function_result_t result = _function_result_t::kept;
@@ -674,8 +705,6 @@ namespace pyco_script
                 }
                 generated = result == _function_result_t::kept ? generated_t::generated : (result == _function_result_t::refused ? generated_t::refused : (result == _function_result_t::limited ? generated_t::limited : generated_t::faulted));
             }
-            // At the entry's name, the function the host runs, or the first function's (R14).
-            source::range_t entry = ir->functions.count > 0 ? ir->functions.data[ir->entry >= 0 ? static_cast<uint32_t>(ir->entry) : 0].name : source::range_t{};
             bytecode::program_t built = {.allocator = allocator, .block = nullptr, .size = 0};
             bytecode::program_t plain_built = {.allocator = allocator, .block = nullptr, .size = 0};
             // The plain program's bytes: under their bound it fits, and past it, it is generated whole, exactly, to

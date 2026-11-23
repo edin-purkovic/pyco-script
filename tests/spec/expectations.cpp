@@ -92,7 +92,8 @@ namespace pyco_script
         // E0915 (AQ210) and E1101 (R4); from 005/07-1, the maps' E0904 to E0906; from 005/07-2, R20's E0916; from
         // 005/07-3, the spans' E1102, E1103, E1405 and E1406 (R11); from 005/08-1, 15's E1501 to E1504 (R3, R5); from
         // 006/01-2, 12's E1201 and E1202 and 10's E1004 (plans/006-abstraction 01 R9, R11); from 006/01-2b, 12's E1203
-        // (R25).
+        // (R25); from 006/02, 13's E1301 to E1303 and 23's E2312 (02 R8, R9), E1301 at a conversion of a type whose
+        // methods are a script's until the built-in types' methods are built (R16).
         static bool _checker_reports(code_t code)
         {
             if (_within(code, code_t::e0201, code_t::e0213) || _within(code, code_t::e0301, code_t::e0310) || _within(code, code_t::e0315, code_t::e0318) || _within(code, code_t::e0401, code_t::e0409) ||
@@ -202,6 +203,10 @@ namespace pyco_script
             case code_t::e1201:
             case code_t::e1202:
             case code_t::e1203:
+            case code_t::e1301:
+            case code_t::e1302:
+            case code_t::e1303:
+            case code_t::e2312:
                 return true;
             default:
                 return false;
@@ -515,7 +520,7 @@ namespace pyco_script
             {
                 return true;
             }
-            ir::verified_t constants = ir::verify_constants(&compiled->ir, &compiled->internal);
+            ir::verified_t constants = ir::verify_program(&compiled->ir, &compiled->internal);
             if (constants != ir::verified_t::held)
             {
                 return constants == ir::verified_t::violated;

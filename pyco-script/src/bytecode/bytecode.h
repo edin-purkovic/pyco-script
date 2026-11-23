@@ -116,9 +116,12 @@ namespace pyco_script
             empty_separator,     // `split("")` (10, plans/005-data 06 R16)
             invalid_step,        // a `for` whose `by` step is zero when the loop starts (09, plans/005-data 06 R13)
             negative_count,      // `reserve(count)` below 0 (09, plans/005-data 06-2c)
+            // A member called on a zero interface slot (plans/006-abstraction 02 R4): no source program makes one
+            // until host memory holds interface values (M5), but a trap half way and a forged program do.
+            empty_interface,
         };
 
-        constexpr uint32_t TRAP_COUNT = 17;
+        constexpr uint32_t TRAP_COUNT = 18;
 
         constexpr uint32_t trap_bit(trap_t trap)
         {
@@ -141,6 +144,7 @@ namespace pyco_script
         constexpr uint32_t TRAP_EMPTY_SEPARATOR = trap_bit(trap_t::empty_separator);
         constexpr uint32_t TRAP_INVALID_STEP = trap_bit(trap_t::invalid_step);
         constexpr uint32_t TRAP_NEGATIVE_COUNT = trap_bit(trap_t::negative_count);
+        constexpr uint32_t TRAP_EMPTY_INTERFACE = trap_bit(trap_t::empty_interface);
 
         core::string_view_t trap_name(trap_t trap); // as 03 writes it: "integer_overflow"
         // The trap core's evaluator reports, as bytecode names it.
@@ -172,6 +176,12 @@ namespace pyco_script
             function_make,           // extended: a a mutable reference read, a function value's slot; the second word
                                      // a function's index
             function_make_captures,  // extended: as function_make, and b a reference read, the captures' slot
+            member_call,             // as `call`, b counting register a, the receiver's, which the row writes; the second
+                                     // word's low byte `d` a reference to an interface slot, the member's index in the
+                                     // next, its signature's in the upper 16 bits (plans/006-abstraction 02 R1, R6)
+            interface_make,          // extended: a a mutable reference written, an interface slot; b a reference read,
+                                     // the held record's slot; the second word a method table's index (02 R1, R2)
+            interface_make_scalar,   // extended: as interface_make, b a register read, the held scalar
             return_values,           // b registers from a
             step,                    // nothing
             trap,                    // a the trap_t raised
@@ -305,6 +315,7 @@ namespace pyco_script
             built_in,   // through a, unless its built-in writes a register (`built_in_writes`)
             method,     // by its method: through b for `remove`, through b and a for a record's, else through a but
                         // for `contains`
+            d,          // through d: a `mutable` member call's interface slot, its block made its own (006/02 R6)
         };
 
         enum class opcode_t : uint16_t
@@ -353,6 +364,12 @@ namespace pyco_script
             return static_cast<uint8_t>(code);
         }
 
+        // A row's code as a constant of the build (AQ413): where the VM compares an instruction's code with a row's,
+        // `code_of` is folded here, never a loop over `_PAGES` at run time, which release left unfolded in each fixed
+        // method row (a 369-turn loop before its work).
+        template <opcode_t opcode>
+        inline constexpr uint8_t CODE = code_of(opcode);
+
         // The table's evaluation and kind columns name one of core's operations and kinds, or `none`, which is none, as
         // the table's expansions read them: opcode_info()'s and the VM's handlers'.
         namespace _evaluations
@@ -392,6 +409,25 @@ namespace pyco_script
         constexpr uint32_t signature_of(const instruction_t &instruction)
         {
             return instruction.word >> 8;
+        }
+
+        // A member call's member and its signature (plans/006-abstraction 02 R6, the auditor's ruling of 2026-11-23):
+        // the second word is `d` in its low byte, the member's index among its interface's members in the next, and
+        // the member's signature's index, without the receiver, in the upper 16 bits. Every interface's members'
+        // signatures take the signature table's first entries, so each is under MEMBER_SIGNATURES_MAXIMUM unless the
+        // program's interfaces hold more distinct ones, which is a limit at the definition; and an interface holds at
+        // most MEMBERS_MAXIMUM members, the next limit there.
+        constexpr uint32_t MEMBERS_MAXIMUM = 256;
+        constexpr uint32_t MEMBER_SIGNATURES_MAXIMUM = 65536;
+
+        constexpr uint32_t member_of(const instruction_t &instruction)
+        {
+            return (instruction.word >> 8) & 0xFF;
+        }
+
+        constexpr uint32_t member_signature_of(const instruction_t &instruction)
+        {
+            return instruction.word >> 16;
         }
 
         // A memory row's record: the second word's upper 24 bits (plans/005-data 01 R17).
@@ -837,6 +873,12 @@ namespace pyco_script
                 return {.a = true, .b = false, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
             case format_t::function_make_captures:
                 return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
+            case format_t::member_call:
+                // `d` in the low byte, the member above it (006/02 R6).
+                return {.a = true, .b = true, .c = true, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = true};
+            case format_t::interface_make:
+            case format_t::interface_make_scalar:
+                return {.a = true, .b = true, .c = false, .words = 2, .second = UINT32_MAX, .second_is_c = false, .second_is_d = false};
             case format_t::branch_bool:
             case format_t::branch_bool_unless:
             case format_t::switch_table:
@@ -1106,9 +1148,15 @@ namespace pyco_script
             // a result. One record a signature, so two function slots' records are equal exactly when their signatures
             // are.
             function,
+            // An interface value (13, plans/006-abstraction 02 R1, R2, R3): its fields its members, each a member word
+            // (MEMBER_MUTABLE), its `length` word 0; its slot 16 bytes, `interface_slot_t`: its block's address,
+            // counted, then its method table's first entry, written and read together, both 0 in a zero slot. Its
+            // block (`interface_block_t`) is the run's alone, since no constant holds one, and names the type it
+            // holds, so a release reads the block and never a table.
+            interface,
         };
 
-        constexpr uint32_t RECORD_KIND_COUNT = 12;
+        constexpr uint32_t RECORD_KIND_COUNT = 13;
 
         // A record's shape, how its slot is laid out and walked (AQ295). A place that decides by a record's kind beyond
         // the one kind it admits takes its shape, naming the shapes it takes, and this switch names every kind with no
@@ -1123,6 +1171,7 @@ namespace pyco_script
             optional,    // its payload, then its presence
             fixed,       // its element, `length` times in place
             callable,    // a function value: its function's index and its captures' address, counted nowhere
+            pair,        // an interface value: two words, written and read together, the first a counted block's
         };
 
         constexpr record_shape_t record_shape(record_kind_t kind)
@@ -1148,6 +1197,8 @@ namespace pyco_script
                 return record_shape_t::fixed;
             case record_kind_t::function:
                 return record_shape_t::callable;
+            case record_kind_t::interface:
+                return record_shape_t::pair;
             }
             return record_shape_t::fields; // past RECORD_KIND_COUNT, which the verifier refuses (`record_kind`)
         }
@@ -1167,6 +1218,7 @@ namespace pyco_script
             case record_shape_t::word:
             case record_shape_t::view:
             case record_shape_t::callable:
+            case record_shape_t::pair:
                 return false;
             }
             return false;
@@ -1186,6 +1238,7 @@ namespace pyco_script
                 return true;
             case record_shape_t::view:
             case record_shape_t::callable:
+            case record_shape_t::pair: // no constant holds an interface value (18's E1803)
                 return false;
             }
             return false;
@@ -1208,6 +1261,37 @@ namespace pyco_script
             uint8_t *captures; // its captures slot's address, or null for none
         };
         static_assert(sizeof(function_slot_t) == 16 && alignof(function_slot_t) == 8, "a function value's slot is the 16 bytes its record lays out");
+
+        // An interface value's block (13, plans/006-abstraction 02 R1, R2, R7), where its slot's first word points: its
+        // count; the type it holds, a scalar or RECORD_BASE plus a record, as an array header's `element`, so a release
+        // walks the value by the block alone; the release queue's link, free while the block is live and written once
+        // its count reaches 0, its own word so `held` stays readable then; and the held value at
+        // INTERFACE_VALUE_OFFSET, its record's size and alignment (at most 8), never moved after. From the run
+        // allocator alone: no constant holds an interface value, so no block is the program's. A block holding one word
+        // is 24 bytes.
+        struct interface_block_t
+        {
+            uint32_t count;
+            uint32_t held;
+            interface_block_t *next;
+        };
+
+        static_assert(sizeof(interface_block_t) == 16, "an interface value's block header is 16 bytes (02 R1)");
+        constexpr uint32_t INTERFACE_VALUE_OFFSET = 16;
+        // An interface record's member word (02 R3): its signature's index, without the receiver, and this bit where
+        // the member is `mutable`.
+        constexpr uint32_t MEMBER_MUTABLE = 1u << 31;
+
+        // An interface value's slot (02 R1): its block's address, counted, then its method table's first entry, written
+        // and read together by every row that moves one; a zero slot is both words 0, its block passed over by a
+        // retain, a release and a trap's walk, its table tested by a member call (`empty_interface`).
+        struct interface_slot_t
+        {
+            interface_block_t *block;
+            const uint32_t *table;
+        };
+
+        static_assert(sizeof(interface_slot_t) == 16 && alignof(interface_slot_t) == 8, "an interface value's slot is the 16 bytes its record lays out");
 
         // A string's header (plans/005-data 05 R1), where its word points: then its bytes, valid UTF-8. A count of
         // STRING_PROGRAMS is the program's, in its block, which no copy changes; any other is the run's, from the
@@ -1471,9 +1555,9 @@ namespace pyco_script
         // records and their fields, the functions' slots, and the struct constants' directory and bytes (plans/005-data
         // 01 R17), the strings' directory and headers (plans/005-data 05 R1), the text forms, their children, their
         // formats and their names (05 R25, R27), the arrays' directory and bytes (plans/005-data 06 R1), the struct
-        // constants' references (06 R36), the maps' directory and bytes (07 R15), and the signatures and their slots
-        // (plans/006-abstraction 01 R3).
-        constexpr uint32_t SECTION_COUNT = 29;
+        // constants' references (06 R36), the maps' directory and bytes (07 R15), the signatures and their slots
+        // (plans/006-abstraction 01 R3), and the method tables and their functions (plans/006-abstraction 02 R3).
+        constexpr uint32_t SECTION_COUNT = 31;
 
         // Where a block's sections go: each section's offset and size in bytes, and the block's.
         struct block_layout_t
@@ -1584,6 +1668,16 @@ namespace pyco_script
         // place: what a call's checks read of a callee, its parameters' and results' types, its modes, its write-backs'
         // count and a slot for each address parameter, in parameter order, as a function's non-memory slots are.
         uint32_t signature_count(const program_t *program);
+        // A method table (plans/006-abstraction 02 R3), read in place: its interface's record, the type it is for, and
+        // a function's index for each of the interface's members, in order.
+        struct method_table_t
+        {
+            uint32_t interface;
+            uint32_t held;
+            core::view_t<const uint32_t> functions;
+        };
+        uint32_t method_table_count(const program_t *program);
+        method_table_t method_table(const program_t *program, uint32_t index);
         signature_t signature(const program_t *program, uint32_t index);
         uint32_t record_count(const program_t *program);
         record_t record(const program_t *program, uint32_t index);
@@ -1731,6 +1825,11 @@ namespace pyco_script
             core::array_t<uint32_t> _signature_chain;            // each signature's next of its hash, or UINT32_MAX
             core::hash_map_t<uint64_t, uint32_t> _signature_pool; // a hash's first signature
             core::hash_map_t<uint32_t, uint32_t> _function_records; // each signature's function record
+            // The method tables (plans/006-abstraction 02 R3): three words each (block.h), their functions in
+            // `method_table_functions`; one for each pair of a held type and an interface, in first-use order.
+            core::array_t<uint32_t> method_tables;
+            core::array_t<uint32_t> method_table_functions;
+            core::hash_map_t<uint64_t, uint32_t> _method_table_pool; // a pair's table, by held type << 32 | interface
             core::hash_map_t<uint64_t, uint32_t> _pool;        // the open function's constants, by bits, to their index
             core::hash_map_t<uint64_t, uint32_t> _memory_pool; // the struct constants, by their bytes' and record's hash
             core::hash_map_t<uint64_t, uint32_t> _string_pool; // the strings, by their bytes' hash
@@ -1779,6 +1878,18 @@ namespace pyco_script
         [[nodiscard]] built_t add_signature(builder_t *builder, const signature_t &signature, uint32_t *index);
         // The function record of a signature added (R1, R3): one for each signature, made at its first asking.
         [[nodiscard]] built_t add_function_record(builder_t *builder, uint32_t signature, uint32_t *index);
+        // An interface's record (plans/006-abstraction 02 R3): a member word each, in source order, its signature's
+        // index without the receiver, MEMBER_MUTABLE set where the member is `mutable`. Not interned: two interfaces of
+        // the same members are two types (13).
+        [[nodiscard]] built_t add_interface_record(builder_t *builder, core::view_t<const uint32_t> members, uint32_t *index);
+        // Sets an interface record's member word (R3): its signature's index, MEMBER_MUTABLE set where the member is
+        // `mutable`. So a record is made before its members' signatures, which may name it (`merge(other shape)
+        // shape`), its words zero until each is set.
+        void set_interface_member(builder_t *builder, uint32_t record, uint32_t member, uint32_t word);
+        // The method table of `held` (a scalar or RECORD_BASE plus a record) seen as the interface `record` (R3): a
+        // function's index for each of its members, in order, each taking the held value's address first. One for each
+        // pair, made at its first asking; `functions` is read only then. Limited past RECORDS_MAXIMUM tables.
+        [[nodiscard]] built_t add_method_table(builder_t *builder, uint32_t record, uint32_t held, core::view_t<const uint32_t> functions, uint32_t *index);
         // Sets an array record's element (06 R25): a scalar type or RECORD_BASE plus any record's index, a later one
         // included, so a type that holds an array of itself names its record through an array record made before it.
         void set_array_element(builder_t *builder, uint32_t record, uint32_t element);
@@ -1960,7 +2071,8 @@ namespace pyco_script
             string,
             array,
             walked,
-            map, // a map's word, released by its header (005/07)
+            map,       // a map's word, released by its header (005/07)
+            interface, // an interface slot's block word, the slot's first, released by its block (006/02 R1, R7)
         };
 
         // A fixed array record's shape, as the run reads it at every element (005/06-2b-b, AQ187, as R27 (A) gave a

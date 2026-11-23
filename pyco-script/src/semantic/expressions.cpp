@@ -124,6 +124,157 @@ namespace pyco_script
 
         // ---- adaptation ---------------------------------------------------------------------------------------------
 
+        // A member's signature written as its interface has it, `mutable ` first where it is (E1301's notes).
+        static bool _append_member(_checker_t *checker, core::string_builder_t *out, symbol_t member)
+        {
+            const symbol_row_t &row = _row(checker, member);
+            return ((row.flags & SYMBOL_MUTABLE) == 0 || core::append(out, core::text("mutable "))) && append_type_name(out, &checker->model->types, row.type);
+        }
+
+        // A method's signature without its receiver, as a member would be written, `mutable ` first where it is.
+        static bool _append_method(_checker_t *checker, core::string_builder_t *out, symbol_t method)
+        {
+            type_table_t *types = &checker->model->types;
+            type_t signature = _row(checker, method).type;
+            core::array_t<type_t> parameters = {.allocator = checker->allocator};
+            core::array_t<parameter_mode_t> modes = {.allocator = checker->allocator};
+            bool kept = true;
+            for (uint32_t index = 1; index < parameter_count(types, signature) && kept; index++)
+            {
+                kept = core::push(&parameters, parameter_type(types, signature, index)) && core::push(&modes, parameter_mode(types, signature, index));
+            }
+            type_t tail = TYPE_ERROR;
+            kept = kept && intern_signature(types, {.data = parameters.data, .count = parameters.count}, {.data = modes.data, .count = modes.count}, result_type(types, signature), &tail);
+            core::destroy(&parameters);
+            core::destroy(&modes);
+            return kept && ((_row(checker, method).flags & SYMBOL_MUTABLE) == 0 || core::append(out, core::text("mutable "))) && append_type_name(out, types, tail);
+        }
+
+        // Whether a method meets a member (13, plans/006-abstraction 02 R8): its parameters after the receiver the
+        // member's, each by type and mode, the same result, and `mutable` exactly where the member is.
+        static bool _meets(_checker_t *checker, symbol_t method, symbol_t member)
+        {
+            const type_table_t *types = &checker->model->types;
+            const symbol_row_t &own = _row(checker, method);
+            const symbol_row_t &wanted = _row(checker, member);
+            if ((own.flags & SYMBOL_MUTABLE) != (wanted.flags & SYMBOL_MUTABLE) || parameter_count(types, own.type) != parameter_count(types, wanted.type) + 1 ||
+                !same(result_type(types, own.type), result_type(types, wanted.type)))
+            {
+                return false;
+            }
+            for (uint32_t index = 0; index < parameter_count(types, wanted.type); index++)
+            {
+                if (!same(parameter_type(types, own.type, index + 1), parameter_type(types, wanted.type, index)) || parameter_mode(types, own.type, index + 1) != parameter_mode(types, wanted.type, index))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // Whether satisfaction is judged for a type yet: a struct's, an enum's and a distinct type's over one, whose
+        // methods are all a script's. A built-in type's methods are R16's table, built later in 02-2; until then its
+        // conversion is unbuilt, so no E1301 is a false one.
+        static bool _judged(const type_table_t *types, type_t given)
+        {
+            type_t base = is_distinct(types, given) ? representation(types, given) : given;
+            return is_structure(types, base) || is_enumeration(types, base);
+        }
+
+        // Each member of `target` the type's visible methods do not meet (13, 17 "Modules together"), one E1301 at the
+        // value labelled with its type, a note for each: missing, different (both signatures), or not exported. True
+        // when it satisfies. A member or a method in error is met quietly, its error reported where it is.
+        static bool _satisfies(_checker_t *checker, const _context_t &context, source::range_t range, type_t given, type_t target)
+        {
+            const type_table_t *types = &checker->model->types;
+            uint32_t definition = interface_symbol(types, target);
+            uint32_t members = _row(checker, {definition}).field_count;
+            bool reported = false;
+            for (uint32_t member = definition + 1; member <= definition + members && !checker->refused; member++)
+            {
+                const symbol_row_t &wanted = _row(checker, {member});
+                symbol_t method = _type_member(checker, given, wanted.name);
+                method = method._value != 0 && _row(checker, method).kind == symbol_kind_t::method ? method : symbol_t{0};
+                if ((wanted.flags & SYMBOL_ERRONEOUS) || (method._value != 0 && (_row(checker, method).flags & SYMBOL_ERRONEOUS)))
+                {
+                    continue;
+                }
+                bool visible = method._value != 0 && (_row(checker, method).module == context.module || (_row(checker, method).flags & SYMBOL_EXPORTED));
+                if (visible && _meets(checker, method, {member}))
+                {
+                    continue;
+                }
+                if (!reported)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e1301, range);
+                    core::string_builder_t *label = _scratch(checker);
+                    if (!core::append(label, core::text("this is `")) || !append_type_name(label, types, given) || !core::append(label, core::text("`, which does not satisfy `")) ||
+                        !append_type_name(label, types, target) || !core::append(label, core::text("`")))
+                    {
+                        _refused(checker);
+                    }
+                    diagnostics::label(checker->diagnostics, range, core::view(label));
+                    reported = true;
+                }
+                core::string_builder_t *note = _scratch(checker);
+                core::string_view_t name = core::text_of(checker->interner, wanted.name);
+                bool written = core::append(note, core::text("`"));
+                if (method._value == 0)
+                {
+                    written = written && append_type_name(note, types, given) && core::append(note, core::text("` has no method `")) && core::append(note, name) &&
+                              core::append(note, core::text("`, which is `")) && _append_member(checker, note, {member}) && core::append(note, core::text("`"));
+                }
+                else if (!visible)
+                {
+                    written = written && append_type_name(note, types, given) && core::append(note, core::text(".")) && core::append(note, name) && core::append(note, core::text("` exists but is not exported"));
+                }
+                else
+                {
+                    written = written && append_type_name(note, types, given) && core::append(note, core::text(".")) && core::append(note, name) && core::append(note, core::text("` is `")) &&
+                              _append_method(checker, note, method) && core::append(note, core::text("`, and the member is `")) && _append_member(checker, note, {member}) && core::append(note, core::text("`"));
+                }
+                if (!written)
+                {
+                    _refused(checker);
+                }
+                diagnostics::note(checker->diagnostics, core::view(note));
+            }
+            return !reported;
+        }
+
+        // A value where an interface is expected, of another type: the conversion (13). Satisfaction is judged where
+        // the type's methods are a script's (E1301, `failed`); the conversion itself is built from 02-2 on, so until
+        // then it is unbuilt, and the value is in error with nothing reported, so no code a valid program does not
+        // have follows from it (plans/006-abstraction 02). True when it was either.
+        static bool _unbuilt_conversion(_checker_t *checker, const _context_t &context, source::range_t range, _operand_t *operand, type_t target)
+        {
+            const type_table_t *types = &checker->model->types;
+            if (!is_interface(types, target) || same(operand->type, TYPE_ERROR) || same(operand->type, target))
+            {
+                return false;
+            }
+            if (_judged(types, operand->type) && !_satisfies(checker, context, range, operand->type, target))
+            {
+                *operand = ERROR_OPERAND;
+                return true;
+            }
+            _unbuilt(checker, feature_t::interfaces, context.file, range);
+            // The methods a member is satisfied by are used by the conversion, as its table will call them, so none is
+            // W0203's.
+            uint32_t definition = interface_symbol(types, target);
+            uint32_t members = _row(checker, {definition}).field_count;
+            for (uint32_t member = definition + 1; member <= definition + members; member++)
+            {
+                symbol_t method = _type_member(checker, operand->type, _row(checker, {member}).name);
+                if (method._value != 0 && _row(checker, method).kind == symbol_kind_t::method)
+                {
+                    _use(checker, method);
+                }
+            }
+            *operand = ERROR_OPERAND;
+            return true;
+        }
+
         // A `T` where a `?T` is expected (08, 005/04 R2): wrapped once, never twice, an untyped constant taking `T`
         // first, so an `int` for a `??int` is left as it is, for the caller's E0316. A constant's wrapping is a
         // constant, its value then its presence (R8).
@@ -131,6 +282,10 @@ namespace pyco_script
         {
             const type_table_t *types = &checker->model->types;
             type_t value = optional_value(types, target);
+            if (!is_optional(types, operand->type) && _unbuilt_conversion(checker, context, range, operand, value))
+            {
+                return _adapted_t::failed;
+            }
             bool untyped = is_untyped(types, operand->type);
             if (!(untyped && !is_optional(types, value)) && !same(operand->type, value))
             {
@@ -168,6 +323,10 @@ namespace pyco_script
             {
                 return _adapted_t::mismatch;
             }
+            if (!is_optional(types, operand->type) && !is_result(types, operand->type) && _unbuilt_conversion(checker, context, range, operand, success))
+            {
+                return _adapted_t::failed;
+            }
             bool untyped = is_untyped(types, operand->type);
             if (!(untyped && !is_optional(types, success) && !is_result(types, success)) && !same(operand->type, success))
             {
@@ -195,6 +354,10 @@ namespace pyco_script
 
         _adapted_t _adapt(_checker_t *checker, const _context_t &context, uint32_t node, source::range_t range, _operand_t *operand, type_t target)
         {
+            if (_unbuilt_conversion(checker, context, range, operand, target))
+            {
+                return _adapted_t::failed;
+            }
             if (is_optional(&checker->model->types, target) && !same(operand->type, TYPE_ERROR) && !same(operand->type, target))
             {
                 return _wrap(checker, context, node, range, operand, target);
@@ -395,6 +558,12 @@ namespace pyco_script
             case symbol_kind_t::field: // in a namespace of its own, which only a selector or a literal reaches
             case symbol_kind_t::method:
             case symbol_kind_t::enum_case:
+            case symbol_kind_t::member:
+                return ERROR_OPERAND;
+            case symbol_kind_t::interface_type:
+                // An interface has no default value (006's U1, plans/006-abstraction 02 R9), so E0607 has no fix to
+                // write.
+                diagnostics::report(checker->diagnostics, code_t::e0607, range);
                 return ERROR_OPERAND;
             case symbol_kind_t::unsupported_built_in:
                 _unsupported(checker, row.feature, context.file, range);
@@ -2153,6 +2322,10 @@ namespace pyco_script
                     _built_in_type_used(checker, context, row, range);
                     type = row.type;
                 }
+                else if (row.kind == symbol_kind_t::interface_type)
+                {
+                    type = row.type; // its own type, interned where it is defined (13)
+                }
                 else if (row.kind == symbol_kind_t::alias || row.kind == symbol_kind_t::distinct_type)
                 {
                     type = _definition_type_walked(checker, symbol); // an alias is its target's handle (005/02 R5); its lengths' constants first (R34)
@@ -2223,7 +2396,7 @@ namespace pyco_script
                     _record_resolution(context, syntax::child(context.tree, node, 1), resolution_t::export_name);
                     _use(checker, reached);
                     const symbol_row_t &exported = _row(checker, reached);
-                    if (exported.kind == symbol_kind_t::structure && !(exported.flags & SYMBOL_ERRONEOUS))
+                    if ((exported.kind == symbol_kind_t::structure || exported.kind == symbol_kind_t::interface_type) && !(exported.flags & SYMBOL_ERRONEOUS))
                     {
                         type = exported.type;
                     }

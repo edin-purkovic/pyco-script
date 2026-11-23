@@ -66,6 +66,20 @@ static instruction_t _sample(opcode_t opcode)
         instruction.b = 7;
         instruction.word = 0x7FFFFFFF;
         break;
+    case format_t::member_call:
+        // `d` in the low byte, the member in the next, the signature above them (006/02 R6).
+        instruction.a = 11;
+        instruction.b = 0x34;
+        instruction.c = 0x12;
+        instruction.d = 0xFE;
+        instruction.word = 0xFFFF7F00;
+        break;
+    case format_t::interface_make:
+    case format_t::interface_make_scalar:
+        instruction.a = 200;
+        instruction.b = 7;
+        instruction.word = 0x00FFFFFF;
+        break;
     case format_t::branch_bool:
     case format_t::branch_bool_unless:
     case format_t::switch_table:
@@ -348,10 +362,13 @@ static _layout_t _layout(opcode_t opcode)
     case format_t::branch_short:
     case format_t::call:
     case format_t::call_function:
+    case format_t::member_call:
         return {true, true, true, 2, UINT32_MAX};
     case format_t::function_make:
         return {true, false, false, 2, UINT32_MAX};
     case format_t::function_make_captures:
+    case format_t::interface_make:
+    case format_t::interface_make_scalar:
         return {true, true, false, 2, UINT32_MAX};
     case format_t::branch_bool:
     case format_t::branch_bool_unless:
@@ -392,7 +409,7 @@ static _layout_t _layout(opcode_t opcode)
     case format_t::string_compare:
         return {true, true, false, 2, 0xFFFF}; // c the low byte, the condition above it
     case format_t::string_slice:
-        return {true, true, false, 2, 0x1FFFF}; // two registers, then the `..=` bit
+        return {true, true, false, 2, 0x3FFFF}; // two registers, the `..=` bit, then the unsigned bit (R24; AQ421)
     case format_t::string_call:
         return {true, true, false, 2, UINT32_MAX}; // the built-in, then what it reads (R27)
     case format_t::trap_message:
@@ -408,7 +425,7 @@ static _layout_t _layout(opcode_t opcode)
     case format_t::array_pop:
         return {true, true, true, 1, 0}; // `c` the element's type
     case format_t::array_slice:
-        return {true, true, false, 2, 0x1FFFF}; // two registers, then the `..=` bit
+        return {true, true, false, 2, 0x3FFFF}; // two registers, the `..=` bit, then the unsigned bit (R24; AQ421)
     case format_t::array_record_at:
     case format_t::array_record_put:
     case format_t::array_split:
@@ -446,6 +463,32 @@ static _layout_t _layout(opcode_t opcode)
         return {true, true, true, 2, UINT32_MAX}; // the map's record above a scalar part's type or 0 (005/07)
     }
     return {};
+}
+
+// AQ421: this file's layout, which an_instruction_has_one_encoding draws words against, is the library's own
+// (bytecode.h `_fields`), row by row and word by word, with no seed: its `a`, `b` and `c`, its count of words, and
+// every bit of the second word a field holds, the low byte `c` or `d` takes there included. A row that differs is
+// named, so a layout drifted from the library fails at once, not at the draw that sets the drifted bit (R24's unsigned
+// bit stood 0x1FFFF here for array_slice and string_slice).
+void the_layout_is_the_librarys(test::context_t *context)
+{
+    uint32_t differ = 0;
+    for (uint32_t index = 0; index < bytecode::opcode_count(); index++)
+    {
+        opcode_t opcode = static_cast<opcode_t>(index);
+        const bytecode::opcode_info_t &info = bytecode::opcode_info(opcode);
+        const bytecode::_fields_t fields = bytecode::_fields(info.format, info.page);
+        const _layout_t layout = _layout(opcode);
+        uint32_t second = fields.second | (fields.second_is_c || fields.second_is_d ? 0xFFu : 0u);
+        bool same = layout.a == fields.a && layout.b == fields.b && layout.c == fields.c && layout.words == fields.words && (layout.words == 1 || layout.second == second);
+        if (!same)
+        {
+            printf("%.*s: this file's layout (a %u, b %u, c %u, %u words, second 0x%x), the library's (a %u, b %u, c %u, %u words, second 0x%x)\n", static_cast<int>(info.name.length), info.name.data,
+                   layout.a, layout.b, layout.c, layout.words, layout.second, fields.a, fields.b, fields.c, fields.words, second);
+            differ++;
+        }
+    }
+    PYCO_SCRIPT_CHECK_EQUAL(context, differ, 0u);
 }
 
 void an_instruction_has_one_encoding(test::context_t *context)
@@ -563,6 +606,13 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         {{.opcode = opcode_t::call_function, .a = 4, .b = 2, .c = 1, .d = 6, .word = 0}, "456", "4", 4},
         {{.opcode = opcode_t::function_make, .a = 1, .b = 0, .c = 0, .d = 0, .word = 3}, "1", "", -1},
         {{.opcode = opcode_t::function_make_captures, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3}, "12", "", -1},
+        // A member call (006/02 R6): its arguments past the receiver's register a, which the row writes, then `d`,
+        // read; its results written; its window clobbered from `a`. An interface value's makes read both references,
+        // or the slot's and the scalar.
+        {{.opcode = opcode_t::member_call, .a = 4, .b = 3, .c = 1, .d = 8, .word = 0}, "568", "4", 4},
+        {{.opcode = opcode_t::member_call_mutable, .a = 4, .b = 1, .c = 0, .d = 2, .word = 0}, "2", "", 4},
+        {{.opcode = opcode_t::interface_make, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3}, "12", "", -1},
+        {{.opcode = opcode_t::interface_make_scalar, .a = 1, .b = 2, .c = 0, .d = 0, .word = 3}, "12", "", -1},
         {{.opcode = opcode_t::return_values, .a = 2, .b = 3, .c = 0, .d = 0, .word = 0}, "234", "", -1},
         {{.opcode = opcode_t::step, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0}, "", "", -1},
         {{.opcode = opcode_t::trap, .a = 3, .b = 0, .c = 0, .d = 0, .word = 0}, "", "", -1},
@@ -713,7 +763,7 @@ void each_format_names_the_registers_it_reads_and_writes(test::context_t *contex
         format_t format = bytecode::opcode_info(opcode).format;
         // A call's and a return's registers are by their counts, an `array_call`'s by its method and a fixed method's,
         // a map's and a vector's by its row: each held by its own rows above.
-        if (format == format_t::extended || format == format_t::call || format == format_t::call_function || format == format_t::return_values || format == format_t::array_call || format == format_t::fixed_method || format == format_t::map_at ||
+        if (format == format_t::extended || format == format_t::call || format == format_t::call_function || format == format_t::member_call || format == format_t::return_values || format == format_t::array_call || format == format_t::fixed_method || format == format_t::map_at ||
             format == format_t::map_method || format == format_t::vector || format == format_t::math_call)
         {
             continue;

@@ -35,7 +35,7 @@ namespace pyco_script
         {
             for (uint32_t access = 0; access < row.access_count; access++)
             {
-                if (ir::touch_of(state->ir, row, access) == ir::touch_t::copies)
+                if (ir::touch_of(state->ir, state->function, row, access) == ir::touch_t::copies)
                 {
                     return true;
                 }
@@ -66,14 +66,14 @@ namespace pyco_script
             return true;
         }
 
-        // The other way (AQ214): an IR instruction one of whose accesses copies, but a call, direct or through a
-        // function value (its struct arguments by their modes, 006/01 R14), emits a row that retains or moves, or no
-        // row at all (a copy codegen elides).
+        // The other way (AQ214): an IR instruction one of whose accesses copies, but a call, direct, through a function
+        // value or a member (its struct arguments by their modes, 006/01 R14, 006/02 R12), emits a row that retains or
+        // moves, or no row at all (a copy codegen elides).
         static bool _emitted_as_its_form(_function_state_t *state, uint32_t instruction)
         {
             const ir::instruction_t &row = _instruction(state, instruction);
             ir::form_t form = ir::operation_info(row.opcode).form;
-            if (state->emitting_rows == 0 || state->emitting_kept > 0 || form == ir::form_t::call || form == ir::form_t::call_indirect || !_copies(state, row))
+            if (state->emitting_rows == 0 || state->emitting_kept > 0 || form == ir::form_t::call || form == ir::form_t::call_indirect || form == ir::form_t::member_call || !_copies(state, row))
             {
                 return true;
             }
@@ -528,10 +528,18 @@ namespace pyco_script
             {
                 return state->access_feeds.data[row.first_access];
             }
-            const ir::signature_t &signature = indirect ? ir->signatures.data[row.immediate] : ir->functions.data[row.immediate].signature;
+            // A member call (006/02 R6): its interface value's reference first, in the receiver's register, which the
+            // call reads before it writes the receiver there; its arguments after it.
+            bool member = ir::operation_info(row.opcode).form == ir::form_t::member_call;
+            if (member && place == 0)
+            {
+                return state->access_feeds.data[row.first_access];
+            }
+            place -= member ? 1 : 0;
+            const ir::signature_t &signature = ir::call_signature(ir, state->function, row);
             const ir::type_t *types = ir->types.data + signature.first_type;
             uint32_t scalar = 0;
-            uint32_t structure = indirect ? 1 : 0;
+            uint32_t structure = indirect || member ? 1 : 0;
             for (uint32_t index = 0; index < signature.parameter_count; index++)
             {
                 bool is_structure = ir::is_structure(types[index]);
@@ -586,13 +594,35 @@ namespace pyco_script
                 call = {.opcode = bytecode::opcode_t::call_function, .a = static_cast<uint8_t>(window), .b = static_cast<uint8_t>(arguments - 1), .c = static_cast<uint8_t>(row.result_count),
                         .d = static_cast<uint8_t>(window + arguments - 1), .word = signature << 8};
             }
+            if (ir::operation_info(row.opcode).form == ir::form_t::member_call)
+            {
+                // `member_call` (006/02 R6): its interface value's reference in `d`, the window's first register, which
+                // the receiver takes; the member and its signature above `d`, the signature interned first, so it is
+                // under 2^16 (`_intern_interfaces`).
+                uint32_t signature = 0;
+                if (!_bytecode_signature(state, ir::interface_member(state->ir, ir::access_type(state->ir, state->function, state->function->accesses.data[row.first_access], &signature), row.immediate).signature, &signature))
+                {
+                    state->refused = !state->records_past;
+                    return false;
+                }
+                PYCO_SCRIPT_ASSERT(signature < bytecode::MEMBER_SIGNATURES_MAXIMUM && row.immediate < bytecode::MEMBERS_MAXIMUM, "a member call's signature and member within its word");
+                call = {.opcode = row.opcode == ir::opcode_t::member_call_mutable ? bytecode::opcode_t::member_call_mutable : bytecode::opcode_t::member_call, .a = static_cast<uint8_t>(window),
+                        .b = static_cast<uint8_t>(arguments), .c = static_cast<uint8_t>(row.result_count), .d = static_cast<uint8_t>(window), .word = row.immediate << 8 | signature << 16};
+            }
             if (!_put(state, call, row.range))
             {
                 return false;
             }
-            for (uint32_t slot = 0; slot < arguments; slot++)
+            // A member call's interface value, at the window's first place, read after its arguments, as the table's
+            // registers list it (006/02 R6).
+            uint32_t first_read = ir::operation_info(row.opcode).form == ir::form_t::member_call ? 1 : 0;
+            for (uint32_t slot = first_read; slot < arguments; slot++)
             {
                 _read(state, window + slot, _argument(state, row, slot));
+            }
+            if (first_read == 1)
+            {
+                _read(state, window, _argument(state, row, 0));
             }
             state->notes.data[state->notes.count - 1].clobber = window;
             for (uint32_t result = 0; result < row.result_count; result++)
@@ -981,6 +1011,31 @@ namespace pyco_script
             {
                 _read(state, emitted.b, held);
             }
+            return !state->refused;
+        }
+
+        // An interface value's make (006/02 R1, R2): its slot's reference in `a`; the held struct's reference in `b`
+        // for `interface_make`, or the held scalar's register for `interface_make_scalar`; its method table, made at
+        // its first make, in the second word.
+        static bool _interface_make(_function_state_t *state, const ir::instruction_t &row)
+        {
+            uint32_t table = 0;
+            if (!_method_table(state, row.immediate, &table))
+            {
+                state->refused = !state->records_past && !state->faulted;
+                return false;
+            }
+            uint32_t value = state->access_feeds.data[row.first_access];
+            bool scalar = row.opcode == ir::opcode_t::interface_make_value;
+            // A held scalar by its feed, a constant's the register allocation loaded it into.
+            uint32_t held = scalar ? state->feeds.data[row.first_operand] : state->access_feeds.data[row.first_access + 1];
+            bytecode::instruction_t emitted = {.opcode = scalar ? bytecode::opcode_t::interface_make_scalar : bytecode::opcode_t::interface_make, .a = _register(state, value), .b = _register(state, held), .c = 0, .d = 0, .word = table};
+            if (!_put(state, emitted, row.range))
+            {
+                return false;
+            }
+            _read(state, emitted.a, value);
+            _read(state, emitted.b, held);
             return !state->refused;
         }
 
@@ -1567,6 +1622,10 @@ namespace pyco_script
                 PYCO_SCRIPT_UNUSED(offset);
                 PYCO_SCRIPT_UNUSED(emitted);
                 return _function_make(state, row);
+            case ir::form_t::interface_make:
+                PYCO_SCRIPT_UNUSED(offset);
+                PYCO_SCRIPT_UNUSED(emitted);
+                return _interface_make(state, row);
             case ir::form_t::vector_call:
                 PYCO_SCRIPT_UNUSED(offset);
                 PYCO_SCRIPT_UNUSED(emitted);

@@ -149,6 +149,11 @@ namespace pyco_script
             return _intern(table, type_kind_t::distinct, {.data = operands, .count = 2}, distinct) && _name(table, *distinct, name);
         }
 
+        bool intern_interface(type_table_t *table, uint32_t symbol, core::string_view_t name, type_t *interface_type)
+        {
+            return _intern(table, type_kind_t::interface, {.data = &symbol, .count = 1}, interface_type) && _name(table, *interface_type, name);
+        }
+
         bool intern_enumeration(type_table_t *table, uint32_t symbol, type_t underlying, core::string_view_t name, type_t *enumeration)
         {
             const uint32_t operands[] = {symbol, underlying._value};
@@ -401,6 +406,17 @@ namespace pyco_script
         bool is_structure(const type_table_t *table, type_t type)
         {
             return type._value >= BUILT_IN_TYPE_COUNT && kind_of(table, type) == type_kind_t::structure;
+        }
+
+        uint32_t interface_symbol(const type_table_t *table, type_t interface_type)
+        {
+            PYCO_SCRIPT_ASSERT(kind_of(table, interface_type) == type_kind_t::interface, "an interface");
+            return _operand(table, interface_type, 0);
+        }
+
+        bool is_interface(const type_table_t *table, type_t type)
+        {
+            return type._value >= BUILT_IN_TYPE_COUNT && kind_of(table, type) == type_kind_t::interface;
         }
 
         bool is_distinct(const type_table_t *table, type_t type)
@@ -674,6 +690,7 @@ namespace pyco_script
             case type_kind_t::vector:
             case type_kind_t::quaternion:
             case type_kind_t::matrix:
+            case type_kind_t::interface:
                 return 0;
             }
             return 0;
@@ -730,6 +747,7 @@ namespace pyco_script
             case type_kind_t::vector:
             case type_kind_t::quaternion:
             case type_kind_t::matrix:
+            case type_kind_t::interface:
                 return {};
             }
             return {};
@@ -769,7 +787,7 @@ namespace pyco_script
                 }
                 return written && core::append(out, core::text(")"));
             }
-            if (kind == type_kind_t::structure || kind == type_kind_t::distinct || kind == type_kind_t::enumeration)
+            if (kind == type_kind_t::structure || kind == type_kind_t::distinct || kind == type_kind_t::enumeration || kind == type_kind_t::interface)
             {
                 return core::append(out, core::at(&table->names, type._value));
             }

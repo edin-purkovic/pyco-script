@@ -15,6 +15,8 @@ static const test::case_t CASES[] = {
     {"every_row_runs_as_the_evaluator_runs_it", every_row_runs_as_the_evaluator_runs_it},
     {"struct_programs_run_as_the_evaluator_runs_them", struct_programs_run_as_the_evaluator_runs_them},
     {"function_programs_run_as_the_evaluator_runs_them", function_programs_run_as_the_evaluator_runs_them},
+    {"interface_programs_run_as_the_evaluator_runs_them", interface_programs_run_as_the_evaluator_runs_them},
+    {"a_released_block_releases_what_it_holds", a_released_block_releases_what_it_holds},
     {"sort_by_programs_run_as_the_evaluator_runs_them", sort_by_programs_run_as_the_evaluator_runs_them},
     {"enum_programs_run_as_the_evaluator_runs_them", enum_programs_run_as_the_evaluator_runs_them},
     {"optional_programs_run_as_the_evaluator_runs_them", optional_programs_run_as_the_evaluator_runs_them},

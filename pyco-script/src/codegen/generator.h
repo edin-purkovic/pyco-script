@@ -345,6 +345,9 @@ namespace pyco_script
             core::array_t<uint32_t> text_stack;
             core::array_t<uint64_t> text_fills; // an array form (high) whose element's form (low, an IR text type) comes later (06 R25)
             core::array_t<bytecode::text_child_input_t> text_children;
+            // The program's method tables in bytecode (plans/006-abstraction 02 R3), each made once, at its first make.
+            core::array_t<uint32_t> method_tables; // an IR method table's bytecode table, or _NONE
+            core::array_t<uint32_t> table_functions;
 
             // The check's scratch.
             core::array_t<bytecode::instruction_t> decoded;
@@ -404,6 +407,14 @@ namespace pyco_script
         // for each struct parameter and result, by their records, interned by the builder. False when the builder
         // refused, or past its limit (`records_past`).
         [[nodiscard]] bool _bytecode_signature(_function_state_t *state, uint32_t index, uint32_t *signature);
+        // Every interface's record, then every member's signature, in the interfaces' order and each one's member
+        // order, before any function's or call's (plans/006-abstraction 02, the member call's encoding), so the
+        // member call's 16 bits bound the distinct member signatures alone. False when the builder refused, past a
+        // limit (`records_past`), or a signature past the member call's figure (`faulted`).
+        [[nodiscard]] bool _intern_interfaces(_function_state_t *state);
+        // The bytecode table of the IR's method table at `index`, made at its first asking (R3). False as
+        // `_intern_interfaces` is.
+        [[nodiscard]] bool _method_table(_function_state_t *state, uint32_t index, uint32_t *table);
 
         // ---- allocation (allocation.cpp) ----------------------------------------------------------------------------
 

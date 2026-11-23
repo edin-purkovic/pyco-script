@@ -558,7 +558,8 @@ namespace pyco_script
                         type = _lowered(model, ir, semantic::span_element(types, row.checker_type)); // its element
                         break;
                     case structure_kind_t::function:
-                        break; // no fields (006/01 R1)
+                    case structure_kind_t::interface:
+                        break; // no fields (006/01 R1, 006/02 R1)
                     case structure_kind_t::vector:
                         type = _lowered(model, ir, semantic::vector_component(types, row.checker_type)); // a component
                         break;
@@ -585,10 +586,12 @@ namespace pyco_script
                     structure_t &row = ir->structures.data[current];
                     uint32_t leaves = 0;
                     uint32_t waiting = UINT32_MAX;
-                    bool strings = row.kind == structure_kind_t::string || row.kind == structure_kind_t::array || row.kind == structure_kind_t::map;
+                    // An interface's block is counted, as a string's bytes are, so its writes count (006/02 R2).
+                    bool strings = row.kind == structure_kind_t::string || row.kind == structure_kind_t::array || row.kind == structure_kind_t::map || row.kind == structure_kind_t::interface;
                     bool arrays = row.kind == structure_kind_t::array;
                     bool maps = row.kind == structure_kind_t::map;
-                    bool array_row = row.kind == structure_kind_t::array || row.kind == structure_kind_t::map || row.kind == structure_kind_t::span || row.kind == structure_kind_t::function;
+                    bool array_row = row.kind == structure_kind_t::array || row.kind == structure_kind_t::map || row.kind == structure_kind_t::span || row.kind == structure_kind_t::function ||
+                                     row.kind == structure_kind_t::interface;
                     // An array's one field, its element, is elsewhere, as a map's key and value are (005/07): the row
                     // waits on nothing and reads nothing of them, so a type that holds an array of itself (06 R25) is
                     // counted and laid out in one pass, the array a word one level deep. (AQ170: waiting on the
@@ -615,8 +618,8 @@ namespace pyco_script
                     // A string's, an array's and a map's one word; a fixed array's its elements' leaves, `length` of
                     // its one field's.
                     // A span's two, its address and its length (R23); a function value's two, its function's index and
-                    // its captures' place (006/01 R1).
-                    row.leaves = row.kind == structure_kind_t::span || row.kind == structure_kind_t::function ? 2 : row.kind == structure_kind_t::string || array_row ? 1 : (row.kind == structure_kind_t::fixed ? leaves * row.length : leaves);
+                    // its captures' place (006/01 R1); an interface value's two, its block and its table (006/02 R1).
+                    row.leaves = row.kind == structure_kind_t::span || row.kind == structure_kind_t::function || row.kind == structure_kind_t::interface ? 2 : row.kind == structure_kind_t::string || array_row ? 1 : (row.kind == structure_kind_t::fixed ? leaves * row.length : leaves);
                     row.strings = strings;
                     row.arrays = arrays;
                     row.maps = maps;
@@ -654,6 +657,9 @@ namespace pyco_script
                         break;
                     case structure_kind_t::function:
                         layout = {.size = 16, .alignment = 8, .depth = 1}; // its function's index, then its captures' address (006/01 R1)
+                        break;
+                    case structure_kind_t::interface:
+                        layout = {.size = 16, .alignment = 8, .depth = 1}; // its block's address, then its table's (006/02 R1)
                         break;
                     case structure_kind_t::string:
                     case structure_kind_t::array:
@@ -750,6 +756,9 @@ namespace pyco_script
             ir->_by_text = {.allocator = ir->allocator, .seed = options.map_seed};
             ir->_formats = {.allocator = ir->allocator, .seed = options.map_seed};
             ir->signatures.allocator = ir->allocator;
+            ir->members.allocator = ir->allocator;
+            ir->method_tables.allocator = ir->allocator;
+            ir->method_table_functions.allocator = ir->allocator;
             ir->names.allocator = ir->allocator;
             ir->_by_captures = {.allocator = ir->allocator, .seed = options.map_seed};
             ir->_by_made = {.allocator = ir->allocator, .seed = options.map_seed};
@@ -1201,6 +1210,7 @@ namespace pyco_script
         }
 
         static _place_t _no_place(const _builder_t *builder);
+        static void _drop_destination(_builder_t *builder);
         static _place_t _field_of(_builder_t *builder, _place_t place, uint32_t index);
         static value_t _load(_builder_t *builder, _place_t place, type_t type, source::range_t range);
 
@@ -3445,6 +3455,9 @@ namespace pyco_script
         // makes a component's (AQ294).
         static _place_t _vector_built_in(_builder_t *builder, semantic::built_in_t built_in, const _built_in_arguments_t &arguments)
         {
+            // A declaration's slot is never a call's among the arguments (AQ82, AQ420): cleared before they are built,
+            // the result going into a temporary.
+            _drop_destination(builder);
             type_t type = _arguments_result(builder, arguments);
             if (_stopped(builder))
             {
@@ -4624,8 +4637,27 @@ namespace pyco_script
             return _vector_place_into(builder, node, _temporary(builder, type));
         }
 
+        // AQ82's rule held for every call kind at once (AQ420): a declaration's slot belongs to the one call it was set
+        // for, which takes it before building anything, so no value, an argument's above all, is ever built while it
+        // is set. A call kind that forgets fails here in every debug run. Out of line, so the recursion's frames, which
+        // the nesting limit's stack bound holds, gain nothing.
+        PYCO_SCRIPT_NOINLINE static void _destination_taken(const _builder_t *builder)
+        {
+            PYCO_SCRIPT_ASSERT(builder->destination.slot == 0, "the declaration's slot taken by its call before any value is built (AQ82, AQ420)");
+            PYCO_SCRIPT_UNUSED(builder);
+        }
+
+        // A declaration's slot left untaken by a value that is no call's, built in a temporary of its own (AQ82,
+        // AQ420). Out of line, so no frame of the builder's recursion holds the cleared place, which the nesting
+        // limit's stack bound counts at -O0.
+        PYCO_SCRIPT_NOINLINE static void _drop_destination(_builder_t *builder)
+        {
+            builder->destination = _no_place(builder);
+        }
+
         static _place_t _place(_builder_t *builder, uint32_t node)
         {
+            _destination_taken(builder);
             if (_stopped(builder) || builder->current == NO_BLOCK)
             {
                 return _no_place(builder);
@@ -8327,6 +8359,10 @@ namespace pyco_script
         // (`_vector_operand`). Never lowered here: a target maps each operation or lowers it itself (D2).
         PYCO_SCRIPT_NOINLINE static _values_t _math_values(_builder_t *builder, semantic::built_in_t built_in, const _built_in_arguments_t &arguments)
         {
+            // A declaration's slot is never this call's, whose result goes into a temporary, nor any call's among its
+            // arguments (AQ82): cleared before they are built. (AQ420: `mt := math.translation(vec3(...))` built its
+            // argument's vec3 into mt's mat4 slot, a store the verifier refused.)
+            _drop_destination(builder);
             type_t type = _arguments_result(builder, arguments);
             uint32_t count = _arguments_count(builder, arguments);
             source::range_t range = _arguments_range(builder, arguments, false);
@@ -8466,6 +8502,9 @@ namespace pyco_script
             }
             if (end > 1 && _kind(builder, last) == node_kind_t::selector && semantic::resolution_of(builder->model, builder->file, last) == semantic::resolution_t::vector_swizzle)
             {
+                // A swizzle's value goes into a temporary of its own type: a declaration's slot is no call's in its
+                // vector (AQ82, AQ420).
+                _drop_destination(builder);
                 return _vector_swizzle_values(builder, node, end); // 005/08 R5
             }
             if (end > 2 && semantic::resolution_of(builder->model, builder->file, last) == semantic::resolution_t::case_value)
@@ -8568,8 +8607,13 @@ namespace pyco_script
             switch (semantic::resolution_of(builder->model, builder->file, suffix))
             {
             case semantic::resolution_t::vector_make:
+                // A constructor takes a declaration's slot before its arguments are built, so none is a call's among
+                // them (AQ82, AQ420).
                 return _vector_made_values(builder, node, suffix); // a vector's constructor (005/08 R3)
             case semantic::resolution_t::conversion:
+                // A conversion's value is its argument's place or a temporary: a declaration's slot is no call's in its
+                // argument (AQ82, AQ420).
+                _drop_destination(builder);
                 if (is_structure(_suffix_type(builder, node, suffix)))
                 {
                     // A distinct struct's conversion to or from its base is its value's place (005/02 R4), a field's
@@ -8657,6 +8701,7 @@ namespace pyco_script
 
         static value_t _value(_builder_t *builder, uint32_t node)
         {
+            _destination_taken(builder);
             if (_stopped(builder) || builder->current == NO_BLOCK)
             {
                 return {0};

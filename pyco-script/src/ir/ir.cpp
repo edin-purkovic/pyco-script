@@ -73,7 +73,7 @@ namespace pyco_script
 
         // ---- traps --------------------------------------------------------------------------------------------------
 
-        static const char *const TRAP_NAMES[] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped", "index_out_of_bounds", "string_boundary", "array_empty", "empty_separator", "invalid_step", "negative_count"};
+        static const char *const TRAP_NAMES[] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped", "index_out_of_bounds", "string_boundary", "array_empty", "empty_separator", "invalid_step", "negative_count", "empty_interface"};
 
         core::string_view_t trap_name(trap_t trap)
         {
@@ -172,7 +172,10 @@ namespace pyco_script
                    info.form == form_t::span_call || (info.form == form_t::vector_call && opcode != opcode_t::vector_equal) ||
                    // A function value's make writes its slot, which only a callee may read; a call through one calls
                    // (006/01 R14).
-                   info.form == form_t::function_make || info.form == form_t::call_indirect;
+                   info.form == form_t::function_make || info.form == form_t::call_indirect ||
+                   // An interface value's make writes its slot and may refuse its block; a member call calls (006/02
+                   // R12).
+                   info.form == form_t::interface_make || info.form == form_t::member_call;
         }
 
         // A specifier's fields, each at a place of its own: its width's 16 bits, its precision's 16 above them, then
@@ -303,6 +306,9 @@ namespace pyco_script
         void destroy(program_t *program)
         {
             core::destroy(&program->signatures);
+            core::destroy(&program->members);
+            core::destroy(&program->method_tables);
+            core::destroy(&program->method_table_functions);
             core::destroy(&program->names);
             core::destroy(&program->_by_captures);
             core::destroy(&program->_by_made);
@@ -454,6 +460,17 @@ namespace pyco_script
                 }
             }
             return true;
+        }
+
+        bool is_interface(const program_t *program, type_t type)
+        {
+            return is_structure(type) && type._value - TYPE_COUNT < program->structures.count && structure(program, type).kind == structure_kind_t::interface;
+        }
+
+        const interface_member_t &interface_member(const program_t *program, type_t type, uint32_t member)
+        {
+            PYCO_SCRIPT_ASSERT(is_interface(program, type) && member < structure(program, type).member_count, "an interface's member");
+            return program->members.data[structure(program, type).first_member + member];
         }
 
         uint32_t captures_slot(const function_t *function)
@@ -789,6 +806,24 @@ namespace pyco_script
                 type = program->fields.data[row.first_field + field];
             }
             return type;
+        }
+
+        const signature_t &call_signature(const program_t *program, const function_t *function, const instruction_t &row)
+        {
+            switch (operation_info(row.opcode).form)
+            {
+            case form_t::call_indirect:
+                return program->signatures.data[row.immediate];
+            case form_t::member_call:
+            {
+                uint32_t leaf = 0;
+                type_t value = access_type(program, function, function->accesses.data[row.first_access], &leaf);
+                return program->signatures.data[interface_member(program, value, row.immediate).signature];
+            }
+            default:
+                PYCO_SCRIPT_ASSERT(operation_info(row.opcode).form == form_t::call, "a call's form");
+                return program->functions.data[row.immediate].signature;
+            }
         }
 
         bool made_function_of(const program_t *program, semantic::symbol_t symbol, semantic::type_t form, uint32_t *index)

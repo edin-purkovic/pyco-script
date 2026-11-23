@@ -48,12 +48,13 @@ namespace pyco_script
         // four words (06 R2), a field's one, a slot's three and a struct constant's five (plans/005-data 01 R17, 06
         // R36); the strings' a directory's word and a byte (05 R1); a constant's reference three words (06 R36); the
         // maps' a directory's five words and a byte (07 R15, R22); the signatures' six words and their slots' three
-        // (plans/006-abstraction 01 R3). Listed in full, so a section added without its
-        // element fails the build, not a block.
+        // (plans/006-abstraction 01 R3); the method tables' three words and their functions' one (02 R3). Listed in
+        // full, so a section added without its element fails the build, not a block.
         static const uint32_t _ELEMENT_SIZES[] = {sizeof(_function_record_t), sizeof(type_t), sizeof(uint64_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(uint32_t), sizeof(char), sizeof(uint32_t), sizeof(debug_entry_t), sizeof(parameter_mode_t), sizeof(uint8_t),
                                                   _RECORD_WORDS * sizeof(uint32_t), sizeof(uint32_t), sizeof(slot_t), 5 * sizeof(uint32_t), sizeof(uint8_t), sizeof(uint32_t), sizeof(uint8_t),
                                                   sizeof(text_form_t), sizeof(text_child_t), sizeof(text_format_t), sizeof(char), 4 * sizeof(uint32_t), sizeof(uint8_t), 3 * sizeof(uint32_t),
-                                                  5 * sizeof(uint32_t), sizeof(uint8_t), _SIGNATURE_WORDS * sizeof(uint32_t), sizeof(slot_t)};
+                                                  5 * sizeof(uint32_t), sizeof(uint8_t), _SIGNATURE_WORDS * sizeof(uint32_t), sizeof(slot_t),
+                                                  _METHOD_TABLE_WORDS * sizeof(uint32_t), sizeof(uint32_t)};
         static_assert(PYCO_SCRIPT_COUNT_OF(_ELEMENT_SIZES) == SECTION_COUNT, "an element size for each section");
 
         // A code word's marks while its function is walked.
@@ -126,6 +127,11 @@ namespace pyco_script
             uint32_t signature_count;
             const slot_t *signature_slots;
             uint32_t signature_slot_count;
+            // The method tables (plans/006-abstraction 02 R3): three words each, and their functions.
+            const uint32_t *method_tables;
+            uint32_t method_table_count;
+            const uint32_t *method_table_functions;
+            uint32_t method_table_function_count;
             uint64_t types_end;
             uint64_t modes_end;
             const uint32_t *record_fields;
@@ -366,6 +372,9 @@ namespace pyco_script
             verifier->signatures = _view<uint32_t>(verifier, _section_t::signatures, &words);
             verifier->signature_count = words / _SIGNATURE_WORDS;
             verifier->signature_slots = _view<slot_t>(verifier, _section_t::signature_slots, &verifier->signature_slot_count);
+            verifier->method_tables = _view<uint32_t>(verifier, _section_t::method_tables, &words);
+            verifier->method_table_count = words / _METHOD_TABLE_WORDS;
+            verifier->method_table_functions = _view<uint32_t>(verifier, _section_t::method_table_functions, &verifier->method_table_function_count);
             verifier->text_forms = _view<text_form_t>(verifier, _section_t::text_forms, &verifier->text_form_count);
             verifier->text_children = _view<text_child_t>(verifier, _section_t::text_children, &verifier->text_child_count);
             verifier->text_formats = _view<text_format_t>(verifier, _section_t::text_formats, &verifier->text_format_count);
@@ -438,6 +447,11 @@ namespace pyco_script
 
         // A record no field, element, key, value, payload or result may be, and no constant: a span's or a function
         // value's, each a caller's slot of its own (005/07 R23, 006/01 R1).
+        static bool _is_interface(const _verifier_t *verifier, uint32_t record)
+        {
+            return verifier->record_words[_RECORD_WORDS * record + 2] == static_cast<uint32_t>(record_kind_t::interface);
+        }
+
         static bool _is_view(const _verifier_t *verifier, uint32_t record)
         {
             return _is_span(verifier, record) || _is_function_value(verifier, record);
@@ -1287,6 +1301,28 @@ namespace pyco_script
                 bool enumeration = _is_enumeration(verifier, record);
                 bool optional = _is_optional(verifier, record);
                 core::view_t<const uint32_t> fields = _fields_of(verifier, record);
+                // An interface's record (006/02 R3): a member at least (13's grammar), each a signature of the block's
+                // with its `mutable` bit, no type, so no field check below reads one; counted, since its slot's first
+                // word is a block's, and no key (13: no `==`).
+                if (_is_interface(verifier, record))
+                {
+                    // At most MEMBERS_MAXIMUM, each a signature a member call's 16 bits name (the ruling of
+                    // 2026-11-23: the members' signatures are the table's first).
+                    bool members = fields.count > 0 && fields.count <= MEMBERS_MAXIMUM;
+                    for (uint32_t field = 0; field < fields.count && members; field++)
+                    {
+                        uint32_t signature = fields.data[field] & ~MEMBER_MUTABLE;
+                        members = signature < verifier->signature_count && signature < MEMBER_SIGNATURES_MAXIMUM;
+                    }
+                    if (!members)
+                    {
+                        return _rejected(verifier, rule_t::record_member, NO_FUNCTION, NO_OFFSET);
+                    }
+                    verifier->counted.data[record] = true;
+                    verifier->hashable.data[record] = false;
+                    verifier->chain_marks.data[record] = 0;
+                    continue;
+                }
                 bool map = _is_map(verifier, record);
                 bool span = _is_span(verifier, record);
                 if (((_is_string(verifier, record) || _is_function_value(verifier, record)) && fields.count != 0) || ((_is_array(verifier, record) || _is_fixed(verifier, record) || span) && fields.count != 1) || (map && fields.count != 2))
@@ -2324,6 +2360,14 @@ namespace pyco_script
                 uint32_t window = static_cast<uint32_t>(instruction.a) + (instruction.b + 1u > instruction.c ? instruction.b + 1u : instruction.c);
                 extent = window > instruction.d + 1u ? window : instruction.d + 1u;
             }
+            // A member call's window holds its receiver's register a and its arguments, b in all, at least the
+            // receiver's (006/02 R6); and `d` is read.
+            if (info.format == format_t::member_call)
+            {
+                uint32_t parameters = instruction.b > 0 ? instruction.b : 1u;
+                uint32_t window = static_cast<uint32_t>(instruction.a) + (parameters > instruction.c ? parameters : instruction.c);
+                extent = window > instruction.d + 1u ? window : instruction.d + 1u;
+            }
             if (info.format == format_t::return_values)
             {
                 extent = static_cast<uint32_t>(instruction.a) + instruction.b;
@@ -2682,6 +2726,24 @@ namespace pyco_script
                     return _rejected(verifier, rule_t::make_function, index, at);
                 }
                 break;
+            case format_t::member_call:
+            {
+                // A signature of the block's, whose counts it takes, its receiver's register counted among the
+                // parameters (006/02 R6); that it is the member's of `d`'s interface the walk checks.
+                uint32_t named = member_signature_of(instruction);
+                if (named >= verifier->signature_count || instruction.b != verifier->signatures[_SIGNATURE_WORDS * named + 1] + 1u || instruction.c != verifier->signatures[_SIGNATURE_WORDS * named + 2])
+                {
+                    return _rejected(verifier, rule_t::call_signature, index, at);
+                }
+                break;
+            }
+            case format_t::interface_make:
+            case format_t::interface_make_scalar:
+                if (instruction.word >= verifier->method_table_count)
+                {
+                    return _rejected(verifier, rule_t::make_table, index, at);
+                }
+                break;
             case format_t::return_values:
                 // A return of none names r0, so it has one form (08-1b's audit).
                 if (instruction.b != record.result_count || (instruction.b == 0 && instruction.a != 0))
@@ -2727,7 +2789,7 @@ namespace pyco_script
                     return _rejected(verifier, rule_t::decode, index, at);
                 }
                 const opcode_info_t &info = opcode_info(instruction.opcode);
-                bool uncounted = info.format == format_t::step || info.format == format_t::call || info.format == format_t::call_function;
+                bool uncounted = info.format == format_t::step || info.format == format_t::call || info.format == format_t::call_function || info.format == format_t::member_call;
                 verifier->marks.data[at] = static_cast<uint8_t>(_START | (uncounted ? _UNCOUNTED : 0) | (info.traps != 0 ? _TRAPS : 0));
                 verifier->instruction_count++;
                 successors += (_ends(info.format) ? 0 : 1) + (_targets(info.format) ? 1 : 0);
@@ -3562,9 +3624,11 @@ namespace pyco_script
 
         static _call_view_t _call_view(const _verifier_t *verifier, const instruction_t &call)
         {
-            if (opcode_info(call.opcode).format == format_t::call_function)
+            format_t format = opcode_info(call.opcode).format;
+            if (format == format_t::call_function || format == format_t::member_call)
             {
-                const uint32_t *entry = verifier->signatures + _SIGNATURE_WORDS * signature_of(call);
+                // A member call's is its member's, the receiver left out (02 R6): its arguments follow register a.
+                const uint32_t *entry = verifier->signatures + _SIGNATURE_WORDS * (format == format_t::member_call ? member_signature_of(call) : signature_of(call));
                 return {.types = verifier->types + entry[0], .modes = verifier->modes + entry[4], .parameter_count = entry[1], .result_count = entry[2], .address_slots = verifier->signature_slots + entry[5]};
             }
             const _function_record_t &callee = verifier->records[call.word];
@@ -3612,7 +3676,7 @@ namespace pyco_script
         // is its last instruction.
         static bool _ends_block(format_t format)
         {
-            return _targets(format) || format == format_t::switch_table || format == format_t::call || format == format_t::call_function;
+            return _targets(format) || format == format_t::switch_table || format == format_t::call || format == format_t::call_function || format == format_t::member_call;
         }
 
         // The function's blocks, in code order, each beginning at a leader: the first instruction, every successor of
@@ -3699,7 +3763,7 @@ namespace pyco_script
                 {
                     PYCO_SCRIPT_UNUSED(_decoded(verifier, index, at, &instruction, &words));
                     format_t format = opcode_info(instruction.opcode).format;
-                    if (format == format_t::call || format == format_t::call_function)
+                    if (format == format_t::call || format == format_t::call_function || format == format_t::member_call)
                     {
                         verifier->block_call.data[block] = at;
                         window = instruction.a;
@@ -4083,7 +4147,8 @@ namespace pyco_script
             return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
                    format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field ||
                    format == format_t::memory_case || format == format_t::element_at || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format) || format == format_t::map_at ||
-                   format == format_t::map_method || format == format_t::function_make || format == format_t::function_make_captures;
+                   format == format_t::map_method || format == format_t::function_make || format == format_t::function_make_captures || format == format_t::interface_make ||
+                   format == format_t::interface_make_scalar;
         }
 
         // An index's value type in a memory row's list: any integer type, one of them, as a class reads it
@@ -4285,6 +4350,112 @@ namespace pyco_script
             return extra == 0 || (verifier->slots[made.slots_first + memory + addresses].kind == slot_kind_t::captures && verifier->slots[made.slots_first + memory + addresses].record == captures);
         }
 
+        // ---- the method tables (plans/006-abstraction 02 R3, R4, R5) ---------------------------------------------
+
+        // Whether the function at `function` is the member `member` (a member word) of a table for the value its
+        // receiver slot's record lays out, `receiver`: the held value's address first, by `&` or, for a `mutable`
+        // member, `&mutable`, its slot the first past its memory slots, a parameter's at place 0 of `receiver`; then
+        // the member's signature's parameters, modes, results and write-backs, its address parameters' slots one place
+        // on; and no captures. So a member call passes the receiver and the arguments its signature checks.
+        static bool _entry_fits(const _verifier_t *verifier, uint32_t function, uint32_t member, uint32_t receiver)
+        {
+            const _function_record_t &made = verifier->records[function];
+            const uint32_t *entry = verifier->signatures + _SIGNATURE_WORDS * (member & ~MEMBER_MUTABLE);
+            uint32_t parameters = entry[1];
+            parameter_mode_t taken = (member & MEMBER_MUTABLE) ? parameter_mode_t::mutable_reference : parameter_mode_t::reference;
+            if (made.parameter_count != parameters + 1 || made.result_count != entry[2] || made.write_back_count != entry[3] || verifier->types[made.types_first] != static_cast<uint8_t>(type_t::address) ||
+                verifier->modes[made.modes_first] != static_cast<uint8_t>(taken))
+            {
+                return false;
+            }
+            for (uint32_t at = 0; at < parameters; at++)
+            {
+                if (verifier->types[made.types_first + 1 + at] != verifier->types[entry[0] + at] || verifier->modes[made.modes_first + 1 + at] != verifier->modes[entry[4] + at])
+                {
+                    return false;
+                }
+            }
+            for (uint32_t at = 0; at < entry[2]; at++)
+            {
+                if (verifier->types[made.types_first + made.parameter_count + at] != verifier->types[entry[0] + parameters + at])
+                {
+                    return false;
+                }
+            }
+            uint32_t addresses = 0;
+            for (uint32_t at = 0; at < parameters; at++)
+            {
+                addresses += verifier->types[entry[0] + at] == static_cast<uint8_t>(type_t::address) ? 1 : 0;
+            }
+            uint32_t memory = _memory_slot_count(verifier, made);
+            const slot_t &own = verifier->slots[made.slots_first + memory];
+            if (made.slots_count != memory + 1 + addresses || own.kind != slot_kind_t::parameter || own.place != 0 || own.record != receiver)
+            {
+                return false;
+            }
+            for (uint32_t at = 0; at < addresses; at++)
+            {
+                const slot_t &mine = verifier->slots[made.slots_first + memory + 1 + at];
+                const slot_t &wanted = verifier->signature_slots[entry[5] + at];
+                uint32_t place = wanted.kind == slot_kind_t::parameter ? wanted.place + 1 : wanted.place;
+                if (mine.kind != wanted.kind || mine.record != wanted.record || mine.place != place)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // Each method table (R3): its interface's record, a type an interface value may hold, a scalar or a record
+        // that is neither a view nor an interface's, its functions where the previous table's ended, one a member, and
+        // each the member's (`_entry_fits`) for the held value: a record's own, or a scalar's in a struct record of it
+        // alone, which a made function that takes its receiver by value is given (R5). The functions hold every
+        // table's and nothing more.
+        static bool _check_method_tables(_verifier_t *verifier)
+        {
+            uint64_t functions = 0;
+            for (uint32_t index = 0; index < verifier->method_table_count; index++)
+            {
+                const uint32_t *entry = verifier->method_tables + _METHOD_TABLE_WORDS * index;
+                uint32_t interface_record = entry[0];
+                uint32_t held = entry[1];
+                bool scalar = held < TYPE_COUNT && held != static_cast<uint32_t>(type_t::address);
+                bool record = held >= RECORD_BASE && held - RECORD_BASE < verifier->record_count && !_is_view(verifier, held - RECORD_BASE) && !_is_interface(verifier, held - RECORD_BASE);
+                if (interface_record >= verifier->record_count || !_is_interface(verifier, interface_record) || !(scalar || record))
+                {
+                    return _rejected(verifier, rule_t::method_table, NO_FUNCTION, NO_OFFSET);
+                }
+                core::view_t<const uint32_t> members = _fields_of(verifier, interface_record);
+                uint64_t first = functions;
+                if (!_next_run(entry[2], members.count, &functions, verifier->method_table_function_count))
+                {
+                    return _rejected(verifier, rule_t::method_table, NO_FUNCTION, NO_OFFSET);
+                }
+                for (uint32_t member = 0; member < members.count; member++)
+                {
+                    uint32_t function = verifier->method_table_functions[first + member];
+                    if (function >= verifier->header->function_count)
+                    {
+                        return _rejected(verifier, rule_t::method_table_function, NO_FUNCTION, NO_OFFSET);
+                    }
+                    const _function_record_t &made = verifier->records[function];
+                    uint32_t memory = _memory_slot_count(verifier, made);
+                    uint32_t receiver = made.slots_count > memory ? verifier->slots[made.slots_first + memory].record : NO_RECORD;
+                    bool wraps = scalar && receiver < verifier->record_count && verifier->record_words[_RECORD_WORDS * receiver + 2] == static_cast<uint32_t>(record_kind_t::structure) &&
+                                 _fields_of(verifier, receiver).count == 1 && _fields_of(verifier, receiver).data[0] == held;
+                    if (!(record ? receiver == held - RECORD_BASE : wraps) || !_entry_fits(verifier, function, members.data[member], receiver))
+                    {
+                        return _rejected(verifier, rule_t::method_table_function, function, NO_OFFSET);
+                    }
+                }
+            }
+            if (functions != verifier->method_table_function_count)
+            {
+                return _rejected(verifier, rule_t::method_table, NO_FUNCTION, NO_OFFSET);
+            }
+            return true;
+        }
+
         static bool _check_memory_reads(_verifier_t *verifier, uint32_t index, uint32_t at, const instruction_t &instruction, const _state_t *frame)
         {
             const _function_record_t &record = verifier->records[index];
@@ -4328,8 +4499,16 @@ namespace pyco_script
                 references[reference_count++] = instruction.a;
                 break;
             case format_t::function_make_captures:
+            case format_t::interface_make:
                 references[reference_count++] = instruction.a;
                 references[reference_count++] = instruction.b;
+                break;
+            case format_t::interface_make_scalar:
+                // Its held scalar, of the method table's held type (006/02 R2); a table named past the block's is
+                // refused before (make_table).
+                references[reference_count++] = instruction.a;
+                values[value_count] = instruction.b;
+                value_types[value_count++] = static_cast<uint8_t>(verifier->method_tables[_METHOD_TABLE_WORDS * instruction.word + 1]);
                 break;
             case format_t::memory_compare:
             case format_t::string_compare:
@@ -4827,6 +5006,18 @@ namespace pyco_script
                 case format_t::memory_constant:
                     fits = held == verifier->memory_constants[5 * instruction.word];
                     break;
+                case format_t::interface_make:
+                case format_t::interface_make_scalar:
+                {
+                    // An interface slot of the method table's interface, a frame's, a field's or an element's, never a
+                    // constant's; then the held record's place, of the table's held type, for `interface_make`, whose
+                    // table holds a record (006/02 R2); `interface_make_scalar`'s table holds a scalar.
+                    const uint32_t *table = verifier->method_tables + _METHOD_TABLE_WORDS * instruction.word;
+                    bool scalar = format == format_t::interface_make_scalar;
+                    fits = !_is_constant_target(verifier, record, frame[references[reference]]) &&
+                           (reference == 0 ? held == table[0] && (scalar ? table[1] < TYPE_COUNT : table[1] >= RECORD_BASE) : held == table[1] - RECORD_BASE);
+                    break;
+                }
                 case format_t::function_make:
                 case format_t::function_make_captures:
                     // A function value's memory slot whole, then its captures' slot whole, a frame's memory slot of a
@@ -5230,8 +5421,31 @@ namespace pyco_script
             }
             const opcode_info_t &info = opcode_info(instruction.opcode);
             const _function_record_t &record = verifier->records[index];
-            if (info.format == format_t::call || info.format == format_t::call_function)
+            if (info.format == format_t::call || info.format == format_t::call_function || info.format == format_t::member_call)
             {
+                // A member call reads `d`, a reference to an interface slot, a frame's, a parameter's or a field's or
+                // an element's of one, written for a `mutable` member (02 R6): its record an interface's, whose member
+                // the row names has exactly the row's signature, its `mutable` bit the row's. Its arguments follow the
+                // receiver's register a, which the row writes, and are checked by the member's signature.
+                bool member = info.format == format_t::member_call;
+                bool writes_receiver = instruction.opcode == opcode_t::member_call_mutable;
+                if (member)
+                {
+                    _state_t held = frame[instruction.d];
+                    if (!_is_reference(held))
+                    {
+                        return _rejected(verifier, rule_t::reference_read, index, at);
+                    }
+                    uint32_t named = _target_record(verifier, record, held);
+                    bool interface_slot = !_is_constant_target(verifier, record, held) && named < verifier->record_count && _is_interface(verifier, named);
+                    core::view_t<const uint32_t> members = interface_slot ? _fields_of(verifier, named) : core::view_t<const uint32_t>{};
+                    uint32_t which = member_of(instruction);
+                    bool meets = which < members.count && (members.data[which] & ~MEMBER_MUTABLE) == member_signature_of(instruction) && ((members.data[which] & MEMBER_MUTABLE) != 0) == writes_receiver;
+                    if (!meets || (writes_receiver && !_is_mutable(held)))
+                    {
+                        return _rejected(verifier, rule_t::call_member, index, at);
+                    }
+                }
                 // A call through a function value reads `d`, a reference to a function value's slot of its signature,
                 // a frame's or a parameter's, mutable or not (006/01 R1); its arguments as a call's, by its signature.
                 if (info.format == format_t::call_function)
@@ -5250,10 +5464,12 @@ namespace pyco_script
                 // An address parameter takes a reference, of its parameter's slot's record, mutable for a `&mutable`
                 // parameter and a result (R17); a scalar one a set within its type.
                 _call_view_t view = _call_view(verifier, instruction);
+                uint32_t first = member ? 1 : 0; // the member's arguments past its receiver's register
+                uint32_t arguments = instruction.b - first;
                 uint32_t ordinal = 0;
-                for (uint32_t slot = 0; slot < instruction.b; slot++)
+                for (uint32_t slot = 0; slot < arguments; slot++)
                 {
-                    _state_t state = frame[instruction.a + slot];
+                    _state_t state = frame[instruction.a + first + slot];
                     bool address = view.types[slot] == static_cast<uint8_t>(type_t::address);
                     if (address != _is_reference(state))
                     {
@@ -5292,14 +5508,21 @@ namespace pyco_script
                 uint32_t targets[FRAME_REGISTERS_MAXIMUM];
                 uint8_t writable[FRAME_REGISTERS_MAXIMUM];
                 uint32_t references = 0;
-                for (uint32_t slot = 0; slot < instruction.b; slot++)
+                for (uint32_t slot = 0; slot < arguments; slot++)
                 {
                     if (view.types[slot] != static_cast<uint8_t>(type_t::address))
                     {
                         continue;
                     }
                     writable[references] = _view_writable(view, slot, ordinal++) ? 1 : 0; // a result's too
-                    targets[references++] = _target_of(frame[instruction.a + slot]);
+                    targets[references++] = _target_of(frame[instruction.a + first + slot]);
+                }
+                // A member call's interface slot is a place among its arguments', written by a `mutable` member's,
+                // whose block it makes its own: so no argument reaches the slot a `mutable` member changes (R6).
+                if (member)
+                {
+                    writable[references] = writes_receiver ? 1 : 0;
+                    targets[references++] = _target_of(frame[instruction.d]);
                 }
                 bool overlap = false;
                 if (!_arguments_meet(verifier, index, targets, writable, references, &overlap))
@@ -5309,11 +5532,11 @@ namespace pyco_script
                 // The tests' audit: the pairs walked, either writable, each pair once since `_chains_meet` is
                 // symmetric (every place of one chain against every place of the other, `_places_meet` symmetric).
                 bool walked = false;
-                for (uint32_t first = 0; verifier->audit_pins && first < references && !walked; first++)
+                for (uint32_t one = 0; verifier->audit_pins && one < references && !walked; one++)
                 {
-                    for (uint32_t second = first + 1; second < references && !walked; second++)
+                    for (uint32_t other = one + 1; other < references && !walked; other++)
                     {
-                        walked = (writable[first] != 0 || writable[second] != 0) && _chains_meet(verifier, record, targets[first], targets[second]);
+                        walked = (writable[one] != 0 || writable[other] != 0) && _chains_meet(verifier, record, targets[one], targets[other]);
                     }
                 }
                 if (verifier->audit_pins && walked != overlap)
@@ -5635,6 +5858,24 @@ namespace pyco_script
                                 reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
                             }
                             break;
+                        // An interface value's make writes its slot whole, a field's in a place filled before, and
+                        // reads the held record's place (006/02 R2); it releases what the slot held, so the slot is
+                        // read as a whole write of a counted value is.
+                        case format_t::interface_make:
+                        case format_t::interface_make_scalar:
+                            if (_is_field_target(record, frame[instruction.a]))
+                            {
+                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                            }
+                            else
+                            {
+                                writes[write_count++] = _state_slot(verifier, record, frame[instruction.a]);
+                            }
+                            if (format == format_t::interface_make)
+                            {
+                                reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
+                            }
+                            break;
                         case format_t::memory_compare:
                         case format_t::string_compare:
                             reads[read_count++] = _state_slot(verifier, record, frame[instruction.b]);
@@ -5876,22 +6117,25 @@ namespace pyco_script
                             break;
                         case format_t::call:
                         case format_t::call_function:
+                        case format_t::member_call:
                         {
-                            // A call through a function value reads its value's slot, made before it (006/01 R1).
-                            if (format == format_t::call_function)
+                            // A call through a function value reads its value's slot, made before it (006/01 R1); a
+                            // member call its interface slot (006/02 R6), its arguments past its receiver's register.
+                            if (format == format_t::call_function || format == format_t::member_call)
                             {
                                 reads[read_count++] = _state_slot(verifier, record, frame[instruction.d]);
                             }
                             _call_view_t view = _call_view(verifier, instruction);
+                            uint32_t first = format == format_t::member_call ? 1 : 0;
                             uint32_t ordinal = 0;
-                            for (uint32_t slot = 0; slot < instruction.b; slot++)
+                            for (uint32_t slot = 0; slot + first < instruction.b; slot++)
                             {
                                 if (view.types[slot] != static_cast<uint8_t>(type_t::address))
                                 {
                                     continue;
                                 }
                                 bool result = view.address_slots[ordinal++].kind == slot_kind_t::result;
-                                uint32_t given = _state_slot(verifier, record, frame[instruction.a + slot]);
+                                uint32_t given = _state_slot(verifier, record, frame[instruction.a + first + slot]);
                                 if (result)
                                 {
                                     writes[write_count++] = given;
@@ -6081,20 +6325,28 @@ namespace pyco_script
         {
             const opcode_info_t &info = opcode_info(instruction.opcode);
             uint32_t count = 0;
-            if (info.format == format_t::call || info.format == format_t::call_function)
+            if (info.format == format_t::call || info.format == format_t::call_function || info.format == format_t::member_call)
             {
                 // A call through a function value reads its value's slot, which no pin bars (006/01 R1): a function
-                // value is no element's place.
+                // value is no element's place. A member call's interface slot may be an element's, referred to as a `&`
+                // argument is, or as a `&mutable` one by a `mutable` member, which makes its block its own (006/02 R6);
+                // its arguments follow its receiver's register.
                 _call_view_t view = _call_view(verifier, instruction);
+                uint32_t first = info.format == format_t::member_call ? 1 : 0;
                 uint32_t ordinal = 0;
-                for (uint32_t slot = 0; slot < instruction.b; slot++)
+                for (uint32_t slot = 0; slot + first < instruction.b; slot++)
                 {
                     if (view.types[slot] != static_cast<uint8_t>(type_t::address))
                     {
                         continue;
                     }
                     bool mutable_parameter = _view_writable(view, slot, ordinal++);
-                    uses[count++] = {.register_index = static_cast<uint8_t>(instruction.a + slot), .touch = mutable_parameter ? _pin_touch_t::refers_mutable : _pin_touch_t::refers, .narrowed = false, .offset = 0, .size = 0};
+                    uses[count++] = {.register_index = static_cast<uint8_t>(instruction.a + first + slot), .touch = mutable_parameter ? _pin_touch_t::refers_mutable : _pin_touch_t::refers, .narrowed = false, .offset = 0, .size = 0};
+                }
+                if (info.format == format_t::member_call)
+                {
+                    bool writes_receiver = instruction.opcode == opcode_t::member_call_mutable;
+                    uses[count++] = {.register_index = instruction.d, .touch = writes_receiver ? _pin_touch_t::refers_mutable : _pin_touch_t::refers, .narrowed = false, .offset = 0, .size = 0};
                 }
                 return count;
             }
@@ -6672,18 +6924,21 @@ namespace pyco_script
                 return true;
             }
             format_t format = opcode_info(opcode).format;
-            if (format == format_t::call || format == format_t::call_function)
+            if (format == format_t::call || format == format_t::call_function || format == format_t::member_call)
             {
+                // A member call's arguments follow its receiver's register (006/02 R6); its interface slot is an
+                // interface's record, no span's or function value's (call_member), so nothing made is consumed by it.
                 _call_view_t view = _call_view(verifier, instruction);
+                uint32_t first = format == format_t::member_call ? 1 : 0;
                 uint32_t ordinal = 0;
-                for (uint32_t slot = 0; slot < instruction.b; slot++)
+                for (uint32_t slot = 0; slot + first < instruction.b; slot++)
                 {
                     if (view.types[slot] != static_cast<uint8_t>(type_t::address))
                     {
                         continue;
                     }
                     bool writable = _view_writable(view, slot, ordinal++);
-                    uint32_t passed = _span_slot(verifier, record, frame, instruction.a + slot);
+                    uint32_t passed = _span_slot(verifier, record, frame, instruction.a + first + slot);
                     if (passed != UINT32_MAX && !_consume(verifier, index, at, record, passed, writable, made, made_count))
                     {
                         return false;
@@ -7223,7 +7478,7 @@ namespace pyco_script
                 .stack = {.allocator = allocator},
                 .dominance = {.allocator = allocator},
             };
-            bool held = _check_block(&verifier) && _check_memory_records(&verifier) && _check_text_forms(&verifier) && _check_records(&verifier) && _check_signatures(&verifier) && _check_tables(&verifier) && _check_names(&verifier) && _check_paths(&verifier);
+            bool held = _check_block(&verifier) && _check_memory_records(&verifier) && _check_text_forms(&verifier) && _check_records(&verifier) && _check_signatures(&verifier) && _check_method_tables(&verifier) && _check_tables(&verifier) && _check_names(&verifier) && _check_paths(&verifier);
             for (uint32_t index = 0; held && index < verifier.header->function_count; index++)
             {
                 held = _check_code(&verifier, index) && _check_counts(&verifier, index) && _check_types(&verifier, index) && _check_debug(&verifier, index);
@@ -7358,8 +7613,8 @@ namespace pyco_script
             }
         }
 
-        // A record's own counting as a leaf, every kind named (AQ295): a string's, an array's or a map's word; none for
-        // any other, whose fields are walked.
+        // A record's own counting as a leaf, every kind named (AQ295): a string's, an array's or a map's word, an
+        // interface slot's block word; none for any other, whose fields are walked.
         static counting_t _leaf_counting(record_kind_t kind)
         {
             switch (kind)
@@ -7370,6 +7625,8 @@ namespace pyco_script
                 return counting_t::array;
             case record_kind_t::map:
                 return counting_t::map;
+            case record_kind_t::interface:
+                return counting_t::interface;
             case record_kind_t::structure:
             case record_kind_t::enumeration:
             case record_kind_t::optional:
@@ -7808,8 +8065,9 @@ namespace pyco_script
                     offsets[at] = static_cast<uint32_t>(wide[at]);
                     // An array's element may name a later record (06 R25, AQ228), whose entries this pass has not
                     // written yet; an array is a word, never plain, so nothing of its element is read, as the layout
-                    // pass reads nothing of it.
-                    if (shape == record_shape_t::word)
+                    // pass reads nothing of it. An interface's fields are its members' words, no types (006/02 R3): a
+                    // pair is counted and never plain, so nothing of them is read either.
+                    if (shape == record_shape_t::word || shape == record_shape_t::pair)
                     {
                         continue;
                     }

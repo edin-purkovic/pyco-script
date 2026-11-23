@@ -482,7 +482,7 @@ uint64_t source_step_budget(size_t bytes, uint64_t work)
 static bool _built_and_run(test::context_t *context, const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, const core::interner_t *interner, ir::program_t *built, uint64_t step_budget, const char **what)
 {
     core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
-    bool sound = ir::verify_constants(built, &out) == ir::verified_t::held;
+    bool sound = ir::verify_program(built, &out) == ir::verified_t::held;
     for (uint32_t function = 0; function < built->functions.count && sound; function++)
     {
         sound = !built->functions.data[function].built || ir::verify(built, function, &out) == ir::verified_t::held;
@@ -674,7 +674,7 @@ static bool _compile_seeded(const spec::specification_t *specification, const sp
     bool compiled = kept && model.status == semantic::status_t::compiled && !diagnostics::has_errors(&list);
     kept = kept && (!compiled || ir::build_program(&model, &program, &registry, &list, &built, {.map_seed = seed}));
     bool generating = compiled && kept && !diagnostics::has_errors(&list);
-    kept = kept && (!generating || ir::verify_constants(&built, &message) == ir::verified_t::held);
+    kept = kept && (!generating || ir::verify_program(&built, &message) == ir::verified_t::held);
     for (uint32_t function = 0; generating && kept && function < built.functions.count; function++)
     {
         kept = !built.functions.data[function].built || ir::verify(&built, function, &message) == ir::verified_t::held;

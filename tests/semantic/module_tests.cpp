@@ -315,8 +315,8 @@ void repeated_imports_are_fixed_as_17_says(test::context_t *context)
         // Under a name of its own: the first's name at each use, once every use is known (05 R11).
         {"import shapes\nimport shapes as forms\n\nX :: forms.SIDE + forms.OTHER\n", 0, "machine `remove it, and write `shapes` for `forms` at each use`\nimport shapes\n\nX :: shapes.SIDE + shapes.OTHER\n"},
         // In an `unsupported` compilation a use may stand unseen inside a construct, so it is manual.
-        {"import shapes\nimport shapes as forms\n\nX :: forms.SIDE\nshape :: interface { area :: function() int }\n", 0,
-         "manual `remove it, and write `shapes` for `forms` at each use`\nimport shapes\n\nX :: forms.SIDE\nshape :: interface { area :: function() int }\n"},
+        {"import shapes\nimport shapes as forms\n\nX :: forms.SIDE\npair[T] :: struct { first T }\n", 0,
+         "manual `remove it, and write `shapes` for `forms` at each use`\nimport shapes\n\nX :: forms.SIDE\npair[T] :: struct { first T }\n"},
     };
     uint32_t rows = 0;
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(FIXES); index++)
@@ -380,7 +380,7 @@ void unsupported_modules_end_the_compilation(test::context_t *context)
         {{{"main.pyco", "import test\n\nX :: test.value\n"}}, 1, "host_modules"},
         {{{"main.pyco", "import strings\n\nX :: strings.parse_int[int](\"1\")\n"}}, 1, "compile_time_calls"},
         {{{"main.pyco", "import test\n\npoint :: struct { x int }\n"}}, 1, "host_modules"},
-        {{{"main.pyco", "import shapes\n\ndrawable :: interface { area :: function() int }\n"}, {"shapes.pyco", "import math\n"}}, 2, "interfaces"},
+        {{{"main.pyco", "import shapes\n\npair[T] :: struct { first T }\n"}, {"shapes.pyco", "import math\n"}}, 2, "generics"},
     };
     uint32_t rows = 0;
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(CASES); index++)

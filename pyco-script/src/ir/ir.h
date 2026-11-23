@@ -87,6 +87,7 @@ namespace pyco_script
             empty_separator,     // `split("")` (10, plans/005-data 06 R16)
             invalid_step,        // a `for` whose `by` step is zero when the loop starts (09, plans/005-data 06 R13)
             negative_count,      // `reserve(count)` below 0 (09, plans/005-data 06-2c)
+            empty_interface,     // a member called on a zero interface slot (plans/006-abstraction 02 R4)
         };
 
         constexpr uint32_t trap_bit(trap_t trap)
@@ -110,6 +111,7 @@ namespace pyco_script
         constexpr uint32_t TRAP_EMPTY_SEPARATOR = trap_bit(trap_t::empty_separator);
         constexpr uint32_t TRAP_INVALID_STEP = trap_bit(trap_t::invalid_step);
         constexpr uint32_t TRAP_NEGATIVE_COUNT = trap_bit(trap_t::negative_count);
+        constexpr uint32_t TRAP_EMPTY_INTERFACE = trap_bit(trap_t::empty_interface);
 
         core::string_view_t trap_name(trap_t trap); // as 03 and the runner's tags write it: "integer_overflow"
         // The trap core's evaluator reports, as the IR names it.
@@ -219,6 +221,13 @@ namespace pyco_script
             // accesses by the signature the immediate names, as `call`'s by its callee's.
             function_make,
             call_indirect,
+            // An interface value (plans/006-abstraction 02 R1, R2, R3, R12): `interface_make` an access to the value's
+            // slot, written whole, then the held value, read: an access to a struct's place for `interface_make`, one
+            // scalar operand for `interface_make_value`; the immediate its method table. `member_call` an access to
+            // the value's slot, read, or for `member_call_mutable` made its block's own, then a call's operands,
+            // results and accesses by the member's signature, the immediate the member, as `call_indirect`'s.
+            interface_make,
+            member_call,
         };
 
         // What an operation's value operands may be.
@@ -505,6 +514,29 @@ namespace pyco_script
             function,   // a function value (plans/006-abstraction 01 R1): no fields and two leaves, its function's index
                         // and its captures' place, neither counted; a caller's slot of its own or a parameter's, made
                         // by `function_make` alone and read by `call_indirect` alone, its signature `signature`
+            interface,  // an interface value (plans/006-abstraction 02 R1, R2): no fields and two leaves, its block and
+                        // its method table, the block counted; its members from `first_member` on in the program's
+                        // `members`, `member_count` of them, made by `interface_make` alone and called by `member_call`
+        };
+
+        // An interface's member (02 R3): its signature's index in the program's `signatures`, the receiver not in it,
+        // and whether it is `mutable`, its receiver then `&mutable` and the held value made its block's own first (R6).
+        struct interface_member_t
+        {
+            uint32_t signature;
+            bool is_mutable;
+        };
+
+        // A method table (02 R3): an interface's type, the type a value of it holds, a scalar or a struct that is no
+        // view, no function value and no interface, and its functions from `first_function` on in the program's
+        // `method_table_functions`, one a member in the interface's order. Each takes the held value's place first, by
+        // `&` or, for a `mutable` member, `&mutable`: the held struct's, or a scalar's in a struct of that one field
+        // alone (R5), then the member's signature.
+        struct method_table_t
+        {
+            type_t interface;
+            type_t held;
+            uint32_t first_function;
         };
 
         // A program's struct (005/01 R3): its definition's symbol, for its name and its module's (a payload's: its
@@ -533,6 +565,8 @@ namespace pyco_script
             uint32_t depth;
             uint32_t length; // a fixed array's elements (005/06 R2), 0 for any other kind
             uint32_t signature; // a function value's, its index in the program's `signatures` (006/01 R3), 0 for any other kind
+            uint32_t first_member; // an interface's, in the program's `members` (006/02 R3), 0 for any other kind
+            uint32_t member_count; // an interface's, at least one (R9); 0 for any other kind
         };
 
         // An array the program holds (005/06 R1): its element's type, its length, and its elements' leaves from
@@ -673,6 +707,11 @@ namespace pyco_script
             // The function types' signatures (plans/006-abstraction 01 R3, R14), each in `types` and `modes` as a
             // function's is: a function value's structure names one, and a `call_indirect` the one it calls by.
             core::array_t<signature_t> signatures;
+            // The interfaces' members, each interface's a run, and the method tables (plans/006-abstraction 02 R3),
+            // each table's functions a run in `method_table_functions` of its interface's member count.
+            core::array_t<interface_member_t> members;
+            core::array_t<method_table_t> method_tables;
+            core::array_t<uint32_t> method_table_functions;
             core::array_t<char> module_paths;                   // every module's dotted path but the root's, once each
             core::array_t<char> names;                          // the functions' own names (006/01 R7, R22)
             core::array_t<text_type_t> text_types;              // the text writes' types and theirs, in containment order (005/05 R25)
@@ -765,6 +804,9 @@ namespace pyco_script
         bool same_signature(const program_t *program, const signature_t &first, const signature_t &second);
         // A function's captures slot (006/01 R6), or 0 when it takes none.
         uint32_t captures_slot(const function_t *function);
+        // An interface value's (006/02 R1, R3): its structure's kind, and its member at `member`, below its count.
+        bool is_interface(const program_t *program, type_t type);
+        const interface_member_t &interface_member(const program_t *program, type_t type, uint32_t member);
         // A function's name as bytecode and a trap's frames give it, its module's path apart: its own name when it has
         // one (006/01 R7, R22), else its `name` range's text.
         core::string_view_t function_name(const program_t *program, const source::registry_t *registry, const function_t *function);
@@ -844,6 +886,10 @@ namespace pyco_script
         // The type an access reaches through its path, and the scalars before it in its slot; TYPE_NONE for a path that
         // leaves its type, which the verifier reports.
         type_t access_type(const program_t *program, const function_t *function, const access_t &access, uint32_t *leaf);
+        // The signature a call's operands, results and accesses after its first follow (006/02 R12): a `call`'s its
+        // callee's; a `call_indirect`'s the one its immediate names; a member call's its member's, of the interface its
+        // first access reads. Of a verified instruction alone.
+        const signature_t &call_signature(const program_t *program, const function_t *function, const instruction_t &row);
         // Whether two places meet (06 R25): one slot, and one's path of fields a prefix of the other's.
         bool paths_meet(uint32_t first_slot, core::view_t<const uint32_t> first_path, uint32_t second_slot, core::view_t<const uint32_t> second_path);
         // Whether a record source's place meets the chain of places a writing row's destination lies in (06 R25,
@@ -875,11 +921,13 @@ namespace pyco_script
         // zeroing's, a move's and an operation's destination, its first access, or a call's struct result, never a
         // field, nor an element slot but at its binding. Codegen's table of slot effects is held to it (AQ291).
         bool writes_slot_whole(const program_t *program, const function_t *function, const instruction_t &row, uint32_t index);
-        // Whether the program's struct constants are held by their structure (005/06 R36): each node's references in
-        // leaf order and apart, each inside it, a field of its type starting there, and an earlier node of that type
-        // or zeros. Each constant once, after the build, so a constant copied n times is held once (AQ180 (c)); a
-        // function's `copy_constant` is held by `verify` to name a constant of its access's type.
-        [[nodiscard]] verified_t verify_constants(const program_t *program, core::string_builder_t *message);
+        // Whether the program's own tables hold, each once, after the build. Its interfaces' members and its method
+        // tables (plans/006-abstraction 02 R3, R5): each a run of the program's in order, each entry its member's for
+        // the held value. Its struct constants by their structure (005/06 R36): each node's references in leaf order
+        // and apart, each inside it, a field of its type starting there, and an earlier node of that type or zeros, so
+        // a constant copied n times is held once (AQ180 (c)); a function's `copy_constant` is held by `verify` to name
+        // a constant of its access's type.
+        [[nodiscard]] verified_t verify_program(const program_t *program, core::string_builder_t *message);
 
         // How an instruction's access touches its place, for an element's pin (005/06 R43). `copies` is the class the
         // bytecode's `retained_of` must give the row the form selects (AQ214), which a case holds by walking compiled
@@ -899,7 +947,7 @@ namespace pyco_script
 
         // The touch of `row`'s access `index`, by the accesses its form's line gives; a call's struct parameters by
         // their modes.
-        touch_t touch_of(const program_t *program, const instruction_t &row, uint32_t index);
+        touch_t touch_of(const program_t *program, const function_t *function, const instruction_t &row, uint32_t index);
 
         // ---- passes (passes.cpp) ------------------------------------------------------------------------------------
 

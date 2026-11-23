@@ -15,6 +15,8 @@
 #   `_count_record` and `_walk_counts`, as vm.cpp's object is built (`-falign-functions=64`), in the object and in a
 #   linked runner. 2b's window found calls_16 10% slower by `_release_counted`'s start alone (8 to 52 mod 64, the same
 #   instructions).
+# - **no row's code is read at run time** (AQ413): the object's text has no relocation to `_PAGES`, the table
+#   `bytecode::code_of` loops over, which release left unfolded in each fixed method row.
 # It prints a third figure and fails on none: the dispatches that load the next word through a copy of pc (AQ195), the
 # register allocator's choice, which costs mandelbrot 13% and which no source line was found to move.
 # It reads the object's disassembly (llvm-objdump) and the `_PRIMARY` table's words, the handlers' offsets in
@@ -201,12 +203,42 @@ def copied_dispatches(path):
     return len(loads), copied
 
 
+def pages_references(relocations):
+    """The relocations in the object's text that name `_PAGES` (AQ413): a row's code compared at run time by a loop over
+    the table, where `bytecode::CODE` folds it at compile time. `relocations` is `llvm-objdump -r`'s text."""
+    return [line.strip() for line in relocations.split("\n") if "_PAGES" in line]
+
+
+def _relocations(path):
+    return _run(["xcrun", "llvm-objdump", "-r", path])
+
+
 def _dispatches(straight):
-    """Whether a straight line's `br` is a dispatch: an index into a table of 8-byte handler addresses by a code
-    (`add xA, xB, wN, uxtb #3` for the primary page's byte, `uxtw #3` for the extended page's top byte, `lsl #3` where
-    asserts first hold the code to the table's size) among its last six instructions. A jump table's `br` indexes
-    4-byte offsets, signed (`ldrsw ..., lsl #2`), and has none."""
-    return any(re.match(r"add\tx\d+, x\d+, [wx]\d+, (uxt[bw]|lsl) #3$", i) for i in straight[-6:])
+    """Whether a straight line's `br` is a dispatch: its register followed back through the line, through each `mov`
+    that copies it, to its one load (`ldr xR, [xS]`), whose address is an index into a table of 8-byte handler
+    addresses by a code (`add xS, xB, wN, uxtb #3` for the primary page's byte, `uxtw #3` for the extended page's top
+    byte, `lsl #3` where asserts first hold the code to the table's size). The index may stand anywhere before the
+    `br` in the line: the dev build moves registers between it and the load (006-02-1: store_frame, array_store and
+    fixed_store, each its own `br`). Any other write of the register followed ends the walk unmatched, so a jump
+    table's `br`, which indexes 4-byte offsets, signed (`ldrsw ..., lsl #2`), and adds them to a base, is none. A
+    dispatch two rows share is `check`'s to refuse, by its address."""
+    if not straight or not straight[-1].startswith("br\t"):
+        return False
+    register = straight[-1].split("\t")[1].strip()
+    loaded = False
+    for instruction in reversed(straight[:-1]):
+        copied = re.match(r"mov\t(x\d+), (x\d+)$", instruction)
+        load = re.match(r"ldr\t(x\d+), \[(x\d+)\]$", instruction)
+        index = re.match(r"add\t(x\d+), x\d+, [wx]\d+, (uxt[bw]|lsl) #3$", instruction)
+        if copied and copied.group(1) == register:
+            register = copied.group(2)
+        elif load and load.group(1) == register and not loaded:
+            register, loaded = load.group(2), True
+        elif index and index.group(1) == register:
+            return loaded
+        elif re.match(r"\w+(\.\w+)?\t" + register + r"\b", instruction) or re.search(r"\[" + register + r"\b[^\]]*\]!", instruction):
+            return False
+    return False
 
 
 def check(found, exempt):
@@ -314,6 +346,8 @@ def self_test():
     """Each rule on handlers given, so no object decides whether the check works: the good shape passes, and each shape
     a rule refuses fails by that rule alone."""
     dispatch = ["ldr\tw28, [x21, #0x4]!", "add\tx8, x25, w28, uxtb #3", "ldr\tx8, [x8]", "br\tx8"]
+    moved = ["ldr\tw28, [x21, #0x4]!", "add\tx8, x25, w28, uxtb #3", "mov\tx24, x22", "mov\tx22, x26", "mov\tx26, x23", "mov\tx23, x9",
+             "ldr\tx8, [x8]", "br\tx8"]
     good = {"": ([], None, set(), []),
             "step": (["add\tx27, x27, #0x1", "ldr\tx8, [sp, #0x28]", "cmp\tx27, x8"] + dispatch, 0x10, {0x10}, []),
             "move": (["ldr\tx9, [x24]"] + dispatch, 0x20, {0x20}, []), "jump": (dispatch, 0x30, {0x30}, []),
@@ -325,7 +359,15 @@ def self_test():
         "the count through x29 (AQ197)": dict(good, step=(["ldur\tx8, [x29, #-0x18]", "add\tx8, x8, #0x1", "stur\tx8, [x29, #-0x18]"] + dispatch, 0x10, {0x10}, [])),
         "two rows on one label (AQ197)": dict(good, **{"": ([], None, set(), [["move", "jump"]])}),
         "a jump table's br (AQ197)": dict(good, move=(["ldrsw\tx8, [x9, x10, lsl #2]", "adr\tx9, 0x0", "add\tx8, x9, x8", "br\tx8"], 0x20, {0x20}, [])),
+        # The dev build's shape (006-02-1), its index before registers moved and its load, shared by two rows.
+        "a moved-register dispatch two rows share": dict(good, move=(moved, 0x20, {0x20}, []), jump=(moved, 0x20, {0x20}, [])),
+        # A load whose address was written again after the index: no dispatch.
+        "an index overwritten before its load": dict(good, move=(["add\tx8, x25, w28, uxtb #3", "ldr\tx8, [x9, #0x10]", "ldr\tx8, [x8]", "br\tx8"], 0x20, {0x20}, [])),
     }
+    # The dev build's shape alone in its own row is a dispatch.
+    if check(dict(good, move=(moved, 0x20, {0x20}, [])), {"call"}):
+        print("dispatch_check: self-test: the dev build's dispatch, its registers moved after its index, was refused (006-02-1)")
+        return False
     exempt = {"call"}
     held = not check(good, exempt)
     if not _stamp_test():
@@ -333,6 +375,10 @@ def self_test():
         held = False
     if not _alignment_test():
         print("dispatch_check: self-test: _execute's alignment was not held at 64, or a start or section off it not refused")
+        held = False
+    planted = "RELOCATION RECORDS FOR [__text]:\n0000000000000124 ARM64_RELOC_PAGE21 __ZN11pyco_script8bytecodeL6_PAGESE\n0000000000000200 ARM64_RELOC_BRANCH26 _memcpy\n"
+    if pages_references(planted) != ["0000000000000124 ARM64_RELOC_PAGE21 __ZN11pyco_script8bytecodeL6_PAGESE"] or pages_references("0000000000000200 ARM64_RELOC_BRANCH26 _memcpy\n"):
+        print("dispatch_check: self-test: a relocation to `_PAGES` was not found, or one to another symbol was (AQ413)")
         held = False
     for name, shape in shapes.items():
         found = check(shape, exempt)
@@ -380,6 +426,9 @@ def main(arguments):
     _code_found, start = _code(path)
     problems += alignment(start, _section_alignment(path, start), None)
     problems += helper_alignment(helper_starts(path))
+    pages = pages_references(_relocations(path))
+    if pages:
+        problems.append(f"{len(pages)} relocations to `_PAGES`, a row's code read at run time (AQ413): first {pages[0]}")
     checked = sum(1 for name in found if name and name not in exempt)
     loads, copied = copied_dispatches(path)
     if bounds and copied > bounds[0]:

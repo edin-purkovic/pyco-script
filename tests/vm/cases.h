@@ -33,6 +33,8 @@ void struct_programs_run_as_the_evaluator_runs_them(pyco_script::test::context_t
 // The bytecode suite's function value program (plans/006-abstraction 01 R1, R5, AQ379, AQ381): (40, 22, 9), the VM's
 // and the evaluator's alike, the stacks moved at every call among the VM's runs.
 void function_programs_run_as_the_evaluator_runs_them(pyco_script::test::context_t *context);
+void interface_programs_run_as_the_evaluator_runs_them(pyco_script::test::context_t *context);
+void a_released_block_releases_what_it_holds(pyco_script::test::context_t *context);
 // The bytecode suite's `sort_by` program (006/01 R13): (20, 10, 20), the VM's and the evaluator's alike.
 void sort_by_programs_run_as_the_evaluator_runs_them(pyco_script::test::context_t *context);
 void enum_programs_run_as_the_evaluator_runs_them(pyco_script::test::context_t *context);

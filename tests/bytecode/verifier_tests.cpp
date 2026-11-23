@@ -2527,6 +2527,79 @@ static const _rule_case_t FUNCTION_CASES[] = {
     {"a function marked as having no source, a host's to call", bytecode::rule_t::function_source, 0, bytecode::NO_OFFSET, false, _marked_and_callable},
 };
 
+// ---- the interface value base's (plans/006-abstraction 02 R2 to R6) ------------------------------------------------
+
+// The interface record's first member naming signature 99, which the block has none of.
+static void _member_of_no_signature(bytecode::program_t *program)
+{
+    uint32_t first = _record_words(program)[bytecode::_RECORD_WORDS * 1];
+    _section<uint32_t>(program, bytecode::_section_t::record_fields)[first] = 99;
+}
+
+// Table 0 held as the interface itself, a type no interface value may hold.
+static void _table_holding_an_interface(bytecode::program_t *program)
+{
+    _section<uint32_t>(program, bytecode::_section_t::method_tables)[1] = bytecode::RECORD_BASE + 1;
+}
+
+// Table 0's sum given grow, which takes the receiver by `&mutable` and an int32.
+static void _table_naming_another_member(bytecode::program_t *program)
+{
+    _section<uint32_t>(program, bytecode::_section_t::method_table_functions)[0] = 2;
+}
+
+// main's word offset of its row `row`, each row before it encoded.
+static uint32_t _interface_offset(uint32_t row)
+{
+    uint32_t offset = 0;
+    for (uint32_t at = 0; at < row; at++)
+    {
+        uint32_t encoded[2] = {};
+        offset += bytecode::encode(INTERFACE_FUNCTIONS[0].code.data[at], encoded);
+    }
+    return offset;
+}
+
+// main's make into s1 (row 7) naming table 9.
+static void _make_of_no_table(bytecode::program_t *program)
+{
+    _code(program, 0)[_interface_offset(7) + 1] = 9;
+}
+
+// main's sum of s1 (row 12) naming member 1, grow, with sum's signature: no member of the slot's interface is that.
+static void _member_of_another_signature(bytecode::program_t *program)
+{
+    _code(program, 0)[_interface_offset(12) + 1] = 0 << 16 | 1 << 8 | 2;
+}
+
+// main's growth of s1 (row 11) by the plain row: grow is `mutable`.
+static void _plain_row_on_a_mutable_member(bytecode::program_t *program)
+{
+    bytecode::instruction_t row = INTERFACE_FUNCTIONS[0].code.data[11];
+    row.opcode = bytecode::opcode_t::member_call;
+    uint32_t encoded[2] = {};
+    PYCO_SCRIPT_UNUSED(bytecode::encode(row, encoded));
+    _code(program, 0)[_interface_offset(11)] = encoded[0];
+}
+
+struct _interface_case_t
+{
+    const char *name;
+    bytecode::rule_t rule;
+    uint32_t function;
+    uint32_t row; // main's row it is refused at, or UINT32_MAX for none
+    void (*patch)(bytecode::program_t *program);
+};
+
+static const _interface_case_t INTERFACE_CASES[] = {
+    {"an interface's member naming no signature", bytecode::rule_t::record_member, bytecode::NO_FUNCTION, UINT32_MAX, _member_of_no_signature},
+    {"a table holding an interface", bytecode::rule_t::method_table, bytecode::NO_FUNCTION, UINT32_MAX, _table_holding_an_interface},
+    {"a table naming another member's function", bytecode::rule_t::method_table_function, 2, UINT32_MAX, _table_naming_another_member},
+    {"a make of no table", bytecode::rule_t::make_table, 0, 7, _make_of_no_table},
+    {"a member of another signature", bytecode::rule_t::call_member, 0, 12, _member_of_another_signature},
+    {"the plain row on a `mutable` member", bytecode::rule_t::call_member, 0, 11, _plain_row_on_a_mutable_member},
+};
+
 static const _rule_case_t STRUCT_CASES[] = {
     {"a record's fields not where the previous ended", bytecode::rule_t::record_extent, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _record_fields_shifted},
     {"a record holding itself", bytecode::rule_t::record_field, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _record_holding_itself},
@@ -2779,6 +2852,27 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
         rule_case.patch(&view);
         bytecode::verified_t verified = bytecode::verify(context->allocator, &view, &rejection);
         bool named = verified == bytecode::verified_t::rejected && rejection.rule == rule_case.rule && rejection.function == rule_case.function && rejection.offset == rule_case.offset;
+        if (!twin || !named)
+        {
+            core::string_view_t name = bytecode::rule_name(rejection.rule);
+            printf("%s: twin %s, verified %u, %.*s at function %u, offset %u\n", rule_case.name, twin ? "accepted" : "not accepted", static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+        }
+        PYCO_SCRIPT_CHECK(context, twin && named);
+        bytecode::destroy(&program);
+    }
+    // The interface value base's, each breaking one rule of a record's, a table's, a make's or a member call's alone
+    // (plans/006-abstraction 02 R2 to R6).
+    for (const _interface_case_t &rule_case : INTERFACE_CASES)
+    {
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, INTERFACE_FUNCTIONS, 5, false, &program, &INTERFACE_MEMORY));
+        bytecode::rejection_t rejection = {};
+        bool twin = bytecode::verify(context->allocator, &program, &rejection) == bytecode::verified_t::accepted;
+        bytecode::program_t view = program;
+        rule_case.patch(&view);
+        bytecode::verified_t verified = bytecode::verify(context->allocator, &view, &rejection);
+        uint32_t offset = rule_case.row == UINT32_MAX ? bytecode::NO_OFFSET : _interface_offset(rule_case.row);
+        bool named = verified == bytecode::verified_t::rejected && rejection.rule == rule_case.rule && rejection.function == rule_case.function && rejection.offset == offset;
         if (!twin || !named)
         {
             core::string_view_t name = bytecode::rule_name(rejection.rule);
@@ -3160,6 +3254,10 @@ void each_rule_rejects_what_breaks_it_alone(test::context_t *context)
             found = found || static_cast<uint32_t>(rule_case.rule) == rule;
         }
         for (const _rule_case_t &rule_case : FUNCTION_CASES)
+        {
+            found = found || static_cast<uint32_t>(rule_case.rule) == rule;
+        }
+        for (const _interface_case_t &rule_case : INTERFACE_CASES)
         {
             found = found || static_cast<uint32_t>(rule_case.rule) == rule;
         }

@@ -1865,7 +1865,8 @@ namespace pyco_script
             const symbol_row_t row = _row(checker, function);
             uint32_t count = syntax::child_count(context.tree, arguments);
             const type_table_t *types = &checker->model->types;
-            uint32_t skipped = receiver ? 1 : 0;
+            // An interface member's signature has no receiver (13): its value is held, and its arguments are its all.
+            uint32_t skipped = receiver && row.kind != symbol_kind_t::member ? 1 : 0;
             bool known = !same(row.type, TYPE_ERROR) && !(row.flags & SYMBOL_ERRONEOUS);
             if (!known || count + skipped != parameter_count(types, row.type))
             {
@@ -3136,6 +3137,39 @@ namespace pyco_script
             return result;
         }
 
+        // A member of an interface value (13, plans/006-abstraction 02 R6, R8): E0604 for a name it does not have,
+        // with the nearest member; a call's arguments checked against the member's signature, a `mutable` member on an
+        // assignable value alone (E0609, E1201 on a capture), as a method's are. A member's value without a call is no
+        // part of this version (12's function values are of functions), and a member call is built below the checker
+        // from 02-2 on: until then each is unbuilt, its value in error with nothing reported.
+        PYCO_SCRIPT_NOINLINE static _operand_t _member_call(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, bool called, core::name_t name, _operand_t value)
+        {
+            const type_table_t *types = &checker->model->types;
+            uint32_t suffix = syntax::child(context.tree, node, index);
+            symbol_t member = _member(checker, {interface_symbol(types, value.type)}, name);
+            if (member._value == 0 || _row(checker, member).kind != symbol_kind_t::member)
+            {
+                uint32_t token = _node(context, suffix).last_token;
+                _no_member(checker, context.file, value.type, core::text_of(checker->interner, name), _token_range(context, token));
+                _suffix_parts(checker, context, node, index + 1);
+                return ERROR_OPERAND;
+            }
+            _unbuilt(checker, feature_t::interfaces, context.file, _through(context, node, index));
+            if (!called)
+            {
+                _record_symbol(context, suffix, member);
+                _use(checker, member);
+                _suffix_parts(checker, context, node, index + 1);
+                return ERROR_OPERAND;
+            }
+            // The suffixes after the call are checked as parts, since its result is in error until it is built.
+            if (!same(_method_call(checker, context, node, index, member).type, TYPE_ERROR))
+            {
+                _suffix_parts(checker, context, node, index + 2);
+            }
+            return ERROR_OPERAND;
+        }
+
         // A plain `.` on an optional (08): `.unwrap()` is E0805, its machine fix `must(...)` around what it unwraps;
         // anything else E0802 at the optional, whose value is taken out first. The suffixes after it are checked.
         PYCO_SCRIPT_NOINLINE static void _optional_member(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, bool called, core::name_t name)
@@ -3187,6 +3221,13 @@ namespace pyco_script
             bool present = known && constant(checker->model, member(checker->model, value.value, 1)).bits != 0;
             _operand_t inner = {.type = optional_value(types, value.type), .value = present ? member(checker->model, value.value, 0) : value_t{0}};
             core::name_t name = {core::at(&context.tree->tokens.tokens, _node(context, suffix).last_token).payload};
+            if (is_interface(types, inner.type))
+            {
+                // A member call through `?.` is unbuilt below the checker (_member_call); its own checks are a member
+                // call's, and its result is not wrapped, since nothing below builds it.
+                PYCO_SCRIPT_UNUSED(_member_call(checker, context, node, index, called, name, inner));
+                return ERROR_OPERAND;
+            }
             symbol_t found = is_string(types, inner.type) ? symbol_t{0} : _type_member(checker, inner.type, name);
             _operand_t result = ERROR_OPERAND;
             if (is_string(types, inner.type))
@@ -4185,6 +4226,12 @@ namespace pyco_script
                     {
                         _optional_member(checker, context, node, index, called, name);
                         return ERROR_OPERAND;
+                    }
+                    if (is_interface(&checker->model->types, value.type))
+                    {
+                        value = _member_call(checker, context, node, index, called, name, value);
+                        index += called ? 1 : 0; // its arguments
+                        break;
                     }
                     if (is_string(&checker->model->types, value.type))
                     {

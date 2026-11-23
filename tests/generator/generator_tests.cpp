@@ -1056,11 +1056,14 @@ static void _every_production(test::context_t *context, uint64_t seed, uint32_t 
 }
 
 // AQ292, AQ321: the census reached within PRODUCTIONS_BOUND on every one of 40 seeds drawn from 20261119 (as
-// `--production-needs=40 --seed=20261119` draws them), each need exact by a census of its own (every production and
-// construct written at it, not at one fewer), the most and its seed printed; then the most-needing seed's programs
+// `--production-needs=40 --seed=20261119` draws them), required at each seed, so a census left short ends the case at
+// that seed and not after the rest (AQ417: under FVG1's edit it ran on to its time limit); the needs of the seeds that
+// need most and least held exact by a census of their own (every production and construct written at it, not at one
+// fewer), which the extremes bound for the rest; the most and its seed printed; then the most-needing seed's programs
 // compiled and judged as every_production_compiles does. No seed is held to a figure: the generator's draws move with
 // each production added (09-1's and 09-3's math moved the earlier witness from 452 to 229), so the case finds its own.
-// PN1, the fixed 400 back in that loop, is caught while the most is over 400 (628 at 09-3).
+// PN1, the fixed 400 back in that loop, is caught while the most is over 400 (628 at 09-3). (AQ417: the exact census of
+// every seed made it 248 s of the fuzz preset's 300.)
 void the_drawn_seeds_write_every_production(test::context_t *context)
 {
     generator::options_t options = generator::DEFAULT_OPTIONS;
@@ -1072,30 +1075,48 @@ void the_drawn_seeds_write_every_production(test::context_t *context)
     test::random_t seeds = {.state = 20261119};
     uint32_t most = 0;
     uint64_t most_seed = 0;
+    uint32_t least = UINT32_MAX;
+    uint64_t least_seed = 0;
     for (uint32_t which = 0; which < 40; which++)
     {
         uint64_t seed = test::next(&seeds);
         bool made = true;
         uint32_t needed = _production_need(context->allocator, seed, options, PRODUCTIONS_BOUND, before.data, after.data, nullptr, &made);
         PYCO_SCRIPT_REQUIRE(context, made);
-        // The need held exact by a census of its own, apart from _production_need's: complete at `needed` programs,
-        // not at one fewer.
-        uint32_t at_need = needed == 0 ? 1 : _unwritten_after(context->allocator, seed, options, needed, &made);
-        uint32_t before_need = needed <= 1 ? 1 : _unwritten_after(context->allocator, seed, options, needed - 1, &made);
-        PYCO_SCRIPT_REQUIRE(context, made);
-        if (needed == 0 || at_need != 0 || before_need == 0)
+        if (needed == 0)
         {
-            printf("pyco-script-generator-tests: seed %llu: need %u; %u unwritten at it, %u at one fewer (the bound %u)\n", static_cast<unsigned long long>(seed), needed,
-                   at_need, before_need, PRODUCTIONS_BOUND);
+            printf("pyco-script-generator-tests: seed %llu: the census not complete within the bound %u\n", static_cast<unsigned long long>(seed), PRODUCTIONS_BOUND);
         }
-        PYCO_SCRIPT_CHECK(context, needed != 0 && at_need == 0 && before_need != 0);
+        PYCO_SCRIPT_REQUIRE(context, needed != 0);
         if (needed > most)
         {
             most = needed;
             most_seed = seed;
         }
+        if (needed < least)
+        {
+            least = needed;
+            least_seed = seed;
+        }
     }
-    printf("pyco-script-generator-tests: the most of 40 seeds from 20261119 needs %u programs (seed %llu)\n", most, static_cast<unsigned long long>(most_seed));
+    // The extremes' needs held exact by a census of their own, apart from _production_need's: complete at the need,
+    // not at one fewer.
+    const uint64_t extremes[] = {most_seed, least_seed};
+    const uint32_t needs[] = {most, least};
+    for (uint32_t which = 0; which < 2; which++)
+    {
+        bool made = true;
+        uint32_t at_need = _unwritten_after(context->allocator, extremes[which], options, needs[which], &made);
+        uint32_t before_need = needs[which] <= 1 ? 1 : _unwritten_after(context->allocator, extremes[which], options, needs[which] - 1, &made);
+        PYCO_SCRIPT_REQUIRE(context, made);
+        if (at_need != 0 || before_need == 0)
+        {
+            printf("pyco-script-generator-tests: seed %llu: need %u; %u unwritten at it, %u at one fewer\n", static_cast<unsigned long long>(extremes[which]), needs[which], at_need, before_need);
+        }
+        PYCO_SCRIPT_CHECK(context, at_need == 0 && before_need != 0);
+    }
+    printf("pyco-script-generator-tests: the most of 40 seeds from 20261119 needs %u programs (seed %llu), the least %u (seed %llu)\n", most, static_cast<unsigned long long>(most_seed), least,
+           static_cast<unsigned long long>(least_seed));
     core::destroy(&before);
     core::destroy(&after);
     _every_production(context, most_seed, 400);

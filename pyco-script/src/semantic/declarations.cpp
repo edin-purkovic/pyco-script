@@ -404,6 +404,17 @@ namespace pyco_script
             }
         }
 
+        void _unbuilt(_checker_t *checker, feature_t feature, uint32_t file, source::range_t range)
+        {
+            bool earlier = checker->unbuilt == feature_t::none || file < checker->unbuilt_file || (file == checker->unbuilt_file && range.start._value < checker->unbuilt_range.start._value);
+            if (earlier)
+            {
+                checker->unbuilt = feature;
+                checker->unbuilt_file = file;
+                checker->unbuilt_range = range;
+            }
+        }
+
         // Whether a model holds the error type anywhere (V3): a node's type, a declared symbol's type or flag, or a
         // part of a signature or of several results. With no error reported, that is the checker's own fault (AQ271:
         // a cycle through a composed type left a constant in error, and the builder was handed it), so the compilation
@@ -719,7 +730,7 @@ namespace pyco_script
             symbol_row_t &row = _row(checker, symbol);
             row.uses++;
             bool definition = row.kind == symbol_kind_t::constant || row.kind == symbol_kind_t::function || row.kind == symbol_kind_t::structure || row.kind == symbol_kind_t::method ||
-                              row.kind == symbol_kind_t::alias || row.kind == symbol_kind_t::distinct_type || row.kind == symbol_kind_t::enumeration;
+                              row.kind == symbol_kind_t::alias || row.kind == symbol_kind_t::distinct_type || row.kind == symbol_kind_t::enumeration || row.kind == symbol_kind_t::interface_type;
             if (definition && !core::push(&checker->definition_uses, {.from = checker->owner, .to = symbol}))
             {
                 _refused(checker);
@@ -916,6 +927,7 @@ namespace pyco_script
             type_t base = representation(types, type);
             symbol_t owner = is_distinct(types, type) ? symbol_t{distinct_symbol(types, type)}
                                                       : (is_structure(types, type) ? _structure_of(checker, type) : (is_enumeration(types, type) ? symbol_t{enumeration_symbol(types, type)} : symbol_t{0}));
+            owner = is_interface(types, type) ? symbol_t{interface_symbol(types, type)} : owner;
             if (owner._value == 0)
             {
                 return;
@@ -925,6 +937,7 @@ namespace pyco_script
             // back, the first of the nearest kept (005/02 R4). A walk made only when the error is reported (005/01 R1,
             // 02 R1), each comparison of two names' lengths.
             symbol_t structure = is_structure(types, base) ? _structure_of(checker, base) : (is_enumeration(types, base) ? symbol_t{enumeration_symbol(types, base)} : symbol_t{0});
+            structure = is_interface(types, type) ? owner : structure; // an interface's members, right after it (13)
             uint32_t field_count = structure._value != 0 ? _row(checker, structure).field_count : 0;
             core::array_t<uint32_t> rows = {.allocator = checker->allocator};
             symbol_t nearest = {0};
@@ -950,7 +963,10 @@ namespace pyco_script
             }
             core::string_builder_t *note = _scratch(checker);
             symbol_kind_t kind = _row(checker, nearest).kind;
-            core::string_view_t lead = kind == symbol_kind_t::field ? core::text("the nearest field is `") : (kind == symbol_kind_t::enum_case ? core::text("the nearest case is `") : core::text("the nearest method is `"));
+            core::string_view_t lead = kind == symbol_kind_t::field ? core::text("the nearest field is `")
+                                       : kind == symbol_kind_t::enum_case ? core::text("the nearest case is `")
+                                       : kind == symbol_kind_t::member ? core::text("the nearest member is `")
+                                                                       : core::text("the nearest method is `");
             if (!core::append(note, lead) || !core::append(note, core::text_of(checker->interner, _row(checker, nearest).name)) || !core::append(note, core::text("`")))
             {
                 _refused(checker);
@@ -1004,6 +1020,61 @@ namespace pyco_script
                 diagnostics::report(checker->diagnostics, code_t::e9914, _range(context, row.name_node));
                 _row(checker, structure).flags |= SYMBOL_ERRONEOUS;
             }
+        }
+
+        // An interface's members (13, plans/006-abstraction 02 R9), each a symbol of its own right after the
+        // interface's, in declaration order, `mutable` as written: its name's case, two of one name E1302 at the second
+        // labelled at the first, an async one E2312 at `async`, and its signature left for _member_types, since it may
+        // name the interface itself or a later type. A field is no member (E1303 at it) and gets no symbol.
+        static void _collect_members(_checker_t *checker, const _context_t &context, symbol_t interface_symbol, uint32_t first)
+        {
+            uint32_t count = syntax::child_count(context.tree, _row(checker, interface_symbol).node);
+            uint32_t members = 0;
+            for (uint32_t index = first; index < count && !checker->refused; index++)
+            {
+                uint32_t node = syntax::child(context.tree, _row(checker, interface_symbol).node, index);
+                if (_kind(context, node) == syntax::node_kind_t::interface_field)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e1303, _range(context, node));
+                    continue;
+                }
+                if (_kind(context, node) != syntax::node_kind_t::interface_member)
+                {
+                    continue;
+                }
+                uint32_t name_node = syntax::child(context.tree, node, _past_annotations(checker, context, node));
+                core::name_t name = _name(context, name_node);
+                _check_name(checker, context, name_node, false);
+                uint8_t node_flags = _node(context, node).flags;
+                symbol_t member = _add_symbol(checker, {.kind = symbol_kind_t::member, .name = name, .module = context.module, .file = context.file, .node = node, .name_node = name_node, .type = TYPE_ERROR, .target = interface_symbol, .flags = (node_flags & syntax::NODE_MUTABLE) ? SYMBOL_MUTABLE : 0u});
+                if (member._value == 0)
+                {
+                    return;
+                }
+                PYCO_SCRIPT_ASSERT(member._value == interface_symbol._value + 1 + members, "an interface's members follow it");
+                members++;
+                _record_symbol(context, name_node, member);
+                if (node_flags & syntax::NODE_ASYNC)
+                {
+                    // `NAME :: [mutable] async function`: the name is one token, `::` the next.
+                    uint32_t async_token = _node(context, name_node).first_token + ((node_flags & syntax::NODE_MUTABLE) ? 3 : 2);
+                    diagnostics::report(checker->diagnostics, code_t::e2312, _token_range(context, async_token));
+                    _row(checker, member).flags |= SYMBOL_ERRONEOUS;
+                }
+                symbol_t earlier = _member(checker, interface_symbol, name); // a member, the one kind an interface holds
+                if (earlier._value != 0)
+                {
+                    source::range_t range = _range(context, name_node);
+                    diagnostics::report(checker->diagnostics, code_t::e1302, range, _text(checker, range));
+                    diagnostics::label(checker->diagnostics, _range(context, _row(checker, earlier).name_node), core::text("declared here first"));
+                    _row(checker, member).flags |= SYMBOL_ERRONEOUS;
+                }
+                else if (!core::insert(&checker->members, _member_key(interface_symbol, name), member))
+                {
+                    _refused(checker);
+                }
+            }
+            _row(checker, interface_symbol).field_count = members;
         }
 
         // A case's payload fields (07), each a `field` symbol whose `target` is its case, after every case of its enum,
@@ -1174,7 +1245,9 @@ namespace pyco_script
                 row.flags |= SYMBOL_TYPE;
                 break;
             case syntax::node_kind_t::interface_definition:
-                row = {.kind = symbol_kind_t::unsupported_definition, .name = row.name, .module = row.module, .file = row.file, .node = item, .name_node = name_node, .type = TYPE_ERROR, .feature = feature_t::interfaces, .flags = row.flags | SYMBOL_TYPE};
+                row.kind = symbol_kind_t::interface_type;
+                row.type = TYPE_ERROR; // until it is interned, below
+                row.flags |= SYMBOL_TYPE;
                 break;
             case syntax::node_kind_t::distinct_definition:
                 row.kind = symbol_kind_t::distinct_type;
@@ -1213,6 +1286,18 @@ namespace pyco_script
                 }
                 _row(checker, symbol).type = type;
                 _collect_fields(checker, context, symbol, name_index + 1);
+            }
+            else if (row.kind == symbol_kind_t::interface_type)
+            {
+                type_t type = TYPE_ERROR;
+                if (!intern_interface(&checker->model->types, symbol._value, core::text_of(checker->interner, row.name), &type))
+                {
+                    _refused(checker);
+                    return;
+                }
+                _row(checker, symbol).type = type;
+                _collect_members(checker, context, symbol, name_index + 1);
+                _unbuilt(checker, feature_t::interfaces, context.file, _range(context, item));
             }
             else if (row.kind == symbol_kind_t::enumeration)
             {
@@ -2245,6 +2330,8 @@ namespace pyco_script
                 return "an optional is not hashable: `scores[key]` already gives `none` for a key that is absent";
             case type_kind_t::result:
                 return "a result is not hashable";
+            case type_kind_t::interface:
+                return "an interface value is not hashable: it has no `==`";
             case type_kind_t::array:
             case type_kind_t::fixed:
             case type_kind_t::map:
@@ -3472,6 +3559,97 @@ namespace pyco_script
             }
         }
 
+        // An interface member's signature (13, plans/006-abstraction 02 R8), without a receiver: its parameters' types
+        // and modes, by a method's rules (a span by value E1102, a function type by reference R25, two parameters of
+        // one name E0201), and its results. Its parameters get no symbols, since no body uses them, and their names
+        // are no part of it. A part in error leaves the member in error, so nothing is judged against it.
+        static void _member_signature(_checker_t *checker, symbol_t member, core::array_t<type_t> *types, core::array_t<parameter_mode_t> *modes)
+        {
+            _context_t context = _context(checker, _row(checker, member).file);
+            uint32_t definition = _row(checker, member).node;
+            uint32_t index = _past_annotations(checker, context, definition) + 1;
+            uint32_t list = syntax::child(context.tree, definition, index);
+            core::clear(types);
+            core::clear(modes);
+            // The interface owns what its members' signatures name, for W0203, as a struct owns its fields' types.
+            symbol_t owner = checker->owner;
+            checker->owner = _row(checker, member).target;
+            bool erroneous = false;
+            uint32_t count = syntax::child_count(context.tree, list);
+            for (uint32_t parameter_index = 0; parameter_index < count && !checker->refused; parameter_index++)
+            {
+                uint32_t parameter = syntax::child(context.tree, list, parameter_index);
+                uint32_t name_index = _past_annotations(checker, context, parameter);
+                uint32_t name_node = syntax::child(context.tree, parameter, name_index);
+                uint32_t parts = syntax::child_count(context.tree, parameter);
+                checker->span_parameter = true;
+                type_t type = name_index + 1 < parts ? _resolve_type(checker, context, syntax::child(context.tree, parameter, name_index + 1)) : TYPE_ERROR;
+                checker->span_parameter = false;
+                uint8_t flags = _node(context, parameter).flags;
+                parameter_mode_t mode = (flags & syntax::NODE_MUTABLE) ? parameter_mode_t::mutable_reference : ((flags & syntax::NODE_REFERENCE) ? parameter_mode_t::reference : parameter_mode_t::value);
+                if (is_span(&checker->model->types, type) && mode == parameter_mode_t::value)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e1102, _range(context, syntax::child(context.tree, parameter, name_index + 1)));
+                    type = TYPE_ERROR;
+                }
+                type = _function_by_reference(checker, context, type, mode, _node(context, name_node).first_token) ? TYPE_ERROR : type;
+                _check_name(checker, context, name_node, false);
+                core::name_t name = _name(context, name_node);
+                for (uint32_t earlier_index = 0; earlier_index < parameter_index; earlier_index++)
+                {
+                    uint32_t earlier = syntax::child(context.tree, list, earlier_index);
+                    uint32_t earlier_name = syntax::child(context.tree, earlier, _past_annotations(checker, context, earlier));
+                    if (_name(context, earlier_name)._value == name._value)
+                    {
+                        source::range_t range = _range(context, name_node);
+                        diagnostics::report(checker->diagnostics, code_t::e0201, range, _text(checker, range));
+                        diagnostics::label(checker->diagnostics, _range(context, earlier_name), core::text("declared here first"));
+                        break;
+                    }
+                }
+                erroneous = erroneous || same(type, TYPE_ERROR);
+                if (!core::push(types, type) || !core::push(modes, mode))
+                {
+                    _refused(checker);
+                }
+            }
+            // The results: none is a call with no value, one is its type, several are a `results` type (05).
+            type_t result = {0};
+            uint32_t results = index + 1 < syntax::child_count(context.tree, definition) ? syntax::child(context.tree, definition, index + 1) : 0;
+            if (results != 0 && _kind(context, results) == syntax::node_kind_t::results && syntax::child_count(context.tree, results) == 1)
+            {
+                result = _resolve_type(checker, context, syntax::child(context.tree, results, 0));
+            }
+            else
+            {
+                core::array_t<type_t> listed = {.allocator = checker->allocator};
+                uint32_t result_count = results != 0 && _kind(context, results) == syntax::node_kind_t::results ? syntax::child_count(context.tree, results) : 0;
+                for (uint32_t result_index = 0; result_index < result_count; result_index++)
+                {
+                    if (!core::push(&listed, _resolve_type(checker, context, syntax::child(context.tree, results, result_index))))
+                    {
+                        _refused(checker);
+                    }
+                }
+                // A refused push leaves the list short, which no type is made of (AQ32's class).
+                if (!checker->refused && !intern_results(&checker->model->types, {.data = listed.data, .count = listed.count}, &result))
+                {
+                    _refused(checker);
+                }
+                core::destroy(&listed);
+            }
+            erroneous = erroneous || same(result, TYPE_ERROR);
+            type_t signature = TYPE_ERROR;
+            if (!erroneous && !checker->refused && !intern_signature(&checker->model->types, {.data = types->data, .count = types->count}, {.data = modes->data, .count = modes->count}, result, &signature))
+            {
+                _refused(checker);
+            }
+            checker->owner = owner;
+            symbol_row_t &row = _row(checker, member);
+            row.type = signature;
+            row.flags |= same(signature, TYPE_ERROR) ? SYMBOL_ERRONEOUS : 0u;
+        }
+
         void _signature(_checker_t *checker, symbol_t function, core::array_t<symbol_t> *parameters, core::array_t<type_t> *types, core::array_t<parameter_mode_t> *modes)
         {
             symbol_row_t &row = _row(checker, function);
@@ -3759,8 +3937,8 @@ namespace pyco_script
 
         // The type a method definition's type name names, a struct or a distinct type of the method's own module (06,
         // 16, 17 "Modules together"), or 0 once what it names is reported: E0611 for a built-in type, a name that is no
-        // type, a type of another module and an alias, whose note names its target (005/02 R5); `unsupported` for M4's
-        // other kinds; E0202 for a name nothing declares.
+        // type, a type of another module, an interface (02 R9) and an alias, whose note names its target (005/02 R5);
+        // `unsupported` for M4's other kinds; E0202 for a name nothing declares.
         static symbol_t _method_type(_checker_t *checker, const _context_t &context, uint32_t type_name, source::range_t head)
         {
             if (_kind(context, type_name) != syntax::node_kind_t::name)
@@ -3801,6 +3979,14 @@ namespace pyco_script
             if (row.kind == symbol_kind_t::unsupported_definition && (row.flags & SYMBOL_TYPE) && row.module == context.module)
             {
                 _unsupported(checker, row.feature, context.file, head);
+                return {0};
+            }
+            if (row.kind == symbol_kind_t::interface_type)
+            {
+                // An interface's members are signatures, which its satisfying types' methods meet (06, 13; plans/
+                // 006-abstraction 02 R9).
+                _record_symbol(context, type_name, symbol);
+                _no_method_here(checker, _range(context, type_name), core::text("an interface has no methods of its own: a method is defined on a type that satisfies it"));
                 return {0};
             }
             if (row.kind == symbol_kind_t::structure || row.kind == symbol_kind_t::enumeration || ((row.flags & SYMBOL_TYPE) && found._value != symbol._value))
@@ -3958,6 +4144,10 @@ namespace pyco_script
                 if (kind == symbol_kind_t::function || (kind == symbol_kind_t::method && !(core::at(&model->symbols, index).flags & SYMBOL_ERRONEOUS)))
                 {
                     _signature(checker, {index}, &symbols, &types, &modes);
+                }
+                else if (kind == symbol_kind_t::member && !(core::at(&model->symbols, index).flags & SYMBOL_ERRONEOUS))
+                {
+                    _member_signature(checker, {index}, &types, &modes);
                 }
             }
             core::destroy(&symbols);
@@ -4260,6 +4450,14 @@ namespace pyco_script
                 return false;
             }
             _check_phases(&checker);
+            // What the checker checked whole but nothing below it builds yet ends a program with no error `unsupported`
+            // (plans/006-abstraction 02); a program with an error is `failed` by its own diagnostics.
+            if (model->feature == feature_t::none && checker.unbuilt != feature_t::none && !diagnostics::has_errors(diagnostics))
+            {
+                model->feature = checker.unbuilt;
+                model->feature_file = checker.unbuilt_file;
+                model->feature_range = checker.unbuilt_range;
+            }
             if (model->feature != feature_t::none)
             {
                 model->status = status_t::unsupported;

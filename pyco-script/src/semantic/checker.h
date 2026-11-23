@@ -277,6 +277,12 @@ namespace pyco_script
             // `sort_by`'s key is being checked (plans/006-abstraction 01 R18): a built-in named there takes its form by
             // the expected type's parameters alone, its result the key's, open.
             bool key_result_open;
+            // A construct the checker checks whole while the layers below it do not build it yet (plans/006-abstraction
+            // 02: interfaces, until 02-2's IR builder), the earliest in program order: it ends the compilation
+            // `unsupported` only where no error was reported, so an error example of it is judged by its codes.
+            feature_t unbuilt;
+            uint32_t unbuilt_file;
+            source::range_t unbuilt_range;
             core::hash_map_t<core::name_t, symbol_t> universe;
             core::hash_map_t<core::name_t, symbol_t> math_names; // 21's `math` module's (math.inc), each exported
             core::hash_map_t<core::name_t, symbol_t> strings_names; // 22's `strings` module's (strings.inc), each exported
@@ -519,6 +525,8 @@ namespace pyco_script
         void _record_wrap(_checker_t *checker, const _context_t &context, uint32_t node, type_t value);
         // The first construct beyond M3's subset decides the status; checking goes on past every one (R5).
         void _unsupported(_checker_t *checker, feature_t feature, uint32_t file, source::range_t range);
+        // A construct checked whole but not yet built below the checker (`unbuilt`, above), the earliest kept.
+        void _unbuilt(_checker_t *checker, feature_t feature, uint32_t file, source::range_t range);
         // A built-in type's name used: `unsupported` by its feature while the type is checked but not yet built below
         // the checker (the vectors until 005/08's rows, R13); nothing otherwise.
         void _built_in_type_used(_checker_t *checker, const _context_t &context, const symbol_row_t &row, source::range_t range);

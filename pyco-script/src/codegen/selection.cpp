@@ -283,13 +283,14 @@ namespace pyco_script
                 selection.shape = _shape_t::step;
                 return selection;
             }
-            if (info.form == ir::form_t::call || info.form == ir::form_t::call_indirect)
+            if (info.form == ir::form_t::call || info.form == ir::form_t::call_indirect || info.form == ir::form_t::member_call)
             {
                 selection.shape = _shape_t::call;
                 return selection;
             }
-            // A function value's make (006/01 R14): its slot and its captures by reference, as a slot operation's.
-            if (info.form == ir::form_t::function_make)
+            // A function value's make (006/01 R14): its slot and its captures by reference, as a slot operation's; an
+            // interface value's (006/02 R2) its slot and its held struct, or its held scalar's register.
+            if (info.form == ir::form_t::function_make || info.form == ir::form_t::interface_make)
             {
                 selection.shape = _shape_t::memory;
                 return selection;

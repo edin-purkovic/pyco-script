@@ -1121,6 +1121,47 @@ namespace pyco_script
             core::free(context->run_allocator, header, static_cast<size_t>(_map_block_bytes(header->capacity, header->entry_bytes, header->index_bits)), 8);
         }
 
+        // An interface value's block (plans/006-abstraction 02 R1, R2): its header, then the value it holds.
+        static uint64_t _interface_block_bytes(const bytecode::verified_program_t *verified, uint32_t held)
+        {
+            return bytecode::INTERFACE_VALUE_OFFSET + _stride(verified, held);
+        }
+
+        static void _free_interface(const context_t *context, bytecode::interface_block_t *block)
+        {
+            core::free(context->run_allocator, block, static_cast<size_t>(_interface_block_bytes(context->program, block->held)), 8);
+        }
+
+        // An interface slot's block word at `at`, the slot's first, counted as `counting` says (R2, R7): a zero slot's
+        // never; a block released to 0 whose held value is counted is returned, its value still to release, then it to
+        // free; any other is freed here. Null otherwise. No constant holds an interface value, so none is translated.
+        static bytecode::interface_block_t *_count_interface(const context_t *context, uint8_t *at, _counting_t counting)
+        {
+            PYCO_SCRIPT_ASSERT(counting != _counting_t::translate, "no constant holds an interface value (verify's rule)");
+            uint64_t word = _word_at(at);
+            if (word == 0 || counting == _counting_t::translate)
+            {
+                return nullptr;
+            }
+            bytecode::interface_block_t *block = reinterpret_cast<bytecode::interface_block_t *>(static_cast<uintptr_t>(word));
+            if (counting == _counting_t::retain)
+            {
+                block->count++;
+                return nullptr;
+            }
+            if (--block->count > 0)
+            {
+                return nullptr;
+            }
+            if (_element_counted(context->program, block->held))
+            {
+                block->next = nullptr;
+                return block;
+            }
+            _free_interface(context, block);
+            return nullptr;
+        }
+
         // An entry's stored hash: 0 for a dead one (MAP_DEAD), a live one's with its low bit set.
         static uint64_t _stored_hash(const uint8_t *entry)
         {
@@ -1397,6 +1438,7 @@ namespace pyco_script
 
         constexpr uint32_t _WALK_STORAGE = 1u << 31;
         constexpr uint32_t _WALK_MAP = 1u << 30; // a map's block released, its entries to walk (005/07)
+        constexpr uint32_t _WALK_INTERFACE = 1u << 29; // an interface value's block released, its value to walk (006/02 R7)
         constexpr uint32_t _RECORD_WALK = bytecode::RECORD_DEPTH_MAXIMUM + 1;
         constexpr uint32_t _COUNT_WALK = 2 * bytecode::RECORD_DEPTH_MAXIMUM + 1; // the equality walk's fixed entries
         static_assert(sizeof(_count_entry_t) == 16, "a walk entry of 16 bytes");
@@ -1421,7 +1463,16 @@ namespace pyco_script
             bytecode::map_header_t *map_queue = nullptr;
             bytecode::map_header_t *map = nullptr;
             uint64_t part = 0;
-            if (first.type & _WALK_MAP)
+            // The interface values' blocks released likewise (006/02 R7), queued through their `next` word, the one
+            // whose held value is being walked, and whether that walk has begun.
+            bytecode::interface_block_t *block_queue = nullptr;
+            bytecode::interface_block_t *block = nullptr;
+            bool block_walked = false;
+            if (first.type & _WALK_INTERFACE)
+            {
+                block = reinterpret_cast<bytecode::interface_block_t *>(first.at);
+            }
+            else if (first.type & _WALK_MAP)
             {
                 map = reinterpret_cast<bytecode::map_header_t *>(first.at);
             }
@@ -1478,6 +1529,25 @@ namespace pyco_script
                         _free_map(context, map);
                         map = nullptr;
                     }
+                    // A block's held value, walked once as a record, then the block freed; then the next queued.
+                    if (block != nullptr && !block_walked)
+                    {
+                        block_walked = true;
+                        walk[depth++] = {.at = reinterpret_cast<uint8_t *>(block) + bytecode::INTERFACE_VALUE_OFFSET, .type = block->held - bytecode::RECORD_BASE, .next = 0};
+                        continue;
+                    }
+                    if (block != nullptr)
+                    {
+                        _free_interface(context, block);
+                        block = nullptr;
+                    }
+                    if (block_queue != nullptr)
+                    {
+                        block = block_queue;
+                        block_queue = block->next;
+                        block_walked = false;
+                        continue;
+                    }
                     if (map_queue == nullptr)
                     {
                         return;
@@ -1529,6 +1599,19 @@ namespace pyco_script
                     {
                         released->seed = reinterpret_cast<uintptr_t>(map_queue);
                         map_queue = released;
+                    }
+                    depth--;
+                    continue;
+                }
+                case bytecode::record_kind_t::interface:
+                {
+                    // A block released to 0 whose held value is counted, queued through its `next` word;
+                    // `_count_interface` has freed any other, and passed over a zero slot.
+                    bytecode::interface_block_t *released = _count_interface(context, top.at, counting);
+                    if (released != nullptr)
+                    {
+                        released->next = block_queue;
+                        block_queue = released;
                     }
                     depth--;
                     continue;
@@ -1619,6 +1702,15 @@ namespace pyco_script
                 }
                 return;
             }
+            case bytecode::counting_t::interface:
+            {
+                bytecode::interface_block_t *released = _count_interface(context, base, counting);
+                if (released != nullptr)
+                {
+                    _walk_counts(context, {.at = reinterpret_cast<uint8_t *>(released), .type = _WALK_INTERFACE, .next = 0}, counting);
+                }
+                return;
+            }
             case bytecode::counting_t::walked:
                 _walk_counts(context, {.at = base, .type = record, .next = 0}, counting);
                 return;
@@ -1647,6 +1739,82 @@ namespace pyco_script
             {
                 _count_record(context, element - bytecode::RECORD_BASE, at + which * stride, counting);
             }
+        }
+
+        // The interface slot at `slot`'s block word released, as a whole write of the slot releases what it held.
+        static void _release_interface(const context_t *context, uint8_t *slot)
+        {
+            bytecode::interface_block_t *released = _count_interface(context, slot, _counting_t::release);
+            if (released != nullptr)
+            {
+                _walk_counts(context, {.at = reinterpret_cast<uint8_t *>(released), .type = _WALK_INTERFACE, .next = 0}, _counting_t::release);
+            }
+        }
+
+        // An interface value made into the slot at `slot` (plans/006-abstraction 02 R1, R2): a block from the run
+        // allocator of the method table `table`'s held type, its count 1, the held value copied in, a record's from
+        // `value` with each count it holds retained, a scalar's `bits`; then both words written together, and what the
+        // slot held released after, so a value copied out of the block it overwrites is held first. False when the
+        // allocator refuses the block, the slot left as it was.
+        static bool _make_interface(const context_t *context, uint8_t *slot, const uint8_t *value, uint64_t bits, uint32_t table)
+        {
+            const bytecode::verified_program_t *verified = context->program;
+            bytecode::method_table_t made = bytecode::method_table(bytecode::program(verified), table);
+            auto *block = static_cast<bytecode::interface_block_t *>(core::allocate(context->run_allocator, static_cast<size_t>(_interface_block_bytes(verified, made.held)), 8));
+            if (block == nullptr)
+            {
+                return false;
+            }
+            *block = {.count = 1, .held = made.held, .next = nullptr};
+            uint8_t *into = reinterpret_cast<uint8_t *>(block) + bytecode::INTERFACE_VALUE_OFFSET;
+            if (made.held >= bytecode::RECORD_BASE)
+            {
+                memcpy(into, value, static_cast<size_t>(_stride(verified, made.held)));
+                if (_element_counted(verified, made.held))
+                {
+                    _count_record(context, made.held - bytecode::RECORD_BASE, into, _counting_t::retain);
+                }
+            }
+            else
+            {
+                _store_field(into, static_cast<uint8_t>(made.held), bits);
+            }
+            uint8_t old[sizeof(bytecode::interface_slot_t)];
+            memcpy(old, slot, sizeof(old));
+            const bytecode::interface_slot_t written = {.block = block, .table = made.functions.data};
+            memcpy(slot, &written, sizeof(written));
+            _release_interface(context, old);
+            return true;
+        }
+
+        // The block of the interface slot at `slot` made its own before a `mutable` member changes it (02 R6): a block
+        // another slot holds too is copied, its held value with each count retained, the copy's count 1, the old one's
+        // lowered, and the slot's block word the copy's. False when the allocator refuses the copy, the slot as it was.
+        static bool _unique_interface(const context_t *context, uint8_t *slot)
+        {
+            bytecode::interface_slot_t held = {};
+            memcpy(&held, slot, sizeof(held));
+            if (held.block->count == 1)
+            {
+                return true;
+            }
+            const bytecode::verified_program_t *verified = context->program;
+            uint64_t bytes = _interface_block_bytes(verified, held.block->held);
+            auto *copy = static_cast<bytecode::interface_block_t *>(core::allocate(context->run_allocator, static_cast<size_t>(bytes), 8));
+            if (copy == nullptr)
+            {
+                return false;
+            }
+            memcpy(copy, held.block, static_cast<size_t>(bytes));
+            *copy = {.count = 1, .held = held.block->held, .next = nullptr};
+            if (_element_counted(verified, copy->held))
+            {
+                _count_record(context, copy->held - bytecode::RECORD_BASE, reinterpret_cast<uint8_t *>(copy) + bytecode::INTERFACE_VALUE_OFFSET, _counting_t::retain);
+            }
+            held.block->count--; // another holds it still, so it stays
+            held.block = copy;
+            memcpy(slot, &held, sizeof(held));
+            return true;
         }
 
         // The array word at `slot` released (R5's old array, a slice's target).
@@ -2438,12 +2606,12 @@ namespace pyco_script
 
         static bytecode::trap_t _element_place(const context_t *context, uint32_t code, uint8_t *container, uint64_t index, uint32_t record, uint64_t *place)
         {
-            if (code == bytecode::code_of(opcode_t::map_value_element) || code == bytecode::code_of(opcode_t::map_value_element_mutable))
+            if (code == bytecode::CODE<opcode_t::map_value_element> || code == bytecode::CODE<opcode_t::map_value_element_mutable>)
             {
                 // A map's record value (005/07 R7), the row naming the map's record: a `_mutable` row's map made its
                 // own first, then the live entry at the position found in the block it owns, none
                 // `index_out_of_bounds`.
-                if (code == bytecode::code_of(opcode_t::map_value_element_mutable) && _word_at(container) != 0)
+                if (code == bytecode::CODE<opcode_t::map_value_element_mutable> && _word_at(container) != 0)
                 {
                     bytecode::record_t map = bytecode::record(bytecode::program(context->program), record);
                     if (_own_map(context, container, map.fields.data[0], map.fields.data[1], false) == nullptr)
@@ -2460,7 +2628,7 @@ namespace pyco_script
                 *place = reinterpret_cast<uint64_t>(_entry_value(_map(word), entry));
                 return bytecode::trap_t::none;
             }
-            bool fixed = code == bytecode::code_of(opcode_t::fixed_element) || code == bytecode::code_of(opcode_t::fixed_element_mutable);
+            bool fixed = code == bytecode::CODE<opcode_t::fixed_element> || code == bytecode::CODE<opcode_t::fixed_element_mutable>;
             if (fixed)
             {
                 bytecode::fixed_shape_t shape = bytecode::fixed_shape(context->program, record);
@@ -2477,7 +2645,7 @@ namespace pyco_script
                 return bytecode::trap_t::index_out_of_bounds;
             }
             uint64_t size = bytecode::record_layout(context->program, record).size;
-            if (code == bytecode::code_of(opcode_t::array_element_mutable))
+            if (code == bytecode::CODE<opcode_t::array_element_mutable>)
             {
                 bytecode::array_header_t *header = _unique(context, container, bytecode::RECORD_BASE + record, length);
                 if (header == nullptr)
@@ -2763,7 +2931,7 @@ namespace pyco_script
                 return bytecode::trap_t::index_out_of_bounds;
             }
             const uint8_t *bytes = _text_bytes(word);
-            if (code == bytecode::code_of(opcode_t::string_byte))
+            if (code == bytecode::CODE<opcode_t::string_byte>)
             {
                 *result = bytes[offset];
                 return bytecode::trap_t::none;
@@ -2774,7 +2942,7 @@ namespace pyco_script
             {
                 return bytecode::trap_t::string_boundary;
             }
-            *result = code == bytecode::code_of(opcode_t::string_decode) ? code_point : static_cast<uint64_t>(offset) + taken;
+            *result = code == bytecode::CODE<opcode_t::string_decode> ? code_point : static_cast<uint64_t>(offset) + taken;
             return bytecode::trap_t::none;
         }
 
@@ -3916,25 +4084,35 @@ namespace pyco_script
         // A map row by its code: a primary one's the first word's low byte, an extended one's its top byte.
         static opcode_t _map_opcode(bool extended, uint32_t code)
         {
+            // Each row with its code a constant of the build (AQ413), so no loop over `_PAGES` runs here.
+            struct coded_t
+            {
+                opcode_t row;
+                uint8_t code;
+            };
             if (!extended)
             {
-                const opcode_t PRIMARY[] = {opcode_t::map_lookup, opcode_t::map_insert, opcode_t::map_next, opcode_t::map_key_at};
-                for (opcode_t row : PRIMARY)
+                static constexpr coded_t PRIMARY[] = {{opcode_t::map_lookup, bytecode::CODE<opcode_t::map_lookup>}, {opcode_t::map_insert, bytecode::CODE<opcode_t::map_insert>},
+                                                      {opcode_t::map_next, bytecode::CODE<opcode_t::map_next>}, {opcode_t::map_key_at, bytecode::CODE<opcode_t::map_key_at>}};
+                for (const coded_t &row : PRIMARY)
                 {
-                    if (code == bytecode::code_of(row))
+                    if (code == row.code)
                     {
-                        return row;
+                        return row.row;
                     }
                 }
                 return opcode_t::map_value_at;
             }
-            const opcode_t EXTENDED[] = {opcode_t::map_length, opcode_t::map_contains, opcode_t::map_remove, opcode_t::map_clear,         opcode_t::map_keys,
-                                         opcode_t::map_values, opcode_t::map_key_at_record, opcode_t::map_own, opcode_t::map_value_store, opcode_t::map_find};
-            for (opcode_t row : EXTENDED)
+            static constexpr coded_t EXTENDED[] = {{opcode_t::map_length, bytecode::CODE<opcode_t::map_length>},         {opcode_t::map_contains, bytecode::CODE<opcode_t::map_contains>},
+                                                   {opcode_t::map_remove, bytecode::CODE<opcode_t::map_remove>},         {opcode_t::map_clear, bytecode::CODE<opcode_t::map_clear>},
+                                                   {opcode_t::map_keys, bytecode::CODE<opcode_t::map_keys>},             {opcode_t::map_values, bytecode::CODE<opcode_t::map_values>},
+                                                   {opcode_t::map_key_at_record, bytecode::CODE<opcode_t::map_key_at_record>}, {opcode_t::map_own, bytecode::CODE<opcode_t::map_own>},
+                                                   {opcode_t::map_value_store, bytecode::CODE<opcode_t::map_value_store>}, {opcode_t::map_find, bytecode::CODE<opcode_t::map_find>}};
+            for (const coded_t &row : EXTENDED)
             {
-                if (code == bytecode::code_of(row))
+                if (code == row.code)
                 {
-                    return row;
+                    return row.row;
                 }
             }
             return opcode_t::map_value_at_record;
@@ -4030,23 +4208,23 @@ namespace pyco_script
         // A fixed array's method row by its extended code (the first word's top byte).
         static opcode_t _fixed_opcode(uint32_t code)
         {
-            if (code == bytecode::code_of(opcode_t::fixed_contains))
+            if (code == bytecode::CODE<opcode_t::fixed_contains>)
             {
                 return opcode_t::fixed_contains;
             }
-            if (code == bytecode::code_of(opcode_t::fixed_index_of))
+            if (code == bytecode::CODE<opcode_t::fixed_index_of>)
             {
                 return opcode_t::fixed_index_of;
             }
-            if (code == bytecode::code_of(opcode_t::fixed_sort))
+            if (code == bytecode::CODE<opcode_t::fixed_sort>)
             {
                 return opcode_t::fixed_sort;
             }
-            if (code == bytecode::code_of(opcode_t::fixed_sort_by))
+            if (code == bytecode::CODE<opcode_t::fixed_sort_by>)
             {
                 return opcode_t::fixed_sort_by; // 006/01 R13
             }
-            return code == bytecode::code_of(opcode_t::fixed_reversed) ? opcode_t::fixed_reversed : opcode_t::fixed_swap;
+            return code == bytecode::CODE<opcode_t::fixed_reversed> ? opcode_t::fixed_reversed : opcode_t::fixed_swap;
         }
 
         // A fixed array's row (005/06-2c, R7): `fixed_contains` and `fixed_index_of` a the result, b the fixed array, c
@@ -4352,6 +4530,28 @@ namespace pyco_script
                             PYCO_SCRIPT_ASSERT(bytecode::is_canonical(taken.parameters.data[slot], registers[a + slot]), "an argument canonical for its parameter (08 R1's 9)");
                         }
                     }
+                }
+                else if constexpr (F == format_t::member_call)
+                {
+                    // A member call (006/02 R6): its window, the receiver's register and the arguments, `d` inside the
+                    // frame, its signature's counts, the receiver counted, and its arguments canonical for them.
+                    uint32_t d = static_cast<uint8_t>(pc[1]);
+                    PYCO_SCRIPT_ASSERT(a + (b > c ? b : c) <= frame && d < frame && b >= 1, "a member call's window and its slot's register inside the frame (006/02 R6)");
+                    bool known = (pc[1] >> 16) < bytecode::signature_count(net.program);
+                    PYCO_SCRIPT_ASSERT(known, "a member call's signature (006/02 R6)");
+                    if (known)
+                    {
+                        bytecode::signature_t taken = bytecode::signature(net.program, pc[1] >> 16);
+                        PYCO_SCRIPT_ASSERT(taken.parameters.count + 1 == b && taken.results.count == c, "a member call's counts its signature's (006/02 R6)");
+                        for (uint32_t slot = 1; slot < b && slot - 1 < taken.parameters.count; slot++)
+                        {
+                            PYCO_SCRIPT_ASSERT(bytecode::is_canonical(taken.parameters.data[slot - 1], registers[a + slot]), "an argument canonical for its parameter (08 R1's 9)");
+                        }
+                    }
+                }
+                else if constexpr (F == format_t::interface_make || F == format_t::interface_make_scalar)
+                {
+                    PYCO_SCRIPT_ASSERT(a < frame && b < frame && pc[1] < bytecode::method_table_count(net.program), "an interface value's make inside the frame, of a method table (006/02 R2)");
                 }
                 else if constexpr (F == format_t::function_make || F == format_t::function_make_captures)
                 {
@@ -4741,6 +4941,41 @@ namespace pyco_script
         pc += _WORDS<format_t::function_make_captures, page_t::extended>;                                                                                                     \
         PYCO_SCRIPT_VM_NEXT();                                                                                                                                                \
     }
+// An interface value's make (006/02 R1, R2): its slot a frame's place the verifier holds whole, given a block of the
+// held value, a record's at b's slot or a scalar's in b, and the method table the second word names.
+#define PYCO_SCRIPT_VM_BODY_interface_make(format, page, result, operands, evaluation, kind, other)                                                     \
+    {                                                                                                                                                  \
+        _check<format_t::interface_make, page_t::extended, type_class_t::none>(net, pc, registers);                                                    \
+        if (!_make_interface(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), reinterpret_cast<const uint8_t *>(registers[_b(word)]), 0, pc[1])) [[unlikely]] \
+        {                                                                                                                                              \
+            trap = bytecode::trap_t::out_of_memory;                                                                                                    \
+            goto _trapped;                                                                                                                             \
+        }                                                                                                                                              \
+        pc += _WORDS<format_t::interface_make, page_t::extended>;                                                                                      \
+        PYCO_SCRIPT_VM_NEXT();                                                                                                                         \
+    }
+#define PYCO_SCRIPT_VM_BODY_interface_make_scalar(format, page, result, operands, evaluation, kind, other)                                      \
+    {                                                                                                                                         \
+        _check<format_t::interface_make_scalar, page_t::extended, type_class_t::none>(net, pc, registers);                                     \
+        if (!_make_interface(context, reinterpret_cast<uint8_t *>(registers[_a(word)]), nullptr, registers[_b(word)], pc[1])) [[unlikely]]    \
+        {                                                                                                                                     \
+            trap = bytecode::trap_t::out_of_memory;                                                                                           \
+            goto _trapped;                                                                                                                    \
+        }                                                                                                                                     \
+        pc += _WORDS<format_t::interface_make_scalar, page_t::extended>;                                                                      \
+        PYCO_SCRIPT_VM_NEXT();                                                                                                                \
+    }
+// A member call's two rows share their format (006/02 R6): the `mutable` one goes to its own label, so each handler
+// is one straight line.
+#define PYCO_SCRIPT_VM_BODY_member_call(format, page, result, operands, evaluation, kind, other) \
+    if constexpr (row_opcode == opcode_t::member_call_mutable)                                  \
+    {                                                                                            \
+        goto _member_call_mutable;                                                               \
+    }                                                                                            \
+    else                                                                                         \
+    {                                                                                            \
+        goto _member_call;                                                                       \
+    }
 #define PYCO_SCRIPT_VM_BODY_return_values(format, page, result, operands, evaluation, kind, other) goto _return;
 #define PYCO_SCRIPT_VM_BODY_trap(format, page, result, operands, evaluation, kind, other) goto _trap_instruction;
 #define PYCO_SCRIPT_VM_BODY_extended(format, page, result, operands, evaluation, kind, other) \
@@ -4805,7 +5040,7 @@ namespace pyco_script
         uint8_t *to = reinterpret_cast<uint8_t *>(registers[_a(word)]);                                            \
         uint8_t *from = reinterpret_cast<uint8_t *>(registers[_b(word)]);                                          \
         uint64_t size = bytecode::record_layout(context->program, record).size;                                    \
-        if ((word >> 24) == bytecode::code_of(opcode_t::move_record))                                              \
+        if ((word >> 24) == bytecode::CODE<opcode_t::move_record>)                                              \
         {                                                                                                          \
             if (to != from)                                                                                        \
             {                                                                                                      \
@@ -4868,7 +5103,10 @@ namespace pyco_script
 // the payload into its union and every other byte zero; `unpack_case` writes the payload whole, the enum's when its tag
 // is the case and zeros when it is not. The verifier holds the two slots apart: nothing is addressed within an enum.
 // An optional's `some` (005/04 R5) is `make_case` of its payload: its value at 0, its presence byte 1, the rest zero;
-// the payload is moved first, since it may be read through a reference into that optional's own value (AQ122).
+// the payload is moved first, since it may be read through a reference into that optional's own value (AQ122). Each
+// row's handler takes its own path by its row, known where it is expanded, never by the word's code: with the code a
+// constant (AQ413) the compiler kept both rows' paths in each handler, make_case's stack 12 against the table's 7
+// (006-02-1-reading's figures).
 #define PYCO_SCRIPT_VM_BODY_memory_case(format, page, result, operands, evaluation, kind, other)                                                       \
     {                                                                                                                                                \
         _check<format_t::memory_case, page_t::extended, type_class_t::none>(net, pc, registers);                                                     \
@@ -4880,7 +5118,7 @@ namespace pyco_script
         uint8_t *from = reinterpret_cast<uint8_t *>(registers[_b(word)]);                                                                            \
         bool optional = _is_optional_record(context->program, enumeration);                                                                          \
         uint32_t offset = optional ? 0 : bytecode::field_offset(context->program, enumeration, which);                                               \
-        bool making = optional || (word >> 24) == bytecode::code_of(opcode_t::make_case);                                                            \
+        bool making = optional || row_opcode == opcode_t::make_case;                                                                       \
         _case_counts(context, making, payload, enumeration, which, offset, to, from);                                                                \
         if (optional)                                                                                                                                \
         {                                                                                                                                            \
@@ -4888,7 +5126,7 @@ namespace pyco_script
             memset(to + size, 0, bytecode::record_layout(context->program, enumeration).size - size);                                                \
             to[bytecode::presence_offset(context->program, enumeration)] = 1;                                                                        \
         }                                                                                                                                            \
-        else if ((word >> 24) == bytecode::code_of(opcode_t::make_case))                                                                            \
+        else if (row_opcode == opcode_t::make_case)                                                                                       \
         {                                                                                                                                            \
             memset(to, 0, bytecode::record_layout(context->program, enumeration).size);                                                              \
             memcpy(to + offset, from, size);                                                                                                         \
@@ -4971,7 +5209,7 @@ namespace pyco_script
             trap = bytecode::trap_t::out_of_memory;                                                                                                                               \
             goto _trapped;                                                                                                                                                        \
         }                                                                                                                                                                         \
-        registers[_a(word)] = (found == _equality_t::equal) == ((word >> 24) == bytecode::code_of(opcode_t::equal_records)) ? 1 : 0;                                            \
+        registers[_a(word)] = (found == _equality_t::equal) == ((word >> 24) == bytecode::CODE<opcode_t::equal_records>) ? 1 : 0;                                            \
         pc += _WORDS<format_t::memory_compare, page_t::extended>;                                                                                                                 \
         PYCO_SCRIPT_VM_NEXT();                                                                                                                                                    \
     }
@@ -5596,7 +5834,7 @@ namespace pyco_script
 
 #define PYCO_SCRIPT_VM_VECTOR_CASE_primary(name, format)
 #define PYCO_SCRIPT_VM_VECTOR_CASE_extended(name, format)                                               \
-    case bytecode::code_of(opcode_t::name):                                                             \
+    case bytecode::CODE<opcode_t::name>:                                                             \
         if (!_vector_case<opcode_t::name, format_t::format>(net, registers, pc, word, &trap))            \
         {                                                                                               \
             return pc;                                                                                  \
@@ -5608,7 +5846,7 @@ namespace pyco_script
         break;
         PYCO_SCRIPT_NOINLINE static const uint32_t *_vector_rows(context_t *context, const _net_t &net, uint64_t *registers, const uint32_t *pc)
         {
-            constexpr uint32_t EXTENDED = bytecode::code_of(opcode_t::extended);
+            constexpr uint32_t EXTENDED = bytecode::CODE<opcode_t::extended>;
             // The row its handler counted (coverage alone) is the first; each after it is counted here.
             [[maybe_unused]] bool first = true;
             for (;; first = false)
@@ -5683,6 +5921,71 @@ namespace pyco_script
                 return {.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::out_of_memory, .interrupted = false};
             }
             context->registers[frame->base + _a(word) + _b(word)] = reinterpret_cast<uint64_t>(slot->captures);
+            PYCO_SCRIPT_ASSERT(uint64_t(base) + callee.frame_size <= context->register_capacity && context->frame_count < context->frame_capacity, "the callee's frame inside the stacks held (09 R2)");
+            frame_t made = {.function = entered, .base = base, .call = pc, .constants = callee.constants, .memory = nullptr, .chunk = 0, .used = 0, .counted = callee.counted_count};
+            if (callee.memory_size != 0)
+            {
+                if (!_hold_memory(context, &made, callee.memory_size)) [[unlikely]]
+                {
+                    return {.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::out_of_memory, .interrupted = false};
+                }
+                _zero_counted(callee, made.memory);
+            }
+            frame = &context->frames[context->frame_count++];
+            *frame = made;
+            context->deepest = context->frame_count > context->deepest ? context->frame_count : context->deepest;
+            uint64_t *registers = context->registers + base;
+            _poison(registers, callee.parameter_count, callee.frame_size);
+            return {.frame = frame, .registers = registers, .code = callee.code, .steps = steps, .trap = bytecode::trap_t::none, .interrupted = false};
+        }
+
+        // A member call's entry (plans/006-abstraction 02 R1, R4, R6), out of line, Q1's q3 form: inlined into its two
+        // rows' handlers (q5), it raised `_execute`'s register pressure past the dispatch check, the step row's count
+        // spilled on both builds and 11 handlers past the table on release (006-02-1-reading's figures). The interface
+        // slot `d` refers to gives the table, whose word is tested first, a zero slot
+        // trapping `empty_interface` with no step counted, since no call is made; then the depth and the step, as
+        // `call` counts them; then, for a `mutable` member, the block made its own (`_unique_interface`,
+        // `out_of_memory` when refused); then the table's function for the member, the stacks held as `_enter_value`
+        // holds them, and the held value's address, in the block, never moved, written into the window's first
+        // register, the receiver's, past every hold.
+        static PYCO_SCRIPT_NOINLINE _entered_t _enter_member(context_t *context, const uint32_t *pc, uint32_t word, uint64_t steps, uint64_t budget, bool writes)
+        {
+            frame_t *frame = &context->frames[context->frame_count - 1];
+            uint8_t *slot = reinterpret_cast<uint8_t *>(context->registers[frame->base + static_cast<uint8_t>(pc[1])]);
+            bytecode::interface_slot_t held = {};
+            memcpy(&held, slot, sizeof(held));
+            if (held.table == nullptr) [[unlikely]]
+            {
+                return {.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::empty_interface, .interrupted = false};
+            }
+            if (context->frame_count >= context->recursion_limit) [[unlikely]]
+            {
+                return {.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::stack_overflow, .interrupted = false};
+            }
+            if (++steps > budget || _interrupted(context)) [[unlikely]]
+            {
+                return {.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::budget_exhausted, .interrupted = true};
+            }
+            if (writes && held.block->count != 1)
+            {
+                if (!_unique_interface(context, slot)) [[unlikely]]
+                {
+                    return {.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::out_of_memory, .interrupted = false};
+                }
+                memcpy(&held, slot, sizeof(held));
+            }
+            uint32_t entered = held.table[(pc[1] >> 8) & 0xFF];
+            const bytecode::callee_t &callee = bytecode::callee(context->program, entered);
+            uint32_t base = frame->base + _a(word);
+            uint32_t needed = callee.frame_size > _b(word) ? callee.frame_size : _b(word);
+            uint32_t value_end = frame->base + static_cast<uint8_t>(pc[1]) + 1u;
+            bool kept = _hold_registers(context, uint64_t(base) + needed, base + _b(word) > value_end ? base + _b(word) : value_end) && _hold_frames(context);
+            frame = &context->frames[context->frame_count - 1];
+            if (!kept) [[unlikely]]
+            {
+                return {.frame = frame, .registers = nullptr, .code = nullptr, .steps = steps, .trap = bytecode::trap_t::out_of_memory, .interrupted = false};
+            }
+            context->registers[base] = reinterpret_cast<uint64_t>(reinterpret_cast<uint8_t *>(held.block) + bytecode::INTERFACE_VALUE_OFFSET);
             PYCO_SCRIPT_ASSERT(uint64_t(base) + callee.frame_size <= context->register_capacity && context->frame_count < context->frame_capacity, "the callee's frame inside the stacks held (09 R2)");
             frame_t made = {.function = entered, .base = base, .call = pc, .constants = callee.constants, .memory = nullptr, .chunk = 0, .used = 0, .counted = callee.counted_count};
             if (callee.memory_size != 0)
@@ -5836,7 +6139,8 @@ namespace pyco_script
             PYCO_SCRIPT_VM_NEXT();
         }
 
-        static_assert(_WORDS<format_t::call_function, page_t::primary> == _WORDS<format_t::call, page_t::primary>, "a return resumes two words past either call (006/01 R1)");
+        static_assert(_WORDS<format_t::call_function, page_t::primary> == _WORDS<format_t::call, page_t::primary> && _WORDS<format_t::member_call, page_t::primary> == _WORDS<format_t::call, page_t::primary>,
+                      "a return resumes two words past any call (006/01 R1, 006/02 R6)");
 
         // A call through a function value (006/01 R1): its depth, its step and its entry (`_enter_value`, inline),
         // which gives the callee's frame, registers and first instruction, or the caller's frame and a trap, and the
@@ -5846,6 +6150,52 @@ namespace pyco_script
         {
             _check<format_t::call_function, page_t::primary, type_class_t::none>(net, pc, registers);
             _entered_t made = _enter_value(context, pc, word, steps, budget);
+            steps = made.steps;
+            frame = made.frame;
+            if (made.code == nullptr) [[unlikely]]
+            {
+                if (made.interrupted)
+                {
+                    goto _budget_trapped;
+                }
+                trap = made.trap;
+                goto _trapped;
+            }
+            registers = made.registers;
+            _watch(&net, program, frame->function);
+            pc = made.code;
+            constants = frame->constants;
+            PYCO_SCRIPT_VM_NEXT();
+        }
+
+        // A member call (006/02 R6): `_enter_member`, out of line, where `call_function` enters `_enter_value` inline;
+        // the `mutable` row makes the block its own first. Two labels, so each row's handler is one straight line.
+        _member_call:
+        {
+            _check<format_t::member_call, page_t::primary, type_class_t::none>(net, pc, registers);
+            _entered_t made = _enter_member(context, pc, word, steps, budget, false);
+            steps = made.steps;
+            frame = made.frame;
+            if (made.code == nullptr) [[unlikely]]
+            {
+                if (made.interrupted)
+                {
+                    goto _budget_trapped;
+                }
+                trap = made.trap;
+                goto _trapped;
+            }
+            registers = made.registers;
+            _watch(&net, program, frame->function);
+            pc = made.code;
+            constants = frame->constants;
+            PYCO_SCRIPT_VM_NEXT();
+        }
+
+        _member_call_mutable:
+        {
+            _check<format_t::member_call, page_t::primary, type_class_t::none>(net, pc, registers);
+            _entered_t made = _enter_member(context, pc, word, steps, budget, true);
             steps = made.steps;
             frame = made.frame;
             if (made.code == nullptr) [[unlikely]]

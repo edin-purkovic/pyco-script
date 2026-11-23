@@ -35,10 +35,10 @@ namespace pyco_script
             return core::text("?");
         }
 
-        // The traps that are 03's, 04's, 08's and 10's, and those of the limits a host sets on a call: V14's counts and
-        // its room, a string's `out_of_memory` among them (005/05 R1).
+        // The traps that are 03's, 04's, 08's and 10's, an empty interface value's (006/02 R4), and those of the limits
+        // a host sets on a call: V14's counts and its room, a string's `out_of_memory` among them (005/05 R1).
         constexpr uint32_t _TRAPS = TRAP_INTEGER_OVERFLOW | TRAP_DIVISION_BY_ZERO | TRAP_SHIFT_OUT_OF_RANGE | TRAP_CONVERSION_OUT_OF_RANGE | TRAP_ASSERTION_FAILED | TRAP_NONE_UNWRAPPED | TRAP_FAILURE_UNWRAPPED |
-                                    TRAP_INDEX_OUT_OF_BOUNDS | TRAP_STRING_BOUNDARY | TRAP_ARRAY_EMPTY | TRAP_EMPTY_SEPARATOR | TRAP_INVALID_STEP | TRAP_NEGATIVE_COUNT;
+                                    TRAP_INDEX_OUT_OF_BOUNDS | TRAP_STRING_BOUNDARY | TRAP_ARRAY_EMPTY | TRAP_EMPTY_SEPARATOR | TRAP_INVALID_STEP | TRAP_NEGATIVE_COUNT | TRAP_EMPTY_INTERFACE;
         constexpr uint32_t _COUNTS = TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY;
 
         struct _check_t
@@ -238,6 +238,7 @@ namespace pyco_script
             case structure_kind_t::quaternion:
             case structure_kind_t::matrix:
             case structure_kind_t::function:
+            case structure_kind_t::interface:
                 return false;
             }
             return false;

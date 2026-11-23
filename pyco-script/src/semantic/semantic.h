@@ -86,6 +86,7 @@ namespace pyco_script
             vector,          // `vec2` to `ivec4` (15): its component's type (`float` or `int`), then its count (005/08 R2)
             quaternion,      // `quat` (15): four `float` components, `x y z w`, no operands (005/08 R2)
             matrix,          // `mat3`, `mat4` (15): its count of columns, each a `vec` of that count (005/08 R2)
+            interface,       // an interface (13, 006/02): its definition's symbol, so two interfaces are two types
         };
 
         // The built-in types have fixed handles, in type_kind_t's order, so a handle's kind is its value for them.
@@ -163,6 +164,11 @@ namespace pyco_script
         uint32_t structure_symbol(const type_table_t *table, type_t structure); // the symbol a struct type's definition has
         // The distinct type `symbol` defines over `base`, named `name`, interned: one type for each definition.
         [[nodiscard]] bool intern_distinct(type_table_t *table, uint32_t symbol, type_t base, core::string_view_t name, type_t *distinct);
+        // An interface's type (13, plans/006-abstraction 02): its definition's symbol, its members the symbols after
+        // it.
+        [[nodiscard]] bool intern_interface(type_table_t *table, uint32_t symbol, core::string_view_t name, type_t *interface_type);
+        uint32_t interface_symbol(const type_table_t *table, type_t interface_type);
+        bool is_interface(const type_table_t *table, type_t type);
         bool is_distinct(const type_table_t *table, type_t type);
         uint32_t distinct_symbol(const type_table_t *table, type_t distinct); // its definition's symbol
         type_t distinct_base(const type_table_t *table, type_t distinct);     // the type it was defined over: a distinct type's own base
@@ -316,6 +322,12 @@ namespace pyco_script
             // `target` of the body around it, taken when the inline function is made; `node` is its first use, and
             // every write to it is E1201.
             capture,
+            // An interface (13, plans/006-abstraction 02 R9): `type` its type, `field_count` its members, the symbols
+            // after it.
+            interface_type,
+            // An interface's member (13): `type` its signature without a receiver, `SYMBOL_MUTABLE` where it is
+            // `mutable`; `target` its interface.
+            member,
         };
 
         // The universe's functions (02 "The universe scope"), those M3 supports.

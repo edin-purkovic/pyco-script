@@ -1626,6 +1626,9 @@ static const _diagnosis_t DIAGNOSES[] = {
     // An enum holds a case at least (grammar.md), with or without an underlying type (AQ107).
     {"nothing :: enum { }", code_t::e0121, 1, 19, "}", nullptr, false},
     {"layer :: enum uint8 {}", code_t::e0121, 1, 22, "}", nullptr, false},
+    // An interface holds a member at least (13's grammar; 006/02 R9).
+    {"shape :: interface { }", code_t::e0121, 1, 22, "}", nullptr, false},
+    {"shape :: interface {}", code_t::e0121, 1, 21, "}", nullptr, false},
     {"match :: 1", code_t::e0119, 1, 1, "match", nullptr, false},
     {"X :: 1 +", code_t::e0121, 1, 9, "", nullptr, false},
     {"X :: )", code_t::e0121, 1, 6, ")", nullptr, false},

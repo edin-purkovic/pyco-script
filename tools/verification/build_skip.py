@@ -104,11 +104,14 @@ def snapshot(build_dir, tools):
     # Only the objects this build made are fingerprinted: a preset's base builds one suite's target, and an object of
     # another is not there, so it has no fingerprint here and a row linking it builds.
     built = sorted(path for path in linked if os.path.exists(os.path.join(build_dir, path)))
+    # Each link line's digest as carry.py keys an entry's `link` (AQ419): without the linker map's side-file flags
+    # (AQ87), so a skipped row's entry and a built one's compare alike. A raw digest here left every skip refused by
+    # `link differs` at carry.decide, 120 rows built only to compare at 006-01-2d's table.
     links = {}
     for binary in binaries:
         line = compare_code.link_line(build_dir, binary)
         if line is not None:
-            links[binary] = hashlib.sha256(line.encode()).hexdigest()
+            links[binary] = carry.link_digest(line)
     return {"build": os.path.realpath(build_dir), "source": source, "roots": roots, "system": {field: tools[field] for field in ("sdk_path", "resource_dir")}, "depends": depends,
             "commands": commands, "linked": linked, "fingerprints": carry.object_digests(build_dir, built), "links": links}
 
@@ -286,12 +289,17 @@ def self_test():
             subprocess.run(command, cwd=build, check=True, capture_output=True, env=carry.ENVIRONMENT)
             database.append({"directory": os.path.join(build, where) if where else build, "command": " ".join(command), "file": os.path.join(root, source), "output": output})
         json.dump(database, open(os.path.join(build, "compile_commands.json"), "w"))
-        open(os.path.join(target, "link.txt"), "w").write("/usr/bin/c++ CMakeFiles/t.dir/src/a.cpp.o sub/CMakeFiles/t.dir/src/b.cpp.o -o bin/t\n")
+        # The linker's map flag as CMake's `LINKER:` writes it (AQ85), which carry.link_digest leaves out (AQ87).
+        open(os.path.join(target, "link.txt"), "w").write("/usr/bin/c++ CMakeFiles/t.dir/src/a.cpp.o sub/CMakeFiles/t.dir/src/b.cpp.o -Xlinker -map -Xlinker bin/t.map -o bin/t\n")
         _NAMES.clear()
         return root, snapshot(build, tools)
 
     row = {"key": "T1", "path": "inc/h.h", "old": "return %d", "new": "return %d + 1"}
     root, base = tree("base")
+    # AQ419: the base's link digest is carry's, the map's flag left out, so a skipped row's `link` is a built one's.
+    line = compare_code.link_line(os.path.join(root, "build"), "t")
+    if line is None or base["links"].get("t") != carry.link_digest(line) or carry.link_digest(line) != carry.link_digest(line.replace(" -Xlinker -map -Xlinker bin/t.map", "")):
+        failures.append(f"the base's link digest must be carry's, the linker map's flag left out ({base['links'].get('t')})")
     entry = {"objects": {item: base["fingerprints"][item] for item in base["fingerprints"]}}
     entry["build"] = record(row, base, {"inc/h.h": open(os.path.join(root, "inc/h.h"), "rb").read()}, "t")
     if sorted(entry["build"]["recompiled"]) != ["CMakeFiles/t.dir/src/a.cpp.o"]:
@@ -327,6 +335,9 @@ def self_test():
     judged("a file named as a dependency added", "a file named as a dependency of CMakeFiles/t.dir/src/a.cpp.o added or removed", [("src/inc/third.h", "#pragma once\ninline int third(void) { return 5; }\n")])
     judged("a compile flag changed", "compile command: CMakeFiles/t.dir/src/a.cpp.o", flags=["-O2", "-std=c++20"])
     judged("another object's code changed", "objects: sub/CMakeFiles/t.dir/src/b.cpp.o", [("inc/other.h", "#pragma once\ninline int other(void) { return 7; }\n")])
+    # AQ424: a header only another object reads (a suite's test header, as tests/vm/cases.h), changed with no code: that
+    # object is rebuilt in the base and judged by its code there, so the row stays unbuilt; changed in its code, above.
+    judged("a header only another object reads, its code the same", "unbuilt", [("inc/other.h", "#pragma once\n// a comment\ninline int other(void) { return 2; }\ninline int unused(void) { return 9; }\n")])
     judged("another object's lines moved", "unbuilt", [("src/b.cpp", "\n\n" + files["src/b.cpp"])])
     judged("an older entry", "an entry with no build record", previous={"objects": entry["objects"]})
     # AQ219: an entry whose objects are the members the binary loaded, fewer than the base's archives hold, skips; one

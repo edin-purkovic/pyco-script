@@ -50,7 +50,11 @@ spec suite) runs every `.block` file here through `fuzz_block` each time, listin
   recoded, `record_copied_over_its_holder.block`'s 75 with 25, and each `wide_text_appended_whole` block's 43 with 15.
   At version 15 (006/01-2: the fingerprint's rule, AQ385, and a function's record's 29th word, `flags`, its mark of no
   source, R24) every block here was remade by a scratch tool: each function's record given its new word, zero, and
-  the sections laid out again as `lay_out_block` lays them out, each section's bytes as they were.
+  the sections laid out again as `lay_out_block` lays them out, each section's bytes as they were. At version 16
+  (006/02-1: the interface record, its slot and the method tables) every block here was remade by a scratch tool: the
+  header gained the two new sections' extents, the method tables and their functions, both empty after
+  `signature_slots`, and every section moved by the 16 bytes, each section's bytes as they were; no instruction was
+  recoded, since each new row is last on its page and no code moved.
 - **`wide_text_appended_whole.block` and `wide_text_appended_whole_2.block`** (AQ200): the coverage long runs' inputs
   on 9fab195, blocks_3's and blocks_4's, each as its run's mapped file kept it, unreduced (the reducer's candidates took
   about 5 s each, nearly all of it the target's seeds), its version byte made 12 by hand, every instruction the same at

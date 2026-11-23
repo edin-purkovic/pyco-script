@@ -84,6 +84,14 @@ struct hand_map_t
     uint32_t arrays_before;
 };
 
+// A method table (plans/006-abstraction 02 R3): its interface's record, the type it is for, and its functions.
+struct hand_method_table_t
+{
+    uint32_t record;
+    uint32_t held;
+    pyco_script::core::view_t<const uint32_t> functions;
+};
+
 struct hand_memory_t
 {
     pyco_script::core::view_t<const hand_record_t> records;
@@ -96,6 +104,8 @@ struct hand_memory_t
     // Its signatures (plans/006-abstraction 01 R3), in order: each added once the records before its first function
     // value's record are, which names it by its `length`, the rest after the records.
     pyco_script::core::view_t<const pyco_script::bytecode::signature_t> signatures;
+    // Its method tables (plans/006-abstraction 02 R3), each at the index its place gives it.
+    pyco_script::core::view_t<const hand_method_table_t> method_tables = {};
 };
 
 // Builds `functions` into `program`, each instruction's range its index in its function plus 10, from `allocator`, and
@@ -147,6 +157,9 @@ extern const hand_memory_t MAP_MEMORY;
 // turn of a loop, returning (40, 22, 9); `twice` (1), `add_captured` (2), `apply` (3).
 extern const hand_memory_t FUNCTION_MEMORY;
 extern const hand_function_t FUNCTION_FUNCTIONS[4];
+// An interface value program (plans/006-abstraction 02 R1 to R6), its rows each met: programs.cpp.
+extern const hand_memory_t INTERFACE_MEMORY;
+extern const hand_function_t INTERFACE_FUNCTIONS[5];
 // The `sort_by` program of programs.cpp (006/01 R13): a []int32 and a [3]int32 sorted by a keys' array, (20, 10, 20).
 extern const hand_memory_t SORT_BY_MEMORY;
 extern const hand_function_t SORT_BY_FUNCTIONS[1];
@@ -206,6 +219,7 @@ void class_rows_are_closed_on_their_sets(pyco_script::test::context_t *context);
 void every_opcode_encodes_and_decodes(pyco_script::test::context_t *context);
 void decoding_refuses_what_is_no_instruction(pyco_script::test::context_t *context);
 void an_instruction_has_one_encoding(pyco_script::test::context_t *context);
+void the_layout_is_the_librarys(pyco_script::test::context_t *context);
 void each_format_names_the_registers_it_reads_and_writes(pyco_script::test::context_t *context);
 
 // program_tests.cpp: the builder and the block.
@@ -257,6 +271,9 @@ void a_spans_elements_hold_inside_its_callee(pyco_script::test::context_t *conte
 void no_record_holds_a_span(pyco_script::test::context_t *context);
 // Function values below the checker (plans/006-abstraction 01 R1, R3, R5, R17): function_tests.cpp.
 void function_values_hold_their_pins_and_records(pyco_script::test::context_t *context);
+// Interface values below the checker (plans/006-abstraction 02 R1 to R6): interface_tests.cpp.
+void interface_values_are_made_and_called(pyco_script::test::context_t *context);
+void interface_rules_refuse_their_programs(pyco_script::test::context_t *context);
 // 07 R7: a reference into an array or a map in a map's value pins the map by its chain.
 void a_reference_inside_a_maps_value_pins_its_map(pyco_script::test::context_t *context);
 void array_records_name_any_record_but_a_cycle_of_arrays_alone(pyco_script::test::context_t *context);

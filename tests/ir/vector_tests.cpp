@@ -70,6 +70,21 @@ void vectors_run_as_15_says(test::context_t *context)
         // Q7, R11: a destination that is its own source, read whole before it is written.
         {"a vector its own swizzle's source (R11)", "main :: function() (float, float, int) {\n    v := vec3(1.0, 2.0, 3.0)\n    v = v.zyx\n    w := ivec2(5, 7)\n    w = w.yx\n    w.yx = w\n    return v.x, v.z, w.x * 10 + w.y\n}\n", "returned 3.0, 1.0, 57"},
         {"division by zero in a component", "main :: function() int {\n    d := ivec2(4, 0)\n    q := ivec2(8, 8) / d\n    return q.x\n}\n", "trapped with division_by_zero at 3:22"},
+        // AQ420, AQ82: a declaration's slot is no call's among a `math` call's or a vector built-in's arguments: a
+        // constructed vec3 given to `math.translation`, a mat4 declared, built its floats into the mat4's slot, a store
+        // the verifier refused; so did one inside `math.transpose`, and one assigned to a `?mat4`, whose payload field
+        // is the place built into (the auditor's forms 1, 17 and 18); a `min` of constructed vectors, of one type, was
+        // misbuilt silently alike.
+        {"a math call's constructed argument never takes its declaration's slot (AQ420)",
+         "import math\n\nmain :: function() (float, float, float, float) {\n    s := 2.0\n    v := vec3(1.0, s, 3.0)\n    mt := math.translation(vec3(v.x, v.y, s))\n    c := min(vec2(s, 1.0), vec2(1.0, s))\n"
+         "    t := math.transpose(math.translation(vec3(s, 3.0, 4.0)))\n    maybe := ?mat4{}\n    maybe = math.translation(vec3(s, 1.0, 4.0))\n    return mt.c3.y, c.y, t.c0.w, (maybe ?? math.scaling(vec3(s, s, s))).c3.x\n}\n",
+         "returned 2.0, 1.0, 2.0, 2.0"},
+        // And a `match` expression's arms and a fallback, each built into the local it defines (the auditor's forms 21
+        // and 23).
+        {"a math call's constructed argument in a match's arm and a fallback (AQ420)",
+         "import math\n\nstep :: enum { move, grow }\n\nmain :: function() (float, float) {\n    s := 2.0\n    k := step.move\n    m := match k {\n        .move => math.translation(vec3(s, 1.0, 4.0))\n"
+         "        .grow => math.scaling(vec3(s, 3.0, 4.0))\n    }\n    maybe := ?mat4{}\n    held := maybe ?? math.translation(vec3(s, 1.0, 4.0))\n    return m.c3.x, held.c3.z\n}\n",
+         "returned 2.0, 4.0"},
     };
     for (const _vector_row_t &row : ROWS)
     {

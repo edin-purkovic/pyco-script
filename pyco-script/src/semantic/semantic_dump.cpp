@@ -239,6 +239,10 @@ namespace pyco_script
                 return core::text("label");
             case symbol_kind_t::capture:
                 return core::text("capture");
+            case symbol_kind_t::interface_type:
+                return core::text("interface");
+            case symbol_kind_t::member:
+                return core::text("member");
             }
             return {};
         }

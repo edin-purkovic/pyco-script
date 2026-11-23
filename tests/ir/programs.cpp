@@ -83,7 +83,7 @@ void build_program(const allocator_t *allocator, const ir_file_t *files, uint32_
 {
     compile_program(allocator, allocator, files, count, entry, built);
     built->built = build_ir(built) && built->compiled;
-    built->built = built->built && ir::verify_constants(&built->ir, &built->violation) == ir::verified_t::held;
+    built->built = built->built && ir::verify_program(&built->ir, &built->violation) == ir::verified_t::held;
     for (uint32_t function = 0; function < built->ir.functions.count && built->built; function++)
     {
         built->built = !built->ir.functions.data[function].built || ir::verify(&built->ir, function, &built->violation) == ir::verified_t::held;

@@ -650,3 +650,16 @@ PYCO_SCRIPT_OPCODE(return_values, return_values, primary, none, none, 0, none, n
 PYCO_SCRIPT_OPCODE(step, step, primary, none, none, TRAP_BUDGET_EXHAUSTED, none, none, none, none, "count one step")
 PYCO_SCRIPT_OPCODE(trap, trap, primary, none, none, TRAP_ASSERTION_FAILED | TRAP_CONVERSION_OUT_OF_RANGE | TRAP_NONE_UNWRAPPED | TRAP_FAILURE_UNWRAPPED | TRAP_INVALID_STEP, none, none, none, none, "raise the trap in a")
 PYCO_SCRIPT_OPCODE(extended, extended, primary, none, none, 0, none, none, none, none, "run the extended page's row in c")
+
+// Interfaces (13, plans/006-abstraction 02 R1, R2, R4, R6), each row last on its page, so no earlier code moves.
+// `interface_make` and `interface_make_scalar` make an interface value into the slot a refers to: a block of the held
+// value, a record's whose slot b refers to or the scalar in b, copied in with each count it holds retained, and the
+// method table the second word names, both words written together and what the slot held released after. `member_call`
+// calls, as `call` does, the function the table of the interface value d refers to names for the member above d, its
+// receiver the held value's address, written into register a, the arguments after it; a zero slot traps
+// `empty_interface`. `member_call_mutable` first makes the block its slot holds its own, copying it when another holds
+// it too (R6).
+PYCO_SCRIPT_OPCODE(interface_make, interface_make, extended, none, address, TRAP_OUT_OF_MEMORY, none, none, none, a, "a's interface value = a block holding b's record and the method table the second word names")
+PYCO_SCRIPT_OPCODE(interface_make_scalar, interface_make_scalar, extended, none, scalar, TRAP_OUT_OF_MEMORY, none, none, none, a, "a's interface value = a block holding b and the method table the second word names")
+PYCO_SCRIPT_OPCODE(member_call, member_call, primary, none, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY | TRAP_EMPTY_INTERFACE, none, none, none, none, "call the member above d of the interface value d refers to, its window at a, its receiver into register a")
+PYCO_SCRIPT_OPCODE(member_call_mutable, member_call, primary, none, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY | TRAP_EMPTY_INTERFACE, none, none, none, d, "as member_call, the block d's slot holds made its own first")

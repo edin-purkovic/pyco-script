@@ -410,6 +410,11 @@ void every_row_runs_as_the_evaluator_runs_it(test::context_t *context)
         case format_t::call_function:
         case format_t::function_make:
         case format_t::function_make_captures:
+        // An interface value's rows need its slot, a method table and an interface's record, which
+        // interface_tests.cpp's programs build (006/02).
+        case format_t::member_call:
+        case format_t::interface_make:
+        case format_t::interface_make_scalar:
         case format_t::return_values:
         case format_t::step:
         case format_t::trap:

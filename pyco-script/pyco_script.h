@@ -323,6 +323,7 @@ namespace pyco_script
         empty_separator,     // `split("")`
         invalid_step,        // a `for` whose `by` step is zero when the loop starts
         negative_count,      // `reserve(count)` below 0
+        empty_interface,     // a member called on an interface value that holds nothing, which only a host's memory makes
     };
 
     // A trap, or one frame of its call stack: the function, the offset of its instruction that trapped or of its call

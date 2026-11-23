@@ -3413,8 +3413,9 @@ namespace pyco_script
 
         // The `{ ... }` of a struct, an enum or an interface, whose line endings are whitespace as a literal's are
         // (01 rule 1): each entry, made by `entry`, one level below the definition, then a `,` or the `}`. `required`
-        // names the entry the braces must hold one of, an enum's case (grammar.md: `"{" case { "," case }`), E0121 at
-        // the `}` when they hold none (AQ107); empty for a struct's or an interface's, which may hold none.
+        // names the entry the braces must hold one of, an enum's case or an interface's member (grammar.md: `"{" case
+        // { "," case }`, `"{" member { "," member }`), E0121 at the `}` when they hold none (AQ107, 006/02 R9); empty
+        // for a struct's, which may hold none.
         static void _definition_braces(_parser_t *parser, _parse_t entry, core::string_view_t required)
         {
             if (!_expect(parser, token_kind_t::left_brace))
@@ -3656,7 +3657,7 @@ namespace pyco_script
             if (keyword == token_kind_t::keyword_interface)
             {
                 _advance(parser);
-                _definition_braces(parser, _interface_member, core::string_view_t{});
+                _definition_braces(parser, _interface_member, core::text("a member")); // 13's grammar: one at least (006/02 R9)
                 return parser->skipping ? _drop(parser, mark) : _list(parser, node_kind_t::interface_definition, mark, first_token, _previous(parser), flags);
             }
             if (keyword == token_kind_t::keyword_function || _misspelled_function(parser))

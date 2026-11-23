@@ -163,6 +163,11 @@ void captures_are_copies_read_only(pyco_script::test::context_t *context);
 void a_function_parameter_is_passed_by_value(pyco_script::test::context_t *context);
 void a_capture_reads_its_variable_where_it_is_made(pyco_script::test::context_t *context);
 void built_ins_take_their_form_from_the_type(pyco_script::test::context_t *context);
+// interface_tests.cpp: 13's interfaces in the checker (plans/006-abstraction 02).
+void interface_definitions_are_checked(pyco_script::test::context_t *context);
+void unbuilt_interfaces_end_unsupported_only_without_an_error(pyco_script::test::context_t *context);
+void satisfaction_is_checked_where_a_value_converts(pyco_script::test::context_t *context);
+void member_calls_are_checked_as_method_calls(pyco_script::test::context_t *context);
 // conversion_tests.cpp: every conversion by its target's kind and its operand's (AQ176).
 void conversions_cover_every_pair(pyco_script::test::context_t *context);
 // scale_tests.cpp: long inputs, each a cost paid once per item of a program (003-05-2's AL1-AL2 and their sweep).

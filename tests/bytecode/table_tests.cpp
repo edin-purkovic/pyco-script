@@ -148,7 +148,8 @@ void the_table_traps_as_the_evaluator_does(test::context_t *context)
             // `repeat`'s `negative_count` and a padding's fill's `conversion_out_of_range` (005-data 10 R5).
             // A call through a function value raises a call's (006/01 R1); `sort_by`'s fixed row a sort's and its keys'
             // length's.
-            bool control = opcode == bytecode::opcode_t::step || opcode == bytecode::opcode_t::call || opcode == bytecode::opcode_t::call_function || opcode == bytecode::opcode_t::trap || opcode == bytecode::opcode_t::trap_message ||
+            bool control = opcode == bytecode::opcode_t::step || opcode == bytecode::opcode_t::call || opcode == bytecode::opcode_t::call_function || opcode == bytecode::opcode_t::member_call ||
+                           opcode == bytecode::opcode_t::member_call_mutable || opcode == bytecode::opcode_t::trap || opcode == bytecode::opcode_t::trap_message ||
                            ((opcode == bytecode::opcode_t::equal_records || opcode == bytecode::opcode_t::not_equal_records) && info.traps == bytecode::TRAP_BUDGET_EXHAUSTED);
             uint32_t strings = bytecode::TRAP_OUT_OF_MEMORY | bytecode::TRAP_INDEX_OUT_OF_BOUNDS | bytecode::TRAP_STRING_BOUNDARY | bytecode::TRAP_ARRAY_EMPTY | bytecode::TRAP_EMPTY_SEPARATOR;
             bool array = (info.format >= format_t::array_measure && info.format <= format_t::fixed_slice) || info.format == format_t::element_at;
@@ -165,7 +166,9 @@ void the_table_traps_as_the_evaluator_does(test::context_t *context)
             bool converted = opcode == bytecode::opcode_t::vector_to_ivector && info.traps == bytecode::TRAP_CONVERSION_OUT_OF_RANGE;
             // 21's integer divisions by their code (005/09 R17): core's evaluator of each, the union of its traps.
             bool divided = opcode == bytecode::opcode_t::integer_division && info.traps == (bytecode::TRAP_INTEGER_OVERFLOW | bytecode::TRAP_DIVISION_BY_ZERO);
-            PYCO_SCRIPT_CHECK(context, control || string || integer_vector || converted || divided || info.traps == 0);
+            // An interface value's make from a scalar allocates its block (006/02 R2), its one trap.
+            bool made = opcode == bytecode::opcode_t::interface_make_scalar && info.traps == bytecode::TRAP_OUT_OF_MEMORY;
+            PYCO_SCRIPT_CHECK(context, control || string || integer_vector || converted || divided || made || info.traps == 0);
             continue;
         }
         _trap_check_t check = {.random = random, .reported = 0, .foreign = false, .evaluations = 0};
@@ -279,7 +282,8 @@ void the_pages_hold_their_rows(test::context_t *context)
     // Each row has a code on its page, the next in the table's order, and the page gives the row back; `extended` is
     // primary, and every extended row is of a format the extended encoding has (R3): ab, abc, abc_count, a memory row's
     // (plans/005-data 01 R17, 03 R9), a string row's (05), an array's record row or split (06), a method's (06-2c), a
-    // program constant's reference (06 R41), a vector's (005/08 R19), or a function value's make (006/01 R1).
+    // program constant's reference (06 R41), a vector's (005/08 R19), a function value's make (006/01 R1), or an
+    // interface value's (006/02 R2).
     uint32_t counts[2] = {};
     bool held = true;
     for (uint32_t index = 0; index < bytecode::opcode_count(); index++)
@@ -300,7 +304,7 @@ void the_pages_hold_their_rows(test::context_t *context)
                         info.format == format_t::array_insert || info.format == format_t::array_reserve || info.format == format_t::fixed_method ||
                         info.format == format_t::constant_address || info.format == format_t::element_at || info.format == format_t::map_method ||
                         info.format == format_t::vector || info.format == format_t::math_call || info.format == format_t::integer_division || info.format == format_t::function_make ||
-                        info.format == format_t::function_make_captures);
+                        info.format == format_t::function_make_captures || info.format == format_t::interface_make || info.format == format_t::interface_make_scalar);
     }
     PYCO_SCRIPT_CHECK(context, held);
     PYCO_SCRIPT_CHECK(context, counts[0] == bytecode::page_count(bytecode::page_t::primary) && counts[1] == bytecode::page_count(bytecode::page_t::extended));
@@ -315,7 +319,7 @@ void the_pages_hold_their_rows(test::context_t *context)
 void types_and_traps_are_the_irs(test::context_t *context)
 {
     // The traps by name and in order, and the types in core's order with their spellings (03).
-    PYCO_SCRIPT_CHECK_EQUAL(context, bytecode::TRAP_COUNT, static_cast<uint32_t>(ir::trap_t::negative_count) + 1);
+    PYCO_SCRIPT_CHECK_EQUAL(context, bytecode::TRAP_COUNT, static_cast<uint32_t>(ir::trap_t::empty_interface) + 1);
     for (uint32_t index = 0; index < bytecode::TRAP_COUNT; index++)
     {
         PYCO_SCRIPT_CHECK(context, core::equal(bytecode::trap_name(static_cast<bytecode::trap_t>(index)), ir::trap_name(static_cast<ir::trap_t>(index))));

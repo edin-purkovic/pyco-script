@@ -683,10 +683,9 @@ struct _unsupported_t
 // Each construct beyond M3's subset at the module level, ended with its feature at its place (R5).
 static const _unsupported_t UNSUPPORTED[] = {
     {"pair[T] :: struct { first T }", "generics", "pair[T] :: struct { first T }"},
-    {"shape :: interface { area :: function() int }", "interfaces", "shape :: interface { area :: function() int }"},
+    {"export shape :: interface { area :: function() int }", "interfaces", "export shape :: interface { area :: function() int }"},
     {"point :: struct { x int }\n\npoint.wait :: async function() {\n}", "coroutines", "point.wait :: async function() {\n}"},
     {"pair :: struct { x int }\n\npair[T].swap :: function() {\n}", "generics", "[T]"},
-    {"shape :: interface { area :: function() int }\n\nshape.name :: function() int {\n    return 1\n}", "interfaces", "shape :: interface { area :: function() int }"},
     {"identity :: function[T](value T) T {\n    return value\n}", "generics", "[T]"},
     {"wait :: async function() {\n}", "coroutines", "wait :: async function() {\n}"},
     {"@inline\narea :: function() {\n}", "annotations", "@inline"},
@@ -730,21 +729,21 @@ void unsupported_compilations_report_what_they_check(test::context_t *context)
         const char *listing;
     };
     const order_t ORDERS[] = {
-        // Collection meets the interface before any constant's expression is checked, but the call stands first.
-        {"X :: helper()\nhelper :: function() int {\n    return 1\n}\nshape :: interface { area :: function() int }", "compile_time_calls", ""},
-        {"shape :: interface { area :: function() int }\nmax_health :: 100", "interfaces", "E0206 2 `max_health`\n"},
-        {"X :: [\"a\": 1]\nY :: X + 1\nZ :: int8(100) * int8(2)\nshape :: interface { area :: function() int }", "interfaces", "E0302 2 `X + 1`\nE0308 3 `int8(100) * int8(2)`\n"},
+        // Collection meets the generic struct before any constant's expression is checked, but the call stands first.
+        {"X :: helper()\nhelper :: function() int {\n    return 1\n}\npair[T] :: struct { first T }", "compile_time_calls", ""},
+        {"pair[T] :: struct { first T }\nmax_health :: 100", "generics", "E0206 2 `max_health`\n"},
+        {"X :: [\"a\": 1]\nY :: X + 1\nZ :: int8(100) * int8(2)\npair[T] :: struct { first T }", "generics", "E0302 2 `X + 1`\nE0308 3 `int8(100) * int8(2)`\n"},
         // A use of an unsupported definition is quiet.
-        {"shape :: interface { area :: function() int }\narea :: function(at shape) {\n}\nORIGIN :: shape.area", "interfaces", ""},
+        {"pair[T] :: struct { first T }\narea :: function(at pair) {\n}\nORIGIN :: pair.area", "generics", ""},
         // A definition's name is checked by what it defines, supported or not.
-        {"Shape :: interface { area :: function() int }", "interfaces", "E0207 1 `Shape`\n"},
+        {"Pair[T] :: struct { first T }", "generics", "E0207 1 `Pair`\n"},
         // `NAME :: type` is an alias (02), named as a type is. Aliases of aliases and their cycles, which stage 02-2
         // builds, are type_definition_tests.cpp's.
-        {"shape :: interface { area :: function() int }\nORIGIN :: shape", "interfaces", "E0207 2 `ORIGIN`\n"},
-        {"X :: [\"a\": 1] + [\"b\": 2]\nshape :: interface { area :: function() int }", "interfaces", "E0302 1 `[\"a\": 1] + [\"b\": 2]`\n"},
+        {"pair[T] :: struct { first T }\nORIGIN :: pair", "generics", "E0207 2 `ORIGIN`\n"},
+        {"X :: [\"a\": 1] + [\"b\": 2]\npair[T] :: struct { first T }", "generics", "E0302 1 `[\"a\": 1] + [\"b\": 2]`\n"},
         // An unused untyped float takes no default type where a construct was skipped, since a use may stand unseen
         // there: a missed diagnostic is allowed, a false one is not (05 R6, C4; S18).
-        {"UNUSED :: 1e40\nshape :: interface { area :: function() int }", "interfaces", ""},
+        {"UNUSED :: 1e40\npair[T] :: struct { first T }", "generics", ""},
     };
     uint32_t rows = 0;
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(ORDERS); index++)

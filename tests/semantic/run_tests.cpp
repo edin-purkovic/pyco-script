@@ -361,6 +361,10 @@ static const test::case_t CASES[] = {
     {"matches_claim_their_arms_flow", matches_claim_their_arms_flow},
     {"is_tests_one_pattern", is_tests_one_pattern},
     {"payloads_are_checked", payloads_are_checked},
+    {"interface_definitions_are_checked", interface_definitions_are_checked},
+    {"unbuilt_interfaces_end_unsupported_only_without_an_error", unbuilt_interfaces_end_unsupported_only_without_an_error},
+    {"satisfaction_is_checked_where_a_value_converts", satisfaction_is_checked_where_a_value_converts},
+    {"member_calls_are_checked_as_method_calls", member_calls_are_checked_as_method_calls},
 };
 
 int main(int argument_count, char **arguments)

@@ -178,6 +178,15 @@ namespace pyco_script
                     // Two words, its function's index and its captures' address (006/01 R1); no fields.
                     layouts[index] = {.size = 16, .alignment = 8, .depth = 1};
                     break;
+                case record_kind_t::interface:
+                    // Two words, its block's address and its table's (006/02 R1), one level deep whatever it holds, as
+                    // an array's elements are; its fields its members (R3), at 0, which no access reaches.
+                    layouts[index] = {.size = 16, .alignment = 8, .depth = 1};
+                    for (uint32_t field = 0; field < row.fields.count; field++)
+                    {
+                        offsets[at++] = 0;
+                    }
+                    break;
                 case record_kind_t::fixed:
                 {
                     // Its elements in place from 0, by the element's layout alone (005/06 R2).

@@ -65,7 +65,8 @@ namespace pyco_script
                            (whole || _append(dump, row.which == semantic::RESULT_FAILED ? ".failed" : ".ok"));
                 }
                 if (row.kind == structure_kind_t::array || row.kind == structure_kind_t::fixed || row.kind == structure_kind_t::string || row.kind == structure_kind_t::map ||
-                    row.kind == structure_kind_t::vector || row.kind == structure_kind_t::quaternion || row.kind == structure_kind_t::matrix || row.kind == structure_kind_t::function)
+                    row.kind == structure_kind_t::vector || row.kind == structure_kind_t::quaternion || row.kind == structure_kind_t::matrix || row.kind == structure_kind_t::function ||
+                    row.kind == structure_kind_t::interface)
                 {
                     // `[]int` and `[4]int` (005/06), `[string: int]` (005/07), `string`; `vec3`, `quat` and `mat4` by
                     // their names (005/08: they were named as an optional's payload, `vec3.some`).
@@ -235,6 +236,18 @@ namespace pyco_script
             case form_t::function_make:
                 written = written && _append(dump, " ") && _function_name(dump, row.immediate) && _append(dump, " ") && _accesses(dump, row, 0);
                 break;
+            // `interface_make table 2 s3, s5`, `interface_make_value table 0 s3, v4` and `member_call member 1 s3(v4;
+            // s5)` (006/02 R12): the table, then the value's slot and the held value; the member, then the value's
+            // slot and the call's arguments.
+            case form_t::interface_make:
+                written = written && _append(dump, " table ") && _number(dump, row.immediate) && _append(dump, " ") && _accesses(dump, row, 0) &&
+                          (row.operand_count == 0 || (_append(dump, ", ") && _values(dump, operands, row.operand_count)));
+                break;
+            case form_t::member_call:
+                written = written && _append(dump, " member ") && _number(dump, row.immediate) && _append(dump, " ") && row.access_count > 0 && _access(dump, row, 0) && _append(dump, "(") &&
+                          _values(dump, operands, row.operand_count);
+                written = written && (row.access_count < 2 || (_append(dump, "; ") && _accesses(dump, row, 1))) && _append(dump, ")");
+                break;
             case form_t::load:
             case form_t::copy:
             case form_t::zero:
@@ -373,7 +386,7 @@ namespace pyco_script
                 }
                 break;
             }
-            if (written && (info.traps != 0 || info.form == form_t::call || info.form == form_t::call_indirect))
+            if (written && (info.traps != 0 || info.form == form_t::call || info.form == form_t::call_indirect || info.form == form_t::member_call))
             {
                 written = _append(dump, " ") && _position(dump, row.range);
             }

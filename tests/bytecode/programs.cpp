@@ -91,6 +91,12 @@ bool build_unverified(const allocator_t *allocator, const hand_function_t *funct
         uint32_t at = 0;
         kept = bytecode::add_memory_constant(&builder, memory->constants.data[index].record, memory->constants.data[index].bytes, memory->constants.data[index].references, &at) && at == index;
     }
+    for (uint32_t index = 0; memory && index < memory->method_tables.count && kept; index++)
+    {
+        const hand_method_table_t &table = memory->method_tables.data[index];
+        uint32_t at = 0;
+        kept = bytecode::add_method_table(&builder, table.record, table.held, table.functions, &at) == bytecode::built_t::kept && at == index;
+    }
     for (uint32_t index = 0; memory && index < memory->text_forms.count && kept; index++)
     {
         const hand_text_form_t &form = memory->text_forms.data[index];
@@ -1544,6 +1550,97 @@ const hand_function_t FUNCTION_FUNCTIONS[4] = {
      .code = {FN_CAPTURED_CODE, 3}, .name_range = {}, .modes = {FN_VALUE_AND_READ, 2}, .slots = {FN_CAPTURED_SLOTS, 1}, .memory_size = 0, .counted_first = 0, .counted_count = 0},
     {.name = "apply", .parameters = {FN_INT_AND_ADDRESS, 2}, .results = {FN_ONE_INT, 1}, .write_back_count = 0, .frame_size = 4, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
      .code = {FN_APPLY_CODE, 3}, .name_range = {}, .modes = {FN_VALUE_AND_READ, 2}, .slots = {FN_APPLY_SLOTS, 1}, .memory_size = 0, .counted_first = 0, .counted_count = 0},
+};
+
+// ---- an interface value program (plans/006-abstraction 02 R1 to R6) ------------------------------------------------
+//
+// Records: 0 point { int32, int32 }; 1 an interface of `sum :: function() int32` (signature 0) and `grow :: mutable
+// function(int32)` (signature 1); 2 a wrapper { int32 }, a held int32's receiver (R5). Tables: 0 point's, sum (1) and
+// grow (2); 1 a held int32's, sum_wrapped (3) and grow_wrapped (4). `main`'s slots: s0 a point at 0, s1 and s2
+// interface values at 8 and 24, its counted run. It makes the point (3, 4) into s1, copies s1 into s2, grows s1 by 10
+// (its block copied first, s2's kept), sums s1 (17) and s2 (7, so a block grown where another slot shares it shows),
+// makes 5 into s2 (its old block released), sums s2 (5): 29. Each of the four rows met, each allocating one.
+namespace
+{
+    using bytecode::instruction_t;
+    using bytecode::opcode_t;
+    using bytecode::slot_kind_t;
+    using bytecode::type_t;
+
+    constexpr uint8_t IF_INT32 = static_cast<uint8_t>(type_t::int32);
+    const uint32_t IF_POINT_FIELDS[] = {static_cast<uint32_t>(type_t::int32), static_cast<uint32_t>(type_t::int32)};
+    const uint32_t IF_MEMBERS[] = {0, 1 | bytecode::MEMBER_MUTABLE};
+    const uint32_t IF_WRAPPER_FIELDS[] = {static_cast<uint32_t>(type_t::int32)};
+    const hand_record_t IF_RECORDS[] = {{{IF_POINT_FIELDS, 2}}, {{IF_MEMBERS, 2}, bytecode::record_kind_t::interface, 0}, {{IF_WRAPPER_FIELDS, 1}}};
+    const type_t IF_ONE_INT[] = {type_t::int32};
+    const type_t IF_ONE_ADDRESS[] = {type_t::address};
+    const type_t IF_ADDRESS_AND_INT[] = {type_t::address, type_t::int32};
+    const bytecode::parameter_mode_t IF_VALUE[] = {bytecode::parameter_mode_t::value};
+    const bytecode::parameter_mode_t IF_READ[] = {bytecode::parameter_mode_t::reference};
+    const bytecode::parameter_mode_t IF_MUTABLE_AND_VALUE[] = {bytecode::parameter_mode_t::mutable_reference, bytecode::parameter_mode_t::value};
+    const bytecode::signature_t IF_SIGNATURES[] = {{.parameters = {}, .modes = {}, .results = {IF_ONE_INT, 1}, .write_back_count = 0, .slots = {}},
+                                                   {.parameters = {IF_ONE_INT, 1}, .modes = {IF_VALUE, 1}, .results = {}, .write_back_count = 0, .slots = {}}};
+    const uint32_t IF_POINT_TABLE[] = {1, 2};
+    const uint32_t IF_INT_TABLE[] = {3, 4};
+    const hand_method_table_t IF_TABLES[] = {{.record = 1, .held = bytecode::RECORD_BASE + 0, .functions = {IF_POINT_TABLE, 2}}, {.record = 1, .held = static_cast<uint32_t>(type_t::int32), .functions = {IF_INT_TABLE, 2}}};
+
+    constexpr instruction_t _if(opcode_t opcode, uint8_t a, uint8_t b, uint8_t c, uint8_t d, uint32_t word)
+    {
+        return {.opcode = opcode, .a = a, .b = b, .c = c, .d = d, .word = word};
+    }
+
+    const bytecode::slot_t IF_POINT_RECEIVER[] = {{slot_kind_t::parameter, 0, 0}};
+    const bytecode::slot_t IF_WRAPPER_RECEIVER[] = {{slot_kind_t::parameter, 2, 0}};
+    const instruction_t IF_SUM_CODE[] = {_if(opcode_t::load_through, 1, 0, IF_INT32, 0, 0), _if(opcode_t::load_through, 2, 0, IF_INT32, 0, 4), _if(opcode_t::add_int32, 3, 1, 2, 0, 0),
+                                         _if(opcode_t::return_values, 3, 1, 0, 0, 0)};
+    const instruction_t IF_GROW_CODE[] = {_if(opcode_t::load_through, 2, 0, IF_INT32, 0, 0), _if(opcode_t::add_int32, 2, 2, 1, 0, 0), _if(opcode_t::store_through, 2, 0, IF_INT32, 0, 0),
+                                          _if(opcode_t::return_values, 0, 0, 0, 0, 0)};
+    const instruction_t IF_SUM_WRAPPED_CODE[] = {_if(opcode_t::load_through, 1, 0, IF_INT32, 0, 0), _if(opcode_t::return_values, 1, 1, 0, 0, 0)};
+
+    // A member call's second word above `d`: the member, then the signature (the ruling of 2026-11-23).
+    constexpr uint32_t IF_MEMBER(uint32_t member, uint32_t signature)
+    {
+        return signature << 16 | member << 8;
+    }
+
+    const bytecode::slot_t IF_MAIN_SLOTS[] = {{slot_kind_t::memory, 0, 0}, {slot_kind_t::memory, 1, 8}, {slot_kind_t::memory, 1, 24}};
+    const instruction_t IF_MAIN_CODE[] = {
+        _if(opcode_t::address_of, 0, 0, 0, 0, 0),                          // 0: r0 = &s0
+        _if(opcode_t::zero, 0, 0, 0, 0, 0 << 8),                           // 1
+        _if(opcode_t::load_immediate, 1, IF_INT32, 0, 0, 3),               // 2
+        _if(opcode_t::store_through, 1, 0, IF_INT32, 0, 0),                // 3
+        _if(opcode_t::load_immediate, 1, IF_INT32, 0, 0, 4),               // 4
+        _if(opcode_t::store_through, 1, 0, IF_INT32, 0, 4),                // 5: s0 = (3, 4)
+        _if(opcode_t::address_of, 2, 0, 0, 0, 8),                          // 6: r2 = &s1
+        _if(opcode_t::interface_make, 2, 0, 0, 0, 0),                      // 7: s1 = s0 as table 0
+        _if(opcode_t::address_of, 3, 0, 0, 0, 24),                         // 8: r3 = &s2
+        _if(opcode_t::copy, 3, 2, 0, 0, 1 << 8),                           // 9: s2 = s1, the block shared
+        _if(opcode_t::load_immediate, 5, IF_INT32, 0, 0, 10),              // 10
+        _if(opcode_t::member_call_mutable, 4, 2, 0, 2, IF_MEMBER(1, 1)),   // 11: s1.grow(10), its block copied
+        _if(opcode_t::member_call, 4, 1, 1, 2, IF_MEMBER(0, 0)),           // 12: r4 = s1.sum() = 17
+        _if(opcode_t::member_call, 5, 1, 1, 3, IF_MEMBER(0, 0)),           // 13: r5 = s2.sum() = 7, the copy kept
+        _if(opcode_t::add_int32, 4, 4, 5, 0, 0),                           // 14: r4 = 24
+        _if(opcode_t::load_immediate, 6, IF_INT32, 0, 0, 5),               // 15
+        _if(opcode_t::interface_make_scalar, 3, 6, 0, 0, 1),               // 16: s2 = 5 as table 1
+        _if(opcode_t::member_call, 5, 1, 1, 3, IF_MEMBER(0, 0)),           // 17: r5 = s2.sum() = 5
+        _if(opcode_t::add_int32, 4, 4, 5, 0, 0),                           // 18
+        _if(opcode_t::return_values, 4, 1, 0, 0, 0),                       // 19: 29
+    };
+} // namespace
+
+const hand_memory_t INTERFACE_MEMORY = {.records = {IF_RECORDS, 3}, .constants = {}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {}, .maps = {}, .signatures = {IF_SIGNATURES, 2}, .method_tables = {IF_TABLES, 2}};
+
+const hand_function_t INTERFACE_FUNCTIONS[5] = {
+    {.name = "main", .parameters = {}, .results = {IF_ONE_INT, 1}, .write_back_count = 0, .frame_size = 7, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {IF_MAIN_CODE, PYCO_SCRIPT_COUNT_OF(IF_MAIN_CODE)}, .name_range = {}, .modes = {}, .slots = {IF_MAIN_SLOTS, 3}, .memory_size = 40, .counted_first = 1, .counted_count = 2},
+    {.name = "sum", .parameters = {IF_ONE_ADDRESS, 1}, .results = {IF_ONE_INT, 1}, .write_back_count = 0, .frame_size = 4, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {IF_SUM_CODE, 4}, .name_range = {}, .modes = {IF_READ, 1}, .slots = {IF_POINT_RECEIVER, 1}, .memory_size = 0, .counted_first = 0, .counted_count = 0},
+    {.name = "grow", .parameters = {IF_ADDRESS_AND_INT, 2}, .results = {}, .write_back_count = 0, .frame_size = 3, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {IF_GROW_CODE, 4}, .name_range = {}, .modes = {IF_MUTABLE_AND_VALUE, 2}, .slots = {IF_POINT_RECEIVER, 1}, .memory_size = 0, .counted_first = 0, .counted_count = 0},
+    {.name = "sum_wrapped", .parameters = {IF_ONE_ADDRESS, 1}, .results = {IF_ONE_INT, 1}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {IF_SUM_WRAPPED_CODE, 2}, .name_range = {}, .modes = {IF_READ, 1}, .slots = {IF_WRAPPER_RECEIVER, 1}, .memory_size = 0, .counted_first = 0, .counted_count = 0},
+    {.name = "grow_wrapped", .parameters = {IF_ADDRESS_AND_INT, 2}, .results = {}, .write_back_count = 0, .frame_size = 3, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+     .code = {IF_GROW_CODE, 4}, .name_range = {}, .modes = {IF_MUTABLE_AND_VALUE, 2}, .slots = {IF_WRAPPER_RECEIVER, 1}, .memory_size = 0, .counted_first = 0, .counted_count = 0},
 };
 
 // ---- a `sort_by` program (plans/006-abstraction 01 R13) -------------------------------------------------------------

@@ -44,6 +44,8 @@ namespace pyco_script
                 return bytecode::record_kind_t::matrix;
             case ir::structure_kind_t::function:
                 return bytecode::record_kind_t::function;
+            case ir::structure_kind_t::interface:
+                return bytecode::record_kind_t::interface;
             }
             return bytecode::record_kind_t::structure;
         }
@@ -282,6 +284,11 @@ namespace pyco_script
                 case bytecode::record_kind_t::function:
                     // Made above by its signature (006/01 R1), never here.
                     PYCO_SCRIPT_ASSERT(false, "a function value's record is its signature's");
+                    state->structure_layouts.data[top] = {.size = 16, .alignment = 8, .depth = 1};
+                    break;
+                case bytecode::record_kind_t::interface:
+                    // Made first by `_intern_interfaces` (006/02 R3), never here.
+                    PYCO_SCRIPT_ASSERT(false, "an interface's record is made before any other");
                     state->structure_layouts.data[top] = {.size = 16, .alignment = 8, .depth = 1};
                     break;
                 case bytecode::record_kind_t::fixed:
@@ -1037,6 +1044,103 @@ namespace pyco_script
             uint32_t captures = ir::captures_slot(function);
             uint32_t record = 0;
             return captures == 0 || (_record_of(state, function->slots.data[captures].type, &record) && bytecode::add_slot(state->builder, {.kind = bytecode::slot_kind_t::captures, .record = record, .place = 0}));
+        }
+
+        bool _intern_interfaces(_function_state_t *state)
+        {
+            const ir::program_t *ir = state->ir;
+            // The members' signatures are the table's first (AQ423), so the member call's 16 bits bound the distinct
+            // member signatures alone: `_interfaces_first` calls this at each generation's start, the plain one's and
+            // the optimized one's, before any function interns a signature.
+            PYCO_SCRIPT_ASSERT(state->builder->signatures.count == 0, "the interfaces' members interned before any other signature (AQ423)");
+            // Each interface's record, its member words zero, since a member's signature may name its own interface or
+            // a later one, so every interface has its record before any signature is made.
+            for (uint32_t index = 0; index < ir->structures.count; index++)
+            {
+                const ir::structure_t &row = ir->structures.data[index];
+                if (row.kind != ir::structure_kind_t::interface)
+                {
+                    continue;
+                }
+                core::clear(&state->record_words);
+                if (!core::resize(&state->record_words, row.member_count))
+                {
+                    return false;
+                }
+                for (uint32_t member = 0; member < row.member_count; member++)
+                {
+                    state->record_words.data[member] = 0;
+                }
+                uint32_t added = 0;
+                bytecode::built_t built = bytecode::add_interface_record(state->builder, {.data = state->record_words.data, .count = state->record_words.count}, &added);
+                if (built != bytecode::built_t::kept)
+                {
+                    state->records_past = built == bytecode::built_t::limited;
+                    return false;
+                }
+                state->structure_records.data[index] = added;
+                state->structure_layouts.data[index] = {.size = 16, .alignment = 8, .depth = 1};
+            }
+            // Then each member's signature, set into its word with its `mutable` bit.
+            for (uint32_t index = 0; index < ir->structures.count; index++)
+            {
+                const ir::structure_t &row = ir->structures.data[index];
+                for (uint32_t member = 0; row.kind == ir::structure_kind_t::interface && member < row.member_count; member++)
+                {
+                    const ir::interface_member_t &held = ir->members.data[row.first_member + member];
+                    uint32_t signature = 0;
+                    if (!_bytecode_signature(state, held.signature, &signature))
+                    {
+                        return false;
+                    }
+                    // The checker holds the distinct member signatures to the figure (R15), each interned first.
+                    if (signature >= bytecode::MEMBER_SIGNATURES_MAXIMUM)
+                    {
+                        state->faulted = true;
+                        PYCO_SCRIPT_UNUSED(core::append(state->message, core::text("a member's signature past the member call's 65,536")));
+                        return false;
+                    }
+                    bytecode::set_interface_member(state->builder, state->structure_records.data[index], member, signature | (held.is_mutable ? bytecode::MEMBER_MUTABLE : 0));
+                }
+            }
+            return true;
+        }
+
+        bool _method_table(_function_state_t *state, uint32_t index, uint32_t *table)
+        {
+            if (state->method_tables.data[index] != _NONE)
+            {
+                *table = state->method_tables.data[index];
+                return true;
+            }
+            const ir::program_t *ir = state->ir;
+            const ir::method_table_t &row = ir->method_tables.data[index];
+            uint32_t interface = 0;
+            uint32_t held = ir::is_structure(row.held) ? 0 : static_cast<uint32_t>(type_of(row.held));
+            if (!_record_of(state, row.interface, &interface) || (ir::is_structure(row.held) && !_record_of(state, row.held, &held)))
+            {
+                return false;
+            }
+            held += ir::is_structure(row.held) ? bytecode::RECORD_BASE : 0;
+            // Each entry a function's index, the IR's and the bytecode's one (R1).
+            uint32_t count = ir->structures.data[row.interface._value - ir::TYPE_COUNT].member_count;
+            core::clear(&state->table_functions);
+            if (!core::resize(&state->table_functions, count))
+            {
+                return false;
+            }
+            for (uint32_t member = 0; member < count; member++)
+            {
+                state->table_functions.data[member] = ir->method_table_functions.data[row.first_function + member];
+            }
+            bytecode::built_t built = bytecode::add_method_table(state->builder, interface, held, {.data = state->table_functions.data, .count = count}, table);
+            if (built != bytecode::built_t::kept)
+            {
+                state->records_past = built == bytecode::built_t::limited;
+                return false;
+            }
+            state->method_tables.data[index] = *table;
+            return true;
         }
 
         bool _bytecode_signature(_function_state_t *state, uint32_t index, uint32_t *signature)

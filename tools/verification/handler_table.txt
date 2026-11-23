@@ -147,7 +147,7 @@ string_byte 0 0 0 words                                   # leaf code, first hel
 wrapping_add_uint32 0 0 0 sorted                          # leaf code, first held at 12-1
 array_call 1 1 0 sorted                                   # first held at 12-1: one call, the array's method (`sort`)
 jump_table 1 5 0 states                                   # first held at 12-1: a `match`'s table, 2b's figures
-make_case 9 7 1 states                                    # first held at 12-1: a payload laid out by calls
+make_case 9 9 1 states                                    # first held at 12-1: a payload laid out by calls; stack 9 since 006-02-1 (2026-11-23): its own path per row (v6), `states` 1.006 of 8e3bee0's and 1.023 of M4a's, alone
 unpack_case 9 7 1 states                                  # first held at 12-1: a payload read by calls
 map_insert 1 0 0 words                                    # first held at 12-1: one call, the map's insert
 map_lookup 1 0 0 words                                    # first held at 12-1: one call, the map's lookup

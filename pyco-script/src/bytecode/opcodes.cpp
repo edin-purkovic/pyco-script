@@ -108,7 +108,7 @@ namespace pyco_script
 
         // ---- traps --------------------------------------------------------------------------------------------------
 
-        static const char *const TRAP_NAMES[TRAP_COUNT] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped", "index_out_of_bounds", "string_boundary", "array_empty", "empty_separator", "invalid_step", "negative_count"};
+        static const char *const TRAP_NAMES[TRAP_COUNT] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped", "index_out_of_bounds", "string_boundary", "array_empty", "empty_separator", "invalid_step", "negative_count", "empty_interface"};
 
         core::string_view_t trap_name(trap_t trap)
         {
@@ -163,7 +163,8 @@ namespace pyco_script
                    format == format_t::array_record_pop || format == format_t::array_split || format == format_t::fixed_record_at || format == format_t::fixed_record_put || format == format_t::fixed_fill || format == format_t::fixed_record_fill ||
                    format == format_t::array_call || format == format_t::fixed_method || format == format_t::array_insert || format == format_t::array_reserve ||
                    format == format_t::constant_address || format == format_t::element_at || format == format_t::map_method || format == format_t::vector ||
-                   format == format_t::math_call || format == format_t::integer_division || format == format_t::function_make || format == format_t::function_make_captures;
+                   format == format_t::math_call || format == format_t::integer_division || format == format_t::function_make || format == format_t::function_make_captures ||
+                   format == format_t::interface_make || format == format_t::interface_make_scalar;
         }
 
         static constexpr _pages_t _layout()
@@ -372,6 +373,13 @@ namespace pyco_script
             case format_t::return_values:
             case format_t::call: // by its parameters' modes (`_pin_uses`)
             case format_t::call_function: // likewise, by its signature's modes
+            case format_t::member_call:   // likewise, by its member's (006/02 R6)
+                return retains_t::none;
+            // An interface value made: b's record copied into its block, each count it holds retained, so b is no
+            // place left holding a count it gave away; a scalar's register no place at all (006/02 R2).
+            case format_t::interface_make:
+                return retains_t::b;
+            case format_t::interface_make_scalar:
                 return retains_t::none;
             // A function value made: its function's index and its captures slot's address, no place's bytes copied; the
             // captures slot pinned by the verifier's walk (006/01 R5).
@@ -500,6 +508,9 @@ namespace pyco_script
                 return 1;
             case writes_t::b:
                 registers[0] = instruction.b;
+                return 1;
+            case writes_t::d:
+                registers[0] = instruction.d;
                 return 1;
             case writes_t::a_and_b:
             case writes_t::a_moving_b:
@@ -688,6 +699,20 @@ namespace pyco_script
                 }
                 registers->clobber = instruction.a;
                 break;
+            case format_t::member_call:
+                // As a call's, but register a, the receiver's, which the row writes before the callee reads it, so it
+                // is no read; `d`, the interface slot's reference, read after the arguments (006/02 R6).
+                for (uint32_t slot = 1; slot < instruction.b; slot++)
+                {
+                    registers->reads[registers->read_count++] = static_cast<uint8_t>(instruction.a + slot);
+                }
+                registers->reads[registers->read_count++] = instruction.d;
+                for (uint32_t slot = 0; slot < instruction.c; slot++)
+                {
+                    registers->writes[registers->write_count++] = static_cast<uint8_t>(instruction.a + slot);
+                }
+                registers->clobber = instruction.a;
+                break;
             case format_t::return_values:
                 for (uint32_t slot = 0; slot < instruction.b; slot++)
                 {
@@ -717,6 +742,8 @@ namespace pyco_script
             case format_t::memory_copy:
             case format_t::memory_case:
             case format_t::function_make_captures:
+            case format_t::interface_make:
+            case format_t::interface_make_scalar:
                 registers->reads[registers->read_count++] = instruction.a;
                 registers->reads[registers->read_count++] = instruction.b;
                 break;

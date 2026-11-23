@@ -777,6 +777,11 @@ void every_allocating_row_is_refused_at_its_row(test::context_t *context)
     PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, SORT_BY_FUNCTIONS, 1, false, &sorted, &SORT_BY_MEMORY));
     clean = _rows_refused(context, &valued, 0, seen, &swept) && clean;
     clean = _rows_refused(context, &sorted, 0, seen, &swept) && clean;
+    // An interface value's makes, from a record and from a scalar, and its member calls, a `mutable` one copying a
+    // shared block (006/02 R2, R6), hand-built.
+    bytecode::verified_program_t interfaced = {};
+    PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, INTERFACE_FUNCTIONS, 5, false, &interfaced, &INTERFACE_MEMORY));
+    clean = _rows_refused(context, &interfaced, 0, seen, &swept) && clean;
     uint32_t rows = 0;
     uint32_t missed = 0;
     for (uint32_t index = 0; index < OPCODES; index++)
@@ -798,6 +803,7 @@ void every_allocating_row_is_refused_at_its_row(test::context_t *context)
     printf("the allocating rows' refusal sweep: %llu allocations refused in turn, %u of the table's %u allocating rows refused at their row\n", static_cast<unsigned long long>(swept), rows - missed, rows);
     bytecode::destroy(&valued);
     bytecode::destroy(&sorted);
+    bytecode::destroy(&interfaced);
     bytecode::destroy(&shared);
     bytecode::destroy(&program);
     destroy(&built);

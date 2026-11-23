@@ -7,7 +7,8 @@
 // slots; the code, 32-bit words; the jump tables' directory and the tables; the names' bytes; the callable functions
 // by name, for `find`; the debug entries, empty without debug info; the modes and the debug info's paths; and the
 // records, each with its kind, their fields, the functions' slots and the struct constants (plans/005-data 01 R17,
-// 03 R9), the strings (05 R1), and the text forms, their children, formats and names (05 R25, R27).
+// 03 R9), the strings (05 R1), the text forms, their children, formats and names (05 R25, R27), the signatures and
+// their slots (plans/006-abstraction 01 R3), and the method tables and their functions (plans/006-abstraction 02 R3).
 
 #include "block.h"
 
@@ -83,6 +84,19 @@ namespace pyco_script
                 addresses += parameters[index] == type_t::address ? 1 : 0;
             }
             return addresses;
+        }
+
+        uint32_t method_table_count(const program_t *program)
+        {
+            return _words(program, _section_t::method_tables) / _METHOD_TABLE_WORDS;
+        }
+
+        method_table_t method_table(const program_t *program, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < method_table_count(program), "a method table of the program");
+            const uint32_t *entry = _section<uint32_t>(program, _section_t::method_tables) + _METHOD_TABLE_WORDS * index;
+            uint32_t members = record(program, entry[0]).fields.count;
+            return {.interface = entry[0], .held = entry[1], .functions = {.data = _section<uint32_t>(program, _section_t::method_table_functions) + entry[2], .count = members}};
         }
 
         signature_t signature(const program_t *program, uint32_t index)
@@ -566,10 +580,10 @@ namespace pyco_script
             uint32_t count = builder->records.count / _RECORD_WORDS;
             for (uint32_t field = 0; field < fields.count; field++)
             {
-                PYCO_SCRIPT_ASSERT((fields.data[field] < TYPE_COUNT && (kind == record_kind_t::structure || kind == record_kind_t::array || kind == record_kind_t::fixed || kind == record_kind_t::map ||
+                PYCO_SCRIPT_ASSERT(kind == record_kind_t::interface || (fields.data[field] < TYPE_COUNT && (kind == record_kind_t::structure || kind == record_kind_t::array || kind == record_kind_t::fixed || kind == record_kind_t::map ||
                                                                        kind == record_kind_t::span || kind == record_kind_t::vector || kind == record_kind_t::quaternion)) ||
                                        (fields.data[field] >= RECORD_BASE && fields.data[field] - RECORD_BASE < count),
-                                   "a field's type a scalar, a struct's, an array's element or a map's key or value, or an earlier record's");
+                                   "a field's type a scalar, a struct's, an array's element or a map's key or value, or an earlier record's; an interface's a member word");
             }
             if (count >= RECORDS_MAXIMUM)
             {
@@ -616,6 +630,14 @@ namespace pyco_script
             PYCO_SCRIPT_ASSERT(record < count && static_cast<record_kind_t>(builder->records.data[_RECORD_WORDS * record + 2]) == record_kind_t::map, "a map record of the program");
             PYCO_SCRIPT_ASSERT(value < TYPE_COUNT || (value >= RECORD_BASE && value - RECORD_BASE < count), "a map's value a scalar type or a record of the program");
             builder->record_fields.data[builder->records.data[_RECORD_WORDS * record] + 1] = value;
+        }
+
+        void set_interface_member(builder_t *builder, uint32_t record, uint32_t member, uint32_t word)
+        {
+            uint32_t count = builder->records.count / _RECORD_WORDS;
+            PYCO_SCRIPT_ASSERT(record < count && static_cast<record_kind_t>(builder->records.data[_RECORD_WORDS * record + 2]) == record_kind_t::interface && member < builder->records.data[_RECORD_WORDS * record + 1],
+                               "a member of an interface record of the program");
+            builder->record_fields.data[builder->records.data[_RECORD_WORDS * record] + member] = word;
         }
 
         bool add_slot(builder_t *builder, const slot_t &slot)
@@ -775,6 +797,42 @@ namespace pyco_script
             return built_t::kept;
         }
 
+        built_t add_interface_record(builder_t *builder, core::view_t<const uint32_t> members, uint32_t *index)
+        {
+            return _add_record(builder, record_kind_t::interface, members, 0, index);
+        }
+
+        built_t add_method_table(builder_t *builder, uint32_t record, uint32_t held, core::view_t<const uint32_t> functions, uint32_t *index)
+        {
+            PYCO_SCRIPT_ASSERT(record < builder->records.count / _RECORD_WORDS, "an interface's record of the program's");
+            uint64_t key = uint64_t{held} << 32 | record;
+            if (const uint32_t *found = core::find(&builder->_method_table_pool, key))
+            {
+                *index = *found;
+                return built_t::kept;
+            }
+            uint32_t count = builder->method_tables.count / _METHOD_TABLE_WORDS;
+            if (count >= RECORDS_MAXIMUM)
+            {
+                return built_t::limited;
+            }
+            uint32_t first = builder->method_table_functions.count;
+            bool kept = core::push(&builder->method_tables, record) && core::push(&builder->method_tables, held) && core::push(&builder->method_tables, first);
+            for (uint32_t at = 0; at < functions.count && kept; at++)
+            {
+                kept = core::push(&builder->method_table_functions, functions.data[at]);
+            }
+            kept = kept && core::insert(&builder->_method_table_pool, key, count);
+            if (!kept)
+            {
+                builder->method_tables.count = _METHOD_TABLE_WORDS * count;
+                builder->method_table_functions.count = first;
+                return built_t::refused;
+            }
+            *index = count;
+            return built_t::kept;
+        }
+
         // FNV-1a of a struct constant's record, bytes and references, which the builder interns it by.
         static uint64_t _memory_key(uint32_t record, core::view_t<const uint8_t> bytes, core::view_t<const uint32_t> references)
         {
@@ -891,6 +949,9 @@ namespace pyco_script
                     ._signature_chain = {.allocator = allocator},
                     ._signature_pool = {.allocator = allocator, .seed = map_seed},
                     ._function_records = {.allocator = allocator, .seed = map_seed},
+                    .method_tables = {.allocator = allocator},
+                    .method_table_functions = {.allocator = allocator},
+                    ._method_table_pool = {.allocator = allocator, .seed = map_seed},
                     ._pool = {.allocator = allocator, .seed = map_seed},
                     ._memory_pool = {.allocator = allocator, .seed = map_seed},
                     ._string_pool = {.allocator = allocator, .seed = map_seed},
@@ -1316,6 +1377,8 @@ namespace pyco_script
                 (static_cast<uint64_t>(builder->map_bytes.count) + 7) & ~uint64_t{7},
                 static_cast<uint64_t>(builder->signatures.count) * sizeof(uint32_t),
                 static_cast<uint64_t>(builder->signature_slots.count) * sizeof(slot_t),
+                static_cast<uint64_t>(builder->method_tables.count) * sizeof(uint32_t),
+                static_cast<uint64_t>(builder->method_table_functions.count) * sizeof(uint32_t),
             };
             block_layout_t layout = {};
             if (!lay_out_block(sizes, &layout) || layout.size > program_bytes_maximum(builder))
@@ -1386,6 +1449,8 @@ namespace pyco_script
                     signatures[_SIGNATURE_WORDS * entry + 4] += builder->modes.count;
                 }
                 _copy(block, header.sections[static_cast<uint32_t>(_section_t::signature_slots)], builder->signature_slots.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::method_tables)], builder->method_tables.data);
+                _copy(block, header.sections[static_cast<uint32_t>(_section_t::method_table_functions)], builder->method_table_functions.data);
                 *program = {.allocator = builder->allocator, .block = block, .size = layout.size};
             }
             core::destroy(&by_name);
@@ -1426,6 +1491,9 @@ namespace pyco_script
             core::destroy(&builder->_signature_chain);
             core::destroy(&builder->_signature_pool);
             core::destroy(&builder->_function_records);
+            core::destroy(&builder->method_tables);
+            core::destroy(&builder->method_table_functions);
+            core::destroy(&builder->_method_table_pool);
             core::destroy(&builder->_string_pool);
             core::destroy(&builder->array_directory);
             core::destroy(&builder->array_bytes);

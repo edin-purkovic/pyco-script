@@ -155,6 +155,32 @@ namespace pyco_script
             core::array_t<uint8_t> dead;
         };
 
+        // An interface value's block (plans/006-abstraction 02 R1, R2), the oracle's own: its count, 0 for a free
+        // entry; the type it holds; the held value's bytes; and the next block a release has queued, while this one is
+        // queued (R7). An interface slot in memory is 16 bytes, as the VM's: its block's entry index plus 1, or 0, then
+        // its method table's index plus 1, or 0, both 0 in a zero slot; the oracle reads its entries alone, never an
+        // address.
+        struct _block_t
+        {
+            uint32_t count;
+            uint32_t held;
+            core::array_t<uint8_t> bytes;
+            uint64_t next;
+        };
+
+        // A member call's receiver (R6): a register holds it as this serial's index into the machine's `receivers`,
+        // each the block's word and the record the callee's receiver slot lays out (the held one's, or a struct record
+        // of the held scalar alone, R5), and whether the member is `mutable`, so every use finds the block live and,
+        // for a `mutable` member, its own.
+        constexpr uint32_t _RECEIVER_SERIAL = UINT32_MAX - 3;
+
+        struct _receiver_t
+        {
+            uint64_t block;
+            uint32_t record;
+            bool writable;
+        };
+
         static bool _live_at(const _map_t *map, uint64_t position);
 
         struct _machine_t
@@ -208,6 +234,13 @@ namespace pyco_script
             // entry's `owner` to the next; and whether the outermost release is draining it.
             uint64_t release_queue;
             uint64_t map_release_queue; // the maps released to 0 whose entries are still to release (07 R12), likewise
+            // Interface values' blocks (006/02): every block of the run, the entries freed for reuse, the blocks
+            // released to 0 whose held values are still to release (R7), and the member calls' receivers (R6).
+            core::array_t<_block_t> blocks;
+            core::array_t<uint32_t> free_blocks;
+            uint64_t block_release_queue;
+            core::array_t<_receiver_t> receivers;
+            core::hash_map_t<uint64_t, uint32_t> receiver_index; // a block, a record and a mode's entry, reused
             bool releasing;
             // The run's steps and budget, which `==`'s walk spends at each pair of a dynamic array's elements, and
             // whether a walk spent past it (R33).
@@ -397,6 +430,12 @@ namespace pyco_script
                 return instruction.a < frame_size;
             case format_t::call:
                 return static_cast<uint32_t>(instruction.a) + (instruction.b > instruction.c ? instruction.b : instruction.c) <= frame_size;
+            case format_t::member_call:
+                // Its window, the receiver's register a among it, and its interface slot's reference (006/02 R6).
+                return static_cast<uint32_t>(instruction.a) + (instruction.b > instruction.c ? instruction.b : instruction.c) <= frame_size && instruction.d < frame_size && instruction.b >= 1;
+            case format_t::interface_make:
+            case format_t::interface_make_scalar:
+                return instruction.a < frame_size && instruction.b < frame_size;
             case format_t::return_values:
                 return static_cast<uint32_t>(instruction.a) + instruction.b <= frame_size;
             case format_t::string_pair:
@@ -505,7 +544,8 @@ namespace pyco_script
             return format == format_t::frame_load || format == format_t::frame_store || format == format_t::through_load || format == format_t::through_store || format == format_t::address_of ||
                    format == format_t::memory_copy || format == format_t::memory_constant || format == format_t::memory_zero || format == format_t::memory_compare || format == format_t::memory_field ||
                    format == format_t::memory_case || format == format_t::element_at || _is_string_row(format) || _is_array_row(format) || _is_fixed_row(format) || format == format_t::map_at ||
-                   format == format_t::map_method || format == format_t::vector || format == format_t::function_make || format == format_t::function_make_captures;
+                   format == format_t::map_method || format == format_t::vector || format == format_t::function_make || format == format_t::function_make_captures ||
+                   format == format_t::interface_make || format == format_t::interface_make_scalar; // their own checks hold their references (006/02)
         }
 
         // Every register an instruction reads written on every path to it, so since its frame began, and its set within
@@ -542,6 +582,18 @@ namespace pyco_script
                 {
                     uint8_t shadow = shadows[instruction.a + slot];
                     held = taken.parameters.data[slot] == bytecode::type_t::address ? _is_reference(shadow) : _is_set(shadow) && bytecode::set_within(_set_of(shadow), taken.parameters.data[slot]);
+                }
+                held = held && _is_reference(shadows[instruction.d]);
+            }
+            else if (info.format == format_t::member_call)
+            {
+                // A member call (006/02 R6): its arguments past the receiver's register, which the row writes, by its
+                // member's signature, and `d` a reference, whose slot the call's own checks hold.
+                const bytecode::signature_t taken = bytecode::signature(machine->program, bytecode::member_signature_of(instruction));
+                for (uint32_t slot = 1; slot < instruction.b && held; slot++)
+                {
+                    uint8_t shadow = shadows[instruction.a + slot];
+                    held = taken.parameters.data[slot - 1] == bytecode::type_t::address ? _is_reference(shadow) : _is_set(shadow) && bytecode::set_within(_set_of(shadow), taken.parameters.data[slot - 1]);
                 }
                 held = held && _is_reference(shadows[instruction.d]);
             }
@@ -716,6 +768,26 @@ namespace pyco_script
                     !_assumed(machine, assumption_t::memory, row.kind != bytecode::record_kind_t::function || (types.count == 0 && row.length < bytecode::signature_count(program))))
                 {
                     return true;
+                }
+                // An interface's (006/02 R3): its fields its members, 1 to MEMBERS_MAXIMUM, each a member word naming a
+                // signature of the block's that a member call's 16 bits hold; counted, by its slot's block word, and no
+                // field a type, so the walk below reads none.
+                if (row.kind == bytecode::record_kind_t::interface)
+                {
+                    bool members = types.count > 0 && types.count <= bytecode::MEMBERS_MAXIMUM;
+                    for (uint32_t field = 0; field < types.count && members; field++)
+                    {
+                        uint32_t signature = types.data[field] & ~bytecode::MEMBER_MUTABLE;
+                        members = signature < bytecode::signature_count(program) && signature < bytecode::MEMBER_SIGNATURES_MAXIMUM;
+                    }
+                    if (!_assumed(machine, assumption_t::memory, members))
+                    {
+                        return true;
+                    }
+                    machine->counted.data[index] = 1;
+                    machine->counted_bytes.data[index] = sizeof(uint64_t);
+                    fields += types.count; // its members laid at 0, as lay_out_records places them
+                    continue;
                 }
                 machine->counted.data[index] = string || array || map ? 1 : 0;
                 // Its counted leaves' bytes, an upper bound on `_count`'s walk: a word for a string, an array or a map,
@@ -1008,6 +1080,7 @@ namespace pyco_script
 
         static bool _map_of(_machine_t *machine, uint64_t word, _map_t **map);
         static uint8_t *_entry_of(_machine_t *machine, _map_t *map, uint32_t position);
+        static bool _block_of(_machine_t *machine, uint64_t word, _block_t **block);
 
         static bool _resolve(_machine_t *machine, uint64_t bits, _referred_t *referred)
         {
@@ -1077,6 +1150,23 @@ namespace pyco_script
                     return false;
                 }
                 *referred = {.bytes = _elements_of(machine, array) + element.index * stride, .record = element.record, .written = &machine->cell_written, .field = false, .scalar_element = element.scalar_element, .scalar = element.scalar};
+                return true;
+            }
+            if (serial == _RECEIVER_SERIAL)
+            {
+                // A member call's receiver (006/02 R6): its block live, and a `mutable` member's its own, its one
+                // count, at every use, so a write through it is seen through no other interface value.
+                if (index >= machine->receivers.count)
+                {
+                    return false;
+                }
+                const _receiver_t receiver = machine->receivers.data[index];
+                _block_t *block = nullptr;
+                if (!_block_of(machine, receiver.block, &block) || block == nullptr || (receiver.writable && block->count != 1))
+                {
+                    return false;
+                }
+                *referred = {.bytes = block->bytes.data, .record = receiver.record, .written = &machine->cell_written, .field = false};
                 return true;
             }
             if (serial == _CONSTANT_SERIAL)
@@ -1357,6 +1447,9 @@ namespace pyco_script
         static bool _map_of(_machine_t *machine, uint64_t word, _map_t **map);
         static bool _release_map(_machine_t *machine, uint64_t word);
         static bool _drain_releases(_machine_t *machine);
+        static bool _block_of(_machine_t *machine, uint64_t word, _block_t **block);
+        static bool _release_block(_machine_t *machine, uint64_t word);
+        static void _free_block(_machine_t *machine, uint64_t word);
         static uint8_t *_entry_of(_machine_t *machine, _map_t *map, uint32_t position);
         static bool _count_part(_machine_t *machine, uint32_t type, uint8_t *at, _counting_t counting);
         static void _free_map(_machine_t *machine, uint64_t word);
@@ -1433,8 +1526,18 @@ namespace pyco_script
         {
             machine->releasing = true;
             bool held = true;
-            while (held && (machine->release_queue != 0 || machine->map_release_queue != 0))
+            while (held && (machine->release_queue != 0 || machine->map_release_queue != 0 || machine->block_release_queue != 0))
             {
+                if (machine->block_release_queue != 0)
+                {
+                    // A block's held value released as a record, which may queue more, then the block freed (R7).
+                    uint64_t queued = machine->block_release_queue;
+                    machine->block_release_queue = machine->blocks.data[queued - 1].next;
+                    machine->blocks.data[queued - 1].next = 0;
+                    held = _count(machine, machine->blocks.data[queued - 1].held - bytecode::RECORD_BASE, machine->blocks.data[queued - 1].bytes.data, _counting_t::release);
+                    _free_block(machine, queued);
+                    continue;
+                }
                 if (machine->release_queue != 0)
                 {
                     uint64_t storage = machine->release_queue;
@@ -1490,6 +1593,35 @@ namespace pyco_script
                 uint32_t held = static_cast<uint32_t>(top >> 32);
                 uint32_t field = static_cast<uint32_t>(top);
                 bytecode::record_t row = bytecode::record(machine->program, held);
+                if (row.kind == bytecode::record_kind_t::interface)
+                {
+                    // An interface slot's block word (006/02 R2, R7): no constant holds one, so none is translated;
+                    // retained, or released.
+                    walk_count -= 2;
+                    uint64_t word = 0;
+                    memcpy(&word, bytes + base, sizeof(word));
+                    if (!_assumed(machine, assumption_t::memory, counting != _counting_t::translate))
+                    {
+                        return false;
+                    }
+                    _block_t *block = nullptr;
+                    if (!_block_of(machine, word, &block))
+                    {
+                        return false;
+                    }
+                    if (counting == _counting_t::retain)
+                    {
+                        if (block != nullptr)
+                        {
+                            block->count++;
+                        }
+                    }
+                    else if (!_release_block(machine, word))
+                    {
+                        return false;
+                    }
+                    continue;
+                }
                 if (row.kind == bytecode::record_kind_t::map)
                 {
                     // A map's word (005/07): a program's index plus 1 as it stands, translated; retained or released.
@@ -1821,6 +1953,86 @@ namespace pyco_script
             core::destroy(&held.dead);
             held = {.count = 0, .key = 0, .value = 0, .length = 0, .bytes = {.allocator = machine->maps.allocator}, .next = 0, .used = 0, .capacity = 0, .dead = {.allocator = machine->maps.allocator}};
             machine->free_maps.data[machine->free_maps.count++] = static_cast<uint32_t>(word - 1);
+        }
+
+        // An interface slot's block word (006/02): 0, or a live entry's index plus 1, which the memory assumption
+        // holds.
+        static bool _block_of(_machine_t *machine, uint64_t word, _block_t **block)
+        {
+            *block = nullptr;
+            if (word == 0)
+            {
+                return true;
+            }
+            bool live = word - 1 < machine->blocks.count && machine->blocks.data[word - 1].count != 0;
+            *block = live ? &machine->blocks.data[word - 1] : nullptr;
+            return _assumed(machine, assumption_t::memory, live);
+        }
+
+        // A new block holding `held`, its count 1, its bytes zero, `size` of them; 0 when the allocator refused.
+        static uint64_t _new_block(_machine_t *machine, uint32_t held, uint64_t size)
+        {
+            uint32_t index = 0;
+            if (machine->free_blocks.count > 0)
+            {
+                index = machine->free_blocks.data[--machine->free_blocks.count];
+            }
+            else
+            {
+                index = machine->blocks.count;
+                if (!core::push(&machine->blocks, _block_t{.count = 0, .held = 0, .bytes = {.allocator = machine->blocks.allocator}, .next = 0}))
+                {
+                    return 0;
+                }
+                if (!core::reserve(&machine->free_blocks, machine->blocks.capacity))
+                {
+                    machine->blocks.count = index;
+                    return 0;
+                }
+            }
+            _block_t &made = machine->blocks.data[index];
+            if (!core::resize(&made.bytes, static_cast<uint32_t>(size)))
+            {
+                machine->free_blocks.data[machine->free_blocks.count++] = index;
+                return 0;
+            }
+            memset(made.bytes.data, 0, static_cast<size_t>(size));
+            made.count = 1;
+            made.held = held;
+            made.next = 0;
+            return uint64_t{index} + 1;
+        }
+
+        static void _free_block(_machine_t *machine, uint64_t word)
+        {
+            _block_t &held = machine->blocks.data[word - 1];
+            core::destroy(&held.bytes);
+            held = {.count = 0, .held = 0, .bytes = {.allocator = machine->blocks.allocator}, .next = 0};
+            machine->free_blocks.data[machine->free_blocks.count++] = static_cast<uint32_t>(word - 1);
+        }
+
+        // A block's word released (R7): its count down, and at 0 freed when it holds nothing counted, else queued
+        // through its `next` for the outermost release's drain, as a storage is, so a chain of interface values of
+        // any depth is released in no native recursion.
+        static bool _release_block(_machine_t *machine, uint64_t word)
+        {
+            _block_t *block = nullptr;
+            if (!_block_of(machine, word, &block))
+            {
+                return false;
+            }
+            if (block == nullptr || --block->count != 0)
+            {
+                return true;
+            }
+            if (block->held < bytecode::RECORD_BASE || machine->counted.data[block->held - bytecode::RECORD_BASE] == 0)
+            {
+                _free_block(machine, word);
+                return true;
+            }
+            block->next = machine->block_release_queue;
+            machine->block_release_queue = word;
+            return machine->releasing || _drain_releases(machine);
         }
 
         // A map's word released (R8): its count down, and at 0 freed when its entries hold nothing counted, else
@@ -6765,6 +6977,11 @@ namespace pyco_script
                                   .free_maps = {.allocator = allocator},
                                   .release_queue = 0,
                                   .map_release_queue = 0,
+                                  .blocks = {.allocator = allocator},
+                                  .free_blocks = {.allocator = allocator},
+                                  .block_release_queue = 0,
+                                  .receivers = {.allocator = allocator},
+                                  .receiver_index = {.allocator = allocator, .seed = 0},
                                   .releasing = false,
                                   .steps = &outcome->steps,
                                   .step_budget = limits.step_budget,
@@ -6888,6 +7105,13 @@ namespace pyco_script
                     callee_known = _assumed(&machine, assumption_t::calls, named < bytecode::signature_count(program) && bytecode::signature(program, named).parameters.count == instruction.b &&
                                                                                bytecode::signature(program, named).results.count == instruction.c);
                 }
+                // A member call's signature and counts, the receiver counted (006/02 R6); its callee is its table's.
+                if (info.format == format_t::member_call)
+                {
+                    uint32_t named = bytecode::member_signature_of(instruction);
+                    callee_known = _assumed(&machine, assumption_t::calls, instruction.b >= 1 && named < bytecode::signature_count(program) && bytecode::signature(program, named).parameters.count + 1 == instruction.b &&
+                                                                               bytecode::signature(program, named).results.count == instruction.c);
+                }
                 if (callee_known && info.format == format_t::call)
                 {
                     const bytecode::function_t callee = bytecode::function(program, instruction.word);
@@ -6997,7 +7221,47 @@ namespace pyco_script
                 }
                 case format_t::call:
                 case format_t::call_function:
+                case format_t::member_call:
                 {
+                    // A member call's interface slot first (006/02 R4, R6): a live reference, mutable for a `mutable`
+                    // member, to a slot of an interface's record whose member the row names has the row's signature and
+                    // `mutable` bit; its table word 0 traps `empty_interface`, no call made and no step counted.
+                    uint32_t member_callee = UINT32_MAX;
+                    uint64_t member_block = 0;
+                    _referred_t interface_slot = {};
+                    if (info.format == format_t::member_call)
+                    {
+                        bool writes_receiver = instruction.opcode == opcode_t::member_call_mutable;
+                        uint8_t shadow = shadows[instruction.d];
+                        bool constant = static_cast<uint32_t>(registers[instruction.d] >> 32) == _CONSTANT_SERIAL;
+                        bool slot_held = _is_reference(shadow) && !constant && (!writes_receiver || shadow == _MUTABLE) && _resolve(&machine, registers[instruction.d], &interface_slot) &&
+                                         *interface_slot.written != 0 && interface_slot.record < bytecode::record_count(program) &&
+                                         bytecode::record(program, interface_slot.record).kind == bytecode::record_kind_t::interface;
+                        core::view_t<const uint32_t> members = slot_held ? bytecode::record(program, interface_slot.record).fields : core::view_t<const uint32_t>{};
+                        uint32_t which = bytecode::member_of(instruction);
+                        bool named = which < members.count && (members.data[which] & ~bytecode::MEMBER_MUTABLE) == bytecode::member_signature_of(instruction) &&
+                                     ((members.data[which] & bytecode::MEMBER_MUTABLE) != 0) == writes_receiver;
+                        if (!_assumed(&machine, assumption_t::calls, slot_held && named))
+                        {
+                            break;
+                        }
+                        uint64_t slot_words[2] = {};
+                        memcpy(slot_words, interface_slot.bytes, sizeof(slot_words));
+                        if (slot_words[1] == 0)
+                        {
+                            _trapped(&machine, outcome, bytecode::trap_t::empty_interface, frame->function, at, false);
+                            break;
+                        }
+                        _block_t *block = nullptr;
+                        bool table_held = slot_words[1] - 1 < bytecode::method_table_count(program) && bytecode::method_table(program, static_cast<uint32_t>(slot_words[1] - 1)).interface == interface_slot.record &&
+                                          _block_of(&machine, slot_words[0], &block) && block != nullptr && block->held == bytecode::method_table(program, static_cast<uint32_t>(slot_words[1] - 1)).held;
+                        if (!_assumed(&machine, assumption_t::memory, table_held))
+                        {
+                            break;
+                        }
+                        member_callee = bytecode::method_table(program, static_cast<uint32_t>(slot_words[1] - 1)).functions.data[which];
+                        member_block = slot_words[0];
+                    }
                     // The depth first: a call not made is no step.
                     if (machine.frames.count + 1 > limits.recursion_limit)
                     {
@@ -7009,8 +7273,29 @@ namespace pyco_script
                         _trapped(&machine, outcome, bytecode::trap_t::budget_exhausted, frame->function, at, false);
                         break;
                     }
+                    // A `mutable` member's block made its own (R6): one another slot holds too copied, its held value's
+                    // counts retained, the copy's count 1, the old one's lowered, the slot's block word the copy's.
+                    if (info.format == format_t::member_call && instruction.opcode == opcode_t::member_call_mutable && machine.blocks.data[member_block - 1].count != 1)
+                    {
+                        uint32_t held_type = machine.blocks.data[member_block - 1].held;
+                        uint64_t copy = _new_block(&machine, held_type, machine.blocks.data[member_block - 1].bytes.count);
+                        if (copy == 0)
+                        {
+                            ran = ran_t::refused;
+                            break;
+                        }
+                        _block_t &old = machine.blocks.data[member_block - 1];
+                        memcpy(machine.blocks.data[copy - 1].bytes.data, old.bytes.data, old.bytes.count);
+                        old.count--;
+                        if (held_type >= bytecode::RECORD_BASE && !_count(&machine, held_type - bytecode::RECORD_BASE, machine.blocks.data[copy - 1].bytes.data, _counting_t::retain))
+                        {
+                            break;
+                        }
+                        memcpy(interface_slot.bytes, &copy, sizeof(copy));
+                        member_block = copy;
+                    }
                     // A call through a function value finds its callee in its value, consumed when this frame made it.
-                    uint32_t called = instruction.word;
+                    uint32_t called = info.format == format_t::member_call ? member_callee : instruction.word;
                     bool consumes = false;
                     uint64_t value_reference = 0;
                     if (info.format == format_t::call_function)
@@ -7024,10 +7309,42 @@ namespace pyco_script
                             break;
                         }
                     }
-                    const bytecode::function_t callee = bytecode::function(program, called);
-                    if (info.format == format_t::call_function && !_function_holds(&machine, callee))
+                    if (!_assumed(&machine, assumption_t::calls, called < bytecode::function_count(program)))
                     {
                         break;
+                    }
+                    const bytecode::function_t callee = bytecode::function(program, called);
+                    if ((info.format == format_t::call_function || info.format == format_t::member_call) && !_function_holds(&machine, callee))
+                    {
+                        break;
+                    }
+                    // A member call's receiver into register a (R6): a reference to the block's held value, of the
+                    // record the callee's first slot lays out, mutable for a `mutable` member, written, as the VM
+                    // writes the held value's address there. Its counts are the member's signature's, the receiver
+                    // counted.
+                    if (info.format == format_t::member_call)
+                    {
+                        bytecode::signature_t taken = bytecode::signature(program, bytecode::member_signature_of(instruction));
+                        uint32_t receiver_slot = _slot_of(callee, bytecode::slot_kind_t::parameter, 0);
+                        bool writes_receiver = instruction.opcode == opcode_t::member_call_mutable;
+                        bool fits = callee.parameters.count == instruction.b && callee.results.count == instruction.c && taken.parameters.count + 1 == instruction.b && taken.results.count == instruction.c &&
+                                    callee.parameters.count > 0 && callee.parameters.data[0] == bytecode::type_t::address && receiver_slot != UINT32_MAX &&
+                                    callee.modes.data[0] == (writes_receiver ? bytecode::parameter_mode_t::mutable_reference : bytecode::parameter_mode_t::reference);
+                        if (!_assumed(&machine, assumption_t::calls, fits))
+                        {
+                            break;
+                        }
+                        uint32_t record = callee.slots.data[receiver_slot].record;
+                        uint64_t key = member_block << 33 | uint64_t{record} << 1 | (writes_receiver ? 1u : 0u);
+                        const uint32_t *found = core::find(&machine.receiver_index, key);
+                        uint32_t receiver_entry = found ? *found : machine.receivers.count;
+                        if (found == nullptr && (!core::push(&machine.receivers, _receiver_t{.block = member_block, .record = record, .writable = writes_receiver}) || !core::insert(&machine.receiver_index, key, receiver_entry)))
+                        {
+                            ran = ran_t::refused;
+                            break;
+                        }
+                        registers[instruction.a] = uint64_t(_RECEIVER_SERIAL) << 32 | receiver_entry;
+                        shadows[instruction.a] = writes_receiver ? _MUTABLE : _READ_ONLY;
                     }
                     uint32_t base = frame->base + instruction.a;
                     frame->since = 0;
@@ -7586,6 +7903,69 @@ namespace pyco_script
                     *target.written = 1;
                     break;
                 }
+                case format_t::interface_make:
+                case format_t::interface_make_scalar:
+                {
+                    // An interface value made (006/02 R1, R2): into a slot of the method table's interface, through a
+                    // mutable reference, no constant's; of the table's held value, a record's place whole and written,
+                    // or a scalar within its type. A block of it, its counts retained, its count 1; then both words
+                    // written, and what the slot held released after.
+                    bool table_known = instruction.word < bytecode::method_table_count(program);
+                    if (!_assumed(&machine, assumption_t::operands, table_known))
+                    {
+                        break;
+                    }
+                    bytecode::method_table_t table = bytecode::method_table(program, instruction.word);
+                    bool scalar = info.format == format_t::interface_make_scalar;
+                    _referred_t target = {};
+                    bool constant = static_cast<uint32_t>(registers[instruction.a] >> 32) == _CONSTANT_SERIAL;
+                    bool held = shadows[instruction.a] == _MUTABLE && !constant && _resolve(&machine, registers[instruction.a], &target) && !target.scalar_element && target.record == table.interface &&
+                                (scalar ? table.held < bytecode::TYPE_COUNT : table.held >= bytecode::RECORD_BASE);
+                    _referred_t source = {};
+                    if (held && scalar)
+                    {
+                        held = _is_set(shadows[instruction.b]) && bytecode::set_within(_set_of(shadows[instruction.b]), static_cast<bytecode::type_t>(table.held));
+                    }
+                    else if (held)
+                    {
+                        held = _is_reference(shadows[instruction.b]) && _resolve(&machine, registers[instruction.b], &source) && !source.scalar_element && *source.written != 0 &&
+                               source.record == table.held - bytecode::RECORD_BASE;
+                    }
+                    if (!_assumed(&machine, assumption_t::memory, held))
+                    {
+                        break;
+                    }
+                    uint64_t size = _stride_of(&machine, table.held);
+                    uint64_t made = _new_block(&machine, table.held, size);
+                    if (made == 0)
+                    {
+                        ran = ran_t::refused;
+                        break;
+                    }
+                    uint8_t *into = machine.blocks.data[made - 1].bytes.data;
+                    if (scalar)
+                    {
+                        memcpy(into, &registers[instruction.b], static_cast<size_t>(size));
+                    }
+                    else
+                    {
+                        memcpy(into, source.bytes, static_cast<size_t>(size));
+                        if (!_count(&machine, table.held - bytecode::RECORD_BASE, into, _counting_t::retain))
+                        {
+                            break;
+                        }
+                    }
+                    uint64_t old[2] = {};
+                    memcpy(old, target.bytes, sizeof(old));
+                    const uint64_t written[2] = {made, uint64_t{instruction.word} + 1};
+                    memcpy(target.bytes, written, sizeof(written));
+                    if (!target.field)
+                    {
+                        *target.written = 1; // a field's slot was written before it, which `_resolve` held (R22a)
+                    }
+                    PYCO_SCRIPT_UNUSED(_release_block(&machine, old[0]));
+                    break;
+                }
                 case format_t::memory_copy:
                 case format_t::memory_zero:
                 case format_t::memory_constant:
@@ -8007,6 +8387,14 @@ namespace pyco_script
             core::destroy(&machine.free_arrays);
             core::destroy(&machine.maps);
             core::destroy(&machine.free_maps);
+            for (uint32_t index = 0; index < machine.blocks.count; index++)
+            {
+                core::destroy(&machine.blocks.data[index].bytes);
+            }
+            core::destroy(&machine.blocks);
+            core::destroy(&machine.free_blocks);
+            core::destroy(&machine.receivers);
+            core::destroy(&machine.receiver_index);
             return ran;
         }
 
@@ -8071,8 +8459,12 @@ namespace pyco_script
                 return unpaid_t::scan;
             case format_t::call:
             case format_t::call_function: // a call's frame, through a value (006/01 R1)
+            case format_t::member_call:   // and through an interface value's table (006/02 R6), its block's copy counted
             case format_t::return_values:
                 return unpaid_t::frame;
+            case format_t::interface_make: // a block allocated and counted, the held record's bytes copied (006/02 R2)
+            case format_t::interface_make_scalar:
+                return unpaid_t::record;
             case format_t::function_make:
             case format_t::function_make_captures:
                 return unpaid_t::constant; // two words written (006/01 R1)

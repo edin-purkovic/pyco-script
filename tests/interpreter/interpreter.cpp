@@ -47,6 +47,7 @@ namespace pyco_script
         constexpr uint32_t _COUNTED_STRING = 0;
         constexpr uint32_t _COUNTED_ARRAY = 1;
         constexpr uint32_t _COUNTED_MAP = 2;
+        constexpr uint32_t _COUNTED_INTERFACE = 3; // an interface value's block (006/02 R2), its table's leaf after it
 
         static uint32_t _counted(uint32_t leaf, uint32_t kind)
         {
@@ -284,10 +285,13 @@ namespace pyco_script
         // What a release has let go of and not yet walked (06 R25, 07 R12): storages queued through their `owner` word,
         // maps through their `next`, each walked by `_drain_released`, so a tree of any depth through arrays and maps
         // is released in no native recursion.
+        struct _block_t;
+
         struct _released_t
         {
             _array_t *arrays;
             _map_t *maps;
+            _block_t *blocks; // interface values' blocks, through their `next` (006/02 R7)
         };
 
         // An array's count down; at 0 a slice frees its header and lets go of its owner (owners never chain), a storage
@@ -327,10 +331,17 @@ namespace pyco_script
         // The queued storages, each one's elements released as records, which may queue more, then freed, its `owner`
         // null again as a storage's is before its bytes are read or freed; and the queued maps likewise
         // (`_drain_maps`), until neither list holds anything.
+        static void _drain_blocks(const _machine_t *machine, _released_t *queue);
+
         static void _drain_released(const _machine_t *machine, _released_t *queue)
         {
-            while (queue->arrays != nullptr || queue->maps != nullptr)
+            while (queue->arrays != nullptr || queue->maps != nullptr || queue->blocks != nullptr)
             {
+                if (queue->blocks != nullptr)
+                {
+                    _drain_blocks(machine, queue);
+                    continue;
+                }
                 if (queue->arrays == nullptr)
                 {
                     _drain_maps(machine, queue);
@@ -592,7 +603,116 @@ namespace pyco_script
             _drain_released(machine, &queue);
         }
 
+        // ---- interface values (plans/006-abstraction 02) ------------------------------------------------------------
+
+        // An interface value's block (02 R1, R2): its count, its held value's type and leaves, `stride` of them after
+        // it, and the next block a release has queued while it is queued (R7). The value's slot is two leaves: the
+        // block's address, or 0, a zero slot counted as nothing (R2); then its method table's index plus 1, or 0. The
+        // oracle's meaning, never the VM's layout: a held value is its leaves, a scalar one leaf, as a struct of that
+        // one field holds it, which a member's receiver is (R5).
+        struct _block_t
+        {
+            uint32_t count;
+            uint32_t stride;
+            ir::type_t held;
+            _block_t *next;
+        };
+
+        static _block_t *_block(uint64_t leaf)
+        {
+            return reinterpret_cast<_block_t *>(static_cast<uintptr_t>(leaf));
+        }
+
+        static uint64_t *_held_leaves(_block_t *block)
+        {
+            return reinterpret_cast<uint64_t *>(block + 1);
+        }
+
+        static uint64_t _block_bytes(const _block_t *block)
+        {
+            return sizeof(_block_t) + sizeof(uint64_t) * uint64_t{block->stride};
+        }
+
+        // A block of the run's for a value of `held`, its leaves zero, counted once; 0 when the allocator refused.
+        static uint64_t _new_block(const _machine_t *machine, ir::type_t held)
+        {
+            uint32_t stride = ir::is_structure(held) ? ir::leaf_count(machine->program, held) : 1;
+            _block_t *made = static_cast<_block_t *>(core::allocate(machine->allocator, sizeof(_block_t) + sizeof(uint64_t) * uint64_t{stride}, alignof(_block_t)));
+            if (made == nullptr)
+            {
+                return 0;
+            }
+            *made = {.count = 1, .stride = stride, .held = held, .next = nullptr};
+            memset(made + 1, 0, sizeof(uint64_t) * uint64_t{stride});
+            return reinterpret_cast<uintptr_t>(made);
+        }
+
+        static void _retain_block(uint64_t leaf)
+        {
+            if (leaf != 0)
+            {
+                _block(leaf)->count++;
+            }
+        }
+
+        // A block's count down; at 0 one whose held value holds counted leaves is queued through its `next`, for
+        // `_drain_blocks` to release and free (R7), so a chain of any depth through interface values (`node :: struct {
+        // next ?shape }`) is released in no native recursion; any other is freed.
+        static void _release_block_word(const _machine_t *machine, uint64_t leaf, _released_t *queue)
+        {
+            if (leaf == 0 || --_block(leaf)->count != 0)
+            {
+                return;
+            }
+            _block_t *block = _block(leaf);
+            if (ir::is_structure(block->held) && ir::holds_strings(machine->program, block->held))
+            {
+                block->next = queue->blocks;
+                queue->blocks = block;
+                return;
+            }
+            core::free(machine->allocator, block, static_cast<size_t>(_block_bytes(block)), alignof(_block_t));
+        }
+
+        // The queued blocks, each one's held value released as a record, which may queue more, then freed.
+        static void _drain_blocks(const _machine_t *machine, _released_t *queue)
+        {
+            while (queue->blocks != nullptr)
+            {
+                _block_t *block = queue->blocks;
+                queue->blocks = block->next;
+                block->next = nullptr;
+                _release_all_into(machine, block->held, _held_leaves(block), queue);
+                core::free(machine->allocator, block, static_cast<size_t>(_block_bytes(block)), alignof(_block_t));
+            }
+        }
+
         static void _retain_all(const _machine_t *machine, ir::type_t type, const uint64_t *leaves);
+
+        // The block of the interface value at `slot` made its own before a `mutable` member changes it (R6): a block
+        // another value holds too is copied, its held value's counted leaves retained, the copy's count 1, the old
+        // one's lowered, and the slot's block leaf the copy's. False when the allocator refused, the slot as it was.
+        static bool _own_block(const _machine_t *machine, uint64_t *slot)
+        {
+            _block_t *block = _block(slot[0]);
+            if (block->count == 1)
+            {
+                return true;
+            }
+            uint64_t made = _new_block(machine, block->held);
+            if (made == 0)
+            {
+                return false;
+            }
+            memcpy(_held_leaves(_block(made)), _held_leaves(block), sizeof(uint64_t) * uint64_t{block->stride});
+            if (ir::is_structure(block->held))
+            {
+                _retain_all(machine, block->held, _held_leaves(_block(made)));
+            }
+            block->count--; // another holds it still, so it stays
+            slot[0] = made;
+            return true;
+        }
 
         // The map at `*slot` made its own with room for `room` entries (R8): itself when its count is 1 and its room
         // holds; grown by doubling from 4 when it is its own; else a new map of its entries, its counted keys and
@@ -666,6 +786,9 @@ namespace pyco_script
                 case _COUNTED_MAP:
                     _retain_map(leaf);
                     break;
+                case _COUNTED_INTERFACE:
+                    _retain_block(leaf);
+                    break;
                 default:
                     _retain(leaf);
                     break;
@@ -686,6 +809,9 @@ namespace pyco_script
                     break;
                 case _COUNTED_MAP:
                     _release_map_word(machine, leaf, queue);
+                    break;
+                case _COUNTED_INTERFACE:
+                    _release_block_word(machine, leaf, queue);
                     break;
                 default:
                     _release(machine, leaf);
@@ -773,6 +899,12 @@ namespace pyco_script
             {
                 uint64_t *leaf = &leaves[_counted_leaf(counted.data[index])];
                 uint32_t kind = _counted_kind(counted.data[index]);
+                // An interface value's leaf is zero in a constant, which holds no block (006/02 R2).
+                if (kind == _COUNTED_INTERFACE)
+                {
+                    PYCO_SCRIPT_ASSERT(*leaf == 0, "a constant's interface value zero");
+                    continue;
+                }
                 const core::array_t<uint64_t> &pool = kind == _COUNTED_ARRAY ? machine->array_pool : kind == _COUNTED_MAP ? machine->map_pool : machine->pool;
                 // Leaf 0 the empty string or array, as a run's word is; any other its index plus 1 (rule 1, 06-2b).
                 *leaf = *leaf != 0 && *leaf - 1 < pool.count ? pool.data[*leaf - 1] : 0;
@@ -848,9 +980,13 @@ namespace pyco_script
                 {
                     open_t top = open.data[--open.count];
                     const ir::structure_t &row = ir::structure(program, top.type);
-                    if (row.kind == ir::structure_kind_t::string || row.kind == ir::structure_kind_t::array || row.kind == ir::structure_kind_t::map)
+                    if (row.kind == ir::structure_kind_t::string || row.kind == ir::structure_kind_t::array || row.kind == ir::structure_kind_t::map || row.kind == ir::structure_kind_t::interface)
                     {
-                        uint32_t kind = row.kind == ir::structure_kind_t::array ? _COUNTED_ARRAY : row.kind == ir::structure_kind_t::map ? _COUNTED_MAP : _COUNTED_STRING;
+                        // An interface value's first leaf, its block's (006/02 R2).
+                        uint32_t kind = row.kind == ir::structure_kind_t::array       ? _COUNTED_ARRAY
+                                        : row.kind == ir::structure_kind_t::map       ? _COUNTED_MAP
+                                        : row.kind == ir::structure_kind_t::interface ? _COUNTED_INTERFACE
+                                                                                      : _COUNTED_STRING;
                         kept = core::push(&machine->string_leaves, _counted(top.leaf, kind));
                         continue;
                     }
@@ -1614,6 +1750,13 @@ namespace pyco_script
             {
             case unpaid_t::leaves:
             {
+                // An interface value's held value copied into its block and retained (006/02 R2), a scalar one leaf.
+                if (form == ir::form_t::interface_make)
+                {
+                    ir::type_t held = program->method_tables.data[row.immediate].held;
+                    *counted = ir::is_structure(held) ? LEAF * _strings_of(machine, held).count : 0;
+                    return ir::is_structure(held) ? LEAF * ir::leaf_count(program, held) : LEAF;
+                }
                 // A case's enum made or its payload unpacked, a constant's type, a record element's, or the access's.
                 ir::type_t type = form == ir::form_t::copy_constant ? program->constants.data[row.immediate].type : _access_type(machine, frame, row, 0);
                 if (form == ir::form_t::array_record_store || form == ir::form_t::array_record_push || form == ir::form_t::fixed_record_store)
@@ -1699,9 +1842,17 @@ namespace pyco_script
             {
                 // The slots a call's callee makes, or a returning function releases; a call through a function value's
                 // callee its value's (006/01 R14).
+                // A member call's its table's function for the member (006/02 R6), the empty value's none.
+                const uint64_t *interface_value = form == ir::form_t::member_call ? _leaf(machine, frame, row, 0) : nullptr;
+                if (interface_value != nullptr && interface_value[0] == 0)
+                {
+                    return 0;
+                }
                 const ir::function_t &which = form == ir::form_t::call            ? program->functions.data[row.immediate]
                                               : form == ir::form_t::call_indirect ? program->functions.data[static_cast<uint32_t>(*_leaf(machine, frame, row, 0))]
-                                                                                  : function;
+                                              : form == ir::form_t::member_call
+                                                  ? program->functions.data[program->method_table_functions.data[program->method_tables.data[interface_value[1] - 1].first_function + row.immediate]]
+                                                  : function;
                 uint64_t leaves = 0;
                 uint64_t released = 0;
                 for (uint32_t slot = 1; slot < which.slots.count; slot++)
@@ -1712,6 +1863,14 @@ namespace pyco_script
                     released += own ? _strings_of(machine, which.slots.data[slot].type).count : 0;
                 }
                 *counted = form == ir::form_t::return_values ? LEAF * released : 0; // a return releases its slots
+                // A `mutable` member's shared block copied before its call, its held value's counted leaves retained
+                // (006/02 R6).
+                if (row.opcode == ir::opcode_t::member_call_mutable && _block(interface_value[0])->count != 1)
+                {
+                    const _block_t *block = _block(interface_value[0]);
+                    leaves += block->stride;
+                    *counted += ir::is_structure(block->held) ? LEAF * _strings_of(machine, block->held).count : 0;
+                }
                 return LEAF * leaves;
             }
             case unpaid_t::compare:
@@ -3479,6 +3638,13 @@ namespace pyco_script
                 bool map = counted && kind == _COUNTED_MAP;
                 walk.data[walk.count - 1].leaf++;
                 walk.data[walk.count - 1].next += counted ? 1 : 0;
+                if (counted && kind == _COUNTED_INTERFACE)
+                {
+                    // An interface value as whether it holds one, then its table's leaf, never an address (006/02).
+                    kept = core::push(into, uint64_t{bits != 0 ? 1u : 0u}) && core::push(into, top.leaves[leaf + 1]);
+                    walk.data[walk.count - 1].leaf++;
+                    continue;
+                }
                 if (string)
                 {
                     uint32_t length = _length(bits);
@@ -3772,10 +3938,13 @@ namespace pyco_script
                 return unpaid_t::allocation;
             case ir::form_t::call:
             case ir::form_t::call_indirect:
+            case ir::form_t::member_call: // its block's copy for a `mutable` member, `leaves`' class (006/02 R6)
             case ir::form_t::return_values:
                 return unpaid_t::frame;
             case ir::form_t::function_make:
                 return unpaid_t::constant; // two leaves written (006/01 R14)
+            case ir::form_t::interface_make: // the held value copied into its block and counted (006/02 R2)
+                return unpaid_t::leaves;
             case ir::form_t::copy:
             case ir::form_t::copy_constant:
             case ir::form_t::zero:
@@ -3926,9 +4095,47 @@ namespace pyco_script
                     value[1] = row.access_count == 2 ? _binding_at(&machine, *frame, row, 1) : _NO_CAPTURES;
                     break;
                 }
+                case ir::form_t::interface_make:
+                {
+                    // An interface value made (006/02 R2): a block of the held value, its counted leaves retained, then
+                    // both leaves written, and what the slot held released after, so `a = shape(a.held)` keeps it.
+                    const ir::method_table_t &table = program->method_tables.data[row.immediate];
+                    uint64_t made = _new_block(&machine, table.held);
+                    if (made == 0)
+                    {
+                        ran = ran_t::refused;
+                        break;
+                    }
+                    uint64_t *held = _held_leaves(_block(made));
+                    if (ir::is_structure(table.held))
+                    {
+                        memcpy(held, _leaf(&machine, *frame, row, 1), sizeof(uint64_t) * ir::leaf_count(program, table.held));
+                        _retain_all(&machine, table.held, held);
+                    }
+                    else
+                    {
+                        held[0] = _read(&machine, *frame, operands[0]);
+                    }
+                    uint64_t *value = _leaf(&machine, *frame, row, 0);
+                    uint64_t old = value[0];
+                    value[0] = made;
+                    value[1] = uint64_t{row.immediate} + 1;
+                    _released_t queue = {};
+                    _release_block_word(&machine, old, &queue);
+                    _drain_released(&machine, &queue);
+                    break;
+                }
                 case ir::form_t::call:
                 case ir::form_t::call_indirect:
+                case ir::form_t::member_call:
                 {
+                    // A member call of an empty value traps first, with no step counted (006/02 R4).
+                    bool member = info.form == ir::form_t::member_call;
+                    if (member && _leaf(&machine, *frame, row, 0)[0] == 0)
+                    {
+                        _trapped(outcome, ir::trap_t::empty_interface, row.range, frame->function);
+                        break;
+                    }
                     // The depth first: a call not made is no step.
                     if (machine.frames.count + 1 > limits.recursion_limit)
                     {
@@ -3940,11 +4147,21 @@ namespace pyco_script
                         _trapped(outcome, ir::trap_t::budget_exhausted, row.range, frame->function);
                         break;
                     }
-                    // A call through a function value calls its value's function, passing its captures' place last.
+                    // For a `mutable` member, the block made its own after the step (006/02 R6).
+                    if (row.opcode == ir::opcode_t::member_call_mutable && !_own_block(&machine, _leaf(&machine, *frame, row, 0)))
+                    {
+                        ran = ran_t::refused;
+                        break;
+                    }
+                    // A call through a function value calls its value's function, passing its captures' place last. A
+                    // member call calls its table's function for the member, passing the held value's place first.
                     bool indirect = info.form == ir::form_t::call_indirect;
-                    uint32_t callee = indirect ? static_cast<uint32_t>(_leaf(&machine, *frame, row, 0)[0]) : row.immediate;
-                    uint64_t captures = indirect ? _leaf(&machine, *frame, row, 0)[1] : _NO_CAPTURES;
-                    uint32_t first_named = indirect ? 1 : 0;
+                    const uint64_t *value = indirect || member ? _leaf(&machine, *frame, row, 0) : nullptr;
+                    uint32_t callee = indirect ? static_cast<uint32_t>(value[0])
+                                      : member ? program->method_table_functions.data[program->method_tables.data[value[1] - 1].first_function + row.immediate]
+                                               : row.immediate;
+                    uint64_t captures = indirect ? value[1] : _NO_CAPTURES;
+                    uint32_t first_named = indirect || member ? 1 : 0;
                     if (!program->functions.data[callee].built)
                     {
                         ran = ran_t::unbuilt;
@@ -3958,18 +4175,24 @@ namespace pyco_script
                     // The arguments and the places are copied out, since entering may move the stacks.
                     core::array_t<uint64_t> passed = {.allocator = allocator};
                     core::array_t<uint64_t> named = {.allocator = allocator};
-                    bool copied = ran == ran_t::ran && core::resize(&passed, machine.moved.count) && core::resize(&named, row.access_count - first_named + 1);
+                    uint32_t receiver = member ? 1 : 0;
+                    bool copied = ran == ran_t::ran && core::resize(&passed, machine.moved.count) && core::resize(&named, receiver + row.access_count - first_named + 1);
                     for (uint32_t index = 0; copied && index < machine.moved.count; index++)
                     {
                         passed.data[index] = machine.moved.data[index];
                     }
+                    if (copied && member)
+                    {
+                        // The held value's leaves in its block, by their address, which `leaves` growing never moves.
+                        named.data[0] = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(_held_leaves(_block(value[0])))) | 1;
+                    }
                     for (uint32_t index = first_named; copied && index < row.access_count; index++)
                     {
-                        named.data[index - first_named] = _binding_at(&machine, *frame, row, index);
+                        named.data[receiver + index - first_named] = _binding_at(&machine, *frame, row, index);
                     }
                     if (copied)
                     {
-                        named.data[row.access_count - first_named] = captures;
+                        named.data[receiver + row.access_count - first_named] = captures;
                     }
                     uint32_t parameters = 0;
                     uint32_t results = 0;

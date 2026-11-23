@@ -86,6 +86,8 @@ enum class _mutation_t : uint32_t
     record_kind,     // a record's kind word made another kind, a case's payload's half the time (AQ295)
     function_value,  // a function value's: a signature's type, mode, count or slot's record, a function record's
                      // signature, a make's function or captures, a call's signature or value (006/01 Q11)
+    interface,       // an interface value's: a table's function, held type, interface or run, a member's signature or
+                     // `mutable` bit, a make's table, a member call's signature, row or value (006/02 Q13, R13)
     zeroed,          // a run of 2 to 16 bytes made zero, the block's length kept (003/10-3-3; 005/11 R7)
     replaced,        // a run of 2 to 16 bytes made bytes drawn at random, the block's length kept (005/11 R7)
     count,
@@ -94,7 +96,8 @@ enum class _mutation_t : uint32_t
 static const char *const _MUTATION_NAMES[] = {"a bit", "a byte", "a word", "a register", "an opcode of its format", "an opcode byte", "a target", "a second word", "a record's field", "a section's extent", "a table's word", "a table directory's entry", "a debug entry", "a table's switch", "a load's type", "a trap's code", "a parameter's mode", "a read moved into a call's clobber", "two independent instructions swapped", "a register renamed", "the block cut short", "the block misaligned", "a call duplicated", "a memory section's word", "a memory row's operand", "a field reference's offset or window", "an enum's tag, union, case or case list", "an optional's presence, value, store, payload or write", "a string's word, bytes, move or slot", "a text form's, a format's or a text write's", "an array's length, type, record, word or value", "an element reference's place, mode, record or index",
                                              "a map's length, keys, record, word, cell or value", "a span's make, slot, mode, record or element",
                                              "a vector row's operands, count or component", "a record's kind made another",
-                                             "a function value's signature, record, make or call", "a run of bytes zeroed",
+                                             "a function value's signature, record, make or call",
+                                             "an interface value's table, member, make or member call", "a run of bytes zeroed",
                                              "a run of bytes replaced"};
 static_assert(PYCO_SCRIPT_COUNT_OF(_MUTATION_NAMES) == static_cast<uint32_t>(_mutation_t::count), "a name for each mutation");
 
@@ -161,6 +164,7 @@ struct _change_t
     uint32_t span_kind;     // a span's mutation's: which of the nine, from 1 (005/07 R23, R27, R28)
     uint32_t vector_kind;   // a vector's mutation's: which of the four, from 1 (005/08 R11, R12, AQ276)
     uint32_t function_kind; // a function value's mutation's: which of the nine, from 1 (006/01 Q11)
+    uint32_t interface_kind; // an interface value's mutation's: which of the ten, from 1 (006/02 R13)
     // An aimed mutation whose rule must fall at its own row (AQ262), its function and the row's word: a hole there
     // could let the verifier refuse the mutant later by the same rule.
     bool expects_here;
@@ -177,6 +181,7 @@ constexpr uint32_t _ELEMENT_KINDS = 20;
 constexpr uint32_t _MAP_KINDS = 10;
 constexpr uint32_t _SPAN_KINDS = 9;
 constexpr uint32_t _FUNCTION_KINDS = 9;
+constexpr uint32_t _INTERFACE_KINDS = 10;
 constexpr uint32_t _VECTOR_KINDS = 10;
 
 // The block's 32-bit word at byte `offset`, read and written through memcpy, as the block's alignment may not hold.
@@ -1803,6 +1808,172 @@ static bool _mutate_function_value(const bytecode::program_t *program, uint8_t *
     return true;
 }
 
+// Whether the block has an interface's record (006/02 R3).
+static bool _has_interface(const bytecode::program_t *program)
+{
+    for (uint32_t index = 0; index < bytecode::record_count(program); index++)
+    {
+        if (bytecode::record(program, index).kind == bytecode::record_kind_t::interface)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+// An interface value's mutation (plans/006-abstraction 02 Q13, R13), one of ten, each aimed at a part of 02-1's
+// format: 0. a table's function made one past the functions (`method_table_function`); 1. a table's held type made
+// another scalar or record; 2. a table's interface made a record that is no interface's, or one past the records
+// (`method_table`); 3. a table's first function moved by one, its run no longer where the previous one's ends
+// (`method_table`); 4. an interface record's member's signature made one past the signatures (`record_member`); 5. a
+// member's `mutable` bit flipped; 6. a make's table made one past the tables (`make_table`, at its row); 7. a member
+// call's signature made one past the signatures (`call_signature`, at its row); 8. a member call made the other row,
+// `mutable` or not, which its member's bit no longer meets (`call_member`, at its row); 9. a member call's `d` made
+// another register. The verifier decides the kinds aimed at no rule, and an accepted mutant runs alike. False when the
+// block has nothing of the kind drawn.
+static bool _mutate_interface(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change)
+{
+    uint32_t kind = change->interface_kind > 0 ? change->interface_kind - 1 : test::below(random, _INTERFACE_KINDS); // aimed, or drawn here
+    change->interface_kind = kind + 1;
+    const bytecode::_header_t *header = reinterpret_cast<const bytecode::_header_t *>(program->block);
+    uint32_t tables = bytecode::method_table_count(program);
+    uint32_t found = 0;
+    if (kind <= 3)
+    {
+        if (tables == 0)
+        {
+            return false;
+        }
+        uint32_t chosen = test::below(random, tables);
+        uint32_t entry = header->sections[static_cast<uint32_t>(bytecode::_section_t::method_tables)].offset + 4 * bytecode::_METHOD_TABLE_WORDS * chosen;
+        switch (kind)
+        {
+        case 0:
+        {
+            bytecode::method_table_t shown = bytecode::method_table(program, chosen);
+            if (shown.functions.count == 0)
+            {
+                return false;
+            }
+            const uint32_t *function = shown.functions.data + test::below(random, shown.functions.count);
+            _set_word(block, static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(function) - program->block), bytecode::function_count(program) + test::below(random, 4), change);
+            change->expected = bytecode::rule_t::method_table_function;
+            break;
+        }
+        case 1:
+        {
+            // Another scalar type, an address among them, or any record, or one past them.
+            uint32_t held = _word_at(block, entry + 4);
+            uint32_t other = test::below(random, 2) == 0 ? test::below(random, bytecode::TYPE_COUNT + 1) : bytecode::RECORD_BASE + test::below(random, bytecode::record_count(program) + 1);
+            _set_word(block, entry + 4, other == held ? other + 1 : other, change);
+            return true;
+        }
+        case 2:
+        {
+            uint32_t chosen_record = bytecode::record_count(program) + test::below(random, 4);
+            for (uint32_t index = 0; index < bytecode::record_count(program); index++)
+            {
+                if (bytecode::record(program, index).kind != bytecode::record_kind_t::interface && test::below(random, ++found) == 0)
+                {
+                    chosen_record = index;
+                }
+            }
+            _set_word(block, entry, chosen_record, change);
+            change->expected = bytecode::rule_t::method_table;
+            break;
+        }
+        default:
+        {
+            uint32_t first = _word_at(block, entry + 8);
+            _set_word(block, entry + 8, test::below(random, 2) == 0 || first == 0 ? first + 1 : first - 1, change);
+            change->expected = bytecode::rule_t::method_table;
+            break;
+        }
+        }
+        change->expects = true;
+        return true;
+    }
+    if (kind <= 5)
+    {
+        // A member of an interface's record.
+        const uint32_t *chosen = nullptr;
+        for (uint32_t index = 0; index < bytecode::record_count(program); index++)
+        {
+            bytecode::record_t shown = bytecode::record(program, index);
+            for (uint32_t member = 0; shown.kind == bytecode::record_kind_t::interface && member < shown.fields.count; member++)
+            {
+                chosen = test::below(random, ++found) == 0 ? shown.fields.data + member : chosen;
+            }
+        }
+        if (chosen == nullptr)
+        {
+            return false;
+        }
+        uint32_t at = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(chosen) - program->block);
+        uint32_t word = _word_at(block, at);
+        if (kind == 5)
+        {
+            _set_word(block, at, word ^ bytecode::MEMBER_MUTABLE, change);
+            return true;
+        }
+        _set_word(block, at, (word & bytecode::MEMBER_MUTABLE) | (bytecode::signature_count(program) + test::below(random, 4)), change);
+        change->expects = true;
+        change->expected = bytecode::rule_t::record_member;
+        return true;
+    }
+    // A make's or a member call's row.
+    uint32_t chosen_function = UINT32_MAX;
+    uint32_t chosen_at = 0;
+    instruction_t chosen_row = {};
+    for (uint32_t function = 0; function < bytecode::function_count(program); function++)
+    {
+        bytecode::function_t shown = bytecode::function(program, function);
+        instruction_t row = {};
+        uint32_t words = 0;
+        for (uint32_t at = 0; at < shown.code.count && bytecode::decode(shown.code.data, shown.code.count, at, &row, &words); at += words)
+        {
+            bool matches = kind == 6 ? row.opcode == bytecode::opcode_t::interface_make || row.opcode == bytecode::opcode_t::interface_make_scalar
+                                     : row.opcode == bytecode::opcode_t::member_call || row.opcode == bytecode::opcode_t::member_call_mutable;
+            if (matches && test::below(random, ++found) == 0)
+            {
+                chosen_function = function;
+                chosen_at = at;
+                chosen_row = row;
+            }
+        }
+    }
+    if (chosen_function == UINT32_MAX)
+    {
+        return false;
+    }
+    bytecode::function_t shown = bytecode::function(program, chosen_function);
+    uint32_t offset = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(shown.code.data + chosen_at) - program->block);
+    switch (kind)
+    {
+    case 6:
+        // Its second word, the table's index (an extended row's, as a function value's make is).
+        _set_word(block, offset + 4, tables + test::below(random, 4), change);
+        change->expected = bytecode::rule_t::make_table;
+        break;
+    case 7:
+        _set_word(block, offset + 4, (_word_at(block, offset + 4) & 0xFFFFu) | (bytecode::signature_count(program) + test::below(random, 4)) << 16, change);
+        change->expected = bytecode::rule_t::call_signature;
+        break;
+    case 8:
+        _set_byte(block, offset, 0, bytecode::code_of(chosen_row.opcode == bytecode::opcode_t::member_call ? bytecode::opcode_t::member_call_mutable : bytecode::opcode_t::member_call), change);
+        change->expected = bytecode::rule_t::call_member;
+        break;
+    default:
+        _set_byte(block, offset + 4, 0, (chosen_row.d + 1 + test::below(random, 255)) & 0xFFu, change);
+        return true;
+    }
+    change->expects = true;
+    change->expects_here = true;
+    change->expected_function = chosen_function;
+    change->expected_offset = chosen_at;
+    return true;
+}
+
 static bool _mutate_vector(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change)
 {
     uint32_t kind = change->vector_kind > 0 ? change->vector_kind - 1 : test::below(random, _VECTOR_KINDS); // aimed, or drawn here
@@ -2872,11 +3043,11 @@ static bool _is_field(format_t format)
     return format == format_t::memory_field;
 }
 
-// A call's row, direct or through a function value (006/01 R1): its window at `a`, every register from it on
-// clobbered by the call.
+// A call's row, direct, through a function value (006/01 R1) or through an interface value's table (006/02 R6): its
+// window at `a`, every register from it on clobbered by the call.
 static bool _is_call(format_t format)
 {
-    return format == format_t::call || format == format_t::call_function;
+    return format == format_t::call || format == format_t::call_function || format == format_t::member_call;
 }
 
 // A trap's row, a message's too (005/05 R28), so trap_code is met on both.
@@ -3947,6 +4118,16 @@ static void _mutate(const bytecode::verified_program_t *verified, uint8_t *block
         change->rejects = false;
         change->expects_here = false;
         break;
+    case _mutation_t::interface:
+        if (_mutate_interface(bytecode::program(verified), block, random, change))
+        {
+            return;
+        }
+        change->interface_kind = 0;
+        change->expects = false;
+        change->rejects = false;
+        change->expects_here = false;
+        break;
     case _mutation_t::vector:
         if (_mutate_vector(bytecode::program(verified), block, random, change))
         {
@@ -4944,7 +5125,8 @@ static bool _add_struct_seeds(core::array_t<_corpus_block_t> *blocks)
            _add_seed(blocks, _MAKER, 2, &fields) && _add_seed(blocks, &capped, 1, &fields) && _add_seed(blocks, ENUM_FUNCTIONS, 1, &ENUM_MEMORY) && _add_seed(blocks, OPTIONAL_FUNCTIONS, 1, &OPTIONAL_MEMORY) &&
            _add_seed(blocks, STRING_FUNCTIONS, 2, &STRING_MEMORY) && _add_seed(blocks, TEXT_FUNCTIONS, 1, &TEXT_MEMORY) && _add_seed(blocks, ARRAY_FUNCTIONS, 1, &ARRAY_MEMORY) &&
            _add_seed(blocks, ARRAY_BOUNDS_FUNCTIONS, 1, &ARRAY_MEMORY) && _add_seed(blocks, FIXED_PINNED_FUNCTIONS, 1, &FIXED_PINNED_MEMORY) &&
-           _add_seed(blocks, CASE_PINNED_FUNCTIONS, 1, &CASE_PINNED_MEMORY) && _add_seed(blocks, FUNCTION_FUNCTIONS, 4, &FUNCTION_MEMORY) && _add_seed(blocks, SORT_BY_FUNCTIONS, 1, &SORT_BY_MEMORY);
+           _add_seed(blocks, CASE_PINNED_FUNCTIONS, 1, &CASE_PINNED_MEMORY) && _add_seed(blocks, FUNCTION_FUNCTIONS, 4, &FUNCTION_MEMORY) && _add_seed(blocks, SORT_BY_FUNCTIONS, 1, &SORT_BY_MEMORY) &&
+           _add_seed(blocks, INTERFACE_FUNCTIONS, 5, &INTERFACE_MEMORY);
 }
 
 // `--corpus=<directory>` (005/11 R7), or none.
@@ -5049,8 +5231,9 @@ static bool _corpus(test::context_t *context, spec::specification_t *specificati
     }
     // Each of the fuzz's own programs compiled, at both levels, and each struct seed (six, the enum's, 005/03 R11, the
     // optional's, 005/04 R10, the string's, 005/05 R10, the text forms', R27, the two array programs, 06 R15, and the
-    // fixed array's pinned place, 06 R43, the case of a pinned payload, AQ214, and 006/01's function value and
-    // `sort_by` programs, Q11) at both, so a seed left out is seen whatever the mutants find (01-3b's table, FQ1).
+    // fixed array's pinned place, 06 R43, the case of a pinned payload, AQ214, 006/01's function value and `sort_by`
+    // programs, Q11, and 006/02's interface value program) at both, so a seed left out is seen whatever the mutants
+    // find (01-3b's table, FQ1).
     uint32_t own_blocks = 0;
     uint32_t seed_blocks = 0;
     for (uint32_t index = 0; index < blocks->count; index++)
@@ -5058,7 +5241,7 @@ static bool _corpus(test::context_t *context, spec::specification_t *specificati
         own_blocks += blocks->data[index].example >= first_own && blocks->data[index].example != _STRUCT_SEED ? 1 : 0;
         seed_blocks += blocks->data[index].example == _STRUCT_SEED ? 1 : 0;
     }
-    PYCO_SCRIPT_CHECK(context, own_blocks == 2 * own_count && seed_blocks == 32);
+    PYCO_SCRIPT_CHECK(context, own_blocks == 2 * own_count && seed_blocks == 34);
     // The directory's programs that gave a block at each level, and each that gave none, named by its first line.
     if (directory_programs > 0)
     {
@@ -5188,7 +5371,7 @@ static void _renames_hold(test::context_t *context, const bytecode::program_t *p
                     uint32_t words = 0;
                     PYCO_SCRIPT_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[index], &instruction, &words));
                     bytecode::format_t format = bytecode::opcode_info(instruction.opcode).format;
-                    bool call = format == bytecode::format_t::call || format == bytecode::format_t::call_function;
+                    bool call = format == bytecode::format_t::call || format == bytecode::format_t::call_function || format == bytecode::format_t::member_call;
                     below = call && instruction.a < below ? instruction.a : below;
                 }
                 if (!(change.before < below && change.after < below))
@@ -5361,6 +5544,11 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     {
         list.allocator = context->allocator;
     }
+    core::array_t<uint32_t> interfaced_by[_INTERFACE_KINDS] = {};
+    for (core::array_t<uint32_t> &list : interfaced_by)
+    {
+        list.allocator = context->allocator;
+    }
     core::array_t<uint32_t> mapped_by[_MAP_KINDS] = {};
     for (core::array_t<uint32_t> &list : mapped_by)
     {
@@ -5512,6 +5700,20 @@ void bytecode_survives_mutated_programs(test::context_t *context)
             }
             PYCO_SCRIPT_REQUIRE(context, !made || core::push(&functioned_by[kind], index));
         }
+        for (uint32_t kind = 0; kind < _INTERFACE_KINDS && _has_interface(shown); kind++)
+        {
+            bool made = false;
+            for (uint32_t attempt = 0; attempt < 4 && !made; attempt++)
+            {
+                test::random_t tried = {.state = 7919u * (index + 1) + 31u * (kind + _ENUM_KINDS + _OPTIONAL_KINDS + _STRING_KINDS + _TEXT_KINDS + _ARRAY_KINDS + _ELEMENT_KINDS + _MAP_KINDS + _SPAN_KINDS + _VECTOR_KINDS + _FUNCTION_KINDS) + attempt};
+                _change_t probed = {.mutation = _mutation_t::interface};
+                probed.interface_kind = kind + 1;
+                PYCO_SCRIPT_REQUIRE(context, _copy(shown->block, shown->size, 0, &scratch));
+                made = _mutate_interface(shown, scratch.program.block, &tried, &probed);
+                _free_copy(&scratch);
+            }
+            PYCO_SCRIPT_REQUIRE(context, !made || core::push(&interfaced_by[kind], index));
+        }
         PYCO_SCRIPT_REQUIRE(context, !_has_fitting_payload(shown) || core::push(&kinded, index));
         // AQ123: each enum and optional kind's blocks, those where a probe makes it, four tries each, since a kind's
         // own draw may pass over its candidates; a kind is then drawn first and its block from these, so every run
@@ -5587,6 +5789,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     uint32_t span_kinds[_SPAN_KINDS] = {};         // a span's by kind (005/07 R27)
     uint32_t vector_kinds[_VECTOR_KINDS] = {};     // a vector's by kind (005/08 R11, R12)
     uint32_t function_kinds[_FUNCTION_KINDS] = {}; // a function value's by kind (006/01 Q11)
+    uint32_t interface_kinds[_INTERFACE_KINDS] = {}; // an interface value's by kind (006/02 R13)
     // Each mutation as made, a structured one finding nothing to change counted as the bit it fell back to.
     uint32_t applied[static_cast<uint32_t>(_mutation_t::count)] = {};
     uint32_t drawings[static_cast<uint32_t>(_mutation_t::count)] = {}; // each mutation's drawings so far
@@ -5611,6 +5814,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
                               : mutation == _mutation_t::span      ? turn % _SPAN_KINDS
                               : mutation == _mutation_t::vector    ? turn % _VECTOR_KINDS
                               : mutation == _mutation_t::function_value ? turn % _FUNCTION_KINDS
+                              : mutation == _mutation_t::interface      ? turn % _INTERFACE_KINDS
                                                                    : 0;
         const core::array_t<uint32_t> *drawn = mutation == _mutation_t::call_duplicated ? &calling
                                                : tabling                                ? &tabled
@@ -5626,6 +5830,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
                                                : mutation == _mutation_t::span            ? &spanned_by[kind_drawn]
                                                : mutation == _mutation_t::vector          ? &vectored_by[kind_drawn]
                                                : mutation == _mutation_t::function_value  ? &functioned_by[kind_drawn]
+                                               : mutation == _mutation_t::interface       ? &interfaced_by[kind_drawn]
                                                : mutation == _mutation_t::record_kind     ? &kinded
                                                : mutation == _mutation_t::swapped       ? &entried
                                                : memory                                 ? &structured
@@ -5647,6 +5852,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         change.span_kind = mutation == _mutation_t::span && aimed ? kind_drawn + 1 : 0;
         change.vector_kind = mutation == _mutation_t::vector && aimed ? kind_drawn + 1 : 0;
         change.function_kind = mutation == _mutation_t::function_value && aimed ? kind_drawn + 1 : 0;
+        change.interface_kind = mutation == _mutation_t::interface && aimed ? kind_drawn + 1 : 0;
         PYCO_SCRIPT_REQUIRE(context, _mutate_copy(&chosen.program, mutation, &copy, &random, &change));
         applied[static_cast<uint32_t>(change.mutation)]++;
         trapping_pairs += change.trapping_pairs;
@@ -5661,6 +5867,7 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         span_kinds[change.span_kind > 0 ? change.span_kind - 1 : 0] += change.mutation == _mutation_t::span && change.span_kind > 0 ? 1 : 0;
         vector_kinds[change.vector_kind > 0 ? change.vector_kind - 1 : 0] += change.mutation == _mutation_t::vector && change.vector_kind > 0 ? 1 : 0;
         function_kinds[change.function_kind > 0 ? change.function_kind - 1 : 0] += change.mutation == _mutation_t::function_value && change.function_kind > 0 ? 1 : 0;
+        interface_kinds[change.interface_kind > 0 ? change.interface_kind - 1 : 0] += change.mutation == _mutation_t::interface && change.interface_kind > 0 ? 1 : 0;
         entries_moved += change.entry_moved ? 1 : 0;
         far_entries += change.mutation == _mutation_t::directory_entry && change.after >= _FAR_ENTRY ? 1 : 0;
         moved_indices += change.expects && change.expected == bytecode::rule_t::table_index ? 1 : 0;
@@ -5821,6 +6028,13 @@ void bytecode_survives_mutated_programs(test::context_t *context)
     {
         PYCO_SCRIPT_CHECK(context, function_kinds[kind] > 0);
     }
+    printf("pyco-script-spec-tests: the bytecode fuzz's interface value mutations (006/02 R13): a table's function %u, held type %u, interface %u, run %u; a member's signature %u, `mutable` bit %u; "
+           "a make's table %u; a member call's signature %u, row %u, value %u\n",
+           interface_kinds[0], interface_kinds[1], interface_kinds[2], interface_kinds[3], interface_kinds[4], interface_kinds[5], interface_kinds[6], interface_kinds[7], interface_kinds[8], interface_kinds[9]);
+    for (uint32_t kind = 0; kind < _INTERFACE_KINDS && count >= 2000; kind++)
+    {
+        PYCO_SCRIPT_CHECK(context, interface_kinds[kind] > 0);
+    }
     printf("pyco-script-spec-tests: the bytecode fuzz's mutations as made:");
     for (uint32_t mutation = 0; mutation < static_cast<uint32_t>(_mutation_t::count); mutation++)
     {
@@ -5904,6 +6118,10 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         core::destroy(&list);
     }
     for (core::array_t<uint32_t> &list : functioned_by)
+    {
+        core::destroy(&list);
+    }
+    for (core::array_t<uint32_t> &list : interfaced_by)
     {
         core::destroy(&list);
     }

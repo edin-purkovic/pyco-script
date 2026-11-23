@@ -695,7 +695,7 @@ void constants_hold_their_leaves_exactly(test::context_t *context)
             break;
         }
         core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
-        ir::verified_t verified = ir::verify_constants(ir, &message);
+        ir::verified_t verified = ir::verify_program(ir, &message);
         bool held = trial == 0 ? verified == ir::verified_t::held : verified == ir::verified_t::violated && message.bytes.count > 0;
         if (!held)
         {
@@ -729,7 +729,7 @@ void references_name_fields_of_leaves(test::context_t *context)
             node.reference_count = 1;
         }
         core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
-        ir::verified_t verified = ir::verify_constants(ir, &message);
+        ir::verified_t verified = ir::verify_program(ir, &message);
         bool held = trial == 0 ? verified == ir::verified_t::held : verified == ir::verified_t::violated;
         if (!held)
         {

@@ -373,6 +373,34 @@ namespace pyco_script
                 _unsigned(disassembly, instruction.c);
                 _text(disassembly, core::text(" out"));
                 return;
+            case format_t::member_call:
+                // `member_call r3 member 1 signature 2, r4, 2 in, 1 out` (006/02 R6): the interface slot's reference,
+                // the member, the window and its counts, its first register the receiver's.
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.d);
+                _text(disassembly, core::text(" member "));
+                _unsigned(disassembly, member_of(instruction));
+                _text(disassembly, core::text(" signature "));
+                _unsigned(disassembly, member_signature_of(instruction));
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _unsigned(disassembly, instruction.b);
+                _text(disassembly, core::text(" in, "));
+                _unsigned(disassembly, instruction.c);
+                _text(disassembly, core::text(" out"));
+                return;
+            case format_t::interface_make:
+            case format_t::interface_make_scalar:
+                // `interface_make r2, r5, table 3` (006/02 R2): the interface slot's reference, the held value's
+                // reference or register, the method table.
+                _text(disassembly, core::text(" "));
+                _register(disassembly, instruction.a);
+                _text(disassembly, core::text(", "));
+                _register(disassembly, instruction.b);
+                _text(disassembly, core::text(", table "));
+                _unsigned(disassembly, instruction.word);
+                return;
             case format_t::function_make:
             case format_t::function_make_captures:
                 // `function_make_captures r2, function 3 main.function@7:22, captures r5` (R5).

@@ -131,13 +131,26 @@ def _paths_in(words):
     return found
 
 
+def _entry_paths(command, properties, build_dir, source_root, roots):
+    # Each path the command and its properties name, keyed tokened, by what it stands for (`_path_part`).
+    paths = {}
+    # A `-DWORK=<directory>` is the entry's own scratch, where it writes, emptied by it at its start: never an input,
+    # whether a run before left it there or not (AQ418: the fuzzer's three entries were refused by `paths`, the
+    # directory absent in a fresh tree and present after a run).
+    scratch = {os.path.realpath(word[len("-DWORK="):]) for word in command if word.startswith("-DWORK=")}
+    for path in _paths_in(command) + _paths_in([str(value) for value in properties.values()]):
+        made = os.path.realpath(path) in scratch
+        real = os.path.realpath(path) if os.path.exists(path) or made else path
+        part = {"made by the entry": os.path.relpath(real, build_dir)} if made else _path_part(path, build_dir, source_root, roots)
+        paths[_tokened(real, roots)] = part
+    return paths
+
+
 def entry(test, build_dir, source_root, preset):
     roots = [(build_dir, "@BUILD"), (source_root, "@SOURCE")]
     command = test.get("command", [])
     properties = {item["name"]: item["value"] for item in test.get("properties", []) if item["name"] in ("ENVIRONMENT", "WORKING_DIRECTORY", "WILL_FAIL", "PASS_REGULAR_EXPRESSION", "FAIL_REGULAR_EXPRESSION", "TIMEOUT")}
-    paths = {}
-    for path in _paths_in(command) + _paths_in([str(value) for value in properties.values()]):
-        paths[_tokened(os.path.realpath(path) if os.path.exists(path) else path, roots)] = _path_part(path, build_dir, source_root, roots)
+    paths = _entry_paths(command, properties, build_dir, source_root, roots)
     return {"key": f"ctest/{preset}/{test['name']}", "harness": harness(), "toolchain": carry.toolchain(), "environment": {name: value for name, value in sorted(os.environ.items()) if name.startswith(VARIABLES)},
             "command": [_tokened(word, roots) for word in command], "properties": json.loads(_tokened(json.dumps(properties, sort_keys=True), roots)), "paths": paths}
 
@@ -280,6 +293,21 @@ def self_test():
         for name in os.listdir(planted):
             os.remove(os.path.join(planted, name))
         os.rmdir(planted)
+    # AQ418: an entry's `-DWORK=` directory keyed alike absent (a fresh tree) and present (after a run).
+    planted = os.path.realpath(tempfile.mkdtemp())
+    try:
+        build = os.path.join(planted, "build")
+        os.makedirs(build)
+        command = ["-DWORK=" + os.path.join(build, "fuzzer-hang")]
+        roots = [(build, "@BUILD"), (planted, "@SOURCE")]
+        absent = _entry_paths(command, {}, build, planted, roots)
+        os.makedirs(os.path.join(build, "fuzzer-hang"))
+        present = _entry_paths(command, {}, build, planted, roots)
+        if absent != present or absent != {"@BUILD/fuzzer-hang": {"made by the entry": "fuzzer-hang"}}:
+            failures.append(f"an entry's WORK directory must be its scratch, absent or not ({absent}, {present})")
+    finally:
+        import shutil
+        shutil.rmtree(planted)
     print("ctest_carry self-test: " + ("passed" if not failures else "; ".join(failures)))
     return 0 if not failures else 1
 

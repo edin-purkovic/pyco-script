@@ -1675,11 +1675,17 @@ namespace pyco_script
             case form_t::call:
             case form_t::call_indirect:
             case form_t::function_make:
-                // As their signatures and functions say, checked below (006/01 R14).
+            case form_t::member_call:
+                // As their signatures and functions say, checked below (006/01 R14, 006/02 R12).
                 operand_count = row.operand_count;
                 result_count = row.result_count;
                 edge_count = row.edge_count;
                 access_count = row.access_count;
+                break;
+            case form_t::interface_make:
+                // The value's slot, then the held struct's place, or the held scalar (006/02 R12).
+                operand_count = row.opcode == opcode_t::interface_make_value ? 1 : 0;
+                access_count = row.opcode == opcode_t::interface_make_value ? 1 : 2;
                 break;
             case form_t::switch_branch:
             case form_t::return_values:
@@ -1759,6 +1765,44 @@ namespace pyco_script
                     return _fail(verifier, block, instruction, "a call through a function value reads no whole value of its signature");
                 }
                 return _check_call(verifier, instruction, signature, 1);
+            }
+            case form_t::member_call:
+            {
+                // An interface value's slot, of an interface with the member, `mutable` exactly where the row makes
+                // its block its own, and never in an optional where it does, which only whole writes write; then the
+                // member's signature's call (006/02 R6, R12).
+                type_t value = _access_type(verifier, row, 0);
+                if (!is_interface(verifier->program, value) || row.immediate >= structure(verifier->program, value).member_count)
+                {
+                    return _fail(verifier, block, instruction, "a member call reads no interface value, or names no member of its interface");
+                }
+                const interface_member_t &member = interface_member(verifier->program, value, row.immediate);
+                bool mutable_row = row.opcode == opcode_t::member_call_mutable;
+                if (member.is_mutable != mutable_row || member.signature >= verifier->program->signatures.count || (mutable_row && _enters_optional(verifier, row, 0)))
+                {
+                    return _fail(verifier, block, instruction, "a member call's row is not its member's, `mutable` or not, or it makes a block its own in an optional");
+                }
+                return _check_call(verifier, instruction, verifier->program->signatures.data[member.signature], 1);
+            }
+            case form_t::interface_make:
+            {
+                // A method table of the program; the value's place of its interface, none in an optional or an enum,
+                // which only their whole writes write; the held value of its held type, a struct's place or a scalar
+                // (006/02 R2, R3, R12).
+                if (row.immediate >= verifier->program->method_tables.count)
+                {
+                    return _fail(verifier, block, instruction, "an interface value's make names no method table");
+                }
+                const method_table_t &table = verifier->program->method_tables.data[row.immediate];
+                bool scalar = row.opcode == opcode_t::interface_make_value;
+                type_t held = scalar ? _type(function, operands[0]) : _access_type(verifier, row, 1);
+                bool tag = false;
+                if (!same(_access_type(verifier, row, 0), table.interface) || !same(held, table.held) || scalar == is_structure(held) || _enters_optional(verifier, row, 0) ||
+                    _enters_enumeration(verifier, row, 0, &tag))
+                {
+                    return _fail(verifier, block, instruction, "an interface value's make writes no value of its table's interface, holds no value of its table's held type, or writes into an optional or an enum");
+                }
+                return true;
             }
             case form_t::function_make:
             {
@@ -1956,6 +2000,12 @@ namespace pyco_script
                 if (is_function_value(verifier->program, _access_type(verifier, row, 0)))
                 {
                     return _fail(verifier, block, instruction, "a function value is copied, moved or compared, which only its make writes and a call reads");
+                }
+                // An interface value has no `==` (006/02 R9): it is copied and moved, its block counted, and never
+                // compared.
+                if (info.form == form_t::compare && is_interface(verifier->program, _access_type(verifier, row, 0)))
+                {
+                    return _fail(verifier, block, instruction, "an interface value is compared, which has no `==`");
                 }
                 // A move leaves its source zero, a write of it too.
                 bool tag = false;
@@ -2484,7 +2534,7 @@ namespace pyco_script
 
         // The first access an instruction writes whole (R18), every one after it a call's struct result; its access
         // count when it writes none whole. A copy's source, its second access, is read.
-        static uint32_t _first_whole(const program_t *program, const instruction_t &held)
+        static uint32_t _first_whole(const program_t *program, const function_t *function, const instruction_t &held)
         {
             form_t form = operation_info(held.opcode).form;
             const type_t *types = program->types.data;
@@ -2495,16 +2545,17 @@ namespace pyco_script
                 (form == form_t::array_call &&
                  (held.opcode == opcode_t::array_last || held.opcode == opcode_t::array_index_of || held.opcode == opcode_t::array_reversed || (held.opcode == opcode_t::array_remove && held.access_count == 2))) ||
                 (form == form_t::map_call && _map_has_destination(held)) ||
-                (form == form_t::span_call && (held.opcode == opcode_t::span_make || held.opcode == opcode_t::span_slice)) || form == form_t::function_make ||
+                (form == form_t::span_call && (held.opcode == opcode_t::span_make || held.opcode == opcode_t::span_slice)) || form == form_t::function_make || form == form_t::interface_make ||
                 (form == form_t::vector_call && vector_shape(held.opcode) != vector_shape_t::equal && vector_shape(held.opcode) != vector_shape_t::reduce &&
                  vector_shape(held.opcode) != vector_shape_t::swizzle_write))
             {
                 first_whole = 0; // the destination; a copy's source, its second, is read
             }
-            if (form == form_t::call || form == form_t::call_indirect)
+            if (form == form_t::call || form == form_t::call_indirect || form == form_t::member_call)
             {
-                // Past the struct parameters, and a call through a function value's value, which it reads (006/01 R14).
-                const signature_t &signature = form == form_t::call ? program->functions.data[held.immediate].signature : program->signatures.data[held.immediate];
+                // Past the struct parameters, and a call through a function value's or an interface value's value,
+                // which it reads (006/01 R14, 006/02 R12).
+                const signature_t &signature = call_signature(program, function, held);
                 uint32_t parameters = form == form_t::call ? 0 : 1;
                 for (uint32_t index = 0; index < signature.parameter_count; index++)
                 {
@@ -2519,7 +2570,7 @@ namespace pyco_script
         {
             form_t form = operation_info(row.opcode).form;
             const access_t &access = function->accesses.data[row.first_access + index];
-            return index >= _first_whole(program, row) && (form == form_t::call || form == form_t::call_indirect || index == 0) && access.index_count == 0 &&
+            return index >= _first_whole(program, function, row) && (form == form_t::call || form == form_t::call_indirect || form == form_t::member_call || index == 0) && access.index_count == 0 &&
                    (function->slots.data[access.slot].kind != slot_kind_t::element || form == form_t::element_reference);
         }
 
@@ -2578,7 +2629,7 @@ namespace pyco_script
                         const instruction_t &held = function->instructions.data[instruction];
                         form_t form = operation_info(held.opcode).form;
                         // The accesses read, and those written whole after them (`_first_whole`).
-                        uint32_t first_whole = _first_whole(verifier->program, held);
+                        uint32_t first_whole = _first_whole(verifier->program, function, held);
                         for (uint32_t index = 0; index < held.access_count && kept; index++)
                         {
                             const access_t &access = function->accesses.data[held.first_access + index];
@@ -2590,7 +2641,7 @@ namespace pyco_script
                             // The captures are read-only (006/01 R5, R6): read through `&`, pinned by the caller's
                             // make until its call, so no row writes them, binds them for writing or passes them on to
                             // be written.
-                            touch_t touch = kept ? touch_of(verifier->program, held, index) : touch_t::reads;
+                            touch_t touch = kept ? touch_of(verifier->program, function, held, index) : touch_t::reads;
                             if (kept && function->slots.data[access.slot].kind == slot_kind_t::captures && (touch == touch_t::writes || touch == touch_t::refers_mutable || touch == touch_t::binds_mutable))
                             {
                                 kept = _fail(verifier, block, instruction, "it writes an inline function's captures, which are read-only");
@@ -2601,7 +2652,7 @@ namespace pyco_script
                             // An element slot's whole write other than its binding was refused above, so it never
                             // reaches here.
                             const access_t &access = function->accesses.data[held.first_access + index];
-                            if ((form == form_t::call || form == form_t::call_indirect || index == 0) && access.index_count == 0 && written.data[access.slot] == UNWRITTEN)
+                            if ((form == form_t::call || form == form_t::call_indirect || form == form_t::member_call || index == 0) && access.index_count == 0 && written.data[access.slot] == UNWRITTEN)
                             {
                                 written.data[access.slot] = level;
                                 log.data[logged++] = access.slot;
@@ -2647,7 +2698,7 @@ namespace pyco_script
 
         // ---- an element's pin (plans/005-data 06 R4, R43) ---------------------------------------------------------
 
-        touch_t touch_of(const program_t *program, const instruction_t &row, uint32_t index)
+        touch_t touch_of(const program_t *program, const function_t *function, const instruction_t &row, uint32_t index)
         {
             switch (operation_info(row.opcode).form)
             {
@@ -2672,17 +2723,27 @@ namespace pyco_script
             case form_t::function_make:
                 // Its value written whole; its captures read through `&`, pinned read-only until its call (006/01 R5).
                 return index == 0 ? touch_t::writes : touch_t::refers;
+            case form_t::interface_make:
+                // Its value written whole; the held struct copied into the block, what it holds counted (006/02 R2).
+                return index == 0 ? touch_t::writes : touch_t::copies;
             case form_t::call:
             case form_t::call_indirect:
+            case form_t::member_call:
             {
-                // A call through a function value reads its value first, then passes as a call does (006/01 R14).
-                bool indirect = operation_info(row.opcode).form == form_t::call_indirect;
-                if (indirect && index == 0)
+                // A call through a function value reads its value first, then passes as a call does (006/01 R14). A
+                // member call passes the held value by `&`, or by `&mutable` for a `mutable` member, whose block it
+                // makes its own (006/02 R5, R6).
+                form_t form = operation_info(row.opcode).form;
+                if (form == form_t::call_indirect && index == 0)
                 {
                     return touch_t::reads;
                 }
-                index -= indirect ? 1 : 0;
-                const signature_t &signature = indirect ? program->signatures.data[row.immediate] : program->functions.data[row.immediate].signature;
+                if (form == form_t::member_call && index == 0)
+                {
+                    return row.opcode == opcode_t::member_call_mutable ? touch_t::refers_mutable : touch_t::refers;
+                }
+                index -= form == form_t::call ? 0 : 1;
+                const signature_t &signature = call_signature(program, function, row);
                 const type_t *types = program->types.data + signature.first_type;
                 const semantic::parameter_mode_t *modes = program->modes.data + signature.first_mode;
                 uint32_t structures = 0;
@@ -2868,7 +2929,7 @@ namespace pyco_script
             const instruction_t &row = function->instructions.data[instruction];
             for (uint32_t index = 0; index < row.access_count; index++)
             {
-                touch_t touch = touch_of(verifier->program, row, index);
+                touch_t touch = touch_of(verifier->program, function, row, index);
                 bool always = touch == touch_t::writes || touch == touch_t::refers_mutable || touch == touch_t::binds_mutable;
                 bool writable = touch == touch_t::copies || touch == touch_t::refers;
                 if (!always && !(writable && pins.writable.data[slot] != 0))
@@ -2978,7 +3039,7 @@ namespace pyco_script
                     const instruction_t &row = function->instructions.data[instruction];
                     for (uint32_t index = 0; index < row.access_count && kept; index++)
                     {
-                        touch_t touch = touch_of(verifier->program, row, index);
+                        touch_t touch = touch_of(verifier->program, function, row, index);
                         bool writes = (touch == touch_t::writes && !_binds(function, row, slot)) || touch == touch_t::refers_mutable || touch == touch_t::binds_mutable;
                         if (writes && function->accesses.data[row.first_access + index].slot == slot)
                         {
@@ -3182,8 +3243,122 @@ namespace pyco_script
             return own;
         }
 
-        verified_t verify_constants(const program_t *program, core::string_builder_t *message)
+        // Whether `function` is a method table's entry for `member` of a value holding `held` (plans/006-abstraction
+        // 02 R3, R5): the held value's place first, the held struct or a struct of the held scalar alone, by `&` or,
+        // for a `mutable` member, by `&mutable`; then the member's signature's parameters, modes, results and
+        // write-backs; and no captures.
+        static bool _entry_fits(const program_t *program, uint32_t function, const interface_member_t &member, type_t held)
         {
+            if (function >= program->functions.count)
+            {
+                return false;
+            }
+            const function_t &entry = program->functions.data[function];
+            const signature_t &own = entry.signature;
+            const signature_t &wanted = program->signatures.data[member.signature];
+            if (own.parameter_count != wanted.parameter_count + 1 || own.result_count != wanted.result_count || own.write_back_count != wanted.write_back_count || captures_slot(&entry) != 0)
+            {
+                return false;
+            }
+            type_t receiver = program->types.data[own.first_type];
+            bool wraps = !is_structure(held) && is_structure(receiver) && receiver._value - TYPE_COUNT < program->structures.count && structure(program, receiver).kind == structure_kind_t::structure &&
+                         structure(program, receiver).field_count == 1 && same(program->fields.data[structure(program, receiver).first_field], held);
+            semantic::parameter_mode_t mode = member.is_mutable ? semantic::parameter_mode_t::mutable_reference : semantic::parameter_mode_t::reference;
+            if (!(is_structure(held) ? same(receiver, held) : wraps) || program->modes.data[own.first_mode] != mode)
+            {
+                return false;
+            }
+            for (uint32_t index = 0; index < wanted.parameter_count; index++)
+            {
+                if (!same(program->types.data[own.first_type + 1 + index], program->types.data[wanted.first_type + index]) ||
+                    program->modes.data[own.first_mode + 1 + index] != program->modes.data[wanted.first_mode + index])
+                {
+                    return false;
+                }
+            }
+            for (uint32_t index = 0; index < wanted.result_count; index++)
+            {
+                if (!same(program->types.data[own.first_type + own.parameter_count + index], program->types.data[wanted.first_type + wanted.parameter_count + index]))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // The interfaces' members and the method tables (02 R3, R5): each interface's members a run of the program's
+        // where the previous interface's end, at least one, each a signature of the program's, the runs together every
+        // member; each table of an interface, its held type a scalar or a struct that is no span, no function value
+        // and no interface, its functions where the previous table's end, one a member, each the member's entry
+        // (`_entry_fits`), the runs together every function.
+        static bool _tables_hold(const program_t *program, core::string_builder_t *message)
+        {
+            uint64_t members = 0;
+            for (uint32_t index = 0; index < program->structures.count; index++)
+            {
+                const structure_t &row = program->structures.data[index];
+                if (row.kind != structure_kind_t::interface)
+                {
+                    continue;
+                }
+                bool held = row.first_member == members && row.member_count != 0 && members + row.member_count <= program->members.count;
+                for (uint32_t member = 0; member < row.member_count && held; member++)
+                {
+                    held = program->members.data[row.first_member + member].signature < program->signatures.count;
+                }
+                if (!held)
+                {
+                    bool written = core::append(message, core::text("structure ")) && core::append_unsigned(message, index) &&
+                                   core::append(message, core::text(": an interface's members are no run of the program's where the previous one's end, or none, or one names no signature"));
+                    PYCO_SCRIPT_UNUSED(written);
+                    return false;
+                }
+                members += row.member_count;
+            }
+            if (members != program->members.count)
+            {
+                bool written = core::append(message, core::text("the interfaces' members are not every member of the program"));
+                PYCO_SCRIPT_UNUSED(written);
+                return false;
+            }
+            uint64_t functions = 0;
+            for (uint32_t index = 0; index < program->method_tables.count; index++)
+            {
+                const method_table_t &table = program->method_tables.data[index];
+                const structure_t *kind = is_structure(table.held) && table.held._value - TYPE_COUNT < program->structures.count ? &structure(program, table.held) : nullptr;
+                bool scalar = !is_structure(table.held) && !same(table.held, TYPE_NONE);
+                bool record = kind != nullptr && kind->kind != structure_kind_t::span && kind->kind != structure_kind_t::function && kind->kind != structure_kind_t::interface;
+                bool held = is_interface(program, table.interface) && (scalar || record) && table.first_function == functions;
+                uint32_t count = held ? structure(program, table.interface).member_count : 0;
+                held = held && functions + count <= program->method_table_functions.count;
+                for (uint32_t member = 0; member < count && held; member++)
+                {
+                    held = _entry_fits(program, program->method_table_functions.data[functions + member], interface_member(program, table.interface, member), table.held);
+                }
+                if (!held)
+                {
+                    bool written = core::append(message, core::text("method table ")) && core::append_unsigned(message, index) &&
+                                   core::append(message, core::text(": it is no interface's, holds no scalar and no struct an interface may hold, or its functions are no run where the previous one's end, each its member's"));
+                    PYCO_SCRIPT_UNUSED(written);
+                    return false;
+                }
+                functions += count;
+            }
+            if (functions != program->method_table_functions.count)
+            {
+                bool written = core::append(message, core::text("the method tables' functions are not every function of the tables"));
+                PYCO_SCRIPT_UNUSED(written);
+                return false;
+            }
+            return true;
+        }
+
+        verified_t verify_program(const program_t *program, core::string_builder_t *message)
+        {
+            if (!_tables_hold(program, message))
+            {
+                return verified_t::violated;
+            }
             for (uint32_t constant = 0; constant < program->constants.count; constant++)
             {
                 if (!_node_holds(program, constant))

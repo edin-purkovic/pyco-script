@@ -90,6 +90,15 @@ PYCO_SCRIPT_OPERATION(call, "call", call, none, TRAP_BUDGET_EXHAUSTED | TRAP_STA
 // by the signature the immediate names, as `call` calls its callee, and counts a step and a level of depth as it does.
 PYCO_SCRIPT_OPERATION(function_make, "function_make", function_make, none, 0, none)
 PYCO_SCRIPT_OPERATION(call_indirect, "call_indirect", call_indirect, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY, none)
+// An interface value (plans/006-abstraction 02 R1 to R6, R12): `interface_make` writes a value's slot whole, a new
+// block holding a copy of the struct its second access reads, `interface_make_value` of the scalar its operand is, with
+// the method table the immediate names; its block may be refused. `member_call` calls the member the immediate names of
+// the value its first access reads, the held value's place its receiver, as `call_indirect` calls, after the trap of an
+// empty value, which counts no step; `member_call_mutable` makes the block its own after the depth and the step.
+PYCO_SCRIPT_OPERATION(interface_make, "interface_make", interface_make, none, TRAP_OUT_OF_MEMORY, none)
+PYCO_SCRIPT_OPERATION(interface_make_value, "interface_make_value", interface_make, scalars, TRAP_OUT_OF_MEMORY, none)
+PYCO_SCRIPT_OPERATION(member_call, "member_call", member_call, none, TRAP_EMPTY_INTERFACE | TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY, none)
+PYCO_SCRIPT_OPERATION(member_call_mutable, "member_call_mutable", member_call, none, TRAP_EMPTY_INTERFACE | TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY, none)
 
 // A struct's slots (005/01 R3): read and written by field paths, never by an address, and evaluated by no evaluator.
 // A write is an effect, kept until M6's passes learn memory; a read is not. `equal_structures` compares field by field

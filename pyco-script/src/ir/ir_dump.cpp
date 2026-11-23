@@ -48,6 +48,8 @@ namespace pyco_script
             return _append(dump, "@") && _number(dump, position.line) && _append(dump, ":") && _number(dump, position.column);
         }
 
+        static bool _function_text(const _dump_t *dump, uint32_t index);
+
         // A type's name: a scalar's, a struct's as its definition names it, an optional's as its type is written,
         // `?int`, its payload's `?int.some` (005/04 U5), or an array's, `[]int`.
         static bool _type(const _dump_t *dump, type_t type)
@@ -63,7 +65,7 @@ namespace pyco_script
                            (whole || _append(dump, row.which == semantic::RESULT_FAILED ? ".failed" : ".ok"));
                 }
                 if (row.kind == structure_kind_t::array || row.kind == structure_kind_t::fixed || row.kind == structure_kind_t::string || row.kind == structure_kind_t::map ||
-                    row.kind == structure_kind_t::vector || row.kind == structure_kind_t::quaternion || row.kind == structure_kind_t::matrix)
+                    row.kind == structure_kind_t::vector || row.kind == structure_kind_t::quaternion || row.kind == structure_kind_t::matrix || row.kind == structure_kind_t::function)
                 {
                     // `[]int` and `[4]int` (005/06), `[string: int]` (005/07), `string`; `vec3`, `quat` and `mat4` by
                     // their names (005/08: they were named as an optional's payload, `vec3.some`).
@@ -72,6 +74,12 @@ namespace pyco_script
                 if (row.checker_type._value != 0)
                 {
                     return semantic::append_type_name(dump->out, &dump->model->types, row.checker_type) && (row.kind == structure_kind_t::optional || _append(dump, ".some"));
+                }
+                // An inline function's captures (006/01 R6): its function's name, then `.captures`.
+                uint32_t function = 0;
+                if ((semantic::symbol(dump->model, row.symbol).flags & semantic::SYMBOL_INLINE) != 0 && function_of(dump->program, row.symbol, &function))
+                {
+                    return _function_text(dump, function) && _append(dump, ".captures");
                 }
                 return core::append(dump->out, core::text_of(dump->interner, semantic::symbol(dump->model, row.symbol).name));
             }
@@ -178,10 +186,20 @@ namespace pyco_script
             return written;
         }
 
+        // A function's name: its own when it has one (006/01 R7, R22), else its symbol's.
+        static bool _function_text(const _dump_t *dump, uint32_t index)
+        {
+            const function_t &function = dump->program->functions.data[index];
+            if (function.own_name_length > 0)
+            {
+                return core::append(dump->out, function_name(dump->program, dump->registry, &function));
+            }
+            return core::append(dump->out, core::text_of(dump->interner, semantic::symbol(dump->model, function.symbol).name));
+        }
+
         static bool _function_name(const _dump_t *dump, uint32_t index)
         {
-            const semantic::symbol_row_t &row = semantic::symbol(dump->model, dump->program->functions.data[index].symbol);
-            return _number(dump, index) && _append(dump, " ") && core::append(dump->out, core::text_of(dump->interner, row.name));
+            return _number(dump, index) && _append(dump, " ") && _function_text(dump, index);
         }
 
         static bool _instruction(const _dump_t *dump, uint32_t instruction)

@@ -51,6 +51,10 @@ gets.
   one-file manifest. One launch is one draw (AQ331, 005-10): it launches the runner five times whole and ten more for
   `fib_iterative` alone, and `baseline_lines.py` writes each kernel's lines from its median launch by its optimized
   least time, `fib_iterative`'s of fifteen, whose least time has two levels (005-10, the ruling on its window).
+  M4b's stages add `006-01-baseline.txt`, `calls_through`'s lines alone (006-01-2c's release runner), the one kernel
+  M4a's figures have no line for, held at each window by its ratio to `calls_1` (006/01 R2); `m4a-baseline.txt`
+  stays the line every later window of M4b is set beside, until M4b's own baseline (stage 05). A kernel whose code
+  is the baseline's records no line from a window (CLAUDE.md, the user's amendment of 2026-11-22).
 - **The other runtimes,** by hand only: `bash benchmarks/other/run.sh` runs fib, loops and mandelbrot on what macOS
   ships: JavaScriptCore with its JIT off and on, `/usr/bin/python3` and `/usr/bin/ruby`. Each result is held to the
   C++ reference's. Nothing is installed, and nothing is linked into Pyco Script.
@@ -109,6 +113,7 @@ The note of a stage that measures sets the three side by side.
 | a string passed down four calls | `passed(n int) int` | 9000000 | 1000, 3000 | 500, 1500 |
 | a call of K string locals, K = 0, 1, 4 | `calls_K(n int) int` | 15000000 | 1000, 1000 | 500, 500 |
 | a call of 16 string locals | `calls_16(n int) int` | 15000000 | 1000, 1000 | 500, 500 |
+| calls_1's call through a function value (006/01 R2), the value made once and each turn a `call_function` (AQ403) | `calls_through(n int) int` | 15000000 | 1000, 1000 | 500, 500 |
 | 1000 ints summed by index, `arrays/` | `sum_index(n int) int` | 120000 | 20, 19980 | 10, 9990 |
 | 1000 ints summed by `for` | `sum_for(n int) int` | 120000 | 20, 19980 | 10, 9990 |
 | 1000 ints pushed from empty | `pushed(n int) int` | 20000 | 20, 20190 | 10, 10045 |

@@ -236,6 +236,8 @@ namespace pyco_script
         // (005/07 R11).
         [[nodiscard]] bool intern_span(type_table_t *table, type_t element, type_t *span);
         bool is_span(const type_table_t *table, type_t type);
+        // A function type's (12, plans/006-abstraction 01): a signature, which a function value is of.
+        bool is_signature(const type_table_t *table, type_t type);
         type_t span_element(const type_table_t *table, type_t span);
         type_t result_success(const type_table_t *table, type_t result);
         type_t result_error(const type_table_t *table, type_t result);
@@ -310,6 +312,10 @@ namespace pyco_script
             loop_variable,          // a `for` loop's variable, read-only (04)
             binding,                // a pattern's binding: a read-only copy of its payload field, taken when its arm begins; `target` its field (005/03 R5)
             label,                  // a loop's label (04), in a namespace of its own: `node` is its loop
+            // An inline function's capture (12, plans/006-abstraction 01 R6, R9): a read-only copy of the variable
+            // `target` of the body around it, taken when the inline function is made; `node` is its first use, and
+            // every write to it is E1201.
+            capture,
         };
 
         // The universe's functions (02 "The universe scope"), those M3 supports.
@@ -352,6 +358,9 @@ namespace pyco_script
 #undef PYCO_SCRIPT_STRINGS_FUNCTION
         };
 
+        // A built-in function's name as written, without its module's: `abs`, `sqrt`, `join` (006/01 R22).
+        core::string_view_t built_in_name(built_in_t built_in);
+
         // A module name's `target_module` when it names 21's `math` (09 Q1) or 22's `strings` (10 R3), whose names are
         // the checker's.
         constexpr uint32_t MATH_MODULE = UINT32_MAX;
@@ -382,6 +391,10 @@ namespace pyco_script
         constexpr uint32_t SYMBOL_MUTABLE = 1u << 3;   // a `mutable function` method, which may change `this` (06)
         constexpr uint32_t SYMBOL_RECEIVER = 1u << 4;  // a method's `this`: the parameter right after its method's symbol
         constexpr uint32_t SYMBOL_ELEMENT = 1u << 5;   // a `&mutable` loop's element, whose writes change its collection (09)
+        // An inline function (12, 006/01): a function symbol whose `node` is its inline_function node, its `target` the
+        // function it is written in, its captures `field_count` of the model's `captures` from `first_field`, in the
+        // order of their first use (R6).
+        constexpr uint32_t SYMBOL_INLINE = 1u << 6;
 
         // A value: an index into the model's constants, 0 for none.
         struct value_t
@@ -440,6 +453,7 @@ namespace pyco_script
             limit,         // the selector of `T.MAXIMUM` and the other limits
             export_name,   // the selector of `shapes.area`, a module's export reached through its name (17)
             call,          // the arguments of a call of a script function, whose symbol its callee's name records (05)
+            call_through,  // the arguments of a call through a function value, the parameter its name records (12)
             method_call,   // the arguments of a method's call, whose symbol the selector before them records (06)
             case_value,    // the arguments of a case's payload, `shape.circle(2.0)`, whose case the selector before them records (07)
             string_length, // the arguments of a string's `length()` (10, 005/05)
@@ -464,6 +478,7 @@ namespace pyco_script
             array_contains,
             array_index_of,
             array_sort,
+            array_sort_by, // its key's calls, then the elements sorted by the keys (plans/006-abstraction 01 R13)
             array_reversed,
             array_swap,
             // A by-value `for` over a fixed array whose body writes nothing in place from its subject's variable, on
@@ -614,6 +629,14 @@ namespace pyco_script
 
         // ---- the model ----------------------------------------------------------------------------------------------
 
+        // A built-in function made a function value (plans/006-abstraction 01 R18, R22): its symbol, and the form the
+        // expected function type chose, that type.
+        struct built_in_value_t
+        {
+            symbol_t symbol;
+            type_t form;
+        };
+
         struct model_t
         {
             const allocator_t *allocator; // 0 = the heap
@@ -622,6 +645,9 @@ namespace pyco_script
             uint32_t first_declared;             // the first symbol a program declares
             core::array_t<constant_t> constants; // [0] is none
             core::array_t<value_t> members;      // the struct values' fields, a run for each
+            core::array_t<symbol_t> captures;    // each inline function's capture symbols, a run for each (006/01 R6)
+            // Each built-in and form made a function value, once, in the order the checker first meets them (R22).
+            core::array_t<built_in_value_t> built_in_values;
             core::array_t<uint8_t> string_bytes; // the string constants' bytes, a run for each (005/05 R1)
             core::array_t<file_model_t> files;   // the program's files, in its order
             status_t status;

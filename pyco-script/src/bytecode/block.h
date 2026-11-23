@@ -22,8 +22,10 @@ namespace pyco_script
         // `constant_address` on the extended page (06 R4, R43); 13 from 005/07-1: maps, their records, rows and the
         // program's maps (plans/005-data 07 R1, R15); 14 from 006/01-1: the signatures and their slots, the function
         // record, `call_function` (which moved the primary page's codes after `call`), the function values' makes,
-        // `sort_by`'s method and row, and the extended codes 005/07-2 and 07-3c moved under 13 (AQ378).
-        constexpr uint32_t _VERSION = 14;
+        // `sort_by`'s method and row, and the extended codes 005/07-2 and 07-3c moved under 13 (AQ378); 15 from
+        // 006/01-2: the fingerprint's rule, each list's members hashed by name (AQ385), and a function's record's
+        // `flags`, its mark of no source (R24).
+        constexpr uint32_t _VERSION = 15;
         constexpr uint32_t _HAS_DEBUG = 1u << 0;
         // A record's words in the `records` section.
         constexpr uint32_t _RECORD_WORDS = 4;
@@ -103,7 +105,7 @@ namespace pyco_script
         // What is read in place, as the builder writes it: a record and a debug entry as 32-bit words with no padding,
         // a type and a mode a byte, so a change to one of them, or to source::range_t, fails the build, not a loaded
         // file.
-        static_assert(sizeof(_function_record_t) == 28 * sizeof(uint32_t) && alignof(_function_record_t) == alignof(uint32_t), "a function's record is 28 words, read in place");
+        static_assert(sizeof(_function_record_t) == 29 * sizeof(uint32_t) && alignof(_function_record_t) == alignof(uint32_t), "a function's record is 29 words, read in place");
         static_assert(sizeof(string_header_t) == 12 && alignof(string_header_t) == alignof(uint32_t), "a string's header is three words, read in place");
         static_assert(sizeof(slot_t) == 3 * sizeof(uint32_t) && alignof(slot_t) == alignof(uint32_t), "a slot is three words, read in place");
         static_assert(sizeof(text_form_t) == 6 * sizeof(uint32_t) && sizeof(text_child_t) == 5 * sizeof(uint32_t) && sizeof(text_format_t) == 3 * sizeof(uint32_t) && alignof(text_form_t) == alignof(uint32_t),
@@ -119,12 +121,11 @@ namespace pyco_script
         // The format's fingerprint (AQ378, plans/006-abstraction 01 R4): FNV-1a over everything a saved program's
         // meaning hangs on, each opcode row in order by name with its page and format, the members of the block's
         // sections, record kinds, slot kinds, parameter modes, array methods, built-ins, traps, types and text kinds,
-        // each in its order (AQ380), and the sizes read in place, held against `_FINGERPRINT` by the static_assert
-        // below. A change to any of them fails the build
-        // until the recorded value is brought up to date, and the cut tool (tools/verification/format_check.py) refuses
-        // a cut whose recorded fingerprint differs from its base commit's while `_VERSION` does not, so no change of
-        // meaning keeps a version a program saved before it would load under (005/07-2 and 07-3c moved extended codes
-        // under 13).
+        // each in its order by name (AQ380, AQ385), and the sizes read in place, held against `_FINGERPRINT` by the
+        // static_assert below. A change to any of them fails the build until the recorded value is brought up to date,
+        // and the cut tool (tools/verification/format_check.py) refuses a cut whose recorded fingerprint differs from
+        // its base commit's while `_VERSION` does not, so no change of meaning keeps a version a program saved before
+        // it would load under (005/07-2 and 07-3c moved extended codes under 13).
         struct _fingerprint_row_t
         {
             const char *name;
@@ -148,46 +149,58 @@ namespace pyco_script
         }
 
         // Each list a saved program's meaning reads, member by member in its order (AQ380): an enum's by each of its
-        // enumerators named here in a fixed order, its value hashed, so two exchanged, or one taken out and another put
-        // in, change the hash; each list's count asserted beside it, so a member added and left out fails the build.
-        constexpr uint32_t _fingerprint_value(_section_t value) { return static_cast<uint32_t>(value); }
-        constexpr uint32_t _fingerprint_value(record_kind_t value) { return static_cast<uint32_t>(value); }
-        constexpr uint32_t _fingerprint_value(slot_kind_t value) { return static_cast<uint32_t>(value); }
-        constexpr uint32_t _fingerprint_value(parameter_mode_t value) { return static_cast<uint32_t>(value); }
-        constexpr uint32_t _fingerprint_value(array_method_t value) { return static_cast<uint32_t>(value); }
-        constexpr uint32_t _fingerprint_value(built_in_t value) { return static_cast<uint32_t>(value); }
-        constexpr uint32_t _fingerprint_value(trap_t value) { return static_cast<uint32_t>(value); }
-        constexpr uint32_t _fingerprint_value(type_t value) { return static_cast<uint32_t>(value); }
+        // enumerators named here in a fixed order, its name and its value hashed, so two exchanged, or one taken out
+        // and another put in at its position, change the hash (AQ385: by its value alone, a member replaced in place
+        // left the values 0 to N - 1 and the hash as it was); each list's count asserted beside it, so a member added
+        // and left out fails the build.
+        struct _fingerprint_member_t
+        {
+            const char *name;
+            uint32_t value;
+        };
+#define PYCO_SCRIPT_FINGERPRINT_MEMBER(type, member) _fingerprint_member_t{#member, static_cast<uint32_t>(type::member)}
 
-        constexpr _section_t _FINGERPRINT_SECTIONS[] = {_section_t::functions, _section_t::types, _section_t::constants, _section_t::code, _section_t::table_directory, _section_t::tables,
-                                                        _section_t::names, _section_t::name_index, _section_t::debug, _section_t::modes, _section_t::paths, _section_t::records,
-                                                        _section_t::record_fields, _section_t::slots, _section_t::memory_constants, _section_t::memory_bytes, _section_t::string_directory,
-                                                        _section_t::strings, _section_t::text_forms, _section_t::text_children, _section_t::text_formats, _section_t::text_names,
-                                                        _section_t::array_directory, _section_t::array_bytes, _section_t::constant_references, _section_t::map_directory,
-                                                        _section_t::map_bytes, _section_t::signatures, _section_t::signature_slots};
+        constexpr _fingerprint_member_t _FINGERPRINT_SECTIONS[] = {PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, functions), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, types), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, constants), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, code), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, table_directory), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, tables),
+                                                        PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, names), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, name_index), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, debug), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, modes), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, paths), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, records),
+                                                        PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, record_fields), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, slots), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, memory_constants), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, memory_bytes), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, string_directory),
+                                                        PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, strings), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, text_forms), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, text_children), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, text_formats), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, text_names),
+                                                        PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, array_directory), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, array_bytes), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, constant_references), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, map_directory),
+                                                        PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, map_bytes), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, signatures), PYCO_SCRIPT_FINGERPRINT_MEMBER(_section_t, signature_slots)};
         static_assert(sizeof(_FINGERPRINT_SECTIONS) / sizeof(_FINGERPRINT_SECTIONS[0]) == SECTION_COUNT, "every section in the fingerprint (AQ380)");
-        constexpr record_kind_t _FINGERPRINT_RECORD_KINDS[] = {record_kind_t::structure, record_kind_t::enumeration, record_kind_t::optional, record_kind_t::string, record_kind_t::array, record_kind_t::fixed,
-                                                               record_kind_t::map, record_kind_t::span, record_kind_t::vector, record_kind_t::quaternion, record_kind_t::matrix, record_kind_t::function};
+        constexpr _fingerprint_member_t _FINGERPRINT_RECORD_KINDS[] = {PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, structure), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, enumeration), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, optional), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, string), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, array), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, fixed),
+                                                               PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, map), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, span), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, vector), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, quaternion), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, matrix), PYCO_SCRIPT_FINGERPRINT_MEMBER(record_kind_t, function)};
         static_assert(sizeof(_FINGERPRINT_RECORD_KINDS) / sizeof(_FINGERPRINT_RECORD_KINDS[0]) == RECORD_KIND_COUNT, "every record kind in the fingerprint (AQ380)");
-        constexpr slot_kind_t _FINGERPRINT_SLOT_KINDS[] = {slot_kind_t::memory, slot_kind_t::parameter, slot_kind_t::result, slot_kind_t::captures};
+        constexpr _fingerprint_member_t _FINGERPRINT_SLOT_KINDS[] = {PYCO_SCRIPT_FINGERPRINT_MEMBER(slot_kind_t, memory), PYCO_SCRIPT_FINGERPRINT_MEMBER(slot_kind_t, parameter), PYCO_SCRIPT_FINGERPRINT_MEMBER(slot_kind_t, result), PYCO_SCRIPT_FINGERPRINT_MEMBER(slot_kind_t, captures)};
         static_assert(sizeof(_FINGERPRINT_SLOT_KINDS) / sizeof(_FINGERPRINT_SLOT_KINDS[0]) == SLOT_KIND_COUNT, "every slot kind in the fingerprint (AQ380)");
-        constexpr parameter_mode_t _FINGERPRINT_MODES[] = {parameter_mode_t::value, parameter_mode_t::reference, parameter_mode_t::mutable_reference};
+        constexpr _fingerprint_member_t _FINGERPRINT_MODES[] = {PYCO_SCRIPT_FINGERPRINT_MEMBER(parameter_mode_t, value), PYCO_SCRIPT_FINGERPRINT_MEMBER(parameter_mode_t, reference), PYCO_SCRIPT_FINGERPRINT_MEMBER(parameter_mode_t, mutable_reference)};
         static_assert(sizeof(_FINGERPRINT_MODES) / sizeof(_FINGERPRINT_MODES[0]) == PARAMETER_MODE_COUNT, "every mode in the fingerprint (AQ380)");
-        constexpr array_method_t _FINGERPRINT_METHODS[] = {array_method_t::last, array_method_t::remove, array_method_t::remove_record, array_method_t::clear, array_method_t::contains,
-                                                           array_method_t::index_of, array_method_t::sort, array_method_t::reversed, array_method_t::swap, array_method_t::sort_by};
+        constexpr _fingerprint_member_t _FINGERPRINT_METHODS[] = {PYCO_SCRIPT_FINGERPRINT_MEMBER(array_method_t, last), PYCO_SCRIPT_FINGERPRINT_MEMBER(array_method_t, remove), PYCO_SCRIPT_FINGERPRINT_MEMBER(array_method_t, remove_record), PYCO_SCRIPT_FINGERPRINT_MEMBER(array_method_t, clear), PYCO_SCRIPT_FINGERPRINT_MEMBER(array_method_t, contains),
+                                                           PYCO_SCRIPT_FINGERPRINT_MEMBER(array_method_t, index_of), PYCO_SCRIPT_FINGERPRINT_MEMBER(array_method_t, sort), PYCO_SCRIPT_FINGERPRINT_MEMBER(array_method_t, reversed), PYCO_SCRIPT_FINGERPRINT_MEMBER(array_method_t, swap), PYCO_SCRIPT_FINGERPRINT_MEMBER(array_method_t, sort_by)};
         static_assert(sizeof(_FINGERPRINT_METHODS) / sizeof(_FINGERPRINT_METHODS[0]) == ARRAY_METHOD_COUNT, "every array method in the fingerprint (AQ380)");
-        constexpr built_in_t _FINGERPRINT_BUILT_INS[] = {built_in_t::text, built_in_t::contains, built_in_t::starts_with, built_in_t::ends_with, built_in_t::find, built_in_t::trim,
-                                                         built_in_t::to_upper, built_in_t::to_lower, built_in_t::repeat, built_in_t::join, built_in_t::pad_left, built_in_t::pad_right,
-                                                         built_in_t::from_bytes, built_in_t::to_bytes, built_in_t::parse_int, built_in_t::parse_float};
+        constexpr _fingerprint_member_t _FINGERPRINT_BUILT_INS[] = {PYCO_SCRIPT_FINGERPRINT_MEMBER(built_in_t, text), PYCO_SCRIPT_FINGERPRINT_MEMBER(built_in_t, contains), PYCO_SCRIPT_FINGERPRINT_MEMBER(built_in_t, starts_with), PYCO_SCRIPT_FINGERPRINT_MEMBER(built_in_t, ends_with), PYCO_SCRIPT_FINGERPRINT_MEMBER(built_in_t, find), PYCO_SCRIPT_FINGERPRINT_MEMBER(built_in_t, trim),
+                                                         PYCO_SCRIPT_FINGERPRINT_MEMBER(built_in_t, to_upper), PYCO_SCRIPT_FINGERPRINT_MEMBER(built_in_t, to_lower), PYCO_SCRIPT_FINGERPRINT_MEMBER(built_in_t, repeat), PYCO_SCRIPT_FINGERPRINT_MEMBER(built_in_t, join), PYCO_SCRIPT_FINGERPRINT_MEMBER(built_in_t, pad_left), PYCO_SCRIPT_FINGERPRINT_MEMBER(built_in_t, pad_right),
+                                                         PYCO_SCRIPT_FINGERPRINT_MEMBER(built_in_t, from_bytes), PYCO_SCRIPT_FINGERPRINT_MEMBER(built_in_t, to_bytes), PYCO_SCRIPT_FINGERPRINT_MEMBER(built_in_t, parse_int), PYCO_SCRIPT_FINGERPRINT_MEMBER(built_in_t, parse_float)};
         static_assert(sizeof(_FINGERPRINT_BUILT_INS) / sizeof(_FINGERPRINT_BUILT_INS[0]) == BUILT_IN_COUNT, "every built-in in the fingerprint (AQ380)");
-        constexpr trap_t _FINGERPRINT_TRAPS[] = {trap_t::none, trap_t::integer_overflow, trap_t::division_by_zero, trap_t::shift_out_of_range, trap_t::conversion_out_of_range,
-                                                 trap_t::assertion_failed, trap_t::budget_exhausted, trap_t::stack_overflow, trap_t::out_of_memory, trap_t::none_unwrapped,
-                                                 trap_t::failure_unwrapped, trap_t::index_out_of_bounds, trap_t::string_boundary, trap_t::array_empty, trap_t::empty_separator,
-                                                 trap_t::invalid_step, trap_t::negative_count};
+        constexpr _fingerprint_member_t _FINGERPRINT_TRAPS[] = {PYCO_SCRIPT_FINGERPRINT_MEMBER(trap_t, none), PYCO_SCRIPT_FINGERPRINT_MEMBER(trap_t, integer_overflow), PYCO_SCRIPT_FINGERPRINT_MEMBER(trap_t, division_by_zero), PYCO_SCRIPT_FINGERPRINT_MEMBER(trap_t, shift_out_of_range), PYCO_SCRIPT_FINGERPRINT_MEMBER(trap_t, conversion_out_of_range),
+                                                 PYCO_SCRIPT_FINGERPRINT_MEMBER(trap_t, assertion_failed), PYCO_SCRIPT_FINGERPRINT_MEMBER(trap_t, budget_exhausted), PYCO_SCRIPT_FINGERPRINT_MEMBER(trap_t, stack_overflow), PYCO_SCRIPT_FINGERPRINT_MEMBER(trap_t, out_of_memory), PYCO_SCRIPT_FINGERPRINT_MEMBER(trap_t, none_unwrapped),
+                                                 PYCO_SCRIPT_FINGERPRINT_MEMBER(trap_t, failure_unwrapped), PYCO_SCRIPT_FINGERPRINT_MEMBER(trap_t, index_out_of_bounds), PYCO_SCRIPT_FINGERPRINT_MEMBER(trap_t, string_boundary), PYCO_SCRIPT_FINGERPRINT_MEMBER(trap_t, array_empty), PYCO_SCRIPT_FINGERPRINT_MEMBER(trap_t, empty_separator),
+                                                 PYCO_SCRIPT_FINGERPRINT_MEMBER(trap_t, invalid_step), PYCO_SCRIPT_FINGERPRINT_MEMBER(trap_t, negative_count)};
         static_assert(sizeof(_FINGERPRINT_TRAPS) / sizeof(_FINGERPRINT_TRAPS[0]) == TRAP_COUNT, "every trap in the fingerprint (AQ380)");
-        constexpr type_t _FINGERPRINT_TYPES[] = {type_t::boolean, type_t::int8, type_t::int16, type_t::int32, type_t::int64, type_t::uint8, type_t::uint16, type_t::uint32,
-                                                 type_t::uint64, type_t::float32, type_t::float64, type_t::address};
+        constexpr _fingerprint_member_t _FINGERPRINT_TYPES[] = {PYCO_SCRIPT_FINGERPRINT_MEMBER(type_t, boolean), PYCO_SCRIPT_FINGERPRINT_MEMBER(type_t, int8), PYCO_SCRIPT_FINGERPRINT_MEMBER(type_t, int16), PYCO_SCRIPT_FINGERPRINT_MEMBER(type_t, int32), PYCO_SCRIPT_FINGERPRINT_MEMBER(type_t, int64), PYCO_SCRIPT_FINGERPRINT_MEMBER(type_t, uint8), PYCO_SCRIPT_FINGERPRINT_MEMBER(type_t, uint16), PYCO_SCRIPT_FINGERPRINT_MEMBER(type_t, uint32),
+                                                 PYCO_SCRIPT_FINGERPRINT_MEMBER(type_t, uint64), PYCO_SCRIPT_FINGERPRINT_MEMBER(type_t, float32), PYCO_SCRIPT_FINGERPRINT_MEMBER(type_t, float64), PYCO_SCRIPT_FINGERPRINT_MEMBER(type_t, address)};
         static_assert(sizeof(_FINGERPRINT_TYPES) / sizeof(_FINGERPRINT_TYPES[0]) == TYPE_COUNT + 1, "every type, the address too, in the fingerprint (AQ380)");
+        // A function's record's bits (006/01 R24, AQ387), each by name and value, the verifier's mask exactly theirs.
+        constexpr _fingerprint_member_t _FINGERPRINT_FUNCTION_FLAGS[] = {{"no_source", FUNCTION_NO_SOURCE}};
+        constexpr uint32_t _fingerprint_mask()
+        {
+            uint32_t mask = 0;
+            for (const _fingerprint_member_t &member : _FINGERPRINT_FUNCTION_FLAGS)
+            {
+                mask |= member.value;
+            }
+            return mask;
+        }
+        static_assert(_fingerprint_mask() == FUNCTION_FLAGS, "every function flag in the fingerprint, and no other (AQ387)");
         // The text kinds, an .inc list, by name in their order.
         constexpr const char *_FINGERPRINT_TEXT_KINDS[] = {
 #define PYCO_SCRIPT_TEXT_KIND(name, written) #name,
@@ -205,16 +218,17 @@ namespace pyco_script
             return (hash ^ 0xFFu) * 1099511628211ull; // a name's end, so two names are never read as one
         }
 
-        template <typename T, uint32_t N>
-        constexpr uint64_t _fingerprint_list(uint64_t hash, const T (&list)[N])
+        template <uint32_t N>
+        constexpr uint64_t _fingerprint_list(uint64_t hash, const _fingerprint_member_t (&list)[N])
         {
             hash = _fingerprint_word(hash, N);
-            for (const T &member : list)
+            for (const _fingerprint_member_t &member : list)
             {
-                hash = _fingerprint_word(hash, _fingerprint_value(member));
+                hash = _fingerprint_word(_fingerprint_name(hash, member.name), member.value);
             }
             return hash;
         }
+#undef PYCO_SCRIPT_FINGERPRINT_MEMBER
 
         constexpr uint64_t _fingerprint()
         {
@@ -232,6 +246,7 @@ namespace pyco_script
             hash = _fingerprint_list(hash, _FINGERPRINT_BUILT_INS);
             hash = _fingerprint_list(hash, _FINGERPRINT_TRAPS);
             hash = _fingerprint_list(hash, _FINGERPRINT_TYPES);
+            hash = _fingerprint_list(hash, _FINGERPRINT_FUNCTION_FLAGS);
             for (const char *name : _FINGERPRINT_TEXT_KINDS)
             {
                 hash = _fingerprint_name(hash, name);
@@ -245,7 +260,7 @@ namespace pyco_script
             return hash;
         }
 
-        constexpr uint64_t _FINGERPRINT = 0xd26b571d813949c8ull; // 006/01-1, version 14
+        constexpr uint64_t _FINGERPRINT = 0xbd2048bccaa9343eull; // 006/01-2, version 15 (each list by name, AQ385; a function's mark, R24)
         static_assert(_fingerprint() == _FINGERPRINT, "the format's fingerprint is its recorded one: bring `_FINGERPRINT` up to date, and `_VERSION` with it (AQ378)");
 
         // Names in the order the name index keeps and `find` searches: byte by byte, a prefix before what it begins.

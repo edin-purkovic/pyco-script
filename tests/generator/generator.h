@@ -67,43 +67,47 @@ namespace pyco_script
     namespace generator
     {
         // The swarm mask's features (R1): a program draws a mask, and only what it holds is generated.
-        constexpr uint32_t FEATURE_NARROW_INTEGERS = 1u << 0; // int8, int16, uint8, uint16
-        constexpr uint32_t FEATURE_WIDE_INTEGERS = 1u << 1;   // int64, uint32, uint64
-        constexpr uint32_t FEATURE_FLOATS = 1u << 2;          // float32, float64
-        constexpr uint32_t FEATURE_BOOLS = 1u << 3;           // bool values, comparisons and logic
-        constexpr uint32_t FEATURE_BITS = 1u << 4;            // the bitwise operators, shifts and rotations
-        constexpr uint32_t FEATURE_CONVERSIONS = 1u << 5;     // `T(x)` and the deliberate conversions
-        constexpr uint32_t FEATURE_BUILT_INS = 1u << 6;       // min, max, clamp, abs, the wrapping and saturating kin
-        constexpr uint32_t FEATURE_CONSTANTS = 1u << 7;       // module constants, untyped, adapting to their use
-        constexpr uint32_t FEATURE_TERNARY = 1u << 8;         // `if c then a else b`
-        constexpr uint32_t FEATURE_BRANCHES = 1u << 9;        // `if`, `else if`, `else`
-        constexpr uint32_t FEATURE_LOOPS = 1u << 10;          // `while`, `while { }` and `for`
-        constexpr uint32_t FEATURE_JUMPS = 1u << 11;          // `break`, `continue`, labels and early returns
-        constexpr uint32_t FEATURE_DEFER = 1u << 12;          // `defer`
-        constexpr uint32_t FEATURE_CALLS = 1u << 13;          // functions besides `main`, several results, calls nested in arguments
-        constexpr uint32_t FEATURE_MODES = 1u << 14;          // `&` and `&mutable` parameters
-        constexpr uint32_t FEATURE_MODULES = 1u << 15;        // modules imported by the root
-        constexpr uint32_t FEATURE_RECURSION = 1u << 16;      // a recursive function, bounded by its argument
-        constexpr uint32_t FEATURE_PRESSURE = 1u << 17;       // a function keeping many values live across a call
-        constexpr uint32_t FEATURE_TRAPS = 1u << 18;          // traps planted where a guard would be
-        constexpr uint32_t FEATURE_TWINS = 1u << 19;          // folded twins beside the program (R15)
-        constexpr uint32_t FEATURE_STRUCTS = 1u << 20;        // the root's structs and their fields (plans/005-data 01 R13)
-        constexpr uint32_t FEATURE_METHODS = 1u << 21;        // the root's structs' methods, with FEATURE_STRUCTS (02 R9)
-        constexpr uint32_t FEATURE_DISTINCT = 1u << 22;       // the root's distinct types and aliases (02 R9)
-        constexpr uint32_t FEATURE_ENUMS = 1u << 23;          // the root's enums, with payloads and without, and their methods (03 R11)
-        constexpr uint32_t FEATURE_MATCH = 1u << 24;          // `match` on integers and bools, and `is` (03 R11)
-        constexpr uint32_t FEATURE_OPTIONALS = 1u << 25;      // optionals, their forms, `checked_*` and `try` (04 R10)
-        constexpr uint32_t FEATURE_RESULTS = 1u << 26;        // results, `fail`, `try` on one and their forms (04 R10)
-        constexpr uint32_t FEATURE_STRINGS = 1u << 27;        // string locals, `+`, `+=`, slices, `length`, `byte` and `for` (005/05)
-        constexpr uint32_t FEATURE_ARRAYS = 1u << 28;         // dynamic arrays by value, their rows and their `for` (005/06-1)
-        constexpr uint32_t FEATURE_MAPS = 1u << 29;           // maps by value, their rows, `==`, text and `for` (005/07-1)
-        constexpr uint32_t FEATURE_VECTORS = 1u << 30;        // the vector family, float and integer (005/08 Q14)
-        constexpr uint32_t FEATURE_MATH = 1u << 31;           // 21's `math` in the root, its functions on scalars (005/09 Q15)
-        constexpr uint32_t FEATURE_ALL = UINT32_MAX; // every bit a feature, FEATURE_MATH the 32nd (005/09)
+        constexpr uint64_t FEATURE_NARROW_INTEGERS = uint64_t{1} << 0; // int8, int16, uint8, uint16
+        constexpr uint64_t FEATURE_WIDE_INTEGERS = uint64_t{1} << 1;   // int64, uint32, uint64
+        constexpr uint64_t FEATURE_FLOATS = uint64_t{1} << 2;          // float32, float64
+        constexpr uint64_t FEATURE_BOOLS = uint64_t{1} << 3;           // bool values, comparisons and logic
+        constexpr uint64_t FEATURE_BITS = uint64_t{1} << 4;            // the bitwise operators, shifts and rotations
+        constexpr uint64_t FEATURE_CONVERSIONS = uint64_t{1} << 5;     // `T(x)` and the deliberate conversions
+        constexpr uint64_t FEATURE_BUILT_INS = uint64_t{1} << 6;       // min, max, clamp, abs, the wrapping and saturating kin
+        constexpr uint64_t FEATURE_CONSTANTS = uint64_t{1} << 7;       // module constants, untyped, adapting to their use
+        constexpr uint64_t FEATURE_TERNARY = uint64_t{1} << 8;         // `if c then a else b`
+        constexpr uint64_t FEATURE_BRANCHES = uint64_t{1} << 9;        // `if`, `else if`, `else`
+        constexpr uint64_t FEATURE_LOOPS = uint64_t{1} << 10;          // `while`, `while { }` and `for`
+        constexpr uint64_t FEATURE_JUMPS = uint64_t{1} << 11;          // `break`, `continue`, labels and early returns
+        constexpr uint64_t FEATURE_DEFER = uint64_t{1} << 12;          // `defer`
+        constexpr uint64_t FEATURE_CALLS = uint64_t{1} << 13;          // functions besides `main`, several results, calls nested in arguments
+        constexpr uint64_t FEATURE_MODES = uint64_t{1} << 14;          // `&` and `&mutable` parameters
+        constexpr uint64_t FEATURE_MODULES = uint64_t{1} << 15;        // modules imported by the root
+        constexpr uint64_t FEATURE_RECURSION = uint64_t{1} << 16;      // a recursive function, bounded by its argument
+        constexpr uint64_t FEATURE_PRESSURE = uint64_t{1} << 17;       // a function keeping many values live across a call
+        constexpr uint64_t FEATURE_TRAPS = uint64_t{1} << 18;          // traps planted where a guard would be
+        constexpr uint64_t FEATURE_TWINS = uint64_t{1} << 19;          // folded twins beside the program (R15)
+        constexpr uint64_t FEATURE_STRUCTS = uint64_t{1} << 20;        // the root's structs and their fields (plans/005-data 01 R13)
+        constexpr uint64_t FEATURE_METHODS = uint64_t{1} << 21;        // the root's structs' methods, with FEATURE_STRUCTS (02 R9)
+        constexpr uint64_t FEATURE_DISTINCT = uint64_t{1} << 22;       // the root's distinct types and aliases (02 R9)
+        constexpr uint64_t FEATURE_ENUMS = uint64_t{1} << 23;          // the root's enums, with payloads and without, and their methods (03 R11)
+        constexpr uint64_t FEATURE_MATCH = uint64_t{1} << 24;          // `match` on integers and bools, and `is` (03 R11)
+        constexpr uint64_t FEATURE_OPTIONALS = uint64_t{1} << 25;      // optionals, their forms, `checked_*` and `try` (04 R10)
+        constexpr uint64_t FEATURE_RESULTS = uint64_t{1} << 26;        // results, `fail`, `try` on one and their forms (04 R10)
+        constexpr uint64_t FEATURE_STRINGS = uint64_t{1} << 27;        // string locals, `+`, `+=`, slices, `length`, `byte` and `for` (005/05)
+        constexpr uint64_t FEATURE_ARRAYS = uint64_t{1} << 28;         // dynamic arrays by value, their rows and their `for` (005/06-1)
+        constexpr uint64_t FEATURE_MAPS = uint64_t{1} << 29;           // maps by value, their rows, `==`, text and `for` (005/07-1)
+        constexpr uint64_t FEATURE_VECTORS = uint64_t{1} << 30;        // the vector family, float and integer (005/08 Q14)
+        constexpr uint64_t FEATURE_MATH = uint64_t{1} << 31;           // 21's `math` in the root, its functions on scalars (005/09 Q15)
+        // Function values (plans/006-abstraction 01 R15): the reach family's `r_N_through`, a call through a parameter
+        // given a module function, an inline function capturing locals and passed on, `sort_by` keys and a built-in
+        // made a value; the first feature past 32 bits, the mask widened to 64 for it.
+        constexpr uint64_t FEATURE_FUNCTION_VALUES = uint64_t{1} << 32;
+        constexpr uint64_t FEATURE_ALL = (uint64_t{1} << 33) - 1; // every bit a feature, FEATURE_FUNCTION_VALUES the 33rd
 
         struct options_t
         {
-            uint32_t features;                  // the mask; 0 draws one, each feature with even chance
+            uint64_t features;                  // the mask; 0 draws one, each feature with even chance
             uint32_t byte_budget;               // the whole program's text, after which only leaves are drawn
             uint32_t expression_depth;          // the deepest an expression nests
             uint32_t statement_depth;           // the deepest a block nests
@@ -378,6 +382,17 @@ namespace pyco_script
             float_branch,         // a float's `<` and `<=` in an `if` with `||`, and its `==` and `!=`, as fused branches (R4)
             integer_narrowing,    // `checked_convert` and `saturating_convert` from a `uint64` read at run time to each
                                   // narrower unsigned width (R4)
+            function_through,     // a call through a parameter given a module function, and the parameter passed on
+                                  // (plans/006-abstraction 01)
+            inline_capture,       // an inline function capturing a local, at a call
+            sort_key,             // `sort_by` with an inline key and a built-in key
+            built_in_value,       // a built-in made a function value, `abs`
+            capture_counted,      // captures of a string parameter, an array local and a map local (Q11, AQ400)
+            capture_struct,       // a struct local captured, and `this` in a method
+            inline_nested,        // an inline function inside an inline function, capturing through both
+            function_write_back,  // a scalar `&mutable` parameter of a function type, written back through the value
+            sort_string_key,      // `sort_by` with a string key
+            fixed_sort_key,       // a fixed array's `sort_by`, the `fixed_sort_by` row (AQ416)
             count,
         };
 
@@ -409,7 +424,7 @@ namespace pyco_script
             core::array_t<file_t> files;   // main.pyco first
             core::array_t<range_t> ranges; // in the order written, an enclosing one before what it encloses
             core::array_t<char> pressure;  // the pressure functions' names, each followed by a NUL
-            uint32_t features;             // the mask it was drawn under
+            uint64_t features;             // the mask it was drawn under
             uint64_t constructs[CONSTRUCT_COUNT];
             uint64_t operations[OPCODE_SLOTS];          // by ir::opcode_t, each production written
             uint64_t types[ir::TYPE_COUNT];             // each value declared, by its type

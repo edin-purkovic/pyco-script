@@ -61,6 +61,7 @@ void a_run_allocator_holds_the_runs_strings(pyco_script::test::context_t *contex
 void an_arena_caps_a_runs_strings(pyco_script::test::context_t *context);
 void an_arena_keeps_the_allocator_contract(pyco_script::test::context_t *context);
 void a_trap_after_multibyte_characters_renders_the_diagnostics_column(pyco_script::test::context_t *context);
+void a_trap_inside_a_built_in_value_is_its_callers(pyco_script::test::context_t *context);
 void a_trap_in_a_second_file_names_it_and_its_functions_stay_hidden(pyco_script::test::context_t *context);
 void an_interrupt_from_another_thread_stops_a_run(pyco_script::test::context_t *context);
 void limits_change_between_entries(pyco_script::test::context_t *context);

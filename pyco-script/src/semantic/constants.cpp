@@ -561,6 +561,11 @@ namespace pyco_script
             }
             uint32_t right = _value_node(context, definition);
             _operand_t operand = _expression(checker, context, right, TYPE_NONE);
+            // A function value stored in a constant is E1103 before any other code (12, plans/006-abstraction 01 R10).
+            if (_escapes(checker, context, right, &operand, "stored in a constant"))
+            {
+                return ERROR_OPERAND;
+            }
             if (!same(operand.type, TYPE_ERROR) && operand.value._value == 0)
             {
                 diagnostics::report(checker->diagnostics, code_t::e0209, _range(context, right));

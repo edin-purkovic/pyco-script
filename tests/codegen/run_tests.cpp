@@ -57,6 +57,8 @@ static const test::case_t CASES[] = {
     {"the_ir_verifier_holds_the_captures_read_only", the_ir_verifier_holds_the_captures_read_only},
     {"a_write_back_through_a_function_value_runs_alike", a_write_back_through_a_function_value_runs_alike},
     {"a_trap_inside_a_called_value_releases_its_frames", a_trap_inside_a_called_value_releases_its_frames},
+    {"function_values_from_source_run_alike", function_values_from_source_run_alike},
+    {"a_value_in_parentheses_is_the_value_it_holds", a_value_in_parentheses_is_the_value_it_holds},
     {"a_bytecode_run_is_alike_only_whole", a_bytecode_run_is_alike_only_whole},
     {"codegen_emits_the_goldens", codegen_emits_the_goldens},
     {"a_host_finds_only_the_root_modules_functions", a_host_finds_only_the_root_modules_functions},

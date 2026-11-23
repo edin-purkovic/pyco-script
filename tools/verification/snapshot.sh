@@ -54,6 +54,38 @@ case "$format" in
     "format: held"*) ;;
     *) echo "the saved format's version does not follow its fingerprint: the cut is refused"; exit 1 ;;
 esac
+# A note this tool wrote into before (a refused cut run again) loses the figures it holds at its top, so each run's
+# stand there alone (AQ396: 006-01-2's note held the dispatch and exhaustive paragraphs three times). Its sections are
+# the paragraphs under the title that begin with one of its three headers, a dispatch paragraph's `- dev:` and
+# `- release:` lines included; the note's own text after them is kept as it is.
+if [ -s "snapshots/$NAME.md" ]; then
+    python3 -I - "snapshots/$NAME.md" <<'PYTHON' || exit 1
+import sys
+path = sys.argv[1]
+lines = open(path, encoding="utf-8").read().split("\n")
+headers = ("**The dispatch check** (snapshot.sh", "**The exhaustive runs** (snapshot.sh", "**The handler rows** (snapshot.sh")
+at = 1
+while True:
+    probe = at
+    while probe < len(lines) and lines[probe] == "":
+        probe += 1
+    if probe >= len(lines) or not lines[probe].startswith(headers):
+        break
+    at = probe + 1
+    while at < len(lines):
+        if lines[at] == "":
+            after = at + 1
+            while after < len(lines) and lines[after] == "":
+                after += 1
+            if after < len(lines) and lines[after].startswith(("- dev:", "- release:")):
+                at = after
+                continue
+            break
+        at += 1
+kept = lines[:1] + lines[at:]
+open(path, "w", encoding="utf-8").write("\n".join(kept))
+PYTHON
+fi
 # The dispatch check next, so a refused cut writes no snapshot.
 depfile=build/dev/CMakeFiles/pyco-script-vm.dir/pyco-script/src/vm/vm.cpp.o.d
 if [ -s "$depfile" ]; then

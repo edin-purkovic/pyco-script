@@ -255,14 +255,15 @@ what the fix does, and which kind it is.
 |---|---|---|---|
 | E1101 | A use, inside a reference loop or a reference binding's block, of a path that overlaps the collection it holds | | [Exclusivity](11-values-and-references.md#exclusivity) |
 | E1102 | A span parameter passed by value | machine: `&` | [Spans](11-values-and-references.md#spans) |
-| E1103 | A span, function value or reference stored, returned or captured; the message names the escape | | [Value semantics](11-values-and-references.md#value-semantics) |
+| E1103 | A span, function value or reference stored, returned, captured or chosen by an expression, or a span or function type written outside a parameter's own type; the label names the escape | | [Value semantics](11-values-and-references.md#value-semantics) |
 
 ## 12 Functions as parameters
 
 | Code | Meaning | Fix | Defined in |
 |---|---|---|---|
-| E1201 | An assignment to a captured variable inside an inline function | | [Captures](12-functions-as-parameters.md#captures) |
-| E1202 | A method used as a value | manual: an inline function that calls it | [Function types and values](12-functions-as-parameters.md#function-types-and-values) |
+| E1201 | A write of a captured variable inside an inline function: an assignment, `&mutable`, a mutating method or `for &mutable` | | [Captures](12-functions-as-parameters.md#captures) |
+| E1202 | A method used as a value, a script's or a built-in type's | manual: an inline function that calls it | [Function types and values](12-functions-as-parameters.md#function-types-and-values) |
+| E1203 | `&` or `&mutable` on a parameter of a function type, a function's, a method's, an inline function's or a function type's | machine: remove the marker | [Function types and values](12-functions-as-parameters.md#function-types-and-values) |
 
 ## 13 Interfaces
 

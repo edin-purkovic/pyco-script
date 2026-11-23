@@ -5638,14 +5638,16 @@ namespace pyco_script
 #undef PYCO_SCRIPT_VM_VECTOR_CASE_primary
 #undef PYCO_SCRIPT_VM_VECTOR_CASE_extended
 
-        // A call through a function value's entry (006/01 R1), out of `_execute` so that none of `call`'s sequence is
-        // written there twice. Its callee is the value's function: the slot `d` refers to gives it, with its captures'
-        // address. The stacks are held for the callee's frame and the captures' register past the arguments; what a
-        // relocation copies covers the arguments and `d`. The captures' address is written into the caller's register
-        // a + b past every hold (AQ379: written before a relocating hold, which copies the arguments alone, it was
-        // lost), from the slot read before it, which lives in frame memory, never moved; an inline function's last
-        // parameter reads it there, and a module function never reads that register. Then its frame is entered as
-        // `call` enters one. A null `code` is a refused hold, `frame` the caller's.
+        // A call through a function value's entry (006/01 R1), forced inline into `call_function`'s handler, the form
+        // 01's Q1 measured and R2's bound was set on (006-01-2c: out of line it cost about 1 ns a call, calls_through
+        // 1.21 of calls_1). `call`'s own handler keeps its straight line, which handler_check.py holds. Its callee is
+        // the value's function: the slot `d` refers to gives it, with its captures' address. The stacks are held for
+        // the callee's frame and the captures' register past the arguments; what a relocation copies covers the
+        // arguments and `d`. The captures' address is written into the caller's register a + b past every hold (AQ379:
+        // written before a relocating hold, which copies the arguments alone, it was lost), from the slot read before
+        // it, which lives in frame memory, never moved; an inline function's last parameter reads it there, and a
+        // module function never reads that register. Then its frame is entered as `call` enters one. A null `code` is a
+        // refused hold, `frame` the caller's.
         struct _entered_t
         {
             frame_t *frame;
@@ -5656,7 +5658,7 @@ namespace pyco_script
             bool interrupted;      // a refused step's, an interrupt's or the budget's, which `_budget_trapped` raises
         };
 
-        [[clang::noinline]] static _entered_t _enter_value(context_t *context, const uint32_t *pc, uint32_t word, uint64_t steps, uint64_t budget)
+        static PYCO_SCRIPT_INLINE _entered_t _enter_value(context_t *context, const uint32_t *pc, uint32_t word, uint64_t steps, uint64_t budget)
         {
             frame_t *frame = &context->frames[context->frame_count - 1];
             // The depth first, since a call not made is no step; then its step, or an interrupt, as `call` counts them.
@@ -5836,7 +5838,7 @@ namespace pyco_script
 
         static_assert(_WORDS<format_t::call_function, page_t::primary> == _WORDS<format_t::call, page_t::primary>, "a return resumes two words past either call (006/01 R1)");
 
-        // A call through a function value (006/01 R1): its depth, its step and its entry out of line (`_enter_value`),
+        // A call through a function value (006/01 R1): its depth, its step and its entry (`_enter_value`, inline),
         // which gives the callee's frame, registers and first instruction, or the caller's frame and a trap, and the
         // step count either way. `call`'s own handler is left as it was, so a call through a value costs `call`
         // nothing.
@@ -6154,6 +6156,24 @@ namespace pyco_script
             }
             bytecode::function_t caller = bytecode::function(bytecode::program(context->program), context->frames[frame - 1].function);
             return static_cast<uint32_t>(called.call - caller.code.data);
+        }
+
+        trap_place_t trap_place(const context_t *context)
+        {
+            // A trap's walk alone reads it, so no handler's code holds it (plans/006-abstraction 01 R24). A function
+            // with no source is never a host's to call, so the entry's frame always has one; each frame without one
+            // gives way to its caller's call, at its offset and its range.
+            const bytecode::program_t *program = bytecode::program(context->program);
+            trap_place_t place = {.frame = context->frame_count - 1, .function = context->trap_function, .offset = context->trap_offset, .range = context->trap_range};
+            for (uint32_t frame = context->frame_count; frame > 1 && bytecode::function(program, context->frames[frame - 1].function).no_source; frame--)
+            {
+                place.frame = frame - 2;
+                place.function = context->frames[frame - 2].function;
+                place.offset = call_offset(context, frame - 1);
+                place.range = {};
+                PYCO_SCRIPT_UNUSED(bytecode::debug_range(program, place.function, place.offset, &place.range));
+            }
+            return place;
         }
 
         core::string_view_t dispatch_name()

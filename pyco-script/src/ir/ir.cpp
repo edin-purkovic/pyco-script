@@ -302,6 +302,10 @@ namespace pyco_script
 
         void destroy(program_t *program)
         {
+            core::destroy(&program->signatures);
+            core::destroy(&program->names);
+            core::destroy(&program->_by_captures);
+            core::destroy(&program->_by_made);
             for (uint32_t index = 0; index < program->functions.count; index++)
             {
                 _destroy_body(&program->functions.data[index]);
@@ -462,6 +466,21 @@ namespace pyco_script
                 }
             }
             return 0;
+        }
+
+        core::string_view_t function_name(const program_t *program, const source::registry_t *registry, const function_t *function)
+        {
+            if (function->own_name_length > 0)
+            {
+                return {.data = program->names.data + function->own_name_first, .length = function->own_name_length};
+            }
+            return source::text(registry, function->name);
+        }
+
+        type_t captures_type(const program_t *program, semantic::symbol_t function)
+        {
+            const uint32_t *found = core::find(&program->_by_captures, function._value);
+            return found ? type_t{*found} : TYPE_NONE;
         }
 
         type_t span_element(const program_t *program, type_t type)
@@ -770,6 +789,16 @@ namespace pyco_script
                 type = program->fields.data[row.first_field + field];
             }
             return type;
+        }
+
+        bool made_function_of(const program_t *program, semantic::symbol_t symbol, semantic::type_t form, uint32_t *index)
+        {
+            const uint32_t *found = core::find(&program->_by_made, uint64_t{symbol._value} << 32 | form._value);
+            if (found != nullptr)
+            {
+                *index = *found;
+            }
+            return found != nullptr;
         }
 
         bool function_of(const program_t *program, semantic::symbol_t symbol, uint32_t *index)

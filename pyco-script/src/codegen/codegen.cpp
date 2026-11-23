@@ -259,13 +259,13 @@ namespace pyco_script
             }
             // A function whose signature holds a struct is no host's to call in stage 01 (R10): `find` gives the zero
             // handle. Nor is one that takes captures, an address no part of its signature (006/01 R6).
-            bool callable = function->callable && !_has_structures(ir, signature) && ir::captures_slot(function) == 0;
+            bool callable = function->callable && !_has_structures(ir, signature) && ir::captures_slot(function) == 0 && !function->no_source;
             // A root module's function is named as written, which a host finds it by (20); any other has its module's
             // path before its name, and no host finds it.
             core::clear(name);
             bool qualified = !function->callable && function->module_path_length > 0;
             bool named = !qualified || (core::append(name, {.data = ir->module_paths.data + function->module_path_first, .length = function->module_path_length}) && core::append_byte(name, '.'));
-            if (!named || !core::append(name, source::text(registry, function->name)))
+            if (!named || !core::append(name, ir::function_name(ir, registry, function)))
             {
                 return _function_result_t::refused;
             }
@@ -288,7 +288,17 @@ namespace pyco_script
             if (begun == bytecode::built_t::limited)
             {
                 _limit(diagnostics, diagnostics::code_t::e9910, function->name);
+                // An inline function's captures are one more parameter (006/01 R16): said where they make the limit.
+                if (diagnostics != nullptr && ir::captures_slot(function) != 0 && parameters->count == bytecode::PARAMETERS_MAXIMUM + 1)
+                {
+                    diagnostics::label(diagnostics, function->name, core::text("its captures take one more parameter, past the last it has room for"));
+                }
                 return _function_result_t::limited;
+            }
+            // A function with no source of its own, a built-in's, keeps that mark in bytecode (006/01 R24).
+            if (!measured && function->no_source)
+            {
+                bytecode::mark_no_source(state->builder);
             }
             // The first allocation hoists every loaded constant before its loop; one past r254 is tried again with each
             // constant loaded at its use, and only then is E9909 (AQ4), unless more IR values than the registers are

@@ -20,9 +20,23 @@ inline_function = "function" parameters [ results ] block .
 - **A module function's name** is a value of its type: `apply(values, twice)`.
 - **An inline function** is written where the argument goes, with its whole signature:
   `apply(values, function(value int) int { return value * 2 })`. Its parameter types are always written, as every
-  function's are ([05](05-functions.md#definitions)).
+  function's are ([05](05-functions.md#definitions)). It is named after the function it is written in and the line and
+  column of its `function` word, `main.function@7:22`, in a trap's frames and the debug information.
+- **A built-in function is a value too:** the universe's functions (`min`, `abs`, `checked_add`, `assert`, `must`
+  and the rest, [03](03-scalars-and-operators.md#built-in-functions)), `math`'s ([21](21-math.md)) and `strings`'
+  ([22](22-strings.md)). A built-in has several forms, so the function type it is given to chooses one: the built-in
+  called with that type's parameters, each by value, must be a valid call whose result is exactly the type's result,
+  or it is the wrong type for the parameter (E0506), whose note lists the built-in's forms. One that takes a type
+  argument is written with it (`strings.parse_int[int]`, `checked_convert[int8]`). Where the expected type leaves the
+  result open, as `sort_by`'s key does, the parameters alone choose the form: `values.sort_by(abs)`. Where no function
+  type is expected, a built-in is a value nowhere (E1103). A trap inside one is reported at the call through the value.
+  A type's name is a conversion and no function, and a method is no value (E1202).
 - **Built-in methods take them too:** an array's `sort_by(key)` ([09](09-arrays-and-maps.md#operations)).
 - **Calling** a function parameter is calling a function: `transform(value)`, checked like any call.
+- **A function parameter is passed by value.** A function value is read-only and never outlives its call, so `&` or
+  `&mutable` on a parameter of a function type would only spell the same parameter a second way, and is an error
+  (E1203), whose fix removes the marker: in a function's, a method's or an inline function's parameters, and in a
+  function type's.
 - **Async functions are not values** in this version, and there are no async function types: an async function or
   method passed as a function value, and `async` in a function type, are an error (E2311)
   ([23](23-coroutines.md#not-in-this-version)).
@@ -36,7 +50,9 @@ into the inline function when the inline function is created, and the inline fun
 read-only; assigning one is an error (E1201), whose note says that the copy, not the variable, would change. `this` is
 captured the same way, as a copy of the value the method was called on. Because a capture is a copy made when the
 argument is evaluated, it is a by-value use: a variable captured by an inline argument may also be passed as
-`&mutable` in the same call ([11](11-values-and-references.md#exclusivity)).
+`&mutable` in the same call ([11](11-values-and-references.md#exclusivity)). The copy reads the whole variable, so
+inside a reference loop or a reference binding's block that holds any path of it, a capture of it is an error (E1101),
+as any other use of the held collection is. The loop's own element may be captured: its copy is the element's value.
 
 ## Non-escaping
 
@@ -85,6 +101,69 @@ main :: function() (int, int) {
 # expect: 1, 100
 ```
 
+The copy is made where the inline function is written, in the order of the arguments, so a later argument that
+changes the variable does not change it:
+
+```pyco
+call :: function(read function() int, added int) int {
+    return read() * 10 + added
+}
+
+bump :: function(&mutable value int) int {
+    value += 5
+    return value
+}
+
+main :: function() int {
+    count := 1
+    return call(function() int { return count }, bump(&mutable count))
+}
+# expect: 16
+```
+
+A capture of the collection a reference loop holds is a use of it, even inside the inline function:
+
+```pyco
+count :: function(get function() int) int {
+    return get()
+}
+
+main :: function() int {
+    values := [1, 2, 3]
+    total := 0
+    for &mutable value in values {
+        total += count(function() int { return values.length() })   # expect error E1101 at "values"
+        total += count(function() int { return value * 10 })
+        value = 0
+    }
+    return total
+}
+```
+
+`this` is captured as a copy of the value the method was called on:
+
+```pyco
+counter :: struct { step int }
+
+each :: function(values []int, change function(int) int) []int {
+    result := []int{}
+    for value in values {
+        result.push(change(value))
+    }
+    return result
+}
+
+counter.added :: function(values []int, bonus int) []int {
+    return each(values, function(value int) int { return value + this.step + bonus })
+}
+
+main :: function() []int {
+    tens := counter { .step = 10 }
+    return tens.added([1, 2], 100)
+}
+# expect: [111, 112]
+```
+
 ```pyco
 apply_to :: function(&mutable value int, change function(&mutable int)) {
     change(&mutable value)
@@ -113,6 +192,59 @@ bump :: function(&value int) int {
 
 main :: function() int {
     return apply(bump)   # expect error E0506 at "bump"
+}
+```
+
+```pyco
+import math
+
+apply :: function(values []float, transform function(float) float) []float {
+    result := []float{}
+    for value in values {
+        result.push(transform(value))
+    }
+    return result
+}
+
+main :: function() ([]float, []int) {
+    numbers := [3, -1, 2, -5]
+    numbers.sort_by(abs)
+    return apply([4.0, 9.0], math.sqrt), numbers
+}
+# expect: [2.0, 3.0], [-1, 2, 3, -5]
+```
+
+A trap inside a built-in called through its value is reported at the call through the value:
+
+```pyco
+apply :: function(value int, transform function(int) int) int {
+    return transform(value)   # expect trap integer_overflow
+}
+
+main :: function() int {
+    least := -2147483647 - 1
+    return apply(least, abs)
+}
+```
+
+```pyco
+import math
+
+apply :: function(transform function(int) int) int {
+    return transform(4)
+}
+
+main :: function() int {
+    return apply(math.sqrt)   # expect error E0506 at "math.sqrt"
+}
+```
+
+```pyco
+import math
+
+main :: function() float {
+    root := math.sqrt   # expect error E1103 at "math.sqrt"
+    return root(4.0)
 }
 ```
 
@@ -159,16 +291,25 @@ main :: function() int {
 }
 ```
 
-A literal's type may hold a function type, but no function value can be stored in what it makes:
-
 ```pyco
-double :: function(value int) int {
-    return value * 2
+apply :: function(value int, &transform function(int) int) int {   # expect error E1203 at "&"
+    return transform(value)
 }
 
 main :: function() int {
-    actions := [string: function(int) int]{}
-    actions["twice"] = double   # expect error E1103 at "double"
+    return 0
+}
+```
+
+A function type is written only where a function value can be: as a parameter's own type, of a function, a method, an
+inline function or another function type, or as an alias's right side used so
+([16](16-type-definitions.md#aliases)). Anywhere else, a local's, a field's, an element's, a map's key or value, an
+optional's or a result's value, or a function's result, no value of the type could ever be stored, so the type itself
+is the error (E1103). An optional function parameter (`on_done ?function()`) is not in this version.
+
+```pyco
+main :: function() int {
+    actions := [string: function(int) int]{}   # expect error E1103 at "function(int) int"
     return actions.length()
 }
 ```

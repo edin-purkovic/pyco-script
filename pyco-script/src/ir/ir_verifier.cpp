@@ -1145,7 +1145,7 @@ namespace pyco_script
         static bool _changes_its_array(opcode_t opcode)
         {
             return opcode == opcode_t::array_insert || opcode == opcode_t::array_remove || opcode == opcode_t::array_clear || opcode == opcode_t::array_reserve || opcode == opcode_t::array_sort ||
-                   opcode == opcode_t::array_swap;
+                   opcode == opcode_t::array_sort_by || opcode == opcode_t::array_swap;
         }
 
         // One of 09's other methods (005/06-2c, operations.inc): its array access an array's, or a fixed array's for
@@ -1166,7 +1166,8 @@ namespace pyco_script
                 return _fail(verifier, row.block, instruction, "an array's method has another number of operands, results or accesses than its method and element");
             }
             type_t array = _access_type(verifier, row, array_access);
-            bool fixed_method = opcode == opcode_t::array_contains || opcode == opcode_t::array_index_of || opcode == opcode_t::array_sort || opcode == opcode_t::array_reversed || opcode == opcode_t::array_swap;
+            bool fixed_method = opcode == opcode_t::array_contains || opcode == opcode_t::array_index_of || opcode == opcode_t::array_sort || opcode == opcode_t::array_sort_by || opcode == opcode_t::array_reversed ||
+                                opcode == opcode_t::array_swap;
             bool fixed = is_fixed(program, array);
             if (!is_array(program, array) && !(fixed && fixed_method))
             {
@@ -1226,6 +1227,15 @@ namespace pyco_script
                 operand_count = 2;
                 held = row.operand_count == 2 && _is_index(function, operands[0]) && _is_index(function, operands[1]);
                 break;
+            case opcode_t::array_sort_by:
+            {
+                // Its keys a dynamic array of a type `sort` orders: an integer, a float or a string (006/01 R13).
+                accesses = 2;
+                type_t keys = row.access_count == 2 ? _access_type(verifier, row, 1) : TYPE_NONE;
+                type_t key = is_array(program, keys) ? array_element(program, keys) : TYPE_NONE;
+                held = row.access_count != 2 || is_integer(key) || is_float(key) || is_string(program, key);
+                break;
+            }
             default: // array_clear, array_sort
                 break;
             }
@@ -3327,7 +3337,12 @@ namespace pyco_script
             {
                 kept = _check_ranges(&verifier, instruction) && _check_types(&verifier, instruction);
                 const instruction_t &row = checked->instructions.data[instruction];
-                if (kept && (operation_info(row.opcode).traps != 0 || row.opcode == opcode_t::call) && (row.range.start._value == 0 || row.range.end._value < row.range.start._value))
+                // A function with no source has none: every range empty, and no host calls it (006/01 R24).
+                if (kept && checked->no_source && (row.range.start._value != 0 || row.range.end._value != 0 || checked->callable))
+                {
+                    kept = _fail(&verifier, row.block, instruction, "a function with no source has a range, or is callable");
+                }
+                if (kept && !checked->no_source && (operation_info(row.opcode).traps != 0 || row.opcode == opcode_t::call) && (row.range.start._value == 0 || row.range.end._value < row.range.start._value))
                 {
                     kept = _fail(&verifier, row.block, instruction, "an instruction that may trap has no range");
                 }

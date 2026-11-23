@@ -99,15 +99,14 @@ void the_strings_type_arguments_take_their_forms(test::context_t *context)
 
 void strings_values_end_unsupported(test::context_t *context)
 {
-    // A `strings` function used as a value (12, M4b) and a call in a constant expression (18, V15), a parser's
-    // included, each end the compilation `unsupported`, as `math`'s do.
+    // A call in a constant expression (18, V15), a parser's included, ends the compilation `unsupported`, as
+    // `math`'s does; a `strings` function is a value since 006/01 (R18, its cases in function_value_tests.cpp).
     struct case_t
     {
         const char *text;
         const char *feature;
     };
     const case_t CASES[] = {
-        {"import strings\n\nmain :: function() int {\n    joined := strings.join\n    return 0\n}\n", "function_values"},
         {"import strings\n\nWIDE :: strings.repeat(\"a\", 2)\n\nmain :: function() string {\n    return WIDE\n}\n", "compile_time_calls"},
         {"import strings\n\nLIMIT :: strings.parse_int[int](\"42\") ?? 0\n\nmain :: function() int {\n    return LIMIT\n}\n", "compile_time_calls"},
     };

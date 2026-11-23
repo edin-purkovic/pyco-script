@@ -356,24 +356,24 @@ void bodies_go_on_past_what_m3_lacks(test::context_t *context)
         const char *listing;
     };
     const case_t CASES[] = {
-        // A map's reference loop compiles since 07-2 (R7): a function's type where a value goes is unsupported still.
-        {"f :: function() {\n    step := function(int) int\n    count := missing + 1\n}\n", "function_values", "E0202 main.pyco:3 `missing`\n"},
-        {"f :: function() {\n    step := function(int) int\n    for value in 0 ..< 2 {\n        count := missing + value\n    }\n}\n", "function_values", "E0202 main.pyco:4 `missing`\n"},
+        // A map's reference loop compiles since 07-2 (R7), and a function's type where a value goes is E0607 since
+        // 006/01-2: `optional` is generics' still.
+        {"f :: function() {\n    step := optional\n    count := missing + 1\n}\n", "generics", "E0202 main.pyco:3 `missing`\n"},
+        {"f :: function() {\n    step := optional\n    for value in 0 ..< 2 {\n        count := missing + value\n    }\n}\n", "generics", "E0202 main.pyco:4 `missing`\n"},
         {"f :: function() {\n    for &value in 0 ..< 10 {\n    }\n}\n", "arrays", ""},
         {"f :: function() {\n    for index, value in 0 ..< 10 {\n    }\n}\n", "arrays", ""},
-        {"square :: function(value int) int {\n    return value * value\n}\n\nf :: function() {\n    step := square\n}\n", "function_values", ""},
         {"square :: function(value int) int {\n    return value * value\n}\n\nf :: function() int {\n    return square[int](2)\n}\n", "generics", ""},
         {"f :: function() {\n    shape :: interface { area :: function() int }\n    spot := shape\n}\n", "interfaces", "E0212 main.pyco:2 `shape`\n"},
         // A map literal of type names: its parts' own errors are found (05 R9), each a type where a value goes (06),
         // beside a construct still unsupported.
-        {"f :: function() {\n    table := [int: float]\n    step := function(int) int\n}\n", "function_values", "E0607 main.pyco:2 `int`\nE0607 main.pyco:2 `float`\n"},
-        {"f :: function() {\n    step := function(int) int\n}\n", "function_values", ""},
+        {"f :: function() {\n    table := [int: float]\n    step := optional\n}\n", "generics", "E0607 main.pyco:2 `int`\nE0607 main.pyco:2 `float`\n"},
+        {"f :: function() {\n    step := optional\n}\n", "generics", ""},
         // What `await` takes is a call, checked with no expected type, so its arguments' own errors are found (B82).
         {"fetch :: function(at int) int {\n    return at\n}\n\nf :: function() {\n    value := await fetch(missing)\n}\n", "coroutines", "E0202 main.pyco:6 `missing`\n"},
         // A result as a type argument goes by `generics` (08's forms are 005/04's, their rows in optional_tests.cpp).
         {"square :: function(value int) int {\n    return value * value\n}\n\nf :: function() int {\n    return square[int or problem](2)\n}\n", "generics", ""},
         // The earliest construct, a body's before a later definition's.
-        {"f :: function() {\n    step := function(int) int\n}\n\npoint :: struct { x int }\n", "function_values", ""},
+        {"f :: function() {\n    step := optional\n}\n\npoint :: struct { x int }\n", "generics", ""},
         // A slice is 09's, after any value and as any target or argument, its bounds checked (AQ89: it ended in an
         // error unreported, or compiled with the slice dropped after a call).
     };
@@ -708,7 +708,7 @@ void warnings_follow_02_04_05_17(test::context_t *context)
         _one("used by an exported one", "helper :: function() int {\n    return 2\n}\n\nexport api :: function() int {\n    return helper()\n}\n\nmain :: function() int {\n    return 1\n}\n", ""),
         _one("a constant only an unused constant uses", "BASE :: 2\nLIMIT :: BASE * 3\n\nmain :: function() int {\n    return 1\n}\n", "W0203 main.pyco:1 `BASE`\nW0203 main.pyco:2 `LIMIT`\n"),
         _one("an exported one", "export helper :: function() int {\n    return 2\n}\n\nmain :: function() int {\n    return 1\n}\n", ""),
-        _one("none in an unsupported compilation", "main :: function() int {\n    unused := 5\n    step := function(int) int\n    return 1\n}\n", ""),
+        _one("none in an unsupported compilation", "main :: function() int {\n    unused := 5\n    step := optional\n    return 1\n}\n", ""),
         _one("none in a module with an error", "main :: function() int {\n    unused := 5\n    return missing\n}\n", "E0202 main.pyco:3 `missing`\n"),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
@@ -739,8 +739,8 @@ void renames_reach_every_use(test::context_t *context)
         {"main :: function() int {\n    player_health := 1\n    playerHealth := 2\n    return player_health + playerHealth\n}\n", code_t::e0207, "manual `rename it `player_health` at every use`\nmain :: function() int {\n    player_health := 1\n    player_health := 2\n    return player_health + player_health\n}\n"},
         {"Max :: function() int {\n    return 1\n}\n\nmain :: function() int {\n    return Max()\n}\n", code_t::e0207, "manual `rename it `max` at every use`\nmax :: function() int {\n    return 1\n}\n\nmain :: function() int {\n    return max()\n}\n"},
         {"For :: function() int {\n    return 1\n}\n\nmain :: function() int {\n    return For()\n}\n", code_t::e0207, "manual `rename it `for` at every use`\nfor :: function() int {\n    return 1\n}\n\nmain :: function() int {\n    return for()\n}\n"},
-        {"main :: function() int {\n    playerHealth := 100\n    step := function(int) int\n    return playerHealth\n}\n", code_t::e0207,
-         "manual `rename it `player_health` at every use`\nmain :: function() int {\n    player_health := 100\n    step := function(int) int\n    return player_health\n}\n"},
+        {"main :: function() int {\n    playerHealth := 100\n    step := optional\n    return playerHealth\n}\n", code_t::e0207,
+         "manual `rename it `player_health` at every use`\nmain :: function() int {\n    player_health := 100\n    step := optional\n    return player_health\n}\n"},
         {"_1st :: 5\n\nmain :: function() int {\n    return _1st\n}\n", code_t::e0206, ""},
     };
     uint32_t rows = 0;

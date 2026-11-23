@@ -46,7 +46,7 @@ void reach_tables_are_disjoint(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, disjoint);
     PYCO_SCRIPT_CHECK_EQUAL(context, lexer, 20u);
     PYCO_SCRIPT_CHECK_EQUAL(context, parser, 34u);
-    PYCO_SCRIPT_CHECK_EQUAL(context, checker, 152u); // 005/06-1: E0903, E0907, E0910, E0911, E0912, E1005; 06-2: E0908; 06-2b: E0901, E0902, E0913; 06-2b-b: E0914; 06-2c: E9920 retired; 06-3: E0909, E0915, E1101; 07-1: E0904, E0905, E0906; 07-2: E0916; 07-3: E1102, E1103, E1405, E1406; 08-1: E1501 to E1504
+    PYCO_SCRIPT_CHECK_EQUAL(context, checker, 156u); // 006/01-2b: E1203; 006/01-2: E1004, E1201, E1202; 005/06-1: E0903, E0907, E0910, E0911, E0912, E1005; 06-2: E0908; 06-2b: E0901, E0902, E0913; 06-2b-b: E0914; 06-2c: E9920 retired; 06-3: E0909, E0915, E1101; 07-1: E0904, E0905, E0906; 07-2: E0916; 07-3: E1102, E1103, E1405, E1406; 08-1: E1501 to E1504
     PYCO_SCRIPT_CHECK(context, spec::phase_of(code_t::e0101) == spec::phase_t::lexer && spec::phase_of(code_t::e0106) == spec::phase_t::parser);
     PYCO_SCRIPT_CHECK(context, spec::phase_of(code_t::e0210) == spec::phase_t::checker && spec::reached(code_t::e0210) && spec::reached(code_t::e2006));
     PYCO_SCRIPT_CHECK(context, spec::reached(code_t::e0201) && spec::reached(code_t::e1713) && spec::reached(code_t::e0416) && spec::reached(code_t::e9902));
@@ -388,7 +388,7 @@ void errors_are_accounted_for(test::context_t *context)
                                   "\n"
                                   "```pyco\nmain :: function() int {\n    return missing   # expect error E0202 at \"missing\"\n}\n```\n"
                                   "\n"
-                                  "```pyco\nmain :: function() int {\n    entry := main\n    return 0\n}\n```\n";
+                                  "```pyco\ntwice :: function(value int) int {\n    return value * 2\n}\n\nDOUBLED :: twice(1)\n\nmain :: function() int {\n    return 0\n}\n```\n";
     spec::specification_t specification = {};
     PYCO_SCRIPT_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
     PYCO_SCRIPT_REQUIRE(context, specification.problems.count == 0 && specification.examples.count == 3);
@@ -436,8 +436,8 @@ void errors_are_accounted_for(test::context_t *context)
     PYCO_SCRIPT_REQUIRE(context, semantic::intern_results(&compiled.model.types, {.data = parts, .count = 2}, &made));
     PYCO_SCRIPT_CHECK(context, !errors_accounted_for(&compiled.model));
     spec::destroy(&compiled);
-    // An error reported, and `unsupported` (a function as a value, M4's function values; a map's literal until 07-1
-    // typed it), each with the error type in the model.
+    // An error reported, and `unsupported` (a call at compile time, M4b's stage 04; a function as a value until 006/01
+    // made it one, and a map's literal until 07-1 typed it), each with the error type in the model.
     for (uint32_t example = 1; example < 3; example++)
     {
         compiled = {.allocator = context->allocator};

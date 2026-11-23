@@ -327,6 +327,13 @@ namespace pyco_script
         static void _trapped(_machine_t *machine, outcome_t *outcome, bytecode::trap_t trap, uint32_t function, uint32_t offset, bool at_entry)
         {
             const bytecode::program_t *program = machine->program;
+            // A trap inside a function with no source is reported at the innermost frame below it that has a place:
+            // its caller's call (006/01 R24). The trapping frame is the top one; the entry is never marked.
+            for (uint32_t top = machine->frames.count; !at_entry && top > 1 && machine->frames.data[top - 1].function == function && bytecode::function(program, function).no_source; top--)
+            {
+                offset = machine->frames.data[top - 1].call;
+                function = machine->frames.data[top - 2].function;
+            }
             outcome->trap = trap;
             outcome->function = function;
             outcome->offset = offset;

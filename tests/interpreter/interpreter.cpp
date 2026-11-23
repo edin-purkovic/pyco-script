@@ -2126,6 +2126,38 @@ namespace pyco_script
             return true;
         }
 
+        // `sort_by`'s order (006/01 R13): two indexes by their keys, compared as `sort` compares them, by core's one
+        // routine; then the elements moved by it, through a scratch copy, their counts with them.
+        struct _key_order_t
+        {
+            _order_t order;
+            const uint64_t *keys;
+        };
+
+        static bool _key_before(uint32_t first, uint32_t second, void *user_data)
+        {
+            _key_order_t *by = static_cast<_key_order_t *>(user_data);
+            return _sorts_before(by->keys[first], by->keys[second], &by->order);
+        }
+
+        static bool _sort_by_keys(_machine_t *machine, uint64_t *elements, uint32_t length, uint32_t stride, _key_order_t *by)
+        {
+            core::array_t<uint32_t> order = {.allocator = machine->allocator};
+            core::array_t<uint64_t> moved = {.allocator = machine->allocator};
+            bool kept = core::resize(&order, length) && core::resize(&moved, length * stride) && core::stable_order(order.data, length, _key_before, by, machine->allocator) && !machine->unpaid_spent;
+            for (uint32_t index = 0; index < length && kept; index++)
+            {
+                memcpy(moved.data + uint64_t{index} * stride, elements + uint64_t{order.data[index]} * stride, sizeof(uint64_t) * stride);
+            }
+            if (kept && length > 0)
+            {
+                memcpy(elements, moved.data, sizeof(uint64_t) * length * stride);
+            }
+            core::destroy(&order);
+            core::destroy(&moved);
+            return kept;
+        }
+
         static bool _array_call(_machine_t *machine, _frame_t *frame, const ir::instruction_t &row, outcome_t *outcome, uint64_t budget)
         {
             const ir::program_t *program = machine->program;
@@ -2278,7 +2310,14 @@ namespace pyco_script
                 break;
             }
             case ir::opcode_t::array_sort:
+            case ir::opcode_t::array_sort_by:
             {
+                // `sort_by`'s keys as many as its elements, which no built program misses (006/01 R13).
+                if (opcode == ir::opcode_t::array_sort_by && _array_length(*_leaf(machine, *frame, row, 1)) != length)
+                {
+                    _trapped(outcome, ir::trap_t::index_out_of_bounds, row.range, frame->function);
+                    return true;
+                }
                 // Charged before it starts (R33): length times ceil(log2(length)), none under two elements, a fixed
                 // array's as a dynamic one's, since a sort's work passes its data's size.
                 uint64_t levels = 0;
@@ -2383,6 +2422,14 @@ namespace pyco_script
             {
                 _order_t order = {.element = element, .string = ir::is_string(program, element), .machine = machine};
                 return core::stable_sort<uint64_t>({.data = elements, .count = length}, _sorts_before, &order, machine->allocator) && !machine->unpaid_spent;
+            }
+            case ir::opcode_t::array_sort_by:
+            {
+                ir::type_t keys = _access_type(machine, *frame, row, 1);
+                ir::type_t key = ir::array_element(program, keys);
+                uint64_t word = *_leaf(machine, *frame, row, 1);
+                _key_order_t by = {.order = {.element = key, .string = ir::is_string(program, key), .machine = machine}, .keys = length > 0 ? _elements(_array(word)) : nullptr};
+                return _sort_by_keys(machine, elements, length, stride, &by);
             }
             default: // array_reserve: its room made above
                 return true;
@@ -4284,6 +4331,14 @@ namespace pyco_script
                     break;
                 }
                 }
+            }
+            // A trap inside a function with no source is reported at the innermost frame below it that has a place:
+            // its caller's call (006/01 R24), as the evaluator and the VM report it, read before the frames go.
+            for (uint32_t top = machine.frames.count; outcome->trap != ir::trap_t::none && top > 1 && machine.frames.data[top - 1].function == outcome->function && program->functions.data[outcome->function].no_source; top--)
+            {
+                const _frame_t &caller = machine.frames.data[top - 2];
+                outcome->range = program->functions.data[caller.function].instructions.data[machine.frames.data[top - 1].call].range;
+                outcome->function = caller.function;
             }
             // What a trap or a refusal left: every frame's own strings, then the host's places', then the program's.
             while (machine.frames.count > 0)

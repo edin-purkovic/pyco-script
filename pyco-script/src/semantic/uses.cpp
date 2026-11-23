@@ -548,8 +548,13 @@ namespace pyco_script
                         _warn(checker, code_t::w0402, row, _token_range(context, _node(context, row.name_node).first_token));
                     }
                     break;
-                case symbol_kind_t::constant:
                 case symbol_kind_t::function:
+                    if ((row.flags & SYMBOL_INLINE) != 0)
+                    {
+                        break; // used where it is written, its enclosing definition's warning its own (006/01)
+                    }
+                    [[fallthrough]];
+                case symbol_kind_t::constant:
                 case symbol_kind_t::structure:
                 case symbol_kind_t::method:
                 case symbol_kind_t::alias:

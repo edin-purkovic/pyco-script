@@ -2481,6 +2481,23 @@ static void _captures_register_read_after_the_call(bytecode::program_t *program)
     _function_row(program, 3, 3, {.opcode = bytecode::opcode_t::return_values, .a = 3, .b = 1, .c = 0, .d = 0, .word = 0});
 }
 
+// A function's mark (006/01 R24): twice given a bit of no meaning; twice marked as having no source where its name
+// and entries are placed (with debug info); main, a host's to call, marked.
+static void _mark_of_no_meaning(bytecode::program_t *program)
+{
+    _record(program, 1)->flags = 2;
+}
+
+static void _marked_but_placed(bytecode::program_t *program)
+{
+    _record(program, 1)->flags = bytecode::FUNCTION_NO_SOURCE;
+}
+
+static void _marked_and_callable(bytecode::program_t *program)
+{
+    _record(program, 0)->flags = bytecode::FUNCTION_NO_SOURCE;
+}
+
 static const _rule_case_t FUNCTION_CASES[] = {
     {"a function value's record naming no signature", bytecode::rule_t::record_signature, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _value_record_of_no_signature},
     {"a signature's types one on", bytecode::rule_t::signature_types, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _signature_types_shifted},
@@ -2505,6 +2522,9 @@ static const _rule_case_t FUNCTION_CASES[] = {
     {"a function value copied", bytecode::rule_t::record_index, 0, 12, false, _function_value_copied},
     {"a function value held in a field", bytecode::rule_t::record_field, bytecode::NO_FUNCTION, bytecode::NO_OFFSET, false, _function_value_held_in_a_field},
     {"a function value a result", bytecode::rule_t::record_slot, 3, bytecode::NO_OFFSET, false, _function_value_a_result},
+    {"a function's mark of no meaning", bytecode::rule_t::function_source, 1, bytecode::NO_OFFSET, false, _mark_of_no_meaning},
+    {"a function marked as having no source, placed", bytecode::rule_t::function_source, 1, bytecode::NO_OFFSET, true, _marked_but_placed},
+    {"a function marked as having no source, a host's to call", bytecode::rule_t::function_source, 0, bytecode::NO_OFFSET, false, _marked_and_callable},
 };
 
 static const _rule_case_t STRUCT_CASES[] = {

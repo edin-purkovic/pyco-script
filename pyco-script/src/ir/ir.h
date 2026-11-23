@@ -440,8 +440,17 @@ namespace pyco_script
             // is named in bytecode by its module's dotted path before its own name, the path at `module_path` in the
             // program's `module_paths`.
             bool callable;
+            // A function with no source of its own (plans/006-abstraction 01 R24): a built-in's the compiler makes,
+            // every instruction's range empty, never callable; a trap inside it is reported at its caller's call.
+            bool no_source;
             uint32_t module_path_first;
             uint32_t module_path_length;
+            // A name its source doesn't hold (006/01 R7, R22), at `own_name_first` in the program's `names`: an inline
+            // function's, `main.function@7:22`; a made built-in's, `math.sqrt`. Its length 0 for a function its
+            // `name` range names.
+            uint32_t own_name_first;
+            uint32_t own_name_length;
+            semantic::type_t made_form; // a made built-in's form, the checker's signature its value had (R22); else 0
             signature_t signature;
             bool built;                        // false until built, and for a function E9908 stopped
             core::array_t<value_row_t> values; // [0] is none
@@ -665,6 +674,7 @@ namespace pyco_script
             // function's is: a function value's structure names one, and a `call_indirect` the one it calls by.
             core::array_t<signature_t> signatures;
             core::array_t<char> module_paths;                   // every module's dotted path but the root's, once each
+            core::array_t<char> names;                          // the functions' own names (006/01 R7, R22)
             core::array_t<text_type_t> text_types;              // the text writes' types and theirs, in containment order (005/05 R25)
             core::array_t<text_child_t> text_children;          // each text type's, a run
             core::array_t<char> text_names;                     // their names
@@ -678,6 +688,8 @@ namespace pyco_script
             // (005/05 R28), made once at its first use; UINT32_MAX before.
             uint32_t _separator;
             core::hash_map_t<uint32_t, uint32_t> _by_symbol;    // a function symbol's id to its index
+            core::hash_map_t<uint32_t, uint32_t> _by_captures;  // an inline function's symbol to its captures' type (006/01 R6)
+            core::hash_map_t<uint64_t, uint32_t> _by_made;      // a built-in's made function by its symbol and form (R22)
             int32_t entry;                                      // the model's entry's index, or -1
             uint64_t map_seed;                                  // every map built into it, as `declare` was given (V13)
         };
@@ -711,6 +723,9 @@ namespace pyco_script
         void destroy(program_t *program);
         // The index of a function symbol's function; false when it has none.
         bool function_of(const program_t *program, semantic::symbol_t symbol, uint32_t *index);
+        // The index of a built-in's function made in `form`, a checker's signature (006/01 R18, R22); false when the
+        // program made none.
+        bool made_function_of(const program_t *program, semantic::symbol_t symbol, semantic::type_t form, uint32_t *index);
         // The IR's type of a checker's type in a declared program: a scalar's or a struct's; TYPE_NONE for any other.
         type_t type_in(const program_t *program, semantic::type_t type);
         // A struct type's row, and the type of its field at `index`.
@@ -750,6 +765,11 @@ namespace pyco_script
         bool same_signature(const program_t *program, const signature_t &first, const signature_t &second);
         // A function's captures slot (006/01 R6), or 0 when it takes none.
         uint32_t captures_slot(const function_t *function);
+        // A function's name as bytecode and a trap's frames give it, its module's path apart: its own name when it has
+        // one (006/01 R7, R22), else its `name` range's text.
+        core::string_view_t function_name(const program_t *program, const source::registry_t *registry, const function_t *function);
+        // An inline function's captures' struct (006/01 R6), or TYPE_NONE when it captures nothing.
+        type_t captures_type(const program_t *program, semantic::symbol_t function);
         type_t span_element(const program_t *program, type_t type);
         // A fixed array's (005/06 R2): its structure's kind, and its one field's type; its length is the structure's.
         bool is_fixed(const program_t *program, type_t type);

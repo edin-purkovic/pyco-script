@@ -64,6 +64,21 @@ slots_1 :: function(x int) int {
     return 0
 }
 
+# calls_1's loop through a function value (plans/006-abstraction 01 R2): `step` a parameter given `slots_1`. Nothing is
+# inlined: `calls_through` makes the value once (`function_make`) and calls `through`, whose loop calls through it
+# (`call_function`) at each turn, so R2's ratio holds the call through a value against `call` (AQ403).
+through :: function(n int, step function(int) int) int {
+    total := 0
+    for index in 0 ..< n {
+        total += step(index)
+    }
+    return total + n
+}
+
+export calls_through :: function(n int) int {
+    return through(n, slots_1)
+}
+
 export calls_1 :: function(n int) int {
     total := 0
     for index in 0 ..< n {

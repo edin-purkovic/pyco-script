@@ -528,6 +528,88 @@ static const api_file_t TWO_FILES[] = {
     {"alpha.pyco", "export divide :: function(d int) int {\n    return 10 / d\n}\n"},
 };
 
+void a_trap_inside_a_built_in_value_is_its_callers(test::context_t *context)
+{
+    // plans/006-abstraction 01 R23, R24: `abs` made a function value traps inside its made function, which has no
+    // source: trap() is the innermost frame with one, the call through the value in `apply`; the frames keep `abs`,
+    // named alone with no place, above it; render_trap writes it by its name. With debug info and without.
+    static const char PROGRAM[] = "apply :: function(value int, transform function(int) int) int {\n    return transform(value)\n}\n\n"
+                                  "absolute :: function(value int) int {\n    return apply(value, abs)\n}\n";
+    for (uint32_t debug = 0; debug < 2; debug++)
+    {
+        compiler_t *compiler = create_compiler({.allocator = context->allocator});
+        PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+        program_t *program = compile_printed(compiler, PROGRAM, {.root = {}, .files = {}, .required_entry = {}, .unoptimized = false, .without_debug_info = debug == 0, .warnings_as_errors = false});
+        PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+        context_t *machine = create_context({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0});
+        PYCO_SCRIPT_REQUIRE(context, machine != nullptr);
+        const value_t least[] = {_int32(INT32_MIN)};
+        value_t result = {};
+        PYCO_SCRIPT_CHECK(context, call(machine, find(program, text_of("absolute"), _signature(ONE_INT32, 1, INT32)), least, 1, &result, 1) == call_status_t::trapped);
+        trap_t reported = trap(machine);
+        PYCO_SCRIPT_CHECK(context, reported.kind == trap_kind_t::integer_overflow && same_text(reported.function, "apply") && reported.has_source);
+        PYCO_SCRIPT_CHECK(context, debug == 0 || (reported.position.line == 2 && same_text(reported.position.file, "main.pyco")));
+        PYCO_SCRIPT_REQUIRE(context, trap_frame_count(machine) == 3);
+        trap_t made = trap_frame(machine, 0);
+        PYCO_SCRIPT_CHECK(context, same_text(made.function, "abs") && !made.has_source && made.offset == 0 && made.position.line == 0 && made.position.file.length == 0);
+        PYCO_SCRIPT_CHECK(context, same_text(trap_frame(machine, 1).function, "apply") && same_text(trap_frame(machine, 2).function, "absolute"));
+        text_t rendered = render_trap(machine);
+        char expected[256];
+        if (debug == 1)
+        {
+            snprintf(expected, sizeof(expected), "integer_overflow in abs\n  called from apply at main.pyco:2:12\n  called from absolute at main.pyco:6:12\n");
+        }
+        else
+        {
+            snprintf(expected, sizeof(expected), "integer_overflow in abs\n  called from apply at offset %u\n  called from absolute at offset %u\n", trap_frame(machine, 1).offset, trap_frame(machine, 2).offset);
+        }
+        if (!same_text(rendered, expected))
+        {
+            printf("rendered: %.*s\n", static_cast<int>(rendered.length), rendered.data);
+        }
+        PYCO_SCRIPT_CHECK(context, same_text(rendered, expected));
+        destroy(machine);
+        destroy(program);
+        destroy(compiler);
+    }
+    // A module's built-in is named with its module (R22): `strings.repeat` trapping on a negative count.
+    static const char REPEATED[] = "import strings\n\nmake :: function(count int, build function(string, int) string) int {\n    return build(\"ab\", count).length()\n}\n\n"
+                                   "repeated :: function(count int) int {\n    return make(count, strings.repeat)\n}\n";
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+    program_t *program = compile_printed(compiler, REPEATED, {.root = {}, .files = {}, .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false});
+    PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+    context_t *machine = create_context({.allocator = context->allocator, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0});
+    PYCO_SCRIPT_REQUIRE(context, machine != nullptr);
+    const value_t negative[] = {_int32(-1)};
+    value_t result = {};
+    PYCO_SCRIPT_CHECK(context, call(machine, find(program, text_of("repeated"), _signature(ONE_INT32, 1, INT32)), negative, 1, &result, 1) == call_status_t::trapped);
+    text_t rendered = render_trap(machine);
+    if (!_holds(rendered, " in strings.repeat\n  called from make at main.pyco:4:12\n"))
+    {
+        printf("rendered: %.*s\n", static_cast<int>(rendered.length), rendered.data);
+    }
+    PYCO_SCRIPT_CHECK(context, _holds(rendered, " in strings.repeat\n  called from make at main.pyco:4:12\n"));
+    destroy(program);
+    // An inline function's frame is named by its enclosing function and its `function` word's place (R7), and has
+    // a place of its own.
+    static const char DIVIDED[] = "apply :: function(value int, change function(int) int) int {\n    return change(value)\n}\n\n"
+                                  "divided :: function(divisor int) int {\n    return apply(12, function(value int) int { return value / divisor })\n}\n";
+    program = compile_printed(compiler, DIVIDED, {.root = {}, .files = {}, .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false});
+    PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+    const value_t zero[] = {_int32(0)};
+    PYCO_SCRIPT_CHECK(context, call(machine, find(program, text_of("divided"), _signature(ONE_INT32, 1, INT32)), zero, 1, &result, 1) == call_status_t::trapped);
+    rendered = render_trap(machine);
+    if (!_holds(rendered, "division_by_zero in divided.function@6:22 at main.pyco:6:61\n  called from apply at main.pyco:2:12\n  called from divided at main.pyco:6:12\n"))
+    {
+        printf("rendered: %.*s\n", static_cast<int>(rendered.length), rendered.data);
+    }
+    PYCO_SCRIPT_CHECK(context, _holds(rendered, "division_by_zero in divided.function@6:22 at main.pyco:6:61\n  called from apply at main.pyco:2:12\n  called from divided at main.pyco:6:12\n"));
+    destroy(machine);
+    destroy(program);
+    destroy(compiler);
+}
+
 void a_trap_in_a_second_file_names_it_and_its_functions_stay_hidden(test::context_t *context)
 {
     // R15: a trap in alpha.pyco is placed in that file, and the frame that called it in main.pyco, each frame's file

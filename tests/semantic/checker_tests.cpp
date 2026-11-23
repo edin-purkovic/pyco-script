@@ -407,6 +407,11 @@ static const _diagnosis_t DIAGNOSES[] = {
     {"LIMIT :: 3\nX :: LIMIT(2)", "E0521 2 `LIMIT`\n"},
     {"X :: abs(&mutable 5)", "E0509 1 `&mutable`\n"},
     {"X :: abs(&5)", "E0522 1 `&`\n"},
+    // 12 Functions as parameters (plans/006-abstraction 01 R10, R18, R19): a function's value stored in a constant,
+    // a built-in where no function type is expected, and a function type outside a parameter's own type.
+    {"X :: helper\nhelper :: function() int {\n    return 1\n}", "E1103 1 `helper`\n"},
+    {"X :: min", "E1103 1 `min`\n"},
+    {"pair :: struct { pick function(int) int }", "E1103 1 `function(int) int`\n"},
 };
 
 void module_level_diagnostics_stand_where_they_must(test::context_t *context)
@@ -682,13 +687,10 @@ static const _unsupported_t UNSUPPORTED[] = {
     {"point :: struct { x int }\n\npoint.wait :: async function() {\n}", "coroutines", "point.wait :: async function() {\n}"},
     {"pair :: struct { x int }\n\npair[T].swap :: function() {\n}", "generics", "[T]"},
     {"shape :: interface { area :: function() int }\n\nshape.name :: function() int {\n    return 1\n}", "interfaces", "shape :: interface { area :: function() int }"},
-    {"area :: function(each function(int) int) {\n}", "function_values", "function(int) int"},
     {"identity :: function[T](value T) T {\n    return value\n}", "generics", "[T]"},
     {"wait :: async function() {\n}", "coroutines", "wait :: async function() {\n}"},
     {"@inline\narea :: function() {\n}", "annotations", "@inline"},
     {"X :: helper()\nhelper :: function() int {\n    return 1\n}", "compile_time_calls", "helper()"},
-    {"X :: helper\nhelper :: function() int {\n    return 1\n}", "function_values", "helper"},
-    {"X :: min", "function_values", "min"},
     {"X :: bit_cast(1.0)", "generics", "bit_cast(1.0)"},
 };
 

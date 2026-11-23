@@ -130,6 +130,11 @@ if(PYCO_SCRIPT_VM_SWITCH_DISPATCH OR MSVC)
     target_compile_definitions(pyco-script-vm PRIVATE PYCO_SCRIPT_VM_SWITCH_DISPATCH=1)
 else()
     target_compile_definitions(pyco-script-vm PRIVATE PYCO_SCRIPT_VM_SWITCH_DISPATCH=0)
+    # Every function of the VM's object on a 64-byte boundary (006-01-2c), as `_execute` is: a helper whose code did
+    # not change keeps its place by 64 whatever is added around it. 2b's window found calls_16 10% slower by
+    # `_release_counted`'s start alone (8 to 52 mod 64, the same instructions); the dispatch check holds the helpers'
+    # starts beside `_execute`'s.
+    target_compile_options(pyco-script-vm PRIVATE -falign-functions=64)
     # The option is the compiler's own (clang's an internal LLVM one), so the configure step asks whether the compiler
     # takes it; where it does not, nothing is applied and the dispatch guard is what fails (tests/CMakeLists.txt).
     include(CheckCXXCompilerFlag)

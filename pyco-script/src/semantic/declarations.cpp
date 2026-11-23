@@ -46,6 +46,20 @@ namespace pyco_script
             return syntax::range(core::at(&context.tree->tokens.tokens, token));
         }
 
+        bool _function_by_reference(_checker_t *checker, const _context_t &context, type_t type, parameter_mode_t mode, uint32_t next)
+        {
+            if (mode == parameter_mode_t::value || !is_signature(&checker->model->types, type))
+            {
+                return false;
+            }
+            uint32_t first = mode == parameter_mode_t::mutable_reference ? next - 2 : next - 1;
+            source::range_t marker = {.start = _token_range(context, first).start, .end = _token_range(context, next - 1).end};
+            diagnostics::report(checker->diagnostics, code_t::e1203, marker);
+            diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("pass it by value"));
+            diagnostics::edit(checker->diagnostics, {.start = marker.start, .end = _token_range(context, next).start}, core::text(""));
+            return true;
+        }
+
         source::range_t _span(source::range_t first, source::range_t last)
         {
             return {.start = first.start, .end = last.end};
@@ -72,14 +86,53 @@ namespace pyco_script
             return syntax::kind(_node(context, node));
         }
 
-        symbol_t _lookup(_checker_t *checker, const _context_t &context, core::name_t name)
+        // A name of `body`, or of a body around it (12, plans/006-abstraction 01 R6): a variable of an enclosing body,
+        // a local, a parameter, a loop's variable, a binding or a capture of its own, is captured by the inline
+        // function `body` is and by each one between, so each body reads a capture of its own, in the order of its
+        // first use. A capture keeps its variable's file and name node, so a diagnostic that names it points there.
+        // Anything else of an enclosing body, a local constant, is its own. 0 when no body has the name.
+        static symbol_t _body_lookup(_checker_t *checker, _body_t *body, core::name_t name)
         {
-            const symbol_t *found = context.body ? core::find(&context.body->names, name) : nullptr;
+            const symbol_t *found = core::find(&body->names, name);
             if (found)
             {
                 return *found;
             }
-            found = core::find(&core::at(&checker->file_scopes, context.file).names, name);
+            if (body->parent == nullptr)
+            {
+                return {0};
+            }
+            symbol_t outer = _body_lookup(checker, body->parent, name);
+            if (outer._value == 0 || checker->refused)
+            {
+                return outer;
+            }
+            const symbol_row_t variable = _row(checker, outer);
+            if (variable.kind != symbol_kind_t::local && variable.kind != symbol_kind_t::parameter && variable.kind != symbol_kind_t::loop_variable && variable.kind != symbol_kind_t::binding &&
+                variable.kind != symbol_kind_t::capture)
+            {
+                return outer;
+            }
+            const symbol_row_t &inline_function = _row(checker, body->function);
+            symbol_t capture = _add_symbol(checker, {.kind = symbol_kind_t::capture, .name = name, .module = variable.module, .file = variable.file, .node = inline_function.node, .name_node = variable.name_node,
+                                                      .type = variable.type, .flags = variable.flags & SYMBOL_ERRONEOUS, .mode = parameter_mode_t::value, .target = outer});
+            if (capture._value == 0 || !core::insert(&body->names, name, capture) || !core::push(&body->captures, capture))
+            {
+                _refused(checker);
+                return {0};
+            }
+            _row(checker, outer).uses++; // a capture is a read of its variable, for 02's warnings (R6)
+            return capture;
+        }
+
+        symbol_t _lookup(_checker_t *checker, const _context_t &context, core::name_t name)
+        {
+            symbol_t held = context.body ? _body_lookup(checker, context.body, name) : symbol_t{0};
+            if (held._value != 0)
+            {
+                return held;
+            }
+            const symbol_t *found = core::find(&core::at(&checker->file_scopes, context.file).names, name);
             if (found)
             {
                 return *found;
@@ -93,18 +146,63 @@ namespace pyco_script
             return found ? *found : symbol_t{0};
         }
 
-        symbol_t _receiver(const _checker_t *checker, const _context_t &context)
+        // The method whose body is checked, its own or an inline function's inside it (12), or 0.
+        static symbol_t _enclosing_method(const _checker_t *checker, const _context_t &context)
         {
-            symbol_t method = context.body ? context.body->function : symbol_t{0};
-            bool in_method = method._value != 0 && core::at(&checker->model->symbols, method._value).kind == symbol_kind_t::method;
-            return in_method && !context.requires_constant ? symbol_t{method._value + 1} : symbol_t{0};
+            const _body_t *outer = context.body;
+            while (outer != nullptr && outer->parent != nullptr)
+            {
+                outer = outer->parent;
+            }
+            symbol_t method = outer ? outer->function : symbol_t{0};
+            return method._value != 0 && core::at(&checker->model->symbols, method._value).kind == symbol_kind_t::method ? method : symbol_t{0};
+        }
+
+        // `this` as `body` reads it: the method's receiver in its own body, and in an inline function's a capture of
+        // it, made through every inline body between in the order of first use, as a variable's is (12: `this` is
+        // captured as a copy, plans/006-abstraction 01 R6).
+        static symbol_t _receiver_in(_checker_t *checker, _body_t *body, symbol_t receiver)
+        {
+            if (body->parent == nullptr)
+            {
+                return receiver;
+            }
+            symbol_t outer = _receiver_in(checker, body->parent, receiver);
+            if (outer._value == 0 || checker->refused)
+            {
+                return outer;
+            }
+            for (uint32_t index = 0; index < body->captures.count; index++)
+            {
+                if (_row(checker, body->captures.data[index]).target._value == outer._value)
+                {
+                    return body->captures.data[index];
+                }
+            }
+            const symbol_row_t variable = _row(checker, outer);
+            const symbol_row_t &inline_function = _row(checker, body->function);
+            symbol_t capture = _add_symbol(checker, {.kind = symbol_kind_t::capture, .name = variable.name, .module = variable.module, .file = variable.file, .node = inline_function.node, .name_node = variable.name_node,
+                                                      .type = variable.type, .flags = variable.flags & SYMBOL_ERRONEOUS, .mode = parameter_mode_t::value, .target = outer});
+            if (capture._value == 0 || !core::push(&body->captures, capture))
+            {
+                _refused(checker);
+                return {0};
+            }
+            _row(checker, outer).uses++; // a capture is a read of its variable (R6)
+            return capture;
+        }
+
+        symbol_t _receiver(_checker_t *checker, const _context_t &context)
+        {
+            symbol_t method = _enclosing_method(checker, context);
+            return method._value != 0 && !context.requires_constant ? _receiver_in(checker, context.body, {method._value + 1}) : symbol_t{0};
         }
 
         _operand_t _this(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             source::range_t range = _range(context, node);
-            symbol_t method = context.body ? context.body->function : symbol_t{0};
-            if (method._value == 0 || _row(checker, method).kind != symbol_kind_t::method)
+            symbol_t method = _enclosing_method(checker, context);
+            if (method._value == 0)
             {
                 diagnostics::report(checker->diagnostics, code_t::e0613, range);
                 return ERROR_OPERAND;
@@ -115,7 +213,11 @@ namespace pyco_script
                 diagnostics::report(checker->diagnostics, code_t::e0209, range);
                 return ERROR_OPERAND;
             }
-            symbol_t receiver = {method._value + 1};
+            symbol_t receiver = _receiver(checker, context);
+            if (receiver._value == 0)
+            {
+                return ERROR_OPERAND; // refused
+            }
             _record_symbol(context, node, receiver);
             _use(checker, receiver);
             const symbol_row_t &row = _row(checker, receiver);
@@ -2037,11 +2139,13 @@ namespace pyco_script
             syntax::node_kind_t right_kind = _kind(context, right);
             bool unknown = right_kind == syntax::node_kind_t::name && _lookup(checker, context, _name(context, right))._value == 0;
             bool value = right_kind != syntax::node_kind_t::postfix ? !unknown && !_denotes_type(checker, context, right) : false;
+            bool qualified = false;
             if (right_kind == syntax::node_kind_t::postfix)
             {
                 uint32_t count = syntax::child_count(context.tree, right);
                 symbol_t module = {0};
-                if (_is_qualified(checker, context, right, &module) && count == 2)
+                qualified = _is_qualified(checker, context, right, &module) && count == 2;
+                if (qualified)
                 {
                     symbol_t reached = _export(checker, context, right, module, false);
                     symbol_kind_t reached_kind = reached._value != 0 ? _row(checker, reached).kind : symbol_kind_t::none;
@@ -2058,7 +2162,12 @@ namespace pyco_script
             }
             else
             {
+                // An alias's right side may be a function type, for the parameters that take one (16, R19), or a name
+                // of such an alias, plain or qualified, since an alias names its type wherever it may be written
+                // (AQ397). A span's type is a postfix of its own, never either, so it stays a parameter's alone.
+                checker->span_parameter = !distinct && (right_kind == syntax::node_kind_t::function_type || right_kind == syntax::node_kind_t::name || qualified);
                 type = _resolve_type(checker, context, right);
+                checker->span_parameter = false;
             }
             checker->owner = owner;
             // A cycle through it reported meanwhile left it resolved, in error.
@@ -3370,9 +3479,10 @@ namespace pyco_script
             row.type = TYPE_ERROR;
             _context_t context = _context(checker, row.file);
             uint32_t definition = row.node;
-            // A method's parameters follow its type's name and its own; its receiver is its first parameter (02 R2).
+            // A method's parameters follow its type's name and its own; its receiver is its first parameter (02 R2). An
+            // inline function's come first, with no name before them (12, plans/006-abstraction 01).
             bool method = row.kind == symbol_kind_t::method;
-            uint32_t index = _past_annotations(checker, context, definition) + (method ? 2 : 1);
+            uint32_t index = _kind(context, definition) == syntax::node_kind_t::inline_function ? 0 : _past_annotations(checker, context, definition) + (method ? 2 : 1);
             if (_node(context, definition).flags & syntax::NODE_ASYNC)
             {
                 _unsupported(checker, feature_t::coroutines, context.file, _range(context, definition));
@@ -3418,6 +3528,9 @@ namespace pyco_script
                     diagnostics::report(checker->diagnostics, code_t::e1102, _range(context, syntax::child(context.tree, parameter, name_index + 1)));
                     type = TYPE_ERROR;
                 }
+                // A parameter of a function type is passed by value alone (R25): its type in error after, so nothing
+                // follows from it.
+                type = _function_by_reference(checker, context, type, mode, _node(context, name_node).first_token) ? TYPE_ERROR : type;
                 _check_parameter_name(checker, context, function, name_node);
                 symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::parameter, .name = _name(context, name_node), .module = context.module, .file = context.file, .node = parameter, .name_node = name_node, .type = type, .mode = mode});
                 if (symbol._value == 0 || !core::push(parameters, symbol) || !core::push(types, type) || !core::push(modes, mode))
@@ -3925,6 +4038,8 @@ namespace pyco_script
             model->symbols.allocator = model->allocator;
             model->constants.allocator = model->allocator;
             model->members.allocator = model->allocator;
+            model->captures.allocator = model->allocator;
+            model->built_in_values.allocator = model->allocator;
             model->string_bytes.allocator = model->allocator;
             model->files.allocator = model->allocator;
             // The model's maps take the check's seed while they are empty (V13, plans/003 10 R8).
@@ -3981,6 +4096,22 @@ namespace pyco_script
             return true;
         }
 
+        // A body's own arrays and maps given back (006/01 R8: the base's and each inline function's by depth).
+        static void _destroy_body(_body_t *body)
+        {
+            core::destroy(&body->names);
+            core::destroy(&body->declared);
+            core::destroy(&body->blocks);
+            core::destroy(&body->loops);
+            core::destroy(&body->fixed_walks);
+            core::destroy(&body->loop_holds);
+            core::destroy(&body->loop_steps);
+            core::destroy(&body->undefined);
+            core::destroy(&body->indexed);
+            core::destroy(&body->declarations);
+            core::destroy(&body->captures);
+        }
+
         static void _finish(_checker_t *checker)
         {
             for (uint32_t module = 0; module < checker->scopes.count; module++)
@@ -4006,16 +4137,14 @@ namespace pyco_script
             core::destroy(&checker->floats);
             core::destroy(&checker->computations);
             core::destroy(&checker->text);
-            core::destroy(&checker->body.names);
-            core::destroy(&checker->body.declared);
-            core::destroy(&checker->body.blocks);
-            core::destroy(&checker->body.loops);
-            core::destroy(&checker->body.fixed_walks);
-            core::destroy(&checker->body.loop_holds);
-            core::destroy(&checker->body.loop_steps);
-            core::destroy(&checker->body.undefined);
-            core::destroy(&checker->body.indexed);
-            core::destroy(&checker->body.declarations);
+            _destroy_body(&checker->body);
+            for (uint32_t depth = 0; depth < checker->inline_bodies.count; depth++)
+            {
+                _destroy_body(checker->inline_bodies.data[depth]);
+                core::free(checker->allocator, checker->inline_bodies.data[depth], sizeof(_body_t), alignof(_body_t));
+            }
+            core::destroy(&checker->inline_bodies);
+            core::destroy(&checker->built_in_values);
             core::destroy(&checker->misplaced);
             core::destroy(&checker->held);
             core::destroy(&checker->held_fields);
@@ -4067,6 +4196,7 @@ namespace pyco_script
                 .computations = {.allocator = allocator},
                 .text = {.bytes = {.allocator = allocator}},
                 .body = {.function = {0},
+                         .parent = nullptr,
                          .names = {.allocator = allocator, .seed = options.map_seed},
                          .declared = {.allocator = allocator},
                          .blocks = {.allocator = allocator},
@@ -4081,7 +4211,11 @@ namespace pyco_script
                          .writing_target = false,
                          .map_insert = false,
                          .indexed = {.allocator = allocator, .seed = options.map_seed},
-                         .declarations = {.allocator = allocator, .seed = options.map_seed}},
+                         .declarations = {.allocator = allocator, .seed = options.map_seed},
+                         .captures = {.allocator = allocator}},
+                .current = nullptr,
+                .inline_bodies = {.allocator = allocator},
+                .built_in_values = {.allocator = allocator, .seed = options.map_seed},
                 .misplaced = {.allocator = allocator},
                 .no_results = {0},
                 .entry = {0},
@@ -4119,6 +4253,7 @@ namespace pyco_script
                 .folded_pairs = 0,
                 .fold_limited = false,
             };
+            checker.current = &checker.body;
             if (!_start(&checker))
             {
                 _finish(&checker);

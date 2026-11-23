@@ -168,7 +168,10 @@ namespace pyco_script
                                                        "quaternion calls", "matrices of three", "matrices of four", "strings calls", "strings parses",
                                                        "vector operations", "vectors held", "nested maps", "maps keyed", "maps listed", "map value references",
                                                        "float conversions", "fixed references", "fixed scalar fills", "scalar inserts", "struct constants",
-                                                       "enum constants", "method chains", "this calls", "float branches", "integer narrowings"};
+                                                       "enum constants", "method chains", "this calls", "float branches", "integer narrowings",
+                                                       "calls through values", "inline captures", "sort keys", "built-in values",
+                                                       "counted captures", "struct captures", "nested inline functions", "write-backs through values",
+                                                       "string sort keys", "fixed sort keys"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -381,7 +384,7 @@ namespace pyco_script
             bool kept;                // false once an allocator refused
         };
 
-        static bool _has(const _state_t *state, uint32_t feature)
+        static bool _has(const _state_t *state, uint64_t feature)
         {
             return (state->program->features & feature) != 0;
         }
@@ -3709,6 +3712,20 @@ namespace pyco_script
         constexpr uint32_t _REACH_MATH = 1u << 4;
         constexpr uint32_t _REACH_NARROW = 1u << 5;
         constexpr uint32_t _REACH_TEXT = 1u << 6;
+        constexpr uint32_t _REACH_FUNCTIONS = 1u << 7;
+        // The function values' parts beyond `r_N_through`'s own (006/01 Q11, AQ400), each drawn on its own where its
+        // features are, so the family's shapes vary: captures of a string parameter, an array local and, with maps, a
+        // map local; a struct local captured and `this` in a method; an inline function inside an inline function,
+        // capturing through both; a scalar `&mutable` parameter in a function type, written back through the value;
+        // and `sort_by` with a string key.
+        constexpr uint32_t _REACH_FN_COUNTED = 1u << 16;
+        constexpr uint32_t _REACH_FN_STRUCT = 1u << 17;
+        constexpr uint32_t _REACH_FN_NESTED = 1u << 18;
+        constexpr uint32_t _REACH_FN_WRITE_BACK = 1u << 19;
+        constexpr uint32_t _REACH_FN_STRING_KEY = 1u << 20;
+        // Set where `r_N_through` writes a fixed array's `sort_by` (AQ416), so the census counts what was written: the
+        // stage's `fixed_sort_by` row, which a `[]T`'s `sort_by` (an array method row) never reaches.
+        constexpr uint32_t _REACH_FN_FIXED_KEY = 1u << 21;
         // `r_N_math(x, y)`'s functions, each once on a `float32` and once on a `float64` (005/11 R3): one of the
         // table's many rows each, they were the census's thinnest drawn as productions, 1 to 4 a seed.
         static const ir::opcode_t _REACH_MATH_OPERATIONS[] = {
@@ -3730,12 +3747,22 @@ namespace pyco_script
             parts |= _has(state, FEATURE_MATH) && _has(state, FEATURE_FLOATS) ? _REACH_MATH : 0;
             parts |= _has(state, FEATURE_OPTIONALS) && _has(state, FEATURE_ARRAYS) ? _REACH_NARROW : 0;
             parts |= _has(state, FEATURE_STRINGS) ? _REACH_TEXT : 0;
+            parts |= _has(state, FEATURE_FUNCTION_VALUES) ? _REACH_FUNCTIONS : 0;
             if (parts == 0)
             {
                 return;
             }
             uint64_t before = state->out.bytes.count;
             uint32_t r = _name(state);
+            if ((parts & _REACH_FUNCTIONS) != 0)
+            {
+                bool strings = _has(state, FEATURE_STRINGS);
+                parts |= strings && _below(state, 2) == 0 ? _REACH_FN_COUNTED : 0;
+                parts |= strings && _has(state, FEATURE_STRUCTS) && _has(state, FEATURE_METHODS) && _below(state, 2) == 0 ? _REACH_FN_STRUCT : 0;
+                parts |= _below(state, 2) == 0 ? _REACH_FN_NESTED : 0;
+                parts |= _below(state, 2) == 0 ? _REACH_FN_WRITE_BACK : 0;
+                parts |= strings && _below(state, 2) == 0 ? _REACH_FN_STRING_KEY : 0;
+            }
             state->reach_number = r;
             state->reach_parts = parts;
             bool constants = (parts & _REACH_VALUES) != 0 && _has(state, FEATURE_CONSTANTS);
@@ -3909,6 +3936,113 @@ namespace pyco_script
                     _write(state, "(127))\n");
                 }
                 _write(state, "    }\n    return total\n}\n\n");
+            }
+            if ((parts & _REACH_FUNCTIONS) != 0)
+            {
+                // Function values (plans/006-abstraction 01): `r_N_apply` calls through its parameter, `r_N_pass`
+                // passes its own on, `r_N_step` is a module function given as one, and `r_N_through` makes an inline
+                // function capturing its locals, sorts by an inline key and by `abs` made a value, each constant drawn.
+                uint32_t keys[3] = {_below(state, 256), _below(state, 256), _below(state, 16)};
+                char drawn[3][16] = {};
+                for (uint32_t at = 0; at < 3; at++)
+                {
+                    snprintf(drawn[at], sizeof(drawn[at]), "%u", keys[at]);
+                }
+                _write_name(state, "r_", r);
+                _write(state, "_apply :: function(value int, change function(int) int) int {\n    return change(value)\n}\n\n");
+                _write_name(state, "r_", r);
+                _write_name(state, "_pass :: function(value int, change function(int) int) int {\n    return r_", r);
+                _write(state, "_apply(value ^ 1, change)\n}\n\n");
+                _write_name(state, "r_", r);
+                _write(state, "_step :: function(value int) int {\n    return value ^ ");
+                _write(state, drawn[0]);
+                _write(state, "\n}\n\n");
+                if ((parts & _REACH_FN_COUNTED) != 0)
+                {
+                    _write_name(state, "r_", r);
+                    _write_name(state, "_kinds :: function(text string, s int) int {\n    items := [s & 7, ", r);
+                    _write(state, drawn[2]);
+                    _write(state, ", 3]\n");
+                    bool maps = _has(state, FEATURE_MAPS);
+                    _write(state, maps ? "    marks := [string: int]{}\n    marks[text] = s & 31\n" : "");
+                    _write_name(state, "    return r_", r);
+                    _write(state, maps ? "_apply(s, function(value int) int { return value ^ text.length() ^ items[1] ^ items.length() ^ (marks[text] ?? 0) })\n}\n\n"
+                                       : "_apply(s, function(value int) int { return value ^ text.length() ^ items[1] ^ items.length() })\n}\n\n");
+                }
+                if ((parts & _REACH_FN_STRUCT) != 0)
+                {
+                    _write_name(state, "r_", r);
+                    _write(state, "_box :: struct { label string, step int }\n\n");
+                    _write_name(state, "r_", r);
+                    _write_name(state, "_box.total :: function(s int) int {\n    return r_", r);
+                    _write(state, "_apply(s, function(value int) int { return value ^ this.step ^ this.label.length() })\n}\n\n");
+                    _write_name(state, "r_", r);
+                    _write_name(state, "_boxed :: function(s int) int {\n    box := r_", r);
+                    _write(state, "_box { .label = \"b{s & 7}\", .step = s & ");
+                    _write(state, drawn[1]);
+                    _write_name(state, " }\n    return r_", r);
+                    _write(state, "_apply(s, function(value int) int { return value ^ box.step ^ box.label.length() }) ^ box.total(s)\n}\n\n");
+                }
+                if ((parts & _REACH_FN_NESTED) != 0)
+                {
+                    _write_name(state, "r_", r);
+                    _write_name(state, "_nested :: function(s int) int {\n    outer := s & 63\n    return r_", r);
+                    _write(state, "_apply(s, function(value int) int {\n        inner := value ^ ");
+                    _write(state, drawn[0]);
+                    _write_name(state, "\n        return r_", r);
+                    _write(state, "_apply(inner, function(deep int) int { return deep ^ outer ^ inner })\n    })\n}\n\n");
+                }
+                if ((parts & _REACH_FN_WRITE_BACK) != 0)
+                {
+                    _write_name(state, "r_", r);
+                    _write(state, "_bump :: function(value int, change function(&mutable int)) int {\n    held := value\n    change(&mutable held)\n    return held\n}\n\n");
+                    _write_name(state, "r_", r);
+                    _write_name(state, "_bumped :: function(s int) int {\n    step := s & 15\n    return r_", r);
+                    _write(state, "_bump(s, function(&mutable slot int) { slot = slot ^ step ^ ");
+                    _write(state, drawn[1]);
+                    _write(state, " })\n}\n\n");
+                }
+                if ((parts & _REACH_FN_STRING_KEY) != 0)
+                {
+                    _write_name(state, "r_", r);
+                    _write(state, "_names :: function(s int) int {\n    names := [\"c{s & 7}\", \"a\", \"b");
+                    _write(state, drawn[2]);
+                    _write(state, "\"]\n    names.sort_by(function(&name string) string { return name })\n    return names[0].length() ^ names[2].length()\n}\n\n");
+                }
+                _write_name(state, "r_", r);
+                _write(state, "_through :: function(s int) int {\n    base := s & 255\n    held := [s & 15, ");
+                _write(state, drawn[2]);
+                _write_name(state, ", base, 9]\n    total := r_", r);
+                _write_name(state, "_apply(s, r_", r);
+                _write_name(state, "_step) ^ r_", r);
+                _write(state, "_pass(base, function(value int) int { return value ^ base ^ ");
+                _write(state, drawn[1]);
+                _write(state, " })\n    held.sort_by(function(value int) int { return value ^ base })\n    held.sort_by(abs)\n");
+                _write_name(state, "    total = total ^ r_", r);
+                _write(state, "_apply(base, abs)\n    for item in held {\n        total = total ^ item\n    }\n");
+                // A fixed array's `sort_by` (AQ416): a `[4]int` written at two indexes read at run time, sorted by the
+                // inline key reading `base` and by `abs`, its first and last elements folded in, so its order counts.
+                _write(state, "    ranks := [4]int{}\n    ranks[s & 3] = base ^ ");
+                _write(state, drawn[0]);
+                _write(state, "\n    ranks[(s >> 2) & 3] = s & 15\n    ranks.sort_by(function(value int) int { return value ^ base })\n"
+                              "    ranks.sort_by(abs)\n    total = total ^ ranks[0] ^ (ranks[3] << 1)\n");
+                state->reach_parts |= _REACH_FN_FIXED_KEY;
+                // Each part drawn, called once with `s`.
+                static const struct
+                {
+                    uint32_t part;
+                    const char *call;
+                } CALLS[] = {{_REACH_FN_COUNTED, "_kinds(\"k{s & 15}\", s)"}, {_REACH_FN_STRUCT, "_boxed(s)"}, {_REACH_FN_NESTED, "_nested(s)"}, {_REACH_FN_WRITE_BACK, "_bumped(s)"}, {_REACH_FN_STRING_KEY, "_names(s)"}};
+                for (uint32_t at = 0; at < PYCO_SCRIPT_COUNT_OF(CALLS); at++)
+                {
+                    if ((parts & CALLS[at].part) != 0)
+                    {
+                        _write_name(state, "    total = total ^ r_", r);
+                        _write(state, CALLS[at].call);
+                        _write(state, "\n");
+                    }
+                }
+                _write(state, "    return total\n}\n\n");
             }
             if ((parts & _REACH_TEXT) != 0)
             {
@@ -6900,7 +7034,7 @@ namespace pyco_script
             }
             uint64_t before = state->out.bytes.count;
             uint32_t parts = state->reach_parts;
-            static const char *const NAMES[7] = {"_maps(", "_floats(", "_fixed(", "_values(", "_math(", "_narrow(", "_text("};
+            static const char *const NAMES[8] = {"_maps(", "_floats(", "_fixed(", "_values(", "_math(", "_narrow(", "_text(", "_through("};
             _write(state, "{\n");
             state->indent++;
             // A store through a bound index where the root's result functions are (AQ245; 005/11 R3: 3 to 4 a seed).
@@ -6921,7 +7055,7 @@ namespace pyco_script
                 _write_name(state, " ^ v_", bounds);
                 _write(state, "[1]\n");
             }
-            for (uint32_t part = 0; part < 7; part++)
+            for (uint32_t part = 0; part < 8; part++)
             {
                 if ((parts & (1u << part)) == 0)
                 {
@@ -6966,6 +7100,27 @@ namespace pyco_script
             if ((parts & _REACH_TEXT) != 0)
             {
                 _count(state, construct_t::strings_parse);
+            }
+            if ((parts & _REACH_FUNCTIONS) != 0)
+            {
+                _count(state, construct_t::function_through);
+                _count(state, construct_t::inline_capture);
+                _count(state, construct_t::sort_key);
+                _count(state, construct_t::built_in_value);
+                static const struct
+                {
+                    uint32_t part;
+                    construct_t construct;
+                } COUNTED[] = {{_REACH_FN_COUNTED, construct_t::capture_counted}, {_REACH_FN_STRUCT, construct_t::capture_struct}, {_REACH_FN_NESTED, construct_t::inline_nested},
+                               {_REACH_FN_WRITE_BACK, construct_t::function_write_back}, {_REACH_FN_STRING_KEY, construct_t::sort_string_key},
+                               {_REACH_FN_FIXED_KEY, construct_t::fixed_sort_key}};
+                for (uint32_t at = 0; at < PYCO_SCRIPT_COUNT_OF(COUNTED); at++)
+                {
+                    if ((parts & COUNTED[at].part) != 0)
+                    {
+                        _count(state, COUNTED[at].construct);
+                    }
+                }
             }
             if ((parts & _REACH_FIXED) != 0)
             {
@@ -8828,7 +8983,7 @@ namespace pyco_script
             *program = {.allocator = allocator, .bytes = {.allocator = allocator}, .files = {.allocator = allocator}, .ranges = {.allocator = allocator}, .pressure = {.allocator = allocator}, .features = options.features, .constructs = {}, .operations = {}, .types = {}, .planted = {}, .float_constants = {}, .most_live = 0, .main_results = {}, .main_result_count = 0, .twins = {.allocator = allocator}, .twin_bytes = {.allocator = allocator}};
             if (program->features == 0)
             {
-                program->features = static_cast<uint32_t>(test::next(random)) & FEATURE_ALL;
+                program->features = test::next(random) & FEATURE_ALL;
             }
             _state_t state = {.random = random,
                               .options = options,

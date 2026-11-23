@@ -185,6 +185,8 @@ namespace pyco_script
             core::destroy(&model->symbols);
             core::destroy(&model->constants);
             core::destroy(&model->members);
+            core::destroy(&model->captures);
+            core::destroy(&model->built_in_values);
             core::destroy(&model->string_bytes);
             for (uint32_t file = 0; file < model->files.count; file++)
             {

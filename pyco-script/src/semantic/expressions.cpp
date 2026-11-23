@@ -327,12 +327,12 @@ namespace pyco_script
             }
         }
 
-        _operand_t _symbol_operand(_checker_t *checker, const _context_t &context, uint32_t node, symbol_t symbol)
+        _operand_t _symbol_operand(_checker_t *checker, const _context_t &context, uint32_t node, symbol_t symbol, type_t expected)
         {
             _record_symbol(context, node, symbol);
             source::range_t range = _range(context, node);
             _use(checker, symbol);
-            if (node != checker->body.path_checked)
+            if (node != checker->current->path_checked)
             {
                 _loop_use(checker, context, node); // a postfix's base is its whole path's, checked at its end
             }
@@ -366,9 +366,12 @@ namespace pyco_script
                 return {.type = resolved.type, .value = resolved.value};
             }
             case symbol_kind_t::function:
+                // A module function's name is a value of its signature (12), which only a parameter keeps: a store of
+                // it is E1103 where it is stored (`_escapes`, plans/006-abstraction 01 R10).
+                return {.type = row.type, .value = {0}};
             case symbol_kind_t::built_in_function:
-                _unsupported(checker, feature_t::function_values, context.file, range);
-                return ERROR_OPERAND;
+                // A built-in is a value only where a function type is expected, which chooses its form (R18, R21).
+                return _built_in_function_value(checker, context, node, symbol, TYPE_NONE, expected);
             case symbol_kind_t::alias:
             case symbol_kind_t::distinct_type:
                 if (row.flags & SYMBOL_ERRONEOUS)
@@ -416,6 +419,16 @@ namespace pyco_script
                     return ERROR_OPERAND;
                 }
                 return (row.flags & SYMBOL_ERRONEOUS) ? ERROR_OPERAND : _operand_t{.type = row.type, .value = {0}};
+            case symbol_kind_t::capture:
+                // An inline function's copy of an enclosing variable (12, plans/006-abstraction 01 R6); a function
+                // value or a span is no capture's, since it would outlive its call (11, E1103, R10, Q4).
+                if (is_signature(&checker->model->types, row.type) || is_span(&checker->model->types, row.type))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e1103, range);
+                    diagnostics::label(checker->diagnostics, range, core::text("captured"));
+                    return ERROR_OPERAND;
+                }
+                return (row.flags & SYMBOL_ERRONEOUS) ? ERROR_OPERAND : _operand_t{.type = row.type, .value = {0}};
             case symbol_kind_t::local_constant:
                 return (row.flags & SYMBOL_ERRONEOUS) ? ERROR_OPERAND : _operand_t{.type = row.type, .value = row.value};
             case symbol_kind_t::label: // in a namespace of its own, which no name reaches
@@ -429,7 +442,7 @@ namespace pyco_script
             return ERROR_OPERAND;
         }
 
-        PYCO_SCRIPT_NOINLINE static _operand_t _name_expression(_checker_t *checker, const _context_t &context, uint32_t node)
+        PYCO_SCRIPT_NOINLINE static _operand_t _name_expression(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected = TYPE_NONE)
         {
             symbol_t symbol = _lookup(checker, context, _name(context, node));
             if (symbol._value == 0)
@@ -442,7 +455,7 @@ namespace pyco_script
             {
                 _use(checker, symbol); // the import's own use, for 05's W1702
             }
-            return _symbol_operand(checker, context, node, meaning);
+            return _symbol_operand(checker, context, node, meaning, expected);
         }
 
         // ---- unary operators ----------------------------------------------------------------------------------------
@@ -1801,6 +1814,8 @@ namespace pyco_script
                     continue;
                 }
                 _operand_t operand = condition ? _expression(checker, context, part, TYPE_NONE) : _arm(checker, context, part, expected);
+                // A function value is never chosen by an expression (U2, R20): E1103 at the arm that gives one.
+                PYCO_SCRIPT_UNUSED(!condition && _escapes(checker, context, part, &operand, "chosen by an expression"));
                 core::at(&parts, index) = operand;
                 optional = !condition && same(optional, TYPE_NONE) && is_optional(&checker->model->types, operand.type) ? operand.type : optional;
                 if (same(operand.type, TYPE_ERROR))
@@ -1975,6 +1990,132 @@ namespace pyco_script
             return span;
         }
 
+        // A function type (12, plans/006-abstraction 01 R19): its parameters' types and modes and its result, interned
+        // as a signature, so two writings of it are one type. Each of its parameters' types is a parameter's own, so a
+        // span or a function type may stand there; its result is no parameter's. Written only as a parameter's own
+        // type, as a span's is; anywhere else, inside another type included, it escapes (E1103 at it), its parts still
+        // resolved.
+        static type_t _function_type(_checker_t *checker, const _context_t &context, uint32_t node, bool parameter)
+        {
+            uint32_t count = syntax::child_count(context.tree, node);
+            uint32_t results = count > 0 && _kind(context, syntax::child(context.tree, node, count - 1)) == syntax::node_kind_t::results ? syntax::child(context.tree, node, count - 1) : 0;
+            uint32_t parameters = results != 0 ? count - 1 : count;
+            core::array_t<type_t> types = {.allocator = checker->allocator};
+            core::array_t<parameter_mode_t> modes = {.allocator = checker->allocator};
+            bool erroneous = false;
+            for (uint32_t index = 0; index < parameters; index++)
+            {
+                uint32_t entry = syntax::child(context.tree, node, index);
+                uint32_t typed = entry;
+                parameter_mode_t mode = parameter_mode_t::value;
+                if (_kind(context, entry) == syntax::node_kind_t::parameter_type)
+                {
+                    uint8_t flags = _node(context, entry).flags;
+                    mode = (flags & syntax::NODE_MUTABLE) ? parameter_mode_t::mutable_reference : parameter_mode_t::reference;
+                    typed = syntax::child(context.tree, entry, 0);
+                }
+                checker->span_parameter = true;
+                type_t type = _resolve_type(checker, context, typed);
+                checker->span_parameter = false;
+                // A span by value is E1102, as a parameter's is (11).
+                if (is_span(&checker->model->types, type) && mode == parameter_mode_t::value)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e1102, _range(context, typed));
+                    type = TYPE_ERROR;
+                }
+                // A function type's parameter of a function type is passed by value alone (R25).
+                type = _function_by_reference(checker, context, type, mode, _node(context, typed).first_token) ? TYPE_ERROR : type;
+                erroneous = erroneous || same(type, TYPE_ERROR);
+                if (!core::push(&types, type) || !core::push(&modes, mode))
+                {
+                    _refused(checker);
+                }
+            }
+            type_t result = TYPE_ERROR;
+            uint32_t result_count = results != 0 ? syntax::child_count(context.tree, results) : 0;
+            if (result_count == 1)
+            {
+                result = _resolve_type(checker, context, syntax::child(context.tree, results, 0));
+            }
+            else
+            {
+                core::array_t<type_t> listed = {.allocator = checker->allocator};
+                for (uint32_t index = 0; index < result_count; index++)
+                {
+                    if (!core::push(&listed, _resolve_type(checker, context, syntax::child(context.tree, results, index))))
+                    {
+                        _refused(checker);
+                    }
+                }
+                // A refused push leaves the lists short, which no type is made of (AQ32's class).
+                if (!checker->refused && !intern_results(&checker->model->types, {.data = listed.data, .count = listed.count}, &result))
+                {
+                    _refused(checker);
+                }
+                core::destroy(&listed);
+            }
+            erroneous = erroneous || same(result, TYPE_ERROR);
+            type_t signature = TYPE_ERROR;
+            if (!erroneous && !checker->refused && !intern_signature(&checker->model->types, {.data = types.data, .count = types.count}, {.data = modes.data, .count = modes.count}, result, &signature))
+            {
+                _refused(checker);
+            }
+            core::destroy(&types);
+            core::destroy(&modes);
+            if (!parameter)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e1103, _range(context, node));
+                diagnostics::label(checker->diagnostics, _range(context, node), core::text("a function type is written only as a parameter's own type"));
+                return TYPE_ERROR;
+            }
+            return signature;
+        }
+
+        // An inline function (12, plans/006-abstraction 01 R6 to R9): written only where a function type is expected,
+        // an argument of a parameter of one (U2, R20: anywhere else E1103 at it). Its signature is the one it writes,
+        // which its parameter's type is held to as any argument's is (E0506 at the call). Its body is checked as a
+        // function's in a body of its own, the enclosing one waiting as it was (R8), and its captures are the enclosing
+        // variables it reads, in the order of their first use (R6).
+        _operand_t _inline_function(_checker_t *checker, const _context_t &context, uint32_t node, bool function_expected)
+        {
+            source::range_t range = _range(context, node);
+            if (!function_expected)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e1103, range);
+                diagnostics::label(checker->diagnostics, range, core::text("an inline function stands only as an argument of a function type"));
+                return ERROR_OPERAND;
+            }
+            const symbol_row_t &enclosing = _row(checker, checker->current->function);
+            symbol_t function = _add_symbol(checker, {.kind = symbol_kind_t::function, .name = enclosing.name, .module = context.module, .file = context.file, .node = node, .name_node = node, .type = TYPE_ERROR,
+                                                       .flags = SYMBOL_INLINE, .target = checker->current->function});
+            if (function._value == 0)
+            {
+                _refused(checker);
+                return ERROR_OPERAND;
+            }
+            _record_symbol(context, node, function);
+            _use(checker, function); // its enclosing definition's, so what it uses is reached from there (W0203)
+            core::array_t<symbol_t> parameters = {.allocator = checker->allocator};
+            core::array_t<type_t> types = {.allocator = checker->allocator};
+            core::array_t<parameter_mode_t> modes = {.allocator = checker->allocator};
+            _signature(checker, function, &parameters, &types, &modes);
+            // A parameter's type in error (E1102, E1203, ...) was reported at it: the value is in error, so no E0506
+            // follows at the argument, and the body is still checked for its own errors.
+            bool erroneous = false;
+            for (uint32_t index = 0; index < types.count; index++)
+            {
+                erroneous = erroneous || same(types.data[index], TYPE_ERROR);
+            }
+            core::destroy(&types);
+            core::destroy(&modes);
+            if (!checker->refused && !same(_row(checker, function).type, TYPE_ERROR))
+            {
+                _check_inline_body(checker, context, function, {.data = parameters.data, .count = parameters.count});
+            }
+            core::destroy(&parameters);
+            return erroneous ? ERROR_OPERAND : _operand_t{.type = _row(checker, function).type, .value = {0}};
+        }
+
         type_t _resolve_type(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             type_t type = TYPE_ERROR;
@@ -2053,7 +2194,13 @@ namespace pyco_script
                 type = _result_type(checker, context, node);
                 break;
             case syntax::node_kind_t::function_type:
-                _unsupported(checker, (_node(context, node).flags & syntax::NODE_ASYNC) ? feature_t::coroutines : feature_t::function_values, context.file, range);
+                // An async function type is E2311 (23), no value of this version; any other, its signature (12).
+                if (_node(context, node).flags & syntax::NODE_ASYNC)
+                {
+                    _unsupported(checker, feature_t::coroutines, context.file, range);
+                    break;
+                }
+                type = _function_type(checker, context, node, span_parameter);
                 break;
             case syntax::node_kind_t::task_type:
                 _unsupported(checker, feature_t::coroutines, context.file, range);
@@ -2136,6 +2283,14 @@ namespace pyco_script
             default:
                 _not_a_type(checker, context, node, true);
                 break;
+            }
+            // An alias of a function type (16) is one only where a function type can be written (R19): a parameter's
+            // own type; anywhere else E1103 at the name, as at the type itself.
+            if (_kind(context, node) != syntax::node_kind_t::function_type && !span_parameter && is_signature(&checker->model->types, type))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e1103, range);
+                diagnostics::label(checker->diagnostics, range, core::text("an alias of a function type is written only as a parameter's own type"));
+                type = TYPE_ERROR;
             }
             _record(context, node, type, {0});
             return type;
@@ -2592,13 +2747,16 @@ namespace pyco_script
         // take one, `float` beside a float constant and `int` otherwise (R23); each element takes it, one that can't is
         // E0903 at it. `[]` is E0912, its fix `[]T{}` where the context gives `T`.
         // A literal of constants is a constant, the program's (18, W5).
-        bool _escapes(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t *operand)
+        // E1103 by one routine (plans/006-abstraction 01 R10): a span's or a function value's store, its label naming
+        // the escape, `escape` ("stored in a variable", "returned", ...).
+        bool _escapes(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t *operand, const char *escape)
         {
-            if (!is_span(&checker->model->types, operand->type))
+            if (!is_span(&checker->model->types, operand->type) && !is_signature(&checker->model->types, operand->type))
             {
                 return false;
             }
             diagnostics::report(checker->diagnostics, code_t::e1103, _range(context, node));
+            diagnostics::label(checker->diagnostics, _range(context, node), core::text(escape));
             *operand = ERROR_OPERAND;
             return true;
         }
@@ -2633,7 +2791,7 @@ namespace pyco_script
             for (uint32_t index = 0; index < count; index++)
             {
                 _operand_t operand = _expression(checker, context, syntax::child(context.tree, node, index), element);
-                PYCO_SCRIPT_UNUSED(_escapes(checker, context, syntax::child(context.tree, node, index), &operand));
+                PYCO_SCRIPT_UNUSED(_escapes(checker, context, syntax::child(context.tree, node, index), &operand, "stored in an element"));
                 failed = failed || same(operand.type, TYPE_ERROR);
                 if (!core::push(&operands, operand))
                 {
@@ -2899,8 +3057,8 @@ namespace pyco_script
                 uint32_t entry = syntax::child(context.tree, node, index);
                 _operand_t written_key = _expression(checker, context, syntax::child(context.tree, entry, 0), key);
                 _operand_t written_value = _expression(checker, context, syntax::child(context.tree, entry, 1), value);
-                PYCO_SCRIPT_UNUSED(_escapes(checker, context, syntax::child(context.tree, entry, 0), &written_key));
-                PYCO_SCRIPT_UNUSED(_escapes(checker, context, syntax::child(context.tree, entry, 1), &written_value));
+                PYCO_SCRIPT_UNUSED(_escapes(checker, context, syntax::child(context.tree, entry, 0), &written_key, "stored in an element"));
+                PYCO_SCRIPT_UNUSED(_escapes(checker, context, syntax::child(context.tree, entry, 1), &written_value, "stored in an element"));
                 failed = failed || same(written_key.type, TYPE_ERROR) || same(written_value.type, TYPE_ERROR);
                 kept = core::push(&keys, written_key) && core::push(&values, written_value);
             }
@@ -3022,9 +3180,7 @@ namespace pyco_script
                 }
                 return _struct_literal(checker, context, node);
             }
-            case syntax::node_kind_t::inline_function:
-                _unsupported(checker, feature_t::function_values, context.file, range);
-                break;
+
             case syntax::node_kind_t::await:
             case syntax::node_kind_t::start:
                 _unsupported(checker, feature_t::coroutines, context.file, range);
@@ -3048,9 +3204,18 @@ namespace pyco_script
                     diagnostics::edit(checker->diagnostics, {.start = range.end, .end = range.end}, core::text("{}"));
                 }
                 return ERROR_OPERAND;
+            case syntax::node_kind_t::function_type:
+                // `step := function(int) int`: a function type where a value goes is E0607, with no fix, since a
+                // function type has no value to write (plans/006-abstraction 01 Q12). Its parts are resolved as a
+                // parameter's, so R19's E1103 does not stand beside it; an async one is E2311 alone.
+                checker->span_parameter = true;
+                if (!same(_resolve_type(checker, context, node), TYPE_ERROR))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0607, range);
+                }
+                return ERROR_OPERAND;
             case syntax::node_kind_t::map_type:
             case syntax::node_kind_t::result_type:
-            case syntax::node_kind_t::function_type:
             case syntax::node_kind_t::task_type:
                 // A type's form where a value goes, `[string: int]`, is 06's E0607, M4's: unsupported by its form's
                 // feature, as where a type goes, so `[string: int]` is maps'. A result type there, `values[ready or
@@ -3323,6 +3488,13 @@ namespace pyco_script
                 break;
             case syntax::node_kind_t::try_expression:
                 result = _one_value(checker, context, node, _try(checker, context, node));
+                break;
+            case syntax::node_kind_t::inline_function:
+                result = _inline_function(checker, context, node, is_signature(&checker->model->types, expected));
+                break;
+            case syntax::node_kind_t::name:
+                // A built-in's name takes its form from a function type expected there (R18).
+                result = _name_expression(checker, context, node, expected);
                 break;
             default:
                 result = _other_expression(checker, context, node);

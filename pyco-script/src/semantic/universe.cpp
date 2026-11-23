@@ -170,6 +170,29 @@ namespace pyco_script
             return true;
         }
 
+        core::string_view_t built_in_name(built_in_t built_in)
+        {
+            for (const _universe_row_t &row : UNIVERSE)
+            {
+                if (row.built_in == built_in && row.kind == symbol_kind_t::built_in_function)
+                {
+                    return core::text(row.spelling);
+                }
+            }
+            for (const _math_row_t &row : MATH)
+            {
+                if (row.built_in == built_in && built_in != built_in_t::none)
+                {
+                    return core::text(row.spelling);
+                }
+            }
+            if (is_strings_function(built_in))
+            {
+                return core::text(STRINGS[static_cast<uint32_t>(built_in) - static_cast<uint32_t>(built_in_t::strings_parse_int)]);
+            }
+            return {};
+        }
+
         bool _build_universe(_checker_t *checker)
         {
             checker->universe.allocator = checker->allocator;

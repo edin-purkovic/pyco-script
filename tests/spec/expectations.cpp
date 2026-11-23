@@ -90,7 +90,9 @@ namespace pyco_script
         // 005/06-1, 09's E0903, E0907, E0910, E0911 and E0912 and 10's E1005; from 005/06-2, E0908 (R13); from
         // 005/06-2b, the fixed arrays' E0901, E0902 and E0913 (R2, R8, R34); from 005/06-3, the reference loops' E0909,
         // E0915 (AQ210) and E1101 (R4); from 005/07-1, the maps' E0904 to E0906; from 005/07-2, R20's E0916; from
-        // 005/07-3, the spans' E1102, E1103, E1405 and E1406 (R11); from 005/08-1, 15's E1501 to E1504 (R3, R5).
+        // 005/07-3, the spans' E1102, E1103, E1405 and E1406 (R11); from 005/08-1, 15's E1501 to E1504 (R3, R5); from
+        // 006/01-2, 12's E1201 and E1202 and 10's E1004 (plans/006-abstraction 01 R9, R11); from 006/01-2b, 12's E1203
+        // (R25).
         static bool _checker_reports(code_t code)
         {
             if (_within(code, code_t::e0201, code_t::e0213) || _within(code, code_t::e0301, code_t::e0310) || _within(code, code_t::e0315, code_t::e0318) || _within(code, code_t::e0401, code_t::e0409) ||
@@ -196,6 +198,10 @@ namespace pyco_script
             case code_t::e1502:
             case code_t::e1503:
             case code_t::e1504:
+            case code_t::e1004:
+            case code_t::e1201:
+            case code_t::e1202:
+            case code_t::e1203:
                 return true;
             default:
                 return false;
@@ -448,7 +454,7 @@ namespace pyco_script
             // example may expect (005/06-2c).
             kept = kept && !(ran == vm::ran_t::trapped && machine.trap == bytecode::trap_t::out_of_memory && (core::past_limit(&run) > 0 || core::refused_count(&run) > 0));
             compiled->vm_trap = ran == vm::ran_t::trapped ? machine.trap : bytecode::trap_t::none;
-            compiled->vm_range = machine.trap_range;
+            compiled->vm_range = ran == vm::ran_t::trapped ? vm::trap_place(&machine).range : machine.trap_range; // reported where it has a source (006/01 R24)
             // Its message, copied out before the context's next run frees it (005/05 R28).
             compiled->vm_has_message = ran == vm::ran_t::trapped && machine.has_message;
             kept = kept && (!compiled->vm_has_message || core::resize(&compiled->vm_message, machine.message_length));

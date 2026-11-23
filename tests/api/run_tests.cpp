@@ -33,6 +33,7 @@ static const test::case_t CASES[] = {
     {"an_arena_caps_a_runs_strings", an_arena_caps_a_runs_strings},
     {"an_arena_keeps_the_allocator_contract", an_arena_keeps_the_allocator_contract},
     {"a_trap_after_multibyte_characters_renders_the_diagnostics_column", a_trap_after_multibyte_characters_renders_the_diagnostics_column},
+    {"a_trap_inside_a_built_in_value_is_its_callers", a_trap_inside_a_built_in_value_is_its_callers},
     {"a_trap_in_a_second_file_names_it_and_its_functions_stay_hidden", a_trap_in_a_second_file_names_it_and_its_functions_stay_hidden},
     {"an_interrupt_from_another_thread_stops_a_run", an_interrupt_from_another_thread_stops_a_run},
     {"limits_change_between_entries", limits_change_between_entries},

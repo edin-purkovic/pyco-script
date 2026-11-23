@@ -11,6 +11,10 @@
 # - **_execute starts on a 64-byte boundary** (AQ340): its address in the object is 0 mod 64 and its section's alignment
 #   at least 64, so the link keeps it; `--linked <binary>` holds the same of the symbol in a linked runner. Where the
 #   link put it moved every handler's alignment at 10-2 with no handler's instruction changed.
+# - **the helpers the call and return rows call start on 64-byte boundaries** (006-01-2c): `_release_counted`,
+#   `_count_record` and `_walk_counts`, as vm.cpp's object is built (`-falign-functions=64`), in the object and in a
+#   linked runner. 2b's window found calls_16 10% slower by `_release_counted`'s start alone (8 to 52 mod 64, the same
+#   instructions).
 # It prints a third figure and fails on none: the dispatches that load the next word through a copy of pc (AQ195), the
 # register allocator's choice, which costs mandelbrot 13% and which no source line was found to move.
 # It reads the object's disassembly (llvm-objdump) and the `_PRIMARY` table's words, the handlers' offsets in
@@ -35,9 +39,11 @@ import sys
 import tempfile
 
 # The formats whose body is a `goto` into shared code (vm.cpp's PYCO_SCRIPT_VM_BODY_* of one line).
-EXEMPT_FORMATS = {"switch_table", "call", "call_function", "return_values", "trap"}
+EXEMPT_FORMATS = {"switch_table", "call", "return_values", "trap"}
 # _execute's start (vm.cpp's PYCO_SCRIPT_VM_EXECUTE_ALIGNED, AQ340): a cache line.
 EXECUTE_ALIGNMENT = 64
+# The out-of-line helpers whose place moved a kernel (006-01-2c), each held to EXECUTE_ALIGNMENT.
+HELPERS = ("_release_counted", "_count_record", "_walk_counts")
 
 
 def _run(arguments):
@@ -110,6 +116,27 @@ def alignment(start, section, linked):
         problems.append("the linked binary holds no _execute, so its start was not checked (AQ340)")
     elif linked is not None and linked % EXECUTE_ALIGNMENT:
         problems.append(f"_execute starts at 0x{linked:x} in the linked binary, {linked % EXECUTE_ALIGNMENT} past a {EXECUTE_ALIGNMENT}-byte boundary (AQ340)")
+    return problems
+
+
+def helper_starts(path):
+    """Each helper's start, its internal-linkage symbol's address in the object or binary, or None when absent."""
+    names = _run(["xcrun", "llvm-nm", path])
+    starts = {}
+    for name in HELPERS:
+        match = re.search(rf"^([0-9a-f]+) t \S*vmL\d+{name}E\S*$", names, re.M)
+        starts[name] = int(match.group(1), 16) if match else None
+    return starts
+
+
+def helper_alignment(starts):
+    """The violations of the helpers' alignment, as lines: one absent, or one off a 64-byte boundary."""
+    problems = []
+    for name, start in starts.items():
+        if start is None:
+            problems.append(f"{name} is not there, so its start was not checked (006-01-2c)")
+        elif start % EXECUTE_ALIGNMENT:
+            problems.append(f"{name} starts at 0x{start:x}, {start % EXECUTE_ALIGNMENT} past a {EXECUTE_ALIGNMENT}-byte boundary (006-01-2c)")
     return problems
 
 
@@ -276,6 +303,10 @@ def _alignment_test():
     held = not alignment(0x5c0, 64, 0x10004bac0) and not alignment(0x5c0, 128, None)
     for shape in ((0x594, 64, 0x10004bac0), (0x5c0, 4, 0x10004bac0), (0x5c0, 64, 0x10004bae8), (0x5c0, 64, "absent")):
         held = held and len(alignment(*shape)) == 1
+    # The helpers: all three on 64 held; one at 8 mod 64 (2b's _release_counted, 0x10005e534 is 52) or absent refused.
+    held = held and not helper_alignment({name: 0x40 * (index + 1) for index, name in enumerate(HELPERS)})
+    for planted in ({HELPERS[0]: 0x10005e534, HELPERS[1]: 0x40, HELPERS[2]: 0x80}, {HELPERS[0]: 0x40, HELPERS[1]: None, HELPERS[2]: 0x80}):
+        held = held and len(helper_alignment(planted)) == 1
     return held
 
 
@@ -324,7 +355,7 @@ def main(arguments):
             print(f"dispatch_check: {arguments[1]} is no Mach-O arm64 binary, so nothing was checked: FAILED")
             return 1
         start = _linked_start(arguments[1])
-        problems = alignment(None, None, "absent" if start is None else start)
+        problems = alignment(None, None, "absent" if start is None else start) + helper_alignment(helper_starts(arguments[1]))
         for problem in problems:
             print(f"dispatch_check: {problem}")
         print(f"dispatch_check: _execute in {os.path.basename(arguments[1])} at {'none' if start is None else hex(start)}: "
@@ -348,6 +379,7 @@ def main(arguments):
     problems = check(found, exempt)
     _code_found, start = _code(path)
     problems += alignment(start, _section_alignment(path, start), None)
+    problems += helper_alignment(helper_starts(path))
     checked = sum(1 for name in found if name and name not in exempt)
     loads, copied = copied_dispatches(path)
     if bounds and copied > bounds[0]:

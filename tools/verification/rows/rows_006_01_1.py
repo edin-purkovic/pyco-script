@@ -97,8 +97,8 @@ row("EVR1 the evaluator writing the captures one register early (R1)", 'tests/ev
     '            registers[instruction.a + instruction.b - 1] = captures;\n            shadows[instruction.a + instruction.b - 1] = captures != 0 ? _READ_ONLY : 0;\n', suite_name='vm')
 
 # ---- the saved format's version (R4), caught by the block corpus at 14 -------------------------------------------------
-row("FMR1 the version left at 13 (R4: the corpus remade at 14 refused)", 'pyco-script/src/bytecode/block.h',
-    '        constexpr uint32_t _VERSION = 14;\n', '        constexpr uint32_t _VERSION = 13;\n', suite_name='spec')
+row("FMR1 the version left at 14 (R4: the corpus at 15 refused)", 'pyco-script/src/bytecode/block.h',
+    '        constexpr uint32_t _VERSION = 15;\n', '        constexpr uint32_t _VERSION = 14;\n', suite_name='spec')
 row("FVR13 a value called with no make in its block (R5: function_unmade off)", BV,
     '                return _rejected(verifier, _function_slot(verifier, record, passed) ? rule_t::function_unmade : rule_t::span_unmade, index, at);\n',
     '                return _function_slot(verifier, record, passed) ? true : _rejected(verifier, rule_t::span_unmade, index, at);\n', suite_name='bytecode')

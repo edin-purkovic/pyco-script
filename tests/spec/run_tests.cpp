@@ -400,6 +400,7 @@ static const test::case_t CASES[] = {
     {"ir_survives_mutated_programs", ir_survives_mutated_programs},
     {"bytecode_survives_mutated_programs", bytecode_survives_mutated_programs},
     {"a_constant_byte_is_placed_by_its_stored_form", a_constant_byte_is_placed_by_its_stored_form},
+    {"a_rename_keeps_a_call_through_a_value_valid", a_rename_keeps_a_call_through_a_value_valid},
     {"sources_fuzzed_by_coverage", sources_fuzzed_by_coverage},
     {"a_cost_shape_reaching_no_run_is_caught", a_cost_shape_reaching_no_run_is_caught},
     {"the_source_budget_falls_with_size", the_source_budget_falls_with_size},

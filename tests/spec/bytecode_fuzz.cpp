@@ -2872,9 +2872,11 @@ static bool _is_field(format_t format)
     return format == format_t::memory_field;
 }
 
+// A call's row, direct or through a function value (006/01 R1): its window at `a`, every register from it on
+// clobbered by the call.
 static bool _is_call(format_t format)
 {
-    return format == format_t::call;
+    return format == format_t::call || format == format_t::call_function;
 }
 
 // A trap's row, a message's too (005/05 R28), so trap_code is met on both.
@@ -3017,7 +3019,7 @@ static bool _clobbered_read(const bytecode::program_t *program, uint8_t *block, 
                     written = written || registers.writes[write] == moved;
                 }
                 format_t format = bytecode::opcode_info(read.opcode).format;
-                if (written || _ends_flow(format) || format == format_t::call)
+                if (written || _ends_flow(format) || _is_call(format))
                 {
                     break;
                 }
@@ -3303,7 +3305,7 @@ static bool _rename_register(const bytecode::program_t *program, uint8_t *block,
             uint32_t words = 0;
             PYCO_SCRIPT_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[index], &instruction, &words));
             format_t format = bytecode::opcode_info(instruction.opcode).format;
-            below = format == format_t::call && instruction.a < below ? instruction.a : below;
+            below = _is_call(format) && instruction.a < below ? instruction.a : below;
             bytecode::registers_t registers = {};
             bytecode::registers_of(instruction, &registers);
             uint32_t namings[bytecode::FRAME_REGISTERS_MAXIMUM] = {};
@@ -5147,6 +5149,145 @@ void a_constant_byte_is_placed_by_its_stored_form(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, planted > 0);
     spec::destroy(&compiled);
     spec::destroy(&specification);
+}
+
+// `draws` renames of `program`'s registers, each a mutant that must be accepted and keep the mutation's own contract,
+// whatever the verifier says: both registers below every call's window in the function renamed, a call through a
+// value's included. The renames made are added to `*renamed`.
+static void _renames_hold(test::context_t *context, const bytecode::program_t *program, test::random_t *random, uint32_t draws, const char *label, uint32_t *renamed)
+{
+    for (uint32_t draw = 0; draw < draws; draw++)
+    {
+        _copy_t mutant = {};
+        _change_t change = {};
+        PYCO_SCRIPT_REQUIRE(context, _copy(program->block, program->size, 0, &mutant));
+        if (!_rename_register(program, mutant.allocation, random, &change))
+        {
+            _free_copy(&mutant);
+            continue;
+        }
+        bytecode::rejection_t rejection = {};
+        bool accepted = bytecode::verify(nullptr, &mutant.program, &rejection) == bytecode::verified_t::accepted;
+        if (!accepted)
+        {
+            core::string_view_t rule = bytecode::rule_name(rejection.rule);
+            printf("a rename at byte %u, r%u to r%u, %s, rejected by %.*s\n", change.offset, static_cast<uint32_t>(change.before), static_cast<uint32_t>(change.after), label, static_cast<int>(rule.length), rule.data);
+        }
+        PYCO_SCRIPT_CHECK(context, accepted);
+        for (uint32_t function = 0; function < bytecode::function_count(program); function++)
+        {
+            bytecode::function_t shown = bytecode::function(program, function);
+            uint32_t start = static_cast<uint32_t>(reinterpret_cast<const uint8_t *>(shown.code.data) - program->block);
+            core::array_t<uint32_t> offsets = {.allocator = HEAP};
+            if (change.offset >= start && change.offset < start + 4 * shown.code.count && _offsets(shown, &offsets))
+            {
+                uint32_t below = shown.frame_size;
+                for (uint32_t index = 0; index < offsets.count; index++)
+                {
+                    bytecode::instruction_t instruction = {};
+                    uint32_t words = 0;
+                    PYCO_SCRIPT_UNUSED(bytecode::decode(shown.code.data, shown.code.count, offsets.data[index], &instruction, &words));
+                    bytecode::format_t format = bytecode::opcode_info(instruction.opcode).format;
+                    bool call = format == bytecode::format_t::call || format == bytecode::format_t::call_function;
+                    below = call && instruction.a < below ? instruction.a : below;
+                }
+                if (!(change.before < below && change.after < below))
+                {
+                    printf("a rename at byte %u, r%u to r%u, %s, past a call's window at r%u\n", change.offset, static_cast<uint32_t>(change.before), static_cast<uint32_t>(change.after), label, below);
+                }
+                PYCO_SCRIPT_CHECK(context, change.before < below && change.after < below);
+            }
+            core::destroy(&offsets);
+        }
+        (*renamed)++;
+        _free_copy(&mutant);
+    }
+}
+
+void a_rename_keeps_a_call_through_a_value_valid(test::context_t *context)
+{
+    // AQ391: a register renamed over a function is below every call's window, a call through a value's included,
+    // whose captures' register a + b the call writes: so every rename of a program that makes and calls function
+    // values, at O0 and optimized as the corpus holds it (09's `sort_by` example met the rename optimized), keeps the
+    // program valid and the mutation's own contract, drawn by the suite's seed. AQ395: no compiled program has a free
+    // register above a call through a value's window, so a hand-built block holds two: `apply`'s r4 and r5 above
+    // `call_function`'s window at r2, and `main` an exchange of its own; a rename taking only `call` for a call
+    // exchanges r4 and r5 within a few draws, past the window.
+    static const char PROGRAM[] = "player :: struct { name string, score int }\n\nby_score :: function(entry player) int {\n    return entry.score\n}\n\n"
+                                  "apply :: function(value int, change function(int) int) int {\n    a := value ^ 3\n    b := a + 1\n    c := b * 2\n    d := c ^ a\n"
+                                  "    return change(a + b) + change(c + d) + a + b + c + d\n}\n\n"
+                                  "main :: function() int {\n    players := [player { .name = \"ana\", .score = 3 }, player { .name = \"bo\", .score = 1 }, player { .name = \"cy\", .score = 3 }]\n"
+                                  "    players.sort_by(by_score)\n    total := 0\n    for entry in players {\n        total = total * 7 + entry.score\n    }\n"
+                                  "    base := total & 15\n    keep := base * 2\n    first := apply(keep, function(value int) int { return value + base })\n"
+                                  "    second := apply(first, function(value int) int { return value ^ keep })\n    return total + first + second\n}\n";
+    spec::specification_t specification = {};
+    PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification));
+    core::string_view_t own = core::text(PROGRAM);
+    uint32_t example = specification.examples.count;
+    PYCO_SCRIPT_REQUIRE(context, _add_own(&specification, &own, 1));
+    spec::compiled_t compiled = {.allocator = context->allocator};
+    PYCO_SCRIPT_REQUIRE(context, spec::compile(&specification, example, &compiled) && bytecode::program(&compiled.bytecode)->block != nullptr && compiled.internal.bytes.count == 0);
+    diagnostics::list_t list = {.allocator = context->allocator};
+    core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+    bytecode::verified_program_t levels[2] = {compiled.bytecode, {}};
+    compiled.bytecode = {};
+    PYCO_SCRIPT_REQUIRE(context, codegen::generate(context->allocator, &compiled.ir, &compiled.registry, &list, &levels[1], &message,
+                                                   {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0, .map_seed = 0,
+                                                    .unoptimized = {.data = compiled.plain.data, .count = compiled.plain_count == compiled.ir.functions.count ? compiled.plain_count : 0}}) == codegen::generated_t::generated);
+    test::random_t random = {.state = test::seed(context)};
+    uint32_t renamed = 0;
+    _renames_hold(context, bytecode::program(&levels[0]), &random, 400, "at O0", &renamed);
+    _renames_hold(context, bytecode::program(&levels[1]), &random, 400, "optimized", &renamed);
+    printf("pyco-script-spec-tests: %u renames of a program calling through function values, each accepted\n", renamed);
+    PYCO_SCRIPT_CHECK(context, renamed > 0);
+    bytecode::destroy(&levels[0]);
+    bytecode::destroy(&levels[1]);
+    core::destroy(&message.bytes);
+    diagnostics::destroy(&list);
+    spec::destroy(&compiled);
+    spec::destroy(&specification);
+
+    // The hand-built block: record 0 a function value of signature 0, `function(int32) int32`; main(): r1 = 5, r2 = 6,
+    // r0 = r1 + r2, its r1 and r2 free to exchange; apply(v, &f): r4 = 7, r5 = 1, r4 += r5, r2 = v + r4, r2 = f(r2),
+    // the call's window at r2 and its captures' register r3, r4 and r5 named and free above it, the frame exact (6).
+    using bytecode::opcode_t;
+    using bytecode::type_t;
+    const type_t one_int[] = {type_t::int32};
+    const type_t int_and_address[] = {type_t::int32, type_t::address};
+    const bytecode::parameter_mode_t value[] = {bytecode::parameter_mode_t::value};
+    const bytecode::parameter_mode_t value_and_read[] = {bytecode::parameter_mode_t::value, bytecode::parameter_mode_t::reference};
+    const hand_record_t records[] = {{{}, bytecode::record_kind_t::function, 0}};
+    const bytecode::signature_t signatures[] = {{.parameters = {one_int, 1}, .modes = {value, 1}, .results = {one_int, 1}, .write_back_count = 0, .slots = {}}};
+    const hand_memory_t memory = {.records = {records, 1}, .constants = {}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {}, .maps = {}, .signatures = {signatures, 1}};
+    constexpr uint8_t INT32 = static_cast<uint8_t>(type_t::int32);
+    const instruction_t main_code[] = {{.opcode = opcode_t::load_immediate, .a = 1, .b = INT32, .c = 0, .d = 0, .word = 5}, {.opcode = opcode_t::load_immediate, .a = 2, .b = INT32, .c = 0, .d = 0, .word = 6},
+                                       {.opcode = opcode_t::add_int32, .a = 0, .b = 1, .c = 2, .d = 0, .word = 0}, {.opcode = opcode_t::return_values, .a = 0, .b = 1, .c = 0, .d = 0, .word = 0}};
+    const instruction_t apply_code[] = {{.opcode = opcode_t::load_immediate, .a = 4, .b = INT32, .c = 0, .d = 0, .word = 7}, {.opcode = opcode_t::load_immediate, .a = 5, .b = INT32, .c = 0, .d = 0, .word = 1},
+                                        {.opcode = opcode_t::add_int32, .a = 4, .b = 4, .c = 5, .d = 0, .word = 0},           {.opcode = opcode_t::add_int32, .a = 2, .b = 0, .c = 4, .d = 0, .word = 0},
+                                        {.opcode = opcode_t::call_function, .a = 2, .b = 1, .c = 1, .d = 1, .word = 0 << 8}, {.opcode = opcode_t::return_values, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0}};
+    const bytecode::slot_t apply_slots[] = {{bytecode::slot_kind_t::parameter, 0, 0}};
+    const hand_function_t functions[] = {
+        {.name = "main", .parameters = {}, .results = {one_int, 1}, .write_back_count = 0, .frame_size = 3, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+         .code = {main_code, 4}, .name_range = {}, .modes = {}, .slots = {}, .memory_size = 0, .counted_first = 0, .counted_count = 0},
+        {.name = "apply", .parameters = {int_and_address, 2}, .results = {one_int, 1}, .write_back_count = 0, .frame_size = 6, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+         .code = {apply_code, 6}, .name_range = {}, .modes = {value_and_read, 2}, .slots = {apply_slots, 1}, .memory_size = 0, .counted_first = 0, .counted_count = 0},
+    };
+    bytecode::program_t built = {};
+    PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, functions, PYCO_SCRIPT_COUNT_OF(functions), false, &built, &memory));
+    bytecode::rejection_t rejection = {};
+    if (bytecode::verify(nullptr, &built, &rejection) != bytecode::verified_t::accepted)
+    {
+        core::string_view_t rule = bytecode::rule_name(rejection.rule);
+        printf("the hand-built block rejected by %.*s at function %u, offset %u\n", static_cast<int>(rule.length), rule.data, rejection.function, rejection.offset);
+        PYCO_SCRIPT_CHECK(context, false);
+        bytecode::destroy(&built);
+        return;
+    }
+    uint32_t hand_renamed = 0;
+    _renames_hold(context, &built, &random, 200, "hand-built", &hand_renamed);
+    printf("pyco-script-spec-tests: %u renames of a hand-built block with a free register above a call through a value's window, each accepted\n", hand_renamed);
+    PYCO_SCRIPT_CHECK(context, hand_renamed > 0);
+    bytecode::destroy(&built);
 }
 
 void bytecode_survives_mutated_programs(test::context_t *context)

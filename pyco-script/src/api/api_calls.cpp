@@ -213,6 +213,11 @@ namespace pyco_script
         bool innermost = frame + 1 == machine.frame_count;
         uint32_t offset = innermost ? machine.trap_offset : vm::call_offset(&machine, frame + 1);
         bytecode::function_t shown = bytecode::function(block, function);
+        // A function with no source has no place (006/01 R24): named alone.
+        if (shown.no_source)
+        {
+            return {.kind = static_cast<trap_kind_t>(static_cast<uint32_t>(machine.trap)), .name = api::text(bytecode::trap_name(machine.trap)), .function = api::text(shown.name), .offset = 0, .position = {}, .has_source = false};
+        }
         bytecode::debug_position_t at = {};
         bool placed = innermost && machine.trap_at_entry ? bytecode::has_debug(block) : bytecode::debug_position(block, function, offset, &at);
         at = innermost && machine.trap_at_entry ? shown.name_position : at;
@@ -221,12 +226,14 @@ namespace pyco_script
         {
             position = {.file = api::text(bytecode::debug_path(block, at.file)), .line = at.line, .column = at.column, .end_line = at.end_line, .end_column = at.end_column};
         }
-        return {.kind = static_cast<trap_kind_t>(static_cast<uint32_t>(machine.trap)), .name = api::text(bytecode::trap_name(machine.trap)), .function = api::text(shown.name), .offset = offset, .position = position};
+        return {.kind = static_cast<trap_kind_t>(static_cast<uint32_t>(machine.trap)), .name = api::text(bytecode::trap_name(machine.trap)), .function = api::text(shown.name), .offset = offset, .position = position, .has_source = true};
     }
 
+    // The innermost frame with a source (006/01 R24), by the VM's own walk, the one every comparison of the engines
+    // reads (AQ394): a run's entry always has one, since no function with no source is a host's to call.
     trap_t trap(const context_t *context)
     {
-        return trap_frame_count(context) > 0 ? trap_frame(context, 0) : trap_t{};
+        return trap_frame_count(context) == 0 ? trap_t{} : _frame_of(context, vm::trap_place(&context->machine).frame);
     }
 
     uint32_t trap_frame_count(const context_t *context)
@@ -275,7 +282,7 @@ namespace pyco_script
         {
             trap_t frame = trap_frame(context, index);
             kept = index == 0 ? core::append(&context->rendered, api::view(frame.name)) && core::append(&context->rendered, core::text(" in ")) : core::append(&context->rendered, core::text("  called from "));
-            kept = kept && core::append(&context->rendered, api::view(frame.function)) && core::append(&context->rendered, core::text(" at ")) && _append_place(&context->rendered, frame);
+            kept = kept && core::append(&context->rendered, api::view(frame.function)) && (!frame.has_source || (core::append(&context->rendered, core::text(" at ")) && _append_place(&context->rendered, frame)));
             if (kept && index == 0 && context->machine.has_message)
             {
                 kept = core::append(&context->rendered, core::text(": ")) && core::append(&context->rendered, api::view(trap_message(context)));

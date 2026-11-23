@@ -66,12 +66,14 @@ namespace pyco_script
             return true;
         }
 
-        // The other way (AQ214): an IR instruction one of whose accesses copies, but a call (its struct arguments by
-        // their modes), emits a row that retains or moves, or no row at all (a copy codegen elides).
+        // The other way (AQ214): an IR instruction one of whose accesses copies, but a call, direct or through a
+        // function value (its struct arguments by their modes, 006/01 R14), emits a row that retains or moves, or no
+        // row at all (a copy codegen elides).
         static bool _emitted_as_its_form(_function_state_t *state, uint32_t instruction)
         {
             const ir::instruction_t &row = _instruction(state, instruction);
-            if (state->emitting_rows == 0 || state->emitting_kept > 0 || ir::operation_info(row.opcode).form == ir::form_t::call || !_copies(state, row))
+            ir::form_t form = ir::operation_info(row.opcode).form;
+            if (state->emitting_rows == 0 || state->emitting_kept > 0 || form == ir::form_t::call || form == ir::form_t::call_indirect || !_copies(state, row))
             {
                 return true;
             }
@@ -1293,6 +1295,13 @@ namespace pyco_script
                 method = bytecode::array_method_t::sort;
                 emitted.opcode = bytecode::opcode_t::fixed_sort;
                 values[0] = feeds[0];
+                break;
+            case ir::opcode_t::array_sort_by:
+                // The array, then a reference to its keys' array (006/01 R13).
+                method = bytecode::array_method_t::sort_by;
+                emitted.opcode = bytecode::opcode_t::fixed_sort_by;
+                values[0] = feeds[0];
+                values[1] = feeds[1];
                 break;
             case ir::opcode_t::array_reversed:
                 method = bytecode::array_method_t::reversed;

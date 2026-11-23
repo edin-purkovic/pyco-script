@@ -271,17 +271,51 @@ static bool _limit_patch(built_program_t *built, bool captures)
 
 // `_limit_text`'s program of `count`, patched, at O0 and optimized, ends as `expected` with codegen's `listed`; one
 // generated runs alike on bytecode.
-static bool _limit_generates(test::context_t *context, uint32_t count, bool captures, codegen::generated_t expected, const char *listed, const char *name)
+// The same limits from source, which 01-2's builder makes (R16): `apply` taking a function type of `count` int
+// parameters, given an inline function of as many capturing `base` (`captures`), which it never calls, so the inline
+// function's own limit is the one met; or calling through it a module function `g`, its parameter's address a register
+// of its frame below the call's window, so 253 arguments fit and 254 pass the frame (R1: the captures' register a + b).
+static bool _source_limit_text(core::string_builder_t *out, uint32_t count, bool captures)
+{
+    bool written = core::append(out, core::text("apply :: function(f function("));
+    for (uint32_t index = 0; index < count && written; index++)
+    {
+        written = core::append(out, core::text(index == 0 ? "int" : ", int"));
+    }
+    written = written && core::append(out, core::text(captures ? ") int) int {\n    return 0\n}\n\n" : ") int) int {\n    return f("));
+    for (uint32_t index = 0; index < count && written && !captures; index++)
+    {
+        written = core::append(out, core::text(index == 0 ? "0" : ", 0"));
+    }
+    written = written && (captures || core::append(out, core::text(")\n}\n\n")));
+    if (!captures)
+    {
+        written = written && core::append(out, core::text("g :: function("));
+        for (uint32_t index = 0; index < count && written; index++)
+        {
+            written = (index == 0 || core::append(out, core::text(", "))) && core::append_byte(out, 'a') && core::append_unsigned(out, index) && core::append(out, core::text(" int"));
+        }
+        return written && core::append(out, core::text(") int {\n    return a0\n}\n\nmain :: function() int {\n    return apply(g)\n}\n")) && core::append_byte(out, 0);
+    }
+    written = written && core::append(out, core::text("main :: function() int {\n    base := 1\n    return apply(function("));
+    for (uint32_t index = 0; index < count && written; index++)
+    {
+        written = (index == 0 || core::append(out, core::text(", "))) && core::append_byte(out, 'a') && core::append_unsigned(out, index) && core::append(out, core::text(" int"));
+    }
+    return written && core::append(out, core::text(") int { return a0 + base })\n}\n")) && core::append_byte(out, 0);
+}
+
+static bool _limit_generates(test::context_t *context, uint32_t count, bool captures, codegen::generated_t expected, const char *listed, const char *name, bool from_source = false)
 {
     core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
-    bool held = _limit_text(&text, count, captures);
+    bool held = from_source ? _source_limit_text(&text, count, captures) : _limit_text(&text, count, captures);
     for (uint32_t level = 0; level < 2 && held; level++)
     {
         built_program_t built = {};
         build_text(context->allocator, text.bytes.data, &built);
         core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
         core::string_builder_t shown = {.bytes = {.allocator = context->allocator}};
-        held = built.built && _limit_patch(&built, captures);
+        held = built.built && (from_source || _limit_patch(&built, captures));
         for (uint32_t index = 0; index < built.ir.functions.count && held; index++)
         {
             held = ir::verify(&built.ir, index, &message) == ir::verified_t::held;
@@ -319,6 +353,11 @@ void function_values_meet_the_limits_at_their_numbers(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, _limit_generates(context, 255, true, codegen::generated_t::limited, "E9910 main.pyco 3:1\n", "255 parameters and captures"));
     PYCO_SCRIPT_CHECK(context, _limit_generates(context, 254, false, codegen::generated_t::generated, "", "an indirect call of 254 arguments"));
     PYCO_SCRIPT_CHECK(context, _limit_generates(context, 255, false, codegen::generated_t::limited, "E9909 main.pyco 7:1\n", "an indirect call of 255 arguments"));
+    // From source (01-2's builder): the same four, an inline function's own name at its `function` word.
+    PYCO_SCRIPT_CHECK(context, _limit_generates(context, 254, true, codegen::generated_t::generated, "", "254 parameters and captures from source", true));
+    PYCO_SCRIPT_CHECK(context, _limit_generates(context, 255, true, codegen::generated_t::limited, "E9910 main.pyco 7:18\n", "255 parameters and captures from source", true));
+    PYCO_SCRIPT_CHECK(context, _limit_generates(context, 253, false, codegen::generated_t::generated, "", "a call through a parameter of 253 arguments from source", true));
+    PYCO_SCRIPT_CHECK(context, _limit_generates(context, 254, false, codegen::generated_t::limited, "E9909 main.pyco 1:1\n", "a call through a parameter of 254 arguments from source", true));
 }
 
 // `function` of `built` refused by the IR's verifier with `expected` in its message; printed when not.
@@ -452,5 +491,61 @@ void a_trap_inside_a_called_value_releases_its_frames(test::context_t *context)
         interpreter::destroy(&outcome);
         core::destroy(&message.bytes);
         destroy(&built);
+    }
+}
+
+void function_values_from_source_run_alike(test::context_t *context)
+{
+    // plans/006-abstraction 01-2: the IR builder's function values from source, each run on the IR and as bytecode at
+    // O0 and optimized: a struct passed by value through a call through a value, which codegen emits as a call's
+    // copy (AQ390: its check took only `call` for a call); an inline function's captures of a struct and a string,
+    // nested, and `this`; `sort_by` on a dynamic and a fixed array, by value and by `&`, with string keys; a built-in
+    // made in two forms; and a function value passed on.
+    static const char *const PROGRAMS[] = {
+        "point :: struct { x int, name string }\n\napply :: function(spot point, read function(point) int) int {\n    return read(spot)\n}\n\n"
+        "measure :: function(spot point) int {\n    return spot.x + spot.name.length()\n}\n\nmain :: function() int {\n    return apply(point { .x = 2, .name = \"abc\" }, measure)\n}\n",
+        "point :: struct { x int, name string }\n\ncall :: function(read function() int) int {\n    return read()\n}\n\n"
+        "main :: function() int {\n    spot := point { .x = 4, .name = \"ab\" }\n    label := \"xyz\"\n    return call(function() int {\n        return call(function() int { return spot.x + label.length() }) + spot.name.length()\n    })\n}\n",
+        "counter :: struct { step int }\n\ncall :: function(read function() int) int {\n    return read()\n}\n\ncounter.read :: function() int {\n    return call(function() int { return this.step * 3 })\n}\n\n"
+        "main :: function() int {\n    c := counter { .step = 7 }\n    return c.read()\n}\n",
+        "point :: struct { x int, name string }\n\nmain :: function() (int, int, string) {\n    spots := [point { .x = 3, .name = \"c\" }, point { .x = 1, .name = \"a\" }, point { .x = 2, .name = \"b\" }]\n"
+        "    spots.sort_by(function(&spot point) string { return spot.name })\n    fixed := [3]int{}\n    fixed[0] = 5\n    fixed[2] = -9\n    fixed.sort_by(abs)\n"
+        "    spots.sort_by(function(spot point) int { return -spot.x })\n    return fixed[0], fixed[2], spots[0].name\n}\n",
+        "import math\n\nboth :: function(a float, b float64, f function(float) float, g function(float64) float64) float64 {\n    return float64(f(a)) + g(b)\n}\n\n"
+        "pass_on :: function(value float, f function(float) float) float {\n    return apply(value, f)\n}\n\napply :: function(value float, f function(float) float) float {\n    return f(value)\n}\n\n"
+        "main :: function() float64 {\n    return both(4.0, 9.0, math.sqrt, math.sqrt) + float64(pass_on(16.0, math.sqrt))\n}\n",
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
+    {
+        char name[64];
+        snprintf(name, sizeof(name), "function values from source, program %u", index);
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index], name));
+    }
+}
+
+void a_value_in_parentheses_is_the_value_it_holds(test::context_t *context)
+{
+    // plans/006-abstraction 01-2, AQ392: parentheses name the value they hold, so a function's name, a parameter passed
+    // on, an inline function and a built-in, each in parentheses, are made or passed as each is without them, as an
+    // argument and as `sort_by`'s key, each run on the IR and as bytecode at O0 and optimized.
+    static const char *const PROGRAMS[] = {
+        "apply :: function(value int, f function(int) int) int {\n    return f(value)\n}\n\n"
+        "twice :: function(value int) int {\n    return value * 2\n}\n\nmain :: function() int {\n    return apply(5, (twice)) + apply(1, ((twice)))\n}\n",
+        "apply :: function(value int, f function(int) int) int {\n    return f(value)\n}\n\n"
+        "pass_on :: function(value int, transform function(int) int) int {\n    return apply(value, (transform))\n}\n\n"
+        "twice :: function(value int) int {\n    return value * 2\n}\n\nmain :: function() int {\n    return pass_on(7, twice)\n}\n",
+        "apply :: function(value int, f function(int) int) int {\n    return f(value)\n}\n\n"
+        "main :: function() (int, int) {\n    offset := 3\n    values := [4, -9, 2]\n"
+        "    values.sort_by((function(v int) int { return -v * offset }))\n"
+        "    return apply(5, (function(v int) int { return v + offset })) + apply(2, ((function(v int) int { return v * offset }))), values[0]\n}\n",
+        "import math\n\napply :: function(value float, f function(float) float) float {\n    return f(value)\n}\n\n"
+        "apply_int :: function(value int, f function(int) int) int {\n    return f(value)\n}\n\n"
+        "main :: function() (float, int, int) {\n    values := [3, -8, 1]\n    values.sort_by((abs))\n    return apply(16.0, (math.sqrt)), values[2], apply_int(-3, (abs))\n}\n",
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
+    {
+        char name[64];
+        snprintf(name, sizeof(name), "a function value in parentheses, program %u", index);
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, PROGRAMS[index], name));
     }
 }

@@ -166,6 +166,8 @@ void set_corpus_directory(const char *directory);
 // 005/11 R7: a write into a constant's bytes placed by the record offset, AQ336's, on its `?holder`, refused by the
 // fuzz's one routine for a constant byte's place, which gives the stored place instead.
 void a_constant_byte_is_placed_by_its_stored_form(pyco_script::test::context_t *context);
+// AQ391: every register rename of a function making and calling function values keeps the program valid.
+void a_rename_keeps_a_call_through_a_value_valid(pyco_script::test::context_t *context);
 bool fuzz_block(void *user_data, const uint8_t *data, size_t size);
 // --fuzz-block-cost: blocks that run to their budget, at sizes up to the target's `maximum_size`, timed (AQ178).
 void block_cost(pyco_script::test::context_t *context, uint32_t maximum_size);

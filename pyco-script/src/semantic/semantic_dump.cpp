@@ -237,6 +237,8 @@ namespace pyco_script
                 return core::text("binding");
             case symbol_kind_t::label:
                 return core::text("label");
+            case symbol_kind_t::capture:
+                return core::text("capture");
             }
             return {};
         }
@@ -267,6 +269,8 @@ namespace pyco_script
                 return core::text("method_call");
             case resolution_t::call:
                 return core::text("call");
+            case resolution_t::call_through:
+                return core::text("call_through");
             case resolution_t::case_value:
                 return core::text("case_value");
             case resolution_t::string_length:
@@ -307,6 +311,8 @@ namespace pyco_script
                 return core::text("array_index_of");
             case resolution_t::array_sort:
                 return core::text("array_sort");
+            case resolution_t::array_sort_by:
+                return core::text("array_sort_by");
             case resolution_t::array_reversed:
                 return core::text("array_reversed");
             case resolution_t::array_swap:

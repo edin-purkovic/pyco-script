@@ -60,6 +60,7 @@ namespace pyco_script
                 .memory_size = record.memory_size,
                 .counted_first = record.counted_first,
                 .counted_count = record.counted_count,
+                .no_source = (record.flags & FUNCTION_NO_SOURCE) != 0,
             };
         }
 
@@ -424,6 +425,7 @@ namespace pyco_script
                 .memory_size = 0,
                 .counted_first = 0,
                 .counted_count = 0,
+                .flags = 0,
             };
             bool kept = true;
             for (uint32_t index = 0; index < name.length && kept; index++)
@@ -463,6 +465,16 @@ namespace pyco_script
             return builder->code.count - builder->functions.data[builder->functions.count - 1].code_first;
         }
 
+        void mark_no_source(builder_t *builder)
+        {
+            _function_record_t *record = _open(builder);
+            PYCO_SCRIPT_ASSERT(record->code_count == 0, "a function marked before its first instruction");
+            record->flags |= FUNCTION_NO_SOURCE;
+            record->name_start = 0;
+            record->name_end = 0;
+            record->name_position = {};
+        }
+
         built_t emit(builder_t *builder, const instruction_t &instruction, source::range_t range)
         {
             _function_record_t *record = _open(builder);
@@ -480,7 +492,9 @@ namespace pyco_script
             bool kept = core::push(&builder->code, words[0]) && (count == 1 || core::push(&builder->code, words[1]));
             if (noted)
             {
-                debug_position_t position = _position_of(builder, range);
+                // A function with no source gives each entry the no-place form (006/01 R24).
+                range = (record->flags & FUNCTION_NO_SOURCE) != 0 ? source::range_t{} : range;
+                debug_position_t position = (record->flags & FUNCTION_NO_SOURCE) != 0 ? debug_position_t{} : _position_of(builder, range);
                 const uint32_t entry[8] = {record->code_count, range.start._value, range.end._value, position.file, position.line, position.column, position.end_line, position.end_column};
                 for (uint32_t word = 0; word < 8 && kept; word++)
                 {

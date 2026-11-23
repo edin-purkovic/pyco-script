@@ -156,6 +156,13 @@ void the_strings_module_is_reached_by_its_imports(pyco_script::test::context_t *
 void the_strings_functions_take_their_signatures(pyco_script::test::context_t *context);
 void the_strings_type_arguments_take_their_forms(pyco_script::test::context_t *context);
 void strings_values_end_unsupported(pyco_script::test::context_t *context);
+// function_value_tests.cpp: 12's function values in the checker (plans/006-abstraction 01).
+void function_types_stand_only_as_parameters(pyco_script::test::context_t *context);
+void function_values_never_escape(pyco_script::test::context_t *context);
+void captures_are_copies_read_only(pyco_script::test::context_t *context);
+void a_function_parameter_is_passed_by_value(pyco_script::test::context_t *context);
+void a_capture_reads_its_variable_where_it_is_made(pyco_script::test::context_t *context);
+void built_ins_take_their_form_from_the_type(pyco_script::test::context_t *context);
 // conversion_tests.cpp: every conversion by its target's kind and its operand's (AQ176).
 void conversions_cover_every_pair(pyco_script::test::context_t *context);
 // scale_tests.cpp: long inputs, each a cost paid once per item of a program (003-05-2's AL1-AL2 and their sweep).

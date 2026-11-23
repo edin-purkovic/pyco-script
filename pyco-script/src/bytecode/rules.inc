@@ -149,3 +149,4 @@ PYCO_SCRIPT_RULE(debug_missing, "an instruction that can trap has no debug entry
 PYCO_SCRIPT_RULE(debug_range, "a debug entry's range starts past its end")
 PYCO_SCRIPT_RULE(debug_file, "a function's name's or a debug entry's file is none of the debug info's paths")
 PYCO_SCRIPT_RULE(debug_position, "a function's name's or a debug entry's position has a line or a column of 0, or starts past its end")
+PYCO_SCRIPT_RULE(function_source, "a function marked as having no source has a placed name or debug entry, or is a host's to call, or a function's record holds a mark of no meaning (plans/006-abstraction 01 R24)")

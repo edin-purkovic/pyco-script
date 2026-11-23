@@ -173,6 +173,19 @@ namespace pyco_script
         // trap leaves standing: NO_OFFSET for the entry's.
         uint32_t call_offset(const context_t *context, uint32_t frame);
 
+        // Where the last entry's trap is reported (plans/006-abstraction 01 R24): the innermost frame whose function
+        // has a source, its function, the trapping instruction's offset or its call's, and that instruction's debug
+        // range (empty without debug info). A trap inside a function with no source, a built-in's, is its caller's
+        // call's.
+        struct trap_place_t
+        {
+            uint32_t frame; // its index in the machine's frames, the innermost `frame_count - 1` (AQ394)
+            uint32_t function;
+            uint32_t offset;
+            source::range_t range;
+        };
+        trap_place_t trap_place(const context_t *context);
+
         // The dispatch the VM was built with, for a suite's log (R1).
         core::string_view_t dispatch_name();
     } // namespace vm

@@ -48,6 +48,9 @@ spec suite) runs every `.block` file here through `fuzz_block` each time, listin
   b7bd7db's table, the one the replay held them by, and encoded again by its name:
   `debug_paths_past_their_size.block`'s 17 with no word changed, `element_holder_unwritten.block`'s 62 with 17
   recoded, `record_copied_over_its_holder.block`'s 75 with 25, and each `wide_text_appended_whole` block's 43 with 15.
+  At version 15 (006/01-2: the fingerprint's rule, AQ385, and a function's record's 29th word, `flags`, its mark of no
+  source, R24) every block here was remade by a scratch tool: each function's record given its new word, zero, and
+  the sections laid out again as `lay_out_block` lays them out, each section's bytes as they were.
 - **`wide_text_appended_whole.block` and `wide_text_appended_whole_2.block`** (AQ200): the coverage long runs' inputs
   on 9fab195, blocks_3's and blocks_4's, each as its run's mapped file kept it, unreduced (the reducer's candidates took
   about 5 s each, nearly all of it the target's seeds), its version byte made 12 by hand, every instruction the same at

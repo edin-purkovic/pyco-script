@@ -114,3 +114,5 @@ void function_values_meet_the_limits_at_their_numbers(pyco_script::test::context
 void the_ir_verifier_holds_the_captures_read_only(pyco_script::test::context_t *context);
 void a_write_back_through_a_function_value_runs_alike(pyco_script::test::context_t *context);
 void a_trap_inside_a_called_value_releases_its_frames(pyco_script::test::context_t *context);
+void function_values_from_source_run_alike(pyco_script::test::context_t *context);
+void a_value_in_parentheses_is_the_value_it_holds(pyco_script::test::context_t *context);

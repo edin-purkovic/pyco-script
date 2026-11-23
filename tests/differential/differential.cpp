@@ -120,16 +120,18 @@ namespace pyco_script
         {
             bool trapped = ran == vm::ran_t::trapped;
             bool alike = trapped == (bytecode->trap != bytecode::trap_t::none);
+            // The VM's trap where it is reported, the innermost frame with a source (006/01 R24), as the evaluator's.
+            vm::trap_place_t place = trapped ? vm::trap_place(context) : vm::trap_place_t{};
             if (alike && trapped)
             {
-                alike = context->trap == bytecode->trap && context->trap_function == bytecode->function && context->trap_offset == bytecode->offset && context->trap_range.start._value == bytecode->range.start._value &&
-                        context->trap_range.end._value == bytecode->range.end._value;
+                alike = context->trap == bytecode->trap && place.function == bytecode->function && place.offset == bytecode->offset && place.range.start._value == bytecode->range.start._value &&
+                        place.range.end._value == bytecode->range.end._value;
             }
             if (!alike)
             {
                 bytecode::trap_t vm_trap = trapped ? context->trap : bytecode::trap_t::none;
                 PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the evaluator's run ends ")) && _vm_trap(difference, static_cast<uint32_t>(bytecode->trap), bytecode->range, bytecode->function, bytecode->offset) &&
-                                   core::append(difference, core::text(", the VM's ")) && _vm_trap(difference, static_cast<uint32_t>(vm_trap), context->trap_range, context->trap_function, context->trap_offset));
+                                   core::append(difference, core::text(", the VM's ")) && _vm_trap(difference, static_cast<uint32_t>(vm_trap), place.range, place.function, place.offset));
                 return false;
             }
             // A trap's message (005/05 R28): the VM's copied out, byte for byte, and present as the evaluator's is.

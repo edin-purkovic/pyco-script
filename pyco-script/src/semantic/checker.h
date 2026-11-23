@@ -166,6 +166,9 @@ namespace pyco_script
         struct _body_t
         {
             symbol_t function;
+            // The body around this one when this is an inline function's (12, plans/006-abstraction 01 R8), whose
+            // names a lookup reaches past its own, each a capture; null for a function's own body.
+            _body_t *parent;
             core::hash_map_t<core::name_t, symbol_t> names;
             core::array_t<symbol_t> declared;
             core::array_t<_block_t> blocks;
@@ -185,6 +188,9 @@ namespace pyco_script
             // block's node and a name, to the first statement declaring the name there (003-05-2's AL2 sweep).
             core::hash_map_t<uint32_t, bool> indexed;
             core::hash_map_t<uint64_t, _declaration_t> declarations;
+            // An inline function's captures so far, in the order of their first use (006/01 R6); none in a function's
+            // own body.
+            core::array_t<symbol_t> captures;
         };
 
         // A path an argument of a call whose arguments are still being checked passes by reference, for E0511 (05 and
@@ -268,6 +274,9 @@ namespace pyco_script
             // A parameter's own type is being resolved, so `span[T]` may be it (005/07 R11); `_resolve_type` takes and
             // clears it, so any type inside another is not one, and a span there escapes (E1103).
             bool span_parameter;
+            // `sort_by`'s key is being checked (plans/006-abstraction 01 R18): a built-in named there takes its form by
+            // the expected type's parameters alone, its result the key's, open.
+            bool key_result_open;
             core::hash_map_t<core::name_t, symbol_t> universe;
             core::hash_map_t<core::name_t, symbol_t> math_names; // 21's `math` module's (math.inc), each exported
             core::hash_map_t<core::name_t, symbol_t> strings_names; // 22's `strings` module's (strings.inc), each exported
@@ -286,7 +295,13 @@ namespace pyco_script
             core::array_t<_float_detail_t> floats; // per value
             core::array_t<_computation_t> computations;
             core::string_builder_t text;           // scratch for diagnostics' arguments, notes and fixes
-            _body_t body;                          // the body being checked, reused for each
+            _body_t body;                          // a function's body being checked, reused for each
+            // The body being checked (006/01 R8): `body`, or an inline function's inside it, each of `inline_bodies`
+            // by its depth, reused, so a nested body's state is its own and the enclosing one's waits as it was.
+            _body_t *current;
+            core::array_t<_body_t *> inline_bodies;
+            // Each built-in value's place in the model's `built_in_values`, by its symbol and form (R22).
+            core::hash_map_t<uint64_t, uint32_t> built_in_values;
             core::array_t<symbol_t> misplaced;     // functions defined in a body (E0212), whose bodies wait their turn
             type_t no_results;                     // a call that returns nothing, interned once it is needed
             symbol_t entry;                        // the required entry point's symbol, if the root module has one
@@ -402,6 +417,10 @@ namespace pyco_script
         _context_t _context(_checker_t *checker, uint32_t file);
         source::range_t _range(const _context_t &context, uint32_t node);
         source::range_t _token_range(const _context_t &context, uint32_t token);
+        // E1203 (12, plans/006-abstraction 01 R25): a parameter of a function type, `type`, marked `&` or `&mutable`
+        // before the token `next`, is passed by value alone. At the marker, with the machine fix that removes it;
+        // false for any other parameter.
+        bool _function_by_reference(_checker_t *checker, const _context_t &context, type_t type, parameter_mode_t mode, uint32_t next);
         source::range_t _span(source::range_t first, source::range_t last); // from one's start to the other's end
         core::string_view_t _text(const _checker_t *checker, source::range_t range);
         core::name_t _name(const _context_t &context, uint32_t name_node);
@@ -411,7 +430,7 @@ namespace pyco_script
         // module's scope, then the universe.
         symbol_t _lookup(_checker_t *checker, const _context_t &context, core::name_t name);
         // The receiver `this` names in the body being checked, or 0 outside a method's body or in a constant there.
-        symbol_t _receiver(const _checker_t *checker, const _context_t &context);
+        symbol_t _receiver(_checker_t *checker, const _context_t &context);
         // `this` as an expression (06): the receiver, E0613 outside a method, E0209 in a constant inside one (02 R13).
         _operand_t _this(_checker_t *checker, const _context_t &context, uint32_t node);
         // The variable a path's base names: a name's symbol, past an import, or `this`'s receiver; 0 for anything else.
@@ -451,9 +470,19 @@ namespace pyco_script
         // `?T` of `value`, interned (005/04 R1); the error type for an error's optional.
         type_t _optional_type(_checker_t *checker, type_t value);
         type_t _array_type(_checker_t *checker, type_t element); // `[]element` interned, or TYPE_ERROR (refused, or an error element)
-        // A span's value where it would be kept, a local's, a container's element or a whole assignment's (11, 005/07
-        // R11): E1103 at `node` and the operand made the error's, true; false for any other value.
-        bool _escapes(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t *operand);
+        // A span's or a function value's where it would be kept, a local's, a container's element or a whole
+        // assignment's, a constant, a return, a capture (11, 005/07 R11, 006/01 R10): E1103 at `node`, labelled with
+        // `escape`, and the operand made the error's, true; false for any other value.
+        bool _escapes(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t *operand, const char *escape);
+        // An inline function's body (12, plans/006-abstraction 01 R8): checked as a function's, `parameters` its own,
+        // in a body of its own by depth, the enclosing one waiting as it was; its captures then the model's, its
+        // symbol's run of them (R6).
+        void _check_inline_body(_checker_t *checker, const _context_t &context, symbol_t function, core::view_t<const symbol_t> parameters);
+        // An inline function written at `node` (12, R6 to R9), its type its written signature: E1103 at it unless a
+        // function type is expected there (U2, R20).
+        _operand_t _inline_function(_checker_t *checker, const _context_t &context, uint32_t node, bool function_expected);
+        // A write of a capture (R9): E1201 at `range` with its note, true; false for any other variable.
+        bool _capture_written(_checker_t *checker, symbol_t variable, source::range_t range);
         // `[N]T` written at `node` (09, 005/06 R2, R34): its element's type, then its length checked as a constant, of
         // any integer type and 0 or more (E0913), interned; TYPE_ERROR when either is in error or refused.
         type_t _fixed_type(_checker_t *checker, const _context_t &context, uint32_t node);
@@ -639,7 +668,7 @@ namespace pyco_script
         void _not_a_condition(_checker_t *checker, const _context_t &context, uint32_t part, _operand_t operand);
         // What a use of `symbol` at `node` gives as a value, `symbol` being what the name or qualified name means: a
         // constant's value, resolved first if it is not yet, or the error type, reported where the symbol is no value.
-        _operand_t _symbol_operand(_checker_t *checker, const _context_t &context, uint32_t node, symbol_t symbol);
+        _operand_t _symbol_operand(_checker_t *checker, const _context_t &context, uint32_t node, symbol_t symbol, type_t expected = TYPE_NONE);
         // E1101 (11 "Exclusivity"): a use of the path `node` names, a name or a postfix's variable and the field and
         // element steps after it, inside a reference loop whose subject it overlaps, reads included.
         void _loop_use(_checker_t *checker, const _context_t &context, uint32_t node);
@@ -678,6 +707,11 @@ namespace pyco_script
         // ---- semantic_calls.cpp -------------------------------------------------------------------------------------
 
         _operand_t _postfix(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected);
+        // A built-in function named at `node` as a value (12, plans/006-abstraction 01 R18): only where a function type
+        // is `expected`, its form chosen by that type's parameters, each by value, `argument` its written type
+        // argument or TYPE_NONE; E1103 anywhere else, E0506 where no form fits, its note the forms. The form's
+        // signature is its type, recorded with the symbol at `node`, and the model's `built_in_values` hold it once.
+        _operand_t _built_in_function_value(_checker_t *checker, const _context_t &context, uint32_t node, symbol_t symbol, type_t argument, type_t expected);
         // `T(x)` of an operand already checked (03 "Conversions"), each error at `call`: E0310 for a number to `bool`,
         // E0304 where a constant's conversion would trap, E0309 for a float64 constant beyond float32 (C2). Given
         // `trapped`, a constant's conversion that would trap is no error: `*trapped` is set and the operand is of

@@ -116,6 +116,9 @@ namespace
         {"sorted_keys", "sorted_keys", {_ONE_INT, 1, _UINT32_RESULT, 1}, {220000}, {27500}, {100}, {50}, 3265865914u, 3521170469u, benchmarks::sorted_keys, benchmarks::sorted_keys_checked, nullptr, "sorted/sorted.pyco"},
         {"built", "built", {_ONE_INT, 1, _UINT32_RESULT, 1}, {80000}, {10000}, {100}, {50}, 2120311223, 3552820392u, benchmarks::built, benchmarks::built_checked, nullptr},
         {"states", "states", {_ONE_INT, 1, _UINT32_RESULT, 1}, {2700}, {338}, {4}, {2}, 3458304882u, 806186045, benchmarks::states, benchmarks::states_checked, nullptr},
+        // calls_1's loop through a function value (plans/006-abstraction 01 R2), its sizes calls_1's, held to 1.12 of
+        // it in the stage's window.
+        {"calls_through", "calls_through", {_ONE_INT, 1, _INT32_RESULT, 1}, {15000000}, {1875000}, {1000}, {500}, 1000, 500, benchmarks::calls_through, benchmarks::calls_through_checked, nullptr, "counted/counted.pyco"},
     };
 
     bool _benchmarking = false; // --benchmark: the full sizes, timed
@@ -916,6 +919,11 @@ void states_is_benchmarked(test::context_t *context)
     _run_benchmark(context, _BENCHMARKS[30]);
 }
 
+void calls_through_is_benchmarked(test::context_t *context)
+{
+    _run_benchmark(context, _BENCHMARKS[31]);
+}
+
 void against_compares_every_benchmark_it_measured(test::context_t *context);
 
 static const test::case_t CASES[] = {
@@ -950,6 +958,7 @@ static const test::case_t CASES[] = {
     {"sorted_keys_is_benchmarked", sorted_keys_is_benchmarked, false},
     {"built_is_benchmarked", built_is_benchmarked, false},
     {"states_is_benchmarked", states_is_benchmarked, false},
+    {"calls_through_is_benchmarked", calls_through_is_benchmarked, false},
     {"the_boundary_is_timed", the_boundary_is_timed, false},
     {"the_compile_is_timed", the_compile_is_timed, false},
     {"the_runner_reports_a_wrong_benchmark", the_runner_reports_a_wrong_benchmark, false},

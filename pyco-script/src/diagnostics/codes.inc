@@ -199,6 +199,7 @@ PYCO_SCRIPT_CODE(e1103, "a span, function value or reference can't escape")
 // 12 Functions as parameters
 PYCO_SCRIPT_CODE(e1201, "a captured variable can't be assigned")
 PYCO_SCRIPT_CODE(e1202, "a method is not a value")
+PYCO_SCRIPT_CODE(e1203, "a function parameter can't be passed by reference")
 
 // 13 Interfaces
 PYCO_SCRIPT_CODE(e1301, "the type does not satisfy the interface")

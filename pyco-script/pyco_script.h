@@ -326,7 +326,9 @@ namespace pyco_script
     };
 
     // A trap, or one frame of its call stack: the function, the offset of its instruction that trapped or of its call
-    // that the next frame is, and that instruction's position; no position without debug info. Its texts are the
+    // that the next frame is, and that instruction's position; no position without debug info. A frame of a function
+    // with no source of its own, a built-in passed as a function value, has none: `has_source` false, its offset 0 and
+    // no position, named alone. A frame that has a source still has a position only with debug info. Its texts are the
     // program's, valid while it is.
     struct trap_t
     {
@@ -335,13 +337,15 @@ namespace pyco_script
         text_t function; // the function's name
         uint32_t offset; // in words of the function's code
         position_t position;
+        bool has_source; // false for a frame of a function with no source of its own
     };
 
     // The readers of the last trap, trap(), trap_frame() and render_trap(), read the program the last call ran, so a
     // host calls them only while that program lives, as it uses a function_t only while its program does.
     // render_trap's text is the context's, so a host that keeps a trap past its program renders it first.
     //
-    // The last call's trap, the innermost frame's: kind none when it did not trap, or was mismatched.
+    // The last call's trap, at the innermost frame that has a source: kind none when it did not trap, or was
+    // mismatched.
     trap_t trap(const context_t *context);
     // The call stack the last trap left: frame 0 the innermost, the trap's own, and the last the entry. The kind and
     // name are the trap's on every frame.
@@ -354,7 +358,8 @@ namespace pyco_script
     text_t trap_message(const context_t *context);
     bool trap_message_lost(const context_t *context);
     // The last trap as text, a line for it and one for each frame it was called from, as "division_by_zero in inner at
-    // main.pyco:3:13" and "  called from main at main.pyco:7:12", the first line ending in ": " and its message when it
-    // carries one. The context's until its next call; empty when it did not trap, or when the allocator refused.
+    // main.pyco:3:13" and "  called from main at main.pyco:7:12", a frame with no source by its name alone
+    // ("integer_overflow in abs"), the first line ending in ": " and its message when it carries one. The context's
+    // until its next call; empty when it did not trap, or when the allocator refused.
     text_t render_trap(context_t *context);
 } // namespace pyco_script

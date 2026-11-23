@@ -969,6 +969,8 @@ namespace pyco_script
                     diagnostics::report(checker->diagnostics, code_t::e0708, _range(context, expression));
                     operand = ERROR_OPERAND;
                 }
+                // A function value is never chosen by an expression (U2, R20).
+                PYCO_SCRIPT_UNUSED(_escapes(checker, context, expression, &operand, "chosen by an expression"));
                 core::at(&values, index) = operand;
                 if (same(operand.type, TYPE_ERROR))
                 {

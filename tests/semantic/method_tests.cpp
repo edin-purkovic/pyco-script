@@ -36,7 +36,7 @@ void method_definitions_are_checked(test::context_t *context)
         _one("an exported method of a private type", "point :: struct { x int }\n\nexport point.get :: function() int {\n    return this.x\n}\n\nmain :: function() int {\n    return point{}.get()\n}\n",
              "E1708 main.pyco:3 `point.get`\n"),
         _one("in a body", "point :: struct { x int }\n\nmain :: function() int {\n    point.get :: function() int {\n        return 1\n    }\n    return 0\n}\n", "E0212 main.pyco:4 `point`\n"),
-        _one("a method's value", "point :: struct { x int }\n\npoint.get :: function() int {\n    return 1\n}\n\nmain :: function() int {\n    step := point{}.get\n    return 0\n}\n", ""),
+        _one("a method's value", "point :: struct { x int }\n\npoint.get :: function() int {\n    return 1\n}\n\nmain :: function() int {\n    step := point{}.get\n    return 0\n}\n", "E1202 main.pyco:8 `point{}.get`\n"),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
     // In another file of the module, and on another module's type (17's note).

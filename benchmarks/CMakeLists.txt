@@ -89,7 +89,7 @@ endif()
 
 # One ctest entry for each benchmark, so a failing one is named by its entry.
 foreach(name fib fib_iterative tak loops primes collatz hash mandelbrot appended passed calls_0 calls_1 calls_4 calls_16 sum_index sum_for pushed sieve fixed_index fixed_for copied_under copied_over particles transforms compositions
-        nbody words sorted_structs sorted_keys built states)
+        nbody words sorted_structs sorted_keys built states calls_through)
     add_test(NAME pyco-script-benchmark-${name} COMMAND pyco-script-benchmark-tests ${name}_is_benchmarked)
     if(TARGET pyco-script-switch)
         add_test(NAME pyco-script-benchmark-switch-${name} COMMAND pyco-script-benchmark-tests-switch ${name}_is_benchmarked)

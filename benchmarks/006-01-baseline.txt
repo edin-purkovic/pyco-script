@@ -1,0 +1,12 @@
+# A recorded baseline (benchmarks/README.md, "The newest baseline"): `pyco-script-benchmark-tests --benchmark
+# --against=benchmarks/m4a-baseline.txt`, its own output on release, alone on the machine: 006-01-2c's release
+# runner (b328219 with 006-01-2c's tar), stage 01's window, 2026-11-22.
+# `calls_through`'s lines alone, the one kernel M4a's baseline has no line for (plans/006-abstraction 01), with the
+# run's header line: its median launch's by its optimized least time, of five whole launches (AQ331,
+# tools/verification/baseline_lines.py). Each window of M4b holds it by R2, its ratio to `calls_1` in the same runner
+# (at most 1.12); this is its record until M4b's baseline (stage 05). Every other kernel is set beside
+# benchmarks/m4a-baseline.txt.
+# Set a later run beside it: `--benchmark --against=<this file>`.
+pyco-script-benchmark-tests: --benchmark on Apple M4 Pro, Darwin 24.6.0 arm64, clang 17.0.0 (clang-1700.3.19.1); the Release build, the VM dispatching by computed goto; 5 timed runs after a warm-up, each of 50 ms at least; load 1.72 1.38 1.36
+pyco-script-benchmark-tests: calls_through(15000000): C++ 10.00/10.01 ms (processor 10.00, 5 a measurement) C++ checked 10.00/10.01 ms (processor 10.00, 5 a measurement) Pyco Script O0 190.53/192.46 ms (processor 190.51, 1 a measurement) Pyco Script optimized 157.32/160.74 ms (processor 157.32, 1 a measurement); optimized / C++ 15.7x, / C++ checked 15.7x; result 15000000
+pyco-script-benchmark-tests: calls_through's guards: from its guard size to its full, C++ grew 8.0x and Pyco Script at O0 8.1x; C++ 10.00 ms, Pyco Script 157.32 ms, WARNING: outside the floors, C++ 10 ms at least (1 ms past 100x) and Pyco Script 1 s at most

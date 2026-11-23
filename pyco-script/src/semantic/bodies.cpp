@@ -348,7 +348,7 @@ namespace pyco_script
                     uint32_t value = syntax::child(context.tree, values, index);
                     _operand_t operand = _expression(checker, context, value, TYPE_NONE);
                     operand = _defaulted(checker, context, value, operand);
-                    PYCO_SCRIPT_UNUSED(_escapes(checker, context, value, &operand)); // `view := values` (11)
+                    PYCO_SCRIPT_UNUSED(_escapes(checker, context, value, &operand, "stored in a variable")); // `view := values` (11)
                     if (index < names && count == names)
                     {
                         core::at(&types, index) = operand.type;
@@ -586,6 +586,11 @@ namespace pyco_script
             case symbol_kind_t::binding:
                 diagnostics::report(checker->diagnostics, code_t::e0408, range);
                 return TYPE_ERROR;
+            case symbol_kind_t::capture:
+                // A capture is read-only (12, plans/006-abstraction 01 R9): the inline function holds a copy.
+                diagnostics::report(checker->diagnostics, code_t::e1201, range);
+                diagnostics::note(checker->diagnostics, core::text("an inline function captures a copy of the variable when it is made: assigning it would change the copy, not the variable"));
+                return TYPE_ERROR;
             case symbol_kind_t::constant:
             case symbol_kind_t::local_constant:
                 diagnostics::report(checker->diagnostics, code_t::e0204, range, _text(checker, range));
@@ -609,7 +614,7 @@ namespace pyco_script
             uint32_t indexed = _map_index_suffix(checker, context, target, count);
             if (indexed != 0 && indexed == count - 1)
             {
-                checker->body.map_insert = true;
+                checker->current->map_insert = true;
                 return map_value(&checker->model->types, core::at(&context.side->types, syntax::child(context.tree, target, indexed)));
             }
             return operand;
@@ -624,6 +629,14 @@ namespace pyco_script
             symbol_t receiver = _receiver(checker, context);
             if (receiver._value == 0)
             {
+                _results_or_value(checker, context, written, TYPE_NONE);
+                return TYPE_ERROR;
+            }
+            if (_row(checker, receiver).kind == symbol_kind_t::capture)
+            {
+                // `this` in an inline function is its copy, read-only (12, plans/006-abstraction 01 R9).
+                diagnostics::report(checker->diagnostics, code_t::e1201, _range(context, target));
+                diagnostics::note(checker->diagnostics, core::text("an inline function captures a copy of the variable when it is made: assigning it would change the copy, not the variable"));
                 _results_or_value(checker, context, written, TYPE_NONE);
                 return TYPE_ERROR;
             }
@@ -643,10 +656,10 @@ namespace pyco_script
                 return TYPE_ERROR;
             }
             uint32_t uses = _row(checker, receiver).uses;
-            bool writing = checker->body.writing_target;
-            checker->body.writing_target = true;
+            bool writing = checker->current->writing_target;
+            checker->current->writing_target = true;
             _operand_t operand = _results_or_value(checker, context, written, TYPE_NONE);
-            checker->body.writing_target = writing;
+            checker->current->writing_target = writing;
             symbol_row_t &row = _row(checker, receiver);
             row.uses = uses;
             row.writes++;
@@ -773,10 +786,10 @@ namespace pyco_script
                 return TYPE_ERROR;
             }
             uint32_t uses = _row(checker, symbol).uses;
-            bool writing = checker->body.writing_target;
-            checker->body.writing_target = true;
+            bool writing = checker->current->writing_target;
+            checker->current->writing_target = true;
             _operand_t operand = _results_or_value(checker, context, target, TYPE_NONE);
-            checker->body.writing_target = writing;
+            checker->current->writing_target = writing;
             // A write alone, never a use (05 R5): the read the expression counted is taken back.
             symbol_row_t &row = _row(checker, symbol);
             row.uses = uses;
@@ -796,11 +809,11 @@ namespace pyco_script
         // target's is checked here: once, where checking it here as well reported E1101 twice (AQ256).
         PYCO_SCRIPT_NOINLINE static type_t _target(_checker_t *checker, const _context_t &context, uint32_t target, uint32_t assignment)
         {
-            uint32_t saved = checker->body.path_checked;
+            uint32_t saved = checker->current->path_checked;
             bool postfix = _kind(context, target) == syntax::node_kind_t::postfix;
-            checker->body.path_checked = postfix ? syntax::child(context.tree, target, 0) : target;
+            checker->current->path_checked = postfix ? syntax::child(context.tree, target, 0) : target;
             type_t type = _target_checked(checker, context, target, assignment);
-            checker->body.path_checked = saved;
+            checker->current->path_checked = saved;
             if (!postfix)
             {
                 _loop_use(checker, context, target);
@@ -933,7 +946,7 @@ namespace pyco_script
                     type_t wanted = index < target_count && count == target_count ? core::at(&types, index) : TYPE_NONE;
                     _operand_t operand = _expression(checker, context, value, same(wanted, TYPE_ERROR) ? TYPE_NONE : wanted);
                     // A span assigned whole, `values = other`, would keep it (11): E1103 at the value.
-                    if (_escapes(checker, context, value, &operand))
+                    if (_escapes(checker, context, value, &operand, "stored in a variable"))
                     {
                         continue;
                     }
@@ -1044,10 +1057,10 @@ namespace pyco_script
                 _expression(checker, context, value, TYPE_NONE);
                 return;
             }
-            checker->body.map_insert = false;
+            checker->current->map_insert = false;
             type_t type = _target(checker, context, target, 0);
             _operator_t operation = _compound_operator(syntax::kind(core::at(&context.tree->tokens.tokens, syntax::operator_token(context.tree, node, 1))));
-            if (checker->body.map_insert)
+            if (checker->current->map_insert)
             {
                 // `scores["ana"] += 1` reads an optional (005/07 R4): E0905, its fix the read with a default.
                 _expression(checker, context, value, TYPE_NONE);
@@ -1083,13 +1096,13 @@ namespace pyco_script
                 diagnostics::report(checker->diagnostics, code_t::e0404, _range(context, target));
                 return;
             }
-            checker->body.map_insert = false;
+            checker->current->map_insert = false;
             type_t type = _target(checker, context, target, 0);
             if (same(type, TYPE_ERROR))
             {
                 return;
             }
-            if (checker->body.map_insert)
+            if (checker->current->map_insert)
             {
                 _compound_on_map(checker, context, node, target, 0, type);
                 return;
@@ -1121,7 +1134,8 @@ namespace pyco_script
                 resolution_t resolution = core::at(&context.side->resolutions, last);
                 bool array_method = (resolution >= resolution_t::array_length && resolution <= resolution_t::array_swap) || resolution == resolution_t::string_split ||
                                     (resolution >= resolution_t::map_length && resolution <= resolution_t::map_values);
-                if (_kind(context, last) == syntax::node_kind_t::arguments && (resolution == resolution_t::call || resolution == resolution_t::method_call || resolution == resolution_t::built_in_call || array_method))
+                if (_kind(context, last) == syntax::node_kind_t::arguments && (resolution == resolution_t::call || resolution == resolution_t::call_through || resolution == resolution_t::method_call || resolution == resolution_t::built_in_call ||
+                                                                                    array_method))
                 {
                     if (_is_results(checker, operand.type) && result_count(&checker->model->types, operand.type) == 0)
                     {
@@ -1643,7 +1657,7 @@ namespace pyco_script
             }
             symbol_t root = _base_variable(checker, context, base);
             symbol_kind_t kind = root._value != 0 ? _row(checker, root).kind : symbol_kind_t::none;
-            return kind == symbol_kind_t::local || kind == symbol_kind_t::parameter || kind == symbol_kind_t::loop_variable || kind == symbol_kind_t::binding ? root : symbol_t{0};
+            return kind == symbol_kind_t::local || kind == symbol_kind_t::parameter || kind == symbol_kind_t::loop_variable || kind == symbol_kind_t::binding || kind == symbol_kind_t::capture ? root : symbol_t{0};
         }
 
         // The module's constant a reference loop's subject starts at (09, AQ253): a constant's own name, or a module's
@@ -1696,9 +1710,9 @@ namespace pyco_script
 
         void _wrote_in_place(_checker_t *checker, symbol_t variable)
         {
-            for (uint32_t index = 0; index < checker->body.fixed_walks.count; index++)
+            for (uint32_t index = 0; index < checker->current->fixed_walks.count; index++)
             {
-                _fixed_walk_t &walk = checker->body.fixed_walks.data[index];
+                _fixed_walk_t &walk = checker->current->fixed_walks.data[index];
                 walk.written = walk.written || walk.root._value == variable._value;
             }
         }
@@ -1736,8 +1750,12 @@ namespace pyco_script
             }
             if ((written._value != 0 && !assignable) || (written._value == 0 && _constant_root(checker, context, subject)._value != 0))
             {
-                // A constant names a place that can't be assigned (09, AQ253): E0915 at it, as at a `&` parameter.
-                diagnostics::report(checker->diagnostics, code_t::e0915, at);
+                // A constant names a place that can't be assigned (09, AQ253): E0915 at it, as at a `&` parameter; a
+                // capture's write is E1201 (R9).
+                if (!_capture_written(checker, written, at))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0915, at);
+                }
             }
             else if (written._value != 0)
             {
@@ -1774,23 +1792,23 @@ namespace pyco_script
                 _held_place(checker, context, value, map, writable);
             }
             // The block holds the map's path, the index's own step taken off, pushed after the value's own use.
-            uint32_t holds = checker->body.loop_holds.count;
-            uint32_t hold_steps = checker->body.loop_steps.count;
+            uint32_t holds = checker->current->loop_holds.count;
+            uint32_t hold_steps = checker->current->loop_steps.count;
             if (indexed)
             {
                 uint32_t spanned = 0;
-                symbol_t held = _use_path(checker, context, value, &checker->body.loop_steps, &spanned);
+                symbol_t held = _use_path(checker, context, value, &checker->current->loop_steps, &spanned);
                 if (held._value != 0 && spanned == count - 1)
                 {
-                    checker->body.loop_steps.count--;
-                    if (!core::push(&checker->body.loop_holds, _loop_hold_t{.variable = held, .first_step = hold_steps, .step_count = checker->body.loop_steps.count - hold_steps, .subject = value, .element = {0}, .binding = true, .writes_only = false}))
+                    checker->current->loop_steps.count--;
+                    if (!core::push(&checker->current->loop_holds, _loop_hold_t{.variable = held, .first_step = hold_steps, .step_count = checker->current->loop_steps.count - hold_steps, .subject = value, .element = {0}, .binding = true, .writes_only = false}))
                     {
                         _refused(checker);
                     }
                 }
                 else
                 {
-                    checker->body.loop_steps.count = hold_steps;
+                    checker->current->loop_steps.count = hold_steps;
                 }
             }
             _open_block(checker, context, block);
@@ -1808,16 +1826,16 @@ namespace pyco_script
                         // Its writes change the map (09), so they are uses of it (02's W0202), as a loop's element's.
                         _row(checker, declared).flags |= SYMBOL_ELEMENT;
                     }
-                    if (checker->body.loop_holds.count > holds)
+                    if (checker->current->loop_holds.count > holds)
                     {
-                        checker->body.loop_holds.data[checker->body.loop_holds.count - 1].element = declared;
+                        checker->current->loop_holds.data[checker->current->loop_holds.count - 1].element = declared;
                     }
                 }
                 runs = _statements(checker, context, block);
             }
             _close_block(checker, context);
-            checker->body.loop_holds.count = holds;
-            checker->body.loop_steps.count = hold_steps;
+            checker->current->loop_holds.count = holds;
+            checker->current->loop_steps.count = hold_steps;
             return runs;
         }
 
@@ -1867,10 +1885,10 @@ namespace pyco_script
             uint32_t block = syntax::child(context.tree, node, count - 1);
             uint32_t names = syntax::child_count(context.tree, bindings);
             // A reference loop's subject is a write of it, which a loop over a span holds (07 R24).
-            bool writing = checker->body.writing_use;
-            checker->body.writing_use = (_node(context, node).flags & syntax::NODE_REFERENCE) != 0;
+            bool writing = checker->current->writing_use;
+            checker->current->writing_use = (_node(context, node).flags & syntax::NODE_REFERENCE) != 0;
             type_t type = _iterable(checker, context, syntax::child(context.tree, node, index + 1));
-            checker->body.writing_use = writing;
+            checker->current->writing_use = writing;
             bool text = is_string(&checker->model->types, type);
             // A fixed array iterates as an array does (09, 005/06 R6), and so does a span (11, 005/07 R11).
             bool fixed = is_fixed(&checker->model->types, type);
@@ -1910,27 +1928,27 @@ namespace pyco_script
             // A by-value walk of a fixed array from a variable is watched for writes of that variable in place: with
             // none, the loop walks the array where it is (005/06 R6, AQ188).
             symbol_t root = fixed && !reference ? _walk_root(checker, context, subject) : symbol_t{0};
-            uint32_t walk = checker->body.fixed_walks.count;
-            if (root._value != 0 && !core::push(&checker->body.fixed_walks, _fixed_walk_t{.root = root, .written = false}))
+            uint32_t walk = checker->current->fixed_walks.count;
+            if (root._value != 0 && !core::push(&checker->current->fixed_walks, _fixed_walk_t{.root = root, .written = false}))
             {
                 _refused(checker);
             }
             // A reference loop holds its subject's path while its body runs (E1101), pushed after the subject's own
             // use; a by-value loop over a span holds it against writes alone, since a span has no storage to share and
             // the walk is in place (07 R24).
-            uint32_t holds = checker->body.loop_holds.count;
-            uint32_t hold_steps = checker->body.loop_steps.count;
+            uint32_t holds = checker->current->loop_holds.count;
+            uint32_t hold_steps = checker->current->loop_steps.count;
             if (collection && (reference || span))
             {
                 uint32_t spanned = 0;
-                symbol_t held = _use_path(checker, context, subject, &checker->body.loop_steps, &spanned);
-                if (held._value != 0 && !core::push(&checker->body.loop_holds, _loop_hold_t{.variable = held, .first_step = hold_steps, .step_count = checker->body.loop_steps.count - hold_steps, .subject = subject, .element = {0}, .binding = false, .writes_only = !reference}))
+                symbol_t held = _use_path(checker, context, subject, &checker->current->loop_steps, &spanned);
+                if (held._value != 0 && !core::push(&checker->current->loop_holds, _loop_hold_t{.variable = held, .first_step = hold_steps, .step_count = checker->current->loop_steps.count - hold_steps, .subject = subject, .element = {0}, .binding = false, .writes_only = !reference}))
                 {
                     _refused(checker);
                 }
                 if (held._value == 0)
                 {
-                    checker->body.loop_steps.count = hold_steps;
+                    checker->current->loop_steps.count = hold_steps;
                 }
             }
             _push_loop(checker, context, node, label);
@@ -1957,9 +1975,9 @@ namespace pyco_script
                             // (02's W0202, AQ229).
                             _row(checker, _lookup(checker, context, _name(context, name_node))).flags |= SYMBOL_ELEMENT;
                         }
-                        if (collection && reference && binding + 1 == names && checker->body.loop_holds.count > holds)
+                        if (collection && reference && binding + 1 == names && checker->current->loop_holds.count > holds)
                         {
-                            checker->body.loop_holds.data[checker->body.loop_holds.count - 1].element = _lookup(checker, context, _name(context, name_node));
+                            checker->current->loop_holds.data[checker->current->loop_holds.count - 1].element = _lookup(checker, context, _name(context, name_node));
                         }
                     }
                 }
@@ -1967,15 +1985,15 @@ namespace pyco_script
             }
             _close_block(checker, context);
             _pop_loop(context);
-            checker->body.loop_holds.count = holds;
-            checker->body.loop_steps.count = hold_steps;
-            if (root._value != 0 && checker->body.fixed_walks.count > walk)
+            checker->current->loop_holds.count = holds;
+            checker->current->loop_steps.count = hold_steps;
+            if (root._value != 0 && checker->current->fixed_walks.count > walk)
             {
-                if (!checker->body.fixed_walks.data[walk].written)
+                if (!checker->current->fixed_walks.data[walk].written)
                 {
                     _record_resolution(context, node, resolution_t::fixed_walk_in_place);
                 }
-                checker->body.fixed_walks.count = walk;
+                checker->current->fixed_walks.count = walk;
             }
             return true; // its range may be empty
         }
@@ -2147,7 +2165,12 @@ namespace pyco_script
             {
                 uint32_t value = syntax::child(context.tree, node, index);
                 type_t type = several ? result_at(types, result, index) : result;
-                _given(checker, context, value, _expression(checker, context, value, type), type);
+                _operand_t returned = _expression(checker, context, value, type);
+                // A function value returned is E1103 before any other code (12, plans/006-abstraction 01 R10).
+                if (!_escapes(checker, context, value, &returned, "returned"))
+                {
+                    _given(checker, context, value, returned, type);
+                }
             }
             if (wrapped)
             {
@@ -2317,6 +2340,7 @@ namespace pyco_script
             // A body's maps are emptied at the cost of what the last one held, not of their capacity, so one large body
             // costs the bodies after it nothing (003-05-2's AL2 sweep).
             _body_t *body = &checker->body;
+            checker->current = body;
             core::reset(&body->names);
             core::clear(&body->declared);
             core::clear(&body->blocks);
@@ -2350,6 +2374,117 @@ namespace pyco_script
                 _falls_off(checker, context, function, block);
             }
             checker->owner = {0};
+        }
+
+        void _check_inline_body(_checker_t *checker, const _context_t &context, symbol_t function, core::view_t<const symbol_t> parameters)
+        {
+            _body_t *outer = checker->current;
+            uint32_t depth = 0;
+            for (const _body_t *around = outer; around->parent != nullptr; around = around->parent)
+            {
+                depth++;
+            }
+            // Each depth's body is made once and reused, as the function's own is.
+            if (depth == checker->inline_bodies.count)
+            {
+                _body_t *made = static_cast<_body_t *>(core::allocate(checker->allocator, sizeof(_body_t), alignof(_body_t)));
+                uint64_t seed = checker->body.names.seed;
+                const allocator_t *allocator = checker->allocator;
+                if (made == nullptr)
+                {
+                    _refused(checker);
+                    return;
+                }
+                *made = {.function = {0},
+                         .parent = nullptr,
+                         .names = {.allocator = allocator, .seed = seed},
+                         .declared = {.allocator = allocator},
+                         .blocks = {.allocator = allocator},
+                         .loops = {.allocator = allocator},
+                         .fixed_walks = {.allocator = allocator},
+                         .loop_holds = {.allocator = allocator},
+                         .loop_steps = {.allocator = allocator},
+                         .path_checked = 0,
+                         .defers = 0,
+                         .undefined = {.allocator = allocator, .seed = seed},
+                         .dead = false,
+                         .writing_target = false,
+                         .map_insert = false,
+                         .indexed = {.allocator = allocator, .seed = seed},
+                         .declarations = {.allocator = allocator, .seed = seed},
+                         .captures = {.allocator = allocator}};
+                if (!core::push(&checker->inline_bodies, made))
+                {
+                    core::free(checker->allocator, made, sizeof(_body_t), alignof(_body_t));
+                    _refused(checker);
+                    return;
+                }
+            }
+            _body_t *body = checker->inline_bodies.data[depth];
+            core::reset(&body->names);
+            core::clear(&body->declared);
+            core::clear(&body->blocks);
+            core::clear(&body->loops);
+            core::reset(&body->undefined);
+            core::reset(&body->indexed);
+            core::reset(&body->declarations);
+            core::clear(&body->captures);
+            body->defers = 0;
+            body->dead = false;
+            body->writing_target = false;
+            body->map_insert = false;
+            body->path_checked = 0;
+            body->function = function;
+            body->parent = outer;
+            for (uint32_t index = 0; index < parameters.count; index++)
+            {
+                symbol_t parameter = parameters.data[index];
+                // A parameter named as an enclosing body's variable shadows it (D12, 02; plans/006-abstraction 01 R7):
+                // E0201, found by the enclosing bodies' names alone, so no capture is made of what it names.
+                const symbol_row_t &declared = _row(checker, parameter);
+                for (const _body_t *enclosing = outer; enclosing != nullptr; enclosing = enclosing->parent)
+                {
+                    const symbol_t *visible = core::find(&enclosing->names, declared.name);
+                    if (visible != nullptr)
+                    {
+                        source::range_t range = _range(context, declared.name_node);
+                        diagnostics::report(checker->diagnostics, code_t::e0201, range, _text(checker, range));
+                        const symbol_row_t &other = _row(checker, *visible);
+                        diagnostics::label(checker->diagnostics, _range(_context(checker, other.file), other.name_node), core::text("declared here first"));
+                        break;
+                    }
+                }
+                if (!core::find(&body->names, declared.name) && !core::insert(&body->names, declared.name, parameter))
+                {
+                    _refused(checker);
+                    return;
+                }
+            }
+            const symbol_row_t &row = _row(checker, function);
+            uint32_t count = syntax::child_count(context.tree, row.node);
+            uint32_t block = syntax::child(context.tree, row.node, count - 1);
+            _context_t inner = context;
+            inner.body = body;
+            symbol_t owner = checker->owner;
+            checker->current = body;
+            checker->owner = function;
+            if (_kind(inner, block) == syntax::node_kind_t::block && _block(checker, inner, block) && !checker->refused)
+            {
+                _falls_off(checker, inner, function, block);
+            }
+            checker->current = outer;
+            checker->owner = owner;
+            // Its captures, the model's from here, in the order of their first use (R6).
+            symbol_row_t &made = _row(checker, function);
+            made.first_field = checker->model->captures.count;
+            made.field_count = body->captures.count;
+            for (uint32_t index = 0; index < body->captures.count && !checker->refused; index++)
+            {
+                if (!core::push(&checker->model->captures, body->captures.data[index]))
+                {
+                    _refused(checker);
+                }
+            }
         }
 
         static bool _has_body(_checker_t *checker, symbol_t function)

@@ -1832,6 +1832,7 @@ namespace pyco_script
             case ir::opcode_t::array_clear:
             case ir::opcode_t::array_reserve:
             case ir::opcode_t::array_sort:
+            case ir::opcode_t::array_sort_by:
             case ir::opcode_t::array_swap:
             case ir::opcode_t::fixed_store:
             case ir::opcode_t::fixed_fill:

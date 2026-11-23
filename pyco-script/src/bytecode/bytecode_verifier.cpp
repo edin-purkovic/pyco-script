@@ -2166,6 +2166,12 @@ namespace pyco_script
                 {
                     return _rejected(verifier, rule_t::name_index, function, NO_OFFSET);
                 }
+                // A function with no source is no host's to call, so a run's first frame always has a place (006/01
+                // R24).
+                if ((verifier->records[function].flags & FUNCTION_NO_SOURCE) != 0)
+                {
+                    return _rejected(verifier, rule_t::function_source, function, NO_OFFSET);
+                }
             }
             return true;
         }
@@ -6683,17 +6689,17 @@ namespace pyco_script
                         return false;
                     }
                 }
-                // The value it calls, when the caller made it: consumed as an argument's is, unless an argument passed
-                // it too, which consumed it above.
+                // The value it calls, when the caller made it: consumed as an argument's is. No argument is that value,
+                // since an argument's record is its signature's slot's, a function value of an earlier signature, and
+                // the value called is of this call's own (call_value), so `argument_reference` refused it first.
                 if (format == format_t::call_function)
                 {
                     uint32_t called = _span_slot(verifier, record, frame, instruction.d);
-                    bool passed_too = false;
-                    for (uint32_t slot = 0; slot < instruction.b && called != UINT32_MAX && !passed_too; slot++)
+                    for (uint32_t slot = 0; slot < instruction.b && called != UINT32_MAX; slot++)
                     {
-                        passed_too = _span_slot(verifier, record, frame, instruction.a + slot) == called;
+                        PYCO_SCRIPT_ASSERT(_span_slot(verifier, record, frame, instruction.a + slot) != called, "no argument is the value a call through a value calls (argument_reference)");
                     }
-                    if (called != UINT32_MAX && !passed_too && !_consume(verifier, index, at, record, called, false, made, made_count))
+                    if (called != UINT32_MAX && !_consume(verifier, index, at, record, called, false, made, made_count))
                     {
                         return false;
                     }
@@ -7026,6 +7032,11 @@ namespace pyco_script
         // each instruction that can trap and none for another (R7, R12), each range in order.
         static bool _check_debug(_verifier_t *verifier, uint32_t index)
         {
+            // A function's mark (006/01 R24): no bit but FUNCTION_FLAGS'.
+            if ((verifier->records[index].flags & ~FUNCTION_FLAGS) != 0)
+            {
+                return _rejected(verifier, rule_t::function_source, index, NO_OFFSET);
+            }
             if (!verifier->debug)
             {
                 return true;
@@ -7067,6 +7078,20 @@ namespace pyco_script
                 {
                     return _rejected(verifier, rule_t::debug_range, index, entries[entry].offset);
                 }
+            }
+            // A function with no source (006/01 R24): its name and every entry placed nowhere, each all zero; any
+            // other function's are placed, as below.
+            if ((record.flags & FUNCTION_NO_SOURCE) != 0)
+            {
+                bool nowhere = record.name_start == 0 && record.name_end == 0 && record.name_position.file == 0 && record.name_position.line == 0 && record.name_position.column == 0 &&
+                               record.name_position.end_line == 0 && record.name_position.end_column == 0;
+                for (uint32_t entry = 0; entry < record.debug_count && nowhere; entry++)
+                {
+                    const debug_entry_t &held = entries[entry];
+                    nowhere = held.range.start._value == 0 && held.range.end._value == 0 && held.position.file == 0 && held.position.line == 0 && held.position.column == 0 &&
+                              held.position.end_line == 0 && held.position.end_column == 0;
+                }
+                return nowhere || _rejected(verifier, rule_t::function_source, index, NO_OFFSET);
             }
             // Its name's position, then each entry's (R15).
             rule_t broken = rule_t::debug_position;

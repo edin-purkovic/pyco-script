@@ -231,8 +231,19 @@ static const char ARRAY_FIRST[] = "main :: function() int {\n    values := [1, 2
 // an optional's payload row is laid out before the optional, so no optional's push is the list's first.
 static const char FIXED_FIRST[] = "main :: function() int {\n    cells := [3]int{}\n    cells[1] = 4\n    return cells[1] + cells.length()\n}\n";
 
+// Function values (plans/006-abstraction 01): a call through a parameter, a module function and an inline function
+// with captures made at a call, `this` captured, a built-in's made function, and `sort_by`'s keys: every array of the
+// IR program they reach, its signatures, its own names and its captures' and made functions' maps, freed by
+// ir::destroy as the sweep holds (AQ389).
+static const char FUNCTION_VALUE_PATHS[] = "counter :: struct { step int, label string }\n\n"
+                                           "each :: function(values []int, change function(int) int) []int {\n    result := []int{}\n    for value in values {\n        result.push(change(value))\n    }\n    return result\n}\n\n"
+                                           "counter.added :: function(values []int) []int {\n    return each(values, function(value int) int { return value + this.step + this.label.length() })\n}\n\n"
+                                           "twice :: function(value int) int {\n    return value * 2\n}\n\n"
+                                           "main :: function() int {\n    tens := counter { .step = 10, .label = \"x\" }\n    values := tens.added([3, -1, 2])\n    values.sort_by(abs)\n    doubled := each(values, twice)\n    return doubled[0]\n}\n";
+
 void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
 {
+    PYCO_SCRIPT_CHECK(context, _sweep(context, FUNCTION_VALUE_PATHS));
     PYCO_SCRIPT_CHECK(context, _sweep(context, TEXT_PATHS));
     PYCO_SCRIPT_CHECK(context, _sweep(context, EVERY_PATH));
     PYCO_SCRIPT_CHECK(context, _sweep(context, FIELD_PATHS));

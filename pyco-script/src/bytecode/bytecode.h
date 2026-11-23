@@ -1562,6 +1562,7 @@ namespace pyco_script
             // place to the last one's end, and released at each exit and at a trap.
             uint32_t counted_first;
             uint32_t counted_count;
+            bool no_source; // FUNCTION_NO_SOURCE (006/01 R24): its name and entries placed nowhere
         };
 
         // A signature (plans/006-abstraction 01 R3): a function's parameters, modes, results and write-backs, as
@@ -1671,7 +1672,16 @@ namespace pyco_script
             uint32_t memory_size;
             uint32_t counted_first;
             uint32_t counted_count;
+            uint32_t flags; // FUNCTION_* (plans/006-abstraction 01 R24)
         };
+
+        // A function with no source of its own (006/01 R24): a built-in's function the compiler makes. Its name's
+        // position and each of its debug entries are the no-place form, all zero; a trap inside it is reported at the
+        // innermost frame below it that has a place, and it is never a host's to call. No other bit is set.
+        constexpr uint32_t FUNCTION_NO_SOURCE = 1u << 0;
+        // Every bit a function's record may hold, which the verifier holds it to and the format's fingerprint names
+        // (AQ387).
+        constexpr uint32_t FUNCTION_FLAGS = FUNCTION_NO_SOURCE;
 
         // A program as it is built: functions one at a time, each begun, its instructions emitted, its constants and
         // tables added, and ended, then the whole laid out by `finish`. Everything is in the order given, so the same
@@ -1748,6 +1758,9 @@ namespace pyco_script
         // Appends an instruction, and with debug info its range when it can trap or is a `step` or a `call`. Limited
         // when the function would pass the builder's code-word maximum.
         [[nodiscard]] built_t emit(builder_t *builder, const instruction_t &instruction, source::range_t range);
+        // The function begun last marked as having no source (006/01 R24): its name's position and every entry it
+        // gives from here on the no-place form, whatever range it is given. Its first call, before any `emit`.
+        void mark_no_source(builder_t *builder);
         // Sets the second word of the open function's instruction at `at`, a branch's offset once its target is known.
         void patch(builder_t *builder, uint32_t at, uint32_t word);
         // The open function's pool index of a constant, interned by its bits.

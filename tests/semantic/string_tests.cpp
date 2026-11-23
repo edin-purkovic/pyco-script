@@ -54,7 +54,7 @@ void strings_give_their_bytes_and_characters(test::context_t *context)
         _one("length and byte", "main :: function() (int, uint8) {\n    text := \"abc\"\n    return text.length(), text.byte(1)\n}\n", ""),
         _one("byte of a string", "main :: function() uint8 {\n    text := \"abc\"\n    return text.byte(\"x\")\n}\n", "E0316 main.pyco:3 `\"x\"`\n"),
         _one("length of one", "main :: function() int {\n    text := \"abc\"\n    return text.length(1)\n}\n", "E0505 main.pyco:3 `text.length(1)`\n"),
-        _one("length not called", "main :: function() int {\n    text := \"abc\"\n    step := text.length\n    return 0\n}\n", ""),
+        _one("length not called", "main :: function() int {\n    text := \"abc\"\n    step := text.length\n    return 0\n}\n", "E1202 main.pyco:3 `text.length`\n"),
         _one("an index", "main :: function() uint8 {\n    text := \"abc\"\n    return text[0]\n}\n", "E1001 main.pyco:3 `text[0]`\n  note `byte(i)` gives a byte, and `for character in text` its characters\n"),
         _one("slices", "main :: function() (string, string) {\n    text := \"abc\"\n    return text[0 ..< 1], text[1 ..= 2]\n}\n", ""),
         _one("a slice by a bound that is no integer (R24)", "main :: function() string {\n    text := \"abc\"\n    return text[0.5 ..< 1]\n}\n", "E0409 main.pyco:3 `0.5 ..< 1`\n"),
@@ -122,8 +122,8 @@ void interpolations_check_their_parts(test::context_t *context)
              "E9921 main.pyco:3 `65536`\nE9921 main.pyco:3 `.65536`\nE9921 main.pyco:3 `065536`\nE9921 main.pyco:3 `.65536`\nE9921 main.pyco:3 `99999999999999999999`\n"),
         // A part past the limit is that error alone, and a later part that does not suit is still E1003.
         _one("past the limit and not suiting", "main :: function() string {\n    return \"{true:70000}{7:70000.2}\"\n}\n", "E9921 main.pyco:2 `70000`\nE9921 main.pyco:2 `70000`\nE1003 main.pyco:2 `.2`\n"),
-        // E1004 waits for a function's value, M4's: until then its interpolation ends `function_values` quietly.
-        _one("a function's value", "helper :: function() int {\n    return 1\n}\n\nmain :: function() string {\n    return \"{helper}\"\n}\n", ""),
+        // A function's value has no text form (E1004, plans/006-abstraction 01).
+        _one("a function's value", "helper :: function() int {\n    return 1\n}\n\nmain :: function() string {\n    return \"{helper}\"\n}\n", "E1004 main.pyco:6 `helper`\n"),
         _one("an untyped float takes float", "WIDE :: 1e40\n\nmain :: function() string {\n    return \"{WIDE}\"\n}\n", "E0304 main.pyco:4 `WIDE`\n"),
         _one("an error inside", "main :: function() string {\n    return \"{missing:x} {1 + true}\"\n}\n", "E0202 main.pyco:2 `missing`\nE0302 main.pyco:2 `1 + true`\n"),
         _one("a value made at run time", "main :: function() string {\n    n := 1\n    return \"{n:x}\"\n}\n", ""),

@@ -142,4 +142,37 @@ namespace benchmarks
         *result = bits_of(total);
         return true;
     }
+
+    // calls_through's (006/01 R2): calls' loop through a function pointer the compiler can't see through.
+    uint64_t calls_through(const int32_t *arguments)
+    {
+        int32_t (*step)(int32_t) = counted_slots;
+        BENCHMARK_OPAQUE(step);
+        int32_t total = 0;
+        for (int32_t index = 0; index < arguments[0]; index++)
+        {
+            total += step(index);
+        }
+        return bits_of(total + arguments[0]);
+    }
+
+    bool calls_through_checked(const int32_t *arguments, uint64_t *result)
+    {
+        int32_t (*step)(int32_t) = counted_slots;
+        BENCHMARK_OPAQUE(step);
+        int32_t total = 0;
+        for (int32_t index = 0; index < arguments[0]; index++)
+        {
+            if (!add_checked(total, step(index), &total))
+            {
+                return false;
+            }
+        }
+        if (!add_checked(total, arguments[0], &total))
+        {
+            return false;
+        }
+        *result = bits_of(total);
+        return true;
+    }
 } // namespace benchmarks

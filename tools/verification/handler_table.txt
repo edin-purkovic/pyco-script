@@ -13,6 +13,8 @@
 
 # The calls, the return and the step (dd85112: call 61 instructions to its dispatch, return_values 34, step 10).
 call 0 4 1 counted,fib,sorted,states,tak                  # adrp 1 since 1a6e633 (1d): table base rebuilt
+call_function 0 19 1 counted                            # 006-01-2c: its entry `_enter_value` inline, Q1's form R2 was set on (out of line it cost 1 ns a call)
+function_make 0 0 0 counted                             # 006/01-2's calls_through: made once, outside the loop; listed because a function with no loop gives all its rows (AQ403)
 return_values 0 1 0 boundary,counted,fib,matrices,sorted,states,tak
 step 0 1 0 arrays,built,collatz,constants,counted,fib_iterative,hash,loops,mandelbrot,matrices,nbody,particles,primes,sorted,states,words
 

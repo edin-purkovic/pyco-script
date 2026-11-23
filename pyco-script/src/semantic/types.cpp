@@ -473,6 +473,11 @@ namespace pyco_script
             return type._value >= BUILT_IN_TYPE_COUNT && kind_of(table, type) == type_kind_t::span;
         }
 
+        bool is_signature(const type_table_t *table, type_t type)
+        {
+            return type._value >= BUILT_IN_TYPE_COUNT && kind_of(table, type) == type_kind_t::signature;
+        }
+
         type_t span_element(const type_table_t *table, type_t span)
         {
             PYCO_SCRIPT_ASSERT(is_span(table, span), "a span");

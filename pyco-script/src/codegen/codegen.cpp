@@ -239,11 +239,12 @@ namespace pyco_script
 
         // A limit reported at `at`, unless `diagnostics` is null: a form tried quietly, which a back-off replaces
         // (AQ136).
-        static void _limit(diagnostics::list_t *diagnostics, diagnostics::code_t code, source::range_t at)
+        // A limit the function passes, where it reports its limits (plans/006-abstraction 03 AQ453).
+        static void _limit(diagnostics::list_t *diagnostics, const _function_state_t *state, diagnostics::code_t code)
         {
             if (diagnostics != nullptr)
             {
-                diagnostics::report(diagnostics, code, at);
+                ir::report_limit(diagnostics, state->ir, state->function, code);
             }
         }
 
@@ -279,7 +280,7 @@ namespace pyco_script
             if (declared == 1 && ir::is_result(ir, ir->types.data[signature.first_type + signature.parameter_count]) &&
                 ir::success_count(ir, ir->types.data[signature.first_type + signature.parameter_count]) + signature.write_back_count > bytecode::RESULTS_MAXIMUM)
             {
-                _limit(diagnostics, diagnostics::code_t::e9910, function->name);
+                _limit(diagnostics, state, diagnostics::code_t::e9910);
                 return _function_result_t::limited;
             }
             bytecode::built_t begun = measured ? (parameters->count > bytecode::PARAMETERS_MAXIMUM || results->count > bytecode::RESULTS_MAXIMUM ? bytecode::built_t::limited : bytecode::built_t::kept)
@@ -291,7 +292,7 @@ namespace pyco_script
             }
             if (begun == bytecode::built_t::limited)
             {
-                _limit(diagnostics, diagnostics::code_t::e9910, function->name);
+                _limit(diagnostics, state, diagnostics::code_t::e9910);
                 // An inline function's captures are one more parameter (006/01 R16): said where they make the limit.
                 if (diagnostics != nullptr && ir::captures_slot(function) != 0 && parameters->count == bytecode::PARAMETERS_MAXIMUM + 1)
                 {
@@ -312,7 +313,7 @@ namespace pyco_script
             {
                 if (state->records_past)
                 {
-                    _limit(diagnostics, diagnostics::code_t::e9913, function->name);
+                    _limit(diagnostics, state, diagnostics::code_t::e9913);
                     return _function_result_t::limited;
                 }
                 return _function_result_t::refused;
@@ -320,7 +321,7 @@ namespace pyco_script
             // R19's limits, at the function's name: its struct values live at once, and its frame's memory.
             if (state->slots_past || state->memory_past)
             {
-                _limit(diagnostics, state->slots_past ? diagnostics::code_t::e9917 : diagnostics::code_t::e9916, function->name);
+                _limit(diagnostics, state, state->slots_past ? diagnostics::code_t::e9917 : diagnostics::code_t::e9916);
                 return _function_result_t::limited;
             }
             if (state->out_of_registers && !state->live_past_registers)
@@ -333,7 +334,7 @@ namespace pyco_script
             }
             if (state->out_of_registers)
             {
-                _limit(diagnostics, diagnostics::code_t::e9909, function->name);
+                _limit(diagnostics, state, diagnostics::code_t::e9909);
                 return _function_result_t::limited;
             }
             if (measured)
@@ -352,7 +353,7 @@ namespace pyco_script
                 }
                 if (state->limited)
                 {
-                    _limit(diagnostics, diagnostics::code_t::e9912, function->name);
+                    _limit(diagnostics, state, diagnostics::code_t::e9912);
                     return _function_result_t::limited;
                 }
                 return _function_result_t::refused;

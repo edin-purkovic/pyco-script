@@ -24,6 +24,9 @@ type_arguments  = "[" type { "," type } [ "," ] "]" .
   compile-time names. They obey the shadowing ban.
 - A generic type written without its arguments where a type is needed (`numbers := stack{}`) is an error (E1406), and
   so is a wrong number of type arguments (E1405).
+- *Pending user review (plans/006-abstraction 03 R8).* A function, a struct and an enum take type parameters; an
+  alias, a function type, a distinct type, an interface, a constant and a method's own beside its type's do not in
+  this version, and type parameters on one are an error at them (E1409).
 
 ## Constraints
 
@@ -34,17 +37,43 @@ adds the constraint it needs.
 
 | Constraint | What `T` has |
 |---|---|
-| none | Assignment, copying, `T{}`, and passing it on |
+| none | Assignment, copying, and passing it on; *pending user review (03 R15):* a `[]T`, a `?T` and its `== none`, a struct holding one, a map's value, a `for` over a `[]T` |
 | `comparable` | `==` and `!=` |
 | `ordered` | Comparable, and `<`, `<=`, `>`, `>=` |
 | `numeric` | Ordered, and `+`, `-`, `*`, `/`, unary `-`, `min`, `max`, `clamp`, `abs`, and its limits (`T.MAXIMUM` and the rest, [03](03-scalars-and-operators.md#limits)) |
 | `integer` | Numeric, and `%`, the bitwise operators and shifts |
 | `hashable` | Comparable, and usable as a map key ([09](09-arrays-and-maps.md#operations)) |
+| `defaulted` | *Pending user review (03 R7).* `T{}`, a definition of a `T` without a value, a literal that leaves out a `T` field: every type but an interface and what holds one |
+| `printable` | *Pending user review (03 R15; its name is the user's to confirm).* An interpolation of a `T` and of a value whose type mentions it: every type but an interface and what holds one |
 | An interface | Its methods, called with no dynamic dispatch |
 
 Several constraints combine with `+`: `[T: ordered + hashable]`. These five names are built in, in the universe scope
-([02](02-declarations-and-scopes.md#the-universe-scope)). The old engine's scripting language's `max[T]` compared two
-unconstrained values with `>`; in Pyco Script that needs `[T: ordered]`.
+([02](02-declarations-and-scopes.md#the-universe-scope)); *pending user review (03 R7, R15):* seven, with `defaulted`
+and `printable`. A name that is neither, a constraint named twice on one parameter, and two interfaces of one
+parameter with a member of one name and different signatures are an error at the name (E1408). The old engine's
+scripting language's `max[T]` compared two unconstrained values with `>`; in Pyco Script that needs `[T: ordered]`.
+
+*Pending user review (plans/006-abstraction 03 R2, R4, R3, R16, R19, R21):*
+
+- **What a constraint gives a `T`, it gives a type that mentions it:** `==` on two `[]T` needs `T: comparable`, a
+  `[2]T{}` needs `T: defaulted`, a map keyed by `T` needs `T: hashable`.
+- **A constant given to a `T` takes every type the constraint admits:** under `numeric` or `integer`, an integer from
+  0 to 127 (`int8`'s and `uint8`'s alike), never a float constant (E0304, E0305); a constant zero divisor is E0306 and
+  a constant shift count of 8 or more E0307, since each would trap on some type the constraint admits. Under no numeric
+  constraint a `T` takes no constant (E1404). `T(7)` is that giving, written out.
+- **A conversion between a `T` and another type is an error (E1404),** since no constraint gives one.
+- **A value of a `T` is never constant in the generic.** In an instance, what code written for its types folds is
+  folded, and a fold that would be an error there is left to run instead: `T.MAXIMUM + 1` at `int8` traps
+  `integer_overflow`. Unary `-` at an unsigned type, an error in code written for it (E0303), is `0 - x` in an instance:
+  0 for 0, and a trap otherwise.
+- **An operation is a `T`'s only where every type its constraint admits takes it in code written by hand,** a
+  distinct type over each admitted base ([16](16-type-definitions.md#distinct-types)) and a float under `numeric`
+  among them. So a shift's count is a `T` or a constant from 0 to 7, and a count of another type, or a `T` as another
+  type's count, is an error (E0301), as for a distinct type; a constant pattern, or a range of them, in a `match` or
+  an `is` over a `T` needs `integer`, since a float takes none ([07](07-enums-and-match.md#match)), each a constant
+  given to the `T` as above, and a `match` over a `T` needs its `_`; and a format specifier on a `T`, or on a value
+  whose type mentions one, is an error (E1404), since a distinct value takes none
+  ([10](10-strings.md#format-specifiers)).
 
 ## Type arguments
 
@@ -55,9 +84,14 @@ unconstrained values with `>`; in Pyco Script that needs `[T: ordered]`.
 - **Written explicitly** after the name: `default_of[int]()`, needed when a type parameter appears in no parameter.
   `name[...]` after a generic function is a type-argument list and after an array an index; one syntax node serves both
   and the checker decides from what the name denotes.
-- **Errors:** a type parameter that can't be inferred (E1401, whose fix writes the arguments); one inferred as two
+- **Errors:** a type parameter that can't be inferred (E1401, whose fix writes the arguments, *pending user review (03
+  R18):* a `manual` one, each parameter's name a placeholder the author replaces); one inferred as two
   different types (E1402, naming both, at the argument that disagrees); a type argument that does not meet a
   constraint (E1403, naming the missing method or operator, at the first argument it was inferred from).
+- *Pending user review (plans/006-abstraction 03 R17):* **with its type arguments written, a generic function is a
+  function value,** its instance's: `apply(values, largest[int])` and `pick := largest[int]` where
+  [12](12-functions-as-parameters.md) allows a function value. Named bare, `largest` is E1401 with its fix, since
+  nothing infers type arguments from an expected function type in this version.
 - Generic methods of non-generic types, default type arguments and specialization are not in this version.
 
 ```pyco
@@ -65,7 +99,7 @@ largest :: function[T: ordered](first T, second T) T {
     return if first > second then first else second
 }
 
-default_of :: function[T]() T {
+default_of :: function[T: defaulted]() T {
     return T{}
 }
 
@@ -130,7 +164,7 @@ main :: function() (int, int8) {
 ```
 
 ```pyco
-default_of :: function[T]() T {
+default_of :: function[T: defaulted]() T {
     return T{}
 }
 
@@ -198,6 +232,26 @@ stack[T] :: struct { items []T }
 stack.push :: mutable function(item T) {   # expect error E1407 at "stack.push"
     this.items.push(item)
 }
+
+main :: function() int {
+    return 0
+}
+```
+
+*Pending user review (plans/006-abstraction 03 R6, R8):*
+
+```pyco
+largest :: function[T: ordered + ordered](first T, second T) T {   # expect error E1408 at "ordered" (2)
+    return if first > second then first else second
+}
+
+main :: function() int {
+    return 0
+}
+```
+
+```pyco
+pair[T] :: [2]T   # expect error E1409 at "[T]"
 
 main :: function() int {
     return 0

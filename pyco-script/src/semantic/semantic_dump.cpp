@@ -237,6 +237,10 @@ namespace pyco_script
                 return core::text("binding");
             case symbol_kind_t::label:
                 return core::text("label");
+            case symbol_kind_t::constraint:
+                return core::text("constraint");
+            case symbol_kind_t::type_parameter:
+                return core::text("type_parameter");
             case symbol_kind_t::capture:
                 return core::text("capture");
             case symbol_kind_t::interface_type:

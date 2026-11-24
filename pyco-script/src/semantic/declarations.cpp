@@ -33,7 +33,9 @@ namespace pyco_script
 
         _context_t _context(_checker_t *checker, uint32_t file)
         {
-            return {.file = file, .module = core::at(&checker->file_modules, file), .tree = core::at(&checker->program->files, file), .side = &core::at(&checker->model->files, file)};
+            // While an instance is checked, its file's nodes are recorded in its table (plans/006-abstraction 03 R3).
+            file_model_t *side = checker->instance_table != nullptr && checker->instance_table->file == file ? checker->instance_table : &core::at(&checker->model->files, file);
+            return {.file = file, .module = core::at(&checker->file_modules, file), .tree = core::at(&checker->program->files, file), .side = side};
         }
 
         source::range_t _range(const _context_t &context, uint32_t node)
@@ -131,6 +133,18 @@ namespace pyco_script
             if (held._value != 0)
             {
                 return held;
+            }
+            // A generic's type parameters, after its body's names and before the module's (03 R2): a few, so a scan.
+            if (context.generic._value != 0)
+            {
+                const symbol_row_t &generic = _row(checker, context.generic);
+                for (uint32_t parameter = generic.first_field; parameter < generic.first_field + generic.field_count; parameter++)
+                {
+                    if (_row(checker, {parameter}).name._value == name._value)
+                    {
+                        return {parameter};
+                    }
+                }
             }
             const symbol_t *found = core::find(&core::at(&checker->file_scopes, context.file).names, name);
             if (found)
@@ -320,6 +334,10 @@ namespace pyco_script
                 _refused(checker);
                 return {0};
             }
+            if (checker->instance_table != nullptr)
+            {
+                checker->model->symbols.data[checker->model->symbols.count - 1].flags |= SYMBOL_IN_INSTANCE; // 03 R3
+            }
             return {checker->model->symbols.count - 1};
         }
 
@@ -330,11 +348,11 @@ namespace pyco_script
 
         void _record(const _context_t &context, uint32_t node, type_t type, value_t value)
         {
-            core::at(&context.side->types, node) = type;
+            core::at(&context.side->types, _place(context, node)) = type;
             // A value already there stays when the node, checked again, has none: an adaptation records its own.
             if (value._value != 0)
             {
-                core::at(&context.side->values, node) = value;
+                core::at(&context.side->values, _place(context, node)) = value;
             }
         }
 
@@ -348,7 +366,7 @@ namespace pyco_script
             for (uint32_t index = 1; index < count && index < end; index++)
             {
                 uint32_t suffix = syntax::child(context.tree, postfix, index);
-                if (_kind(context, suffix) == syntax::node_kind_t::bracket && is_map(&checker->model->types, core::at(&context.side->types, suffix)))
+                if (_kind(context, suffix) == syntax::node_kind_t::bracket && is_map(&checker->model->types, core::at(&context.side->types, _place(context, suffix))))
                 {
                     return index;
                 }
@@ -366,12 +384,12 @@ namespace pyco_script
 
         void _record_symbol(const _context_t &context, uint32_t node, symbol_t symbol)
         {
-            core::at(&context.side->symbols, node) = symbol;
+            core::at(&context.side->symbols, _place(context, node)) = symbol;
         }
 
         void _record_resolution(const _context_t &context, uint32_t node, resolution_t resolution)
         {
-            core::at(&context.side->resolutions, node) = resolution;
+            core::at(&context.side->resolutions, _place(context, node)) = resolution;
         }
 
         void _record_prefix(_checker_t *checker, const _context_t &context, uint32_t chain, value_t value)
@@ -454,9 +472,9 @@ namespace pyco_script
         // ends `faulted` and nothing is built. The tests' oracle, errors_accounted_for, is the same walk kept apart.
         static bool _error_held(const model_t *model)
         {
-            for (uint32_t file = 0; file < model->files.count; file++)
+            for (uint32_t table = 0; table < model->files.count + model->instance_tables.count; table++)
             {
-                const core::array_t<type_t> &types = model->files.data[file].types;
+                const core::array_t<type_t> &types = table < model->files.count ? model->files.data[table].types : model->instance_tables.data[table - model->files.count].types;
                 for (uint32_t node = 0; node < types.count; node++)
                 {
                     if (same(types.data[node], TYPE_ERROR))
@@ -1249,7 +1267,32 @@ namespace pyco_script
             bool named_now = true; // a `NAME :: right` is named once it is classified, below
             bool constant_case = false;
             uint32_t count = syntax::child_count(context.tree, item);
-            switch (_kind(context, item))
+            syntax::node_kind_t made = _kind(context, item);
+            uint32_t after = name_index + 1 < count ? syntax::child(context.tree, item, name_index + 1) : 0;
+            // A function's own follow `function` (14); ones before its `::` are its head's, which no function takes. A
+            // method's head is its type's, a generic type's method (03-2's).
+            bool head = after != 0 && _kind(context, after) == syntax::node_kind_t::type_parameters &&
+                        syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, after).last_token + 1)) == syntax::token_kind_t::colon_colon;
+            bool function = made == syntax::node_kind_t::function_definition;
+            if (after != 0 && _kind(context, after) == syntax::node_kind_t::type_parameters && made != syntax::node_kind_t::struct_definition && made != syntax::node_kind_t::enum_definition &&
+                made != syntax::node_kind_t::method_definition && (!function || head))
+            {
+                // Type parameters on a definition this version gives none (14, plans/006-abstraction 03 R8): one code
+                // at them, the definition declared as unreadable so its uses are quiet.
+                diagnostics::report(checker->diagnostics, code_t::e1409, _range(context, after));
+                diagnostics::note(checker->diagnostics, core::text("a function, a struct and an enum take type parameters; an alias, a function type, a distinct type, an interface and a constant do not in this version"));
+                symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::unreadable_definition, .name = row.name, .module = context.module, .file = context.file, .node = item, .name_node = name_node, .type = TYPE_ERROR, .flags = SYMBOL_ERRONEOUS});
+                if (symbol._value != 0)
+                {
+                    _record_symbol(context, name_node, symbol);
+                    if (_free_in_module(checker, context, name_node))
+                    {
+                        _bind(checker, context, symbol);
+                    }
+                }
+                return;
+            }
+            switch (made)
             {
             case syntax::node_kind_t::definition:
                 row.kind = symbol_kind_t::constant;
@@ -1760,7 +1803,7 @@ namespace pyco_script
             uint32_t earlier = _bound_before(seen, slot, selective, _name(context, name_node));
             if (earlier != 0)
             {
-                _record_symbol(context, name_node, core::at(&context.side->symbols, earlier));
+                _record_symbol(context, name_node, core::at(&context.side->symbols, _place(context, earlier)));
             }
             return earlier != 0;
         }
@@ -2371,6 +2414,8 @@ namespace pyco_script
                 return "a result is not hashable";
             case type_kind_t::interface:
                 return "an interface value is not hashable: it has no `==`";
+            case type_kind_t::parameter:
+                return "a type parameter is hashable only under `hashable` (14)";
             case type_kind_t::array:
             case type_kind_t::fixed:
             case type_kind_t::map:
@@ -2450,6 +2495,12 @@ namespace pyco_script
                 }
                 type_kind_t kind = kind_of(types, type);
                 bool record = kind == type_kind_t::structure || (kind == type_kind_t::enumeration && has_payloads(types, type));
+                if (kind == type_kind_t::parameter)
+                {
+                    // A type parameter under `hashable` alone (14, plans/006-abstraction 03 R2).
+                    found = _parameter_has(checker, type, CONSTRAINT_HASHABLE) ? TYPE_NONE : type;
+                    continue;
+                }
                 if (!record)
                 {
                     // The integer vectors too, `ivec2` to `ivec4` (09, 005/08 R1: hashed by their components in order).
@@ -2488,6 +2539,11 @@ namespace pyco_script
             return found;
         }
 
+        bool _is_hashable(_checker_t *checker, type_t key)
+        {
+            return same(_unhashable_part(checker, key, _scratch(checker)), TYPE_NONE);
+        }
+
         bool _key_is_hashable(_checker_t *checker, type_t key, source::range_t range)
         {
             core::string_builder_t *path = _scratch(checker);
@@ -2495,6 +2551,11 @@ namespace pyco_script
             if (same(part, TYPE_NONE) || checker->refused)
             {
                 return true;
+            }
+            if (is_parameter(&checker->model->types, part))
+            {
+                _parameter_lacks(checker, part, CONSTRAINT_HASHABLE, range); // 14, plans/006-abstraction 03 R2
+                return false;
             }
             diagnostics::report(checker->diagnostics, code_t::e0904, range);
             core::string_builder_t note = {.bytes = {.allocator = checker->allocator}};
@@ -2977,6 +3038,7 @@ namespace pyco_script
             case type_kind_t::signature:
             case type_kind_t::results:
             case type_kind_t::span:
+            case type_kind_t::parameter: // laid out per instance, never in its generic (03 R8)
                 // No field's type: a function value and a span are no field's (E1103), the rest no value's.
                 return {.size = 0, .alignment = 0};
             case type_kind_t::string:
@@ -3612,7 +3674,20 @@ namespace pyco_script
             {
                 return optional;
             }
-            diagnostics::report(checker->diagnostics, deep ? code_t::e9918 : code_t::e9915, range);
+            // In an instance, `?T` or `[N]T` past a limit at its argument alone: at the call that asked (AQ453). The
+            // note's text is its own, since the report's note is written in the scratch.
+            core::string_builder_t what = {.bytes = {.allocator = checker->allocator}};
+            bool written = core::append(&what, core::text("`")) && append_type_name(&what, &checker->model->types, optional) &&
+                           core::append(&what, core::text(deep ? "` nests more than 64 deep" : "` reaches 2^31 bytes"));
+            if (written)
+            {
+                _limit_passed(checker, deep ? code_t::e9918 : code_t::e9915, range, {}, core::view(&what));
+            }
+            else
+            {
+                _refused(checker);
+            }
+            core::destroy(&what);
             return TYPE_ERROR;
         }
 
@@ -3807,12 +3882,177 @@ namespace pyco_script
             core::destroy(&seen);
         }
 
+        uint32_t _parameters_node(_checker_t *checker, const _context_t &context, uint32_t definition, bool method)
+        {
+            uint32_t at = _past_annotations(checker, context, definition) + (method ? 2 : 1);
+            uint32_t part = syntax::child(context.tree, definition, at);
+            return _kind(context, part) == syntax::node_kind_t::type_parameters ? syntax::child(context.tree, definition, at + 1) : part;
+        }
+
+        type_t _bound_type(const _checker_t *checker, symbol_t parameter)
+        {
+            const symbol_row_t &row = core::at(&checker->model->symbols, parameter._value);
+            if (checker->binding._value != 0 && row.target._value == checker->binding._value)
+            {
+                uint32_t place = parameter._value - core::at(&checker->model->symbols, checker->binding._value).first_field;
+                return place < checker->bound.count ? checker->bound.data[place] : TYPE_ERROR;
+            }
+            return row.type;
+        }
+
+        // E1408 at a constraint, its note saying why (plans/006-abstraction 03 R6).
+        static void _not_a_constraint(_checker_t *checker, const _context_t &context, uint32_t node, const char *why)
+        {
+            source::range_t range = _range(context, node);
+            diagnostics::report(checker->diagnostics, code_t::e1408, range, _text(checker, range));
+            diagnostics::note(checker->diagnostics, core::text(why));
+        }
+
+        // A generic's type parameters (14, 03 R2, R6): each a symbol of its own kind, its type a parameter type, its
+        // name in upper case as a constant's and visible wherever no other name of it is. Its constraints are each one
+        // of the seven built-in ones, whose bits it gathers with what each includes, or an interface, gathered in the
+        // model's run; anything else, or one named twice, is E1408. The symbols are made first, so they follow one
+        // another, and the constraints resolved after.
+        static bool _type_parameters(_checker_t *checker, const _context_t &context, symbol_t function, uint32_t list)
+        {
+            uint32_t count = syntax::child_count(context.tree, list);
+            symbol_t first = {0};
+            for (uint32_t index = 0; index < count; index++)
+            {
+                uint32_t parameter = syntax::child(context.tree, list, index);
+                uint32_t name_node = syntax::child(context.tree, parameter, 0);
+                core::name_t name = _name(context, name_node);
+                symbol_t symbol = _add_symbol(checker, {.kind = symbol_kind_t::type_parameter, .name = name, .module = context.module, .file = context.file, .node = parameter, .name_node = name_node, .type = TYPE_ERROR, .flags = SYMBOL_TYPE, .target = function});
+                if (symbol._value == 0)
+                {
+                    _refused(checker);
+                    return false;
+                }
+                first = index == 0 ? symbol : first;
+                type_t type = TYPE_ERROR;
+                if (!intern_parameter(&checker->model->types, symbol._value, _text(checker, _range(context, name_node)), &type))
+                {
+                    _refused(checker);
+                    return false;
+                }
+                _row(checker, symbol).type = type;
+                _record_symbol(context, name_node, symbol);
+            }
+            symbol_row_t &row = _row(checker, function);
+            row.first_field = first._value;
+            row.field_count = count;
+            row.flags |= SYMBOL_GENERIC;
+            _context_t scoped = context;
+            scoped.generic = function;
+            for (uint32_t index = 0; index < count && !checker->refused; index++)
+            {
+                symbol_t symbol = {first._value + index};
+                uint32_t parameter = syntax::child(context.tree, list, index);
+                uint32_t name_node = syntax::child(context.tree, parameter, 0);
+                // Upper case, as a constant (14); and no name visible where it is declared, nor an earlier parameter's.
+                _check_name(checker, context, name_node, true);
+                core::name_t name = _name(context, name_node);
+                symbol_t earlier = {0};
+                for (uint32_t before = first._value; before < symbol._value && earlier._value == 0; before++)
+                {
+                    earlier = _row(checker, {before}).name._value == name._value ? symbol_t{before} : earlier;
+                }
+                _context_t outside = context;
+                outside.generic = {0};
+                symbol_t visible = earlier._value != 0 ? earlier : _lookup(checker, outside, name);
+                if (visible._value != 0)
+                {
+                    source::range_t range = _range(context, name_node);
+                    diagnostics::report(checker->diagnostics, code_t::e0201, range, _text(checker, range));
+                    if (visible._value < checker->model->first_declared)
+                    {
+                        diagnostics::note(checker->diagnostics, core::text("it is a built-in name of the universe scope, which no declaration may reuse"));
+                    }
+                    else
+                    {
+                        const symbol_row_t &other = _row(checker, visible);
+                        diagnostics::label(checker->diagnostics, _range(_context(checker, other.file), other.name_node), core::text("declared here first"));
+                    }
+                }
+                uint32_t constraints = 0;
+                uint32_t written = 0; // the built-in ones written, each once
+                uint32_t first_interface = checker->model->constraint_interfaces.count;
+                uint32_t parts = syntax::child_count(context.tree, parameter);
+                for (uint32_t part = 1; part < parts && !checker->refused; part++)
+                {
+                    uint32_t node = syntax::child(context.tree, parameter, part);
+                    symbol_t named = _kind(context, node) == syntax::node_kind_t::name ? _lookup(checker, outside, _name(context, node)) : symbol_t{0};
+                    if (named._value != 0 && _row(checker, named).kind == symbol_kind_t::constraint)
+                    {
+                        _record_symbol(context, node, named);
+                        _use(checker, named);
+                        uint32_t bit = _row(checker, named).constraints;
+                        if (written & bit)
+                        {
+                            _not_a_constraint(checker, context, node, "the type parameter names it twice");
+                            continue;
+                        }
+                        written |= bit;
+                        constraints |= constraint_closure(bit);
+                        continue;
+                    }
+                    type_t interface = _resolve_type(checker, outside, node);
+                    if (same(interface, TYPE_ERROR))
+                    {
+                        continue; // reported where it was resolved
+                    }
+                    if (!is_interface(&checker->model->types, interface))
+                    {
+                        _not_a_constraint(checker, context, node, "a constraint is one of the seven built-in ones (`comparable`, `ordered`, `numeric`, `integer`, `hashable`, `defaulted`, `printable`) or an interface");
+                        continue;
+                    }
+                    bool twice = false;
+                    for (uint32_t at = first_interface; at < checker->model->constraint_interfaces.count && !twice; at++)
+                    {
+                        twice = same(checker->model->constraint_interfaces.data[at], interface);
+                    }
+                    if (twice)
+                    {
+                        _not_a_constraint(checker, context, node, "the type parameter names it twice");
+                        continue;
+                    }
+                    if (!core::push(&checker->model->constraint_interfaces, interface))
+                    {
+                        _refused(checker);
+                        return false;
+                    }
+                }
+                symbol_row_t &made = _row(checker, symbol);
+                made.constraints = constraints;
+                made.first_field = first_interface;
+                made.field_count = checker->model->constraint_interfaces.count - first_interface;
+            }
+            return !checker->refused;
+        }
+
+        // The generic an inline function is written in, through the inline functions around it, whose type parameters
+        // its signature names as its body does (14, plans/006-abstraction 03 R2, AQ458); 0 in no generic's body.
+        static symbol_t _enclosing_generic(_checker_t *checker, symbol_t function)
+        {
+            symbol_t around = function;
+            while (around._value != 0 && (_row(checker, around).flags & SYMBOL_INLINE))
+            {
+                around = _row(checker, around).target;
+            }
+            const symbol_row_t &row = _row(checker, around);
+            return (row.flags & SYMBOL_GENERIC) ? around : (row.flags & SYMBOL_INSTANCE) ? row.target : symbol_t{0};
+        }
+
         void _signature(_checker_t *checker, symbol_t function, core::array_t<symbol_t> *parameters, core::array_t<type_t> *types, core::array_t<parameter_mode_t> *modes)
         {
             symbol_row_t &row = _row(checker, function);
             // The error type until the signature is made, so a refusal on the way leaves no type that is none (AQ32).
             row.type = TYPE_ERROR;
             _context_t context = _context(checker, row.file);
+            if (row.flags & SYMBOL_INLINE)
+            {
+                context.generic = _enclosing_generic(checker, function);
+            }
             uint32_t definition = row.node;
             // A method's parameters follow its type's name and its own; its receiver is its first parameter (02 R2). An
             // inline function's come first, with no name before them (12, plans/006-abstraction 01).
@@ -3827,9 +4067,31 @@ namespace pyco_script
             uint32_t part = syntax::child(context.tree, definition, index);
             if (_kind(context, part) == syntax::node_kind_t::type_parameters)
             {
-                _unsupported(checker, feature_t::generics, context.file, _range(context, part));
-                _row(checker, function).type = TYPE_ERROR;
-                return;
+                // A generic function (14, plans/006-abstraction 03): its type parameters, visible in the rest of its
+                // signature and in its body. A method's own are not in this version (R8): E1409, the method kept
+                // without them.
+                if (method)
+                {
+                    // In error from here, so its signature's names of them and its body report nothing more, and its
+                    // uses are quiet.
+                    diagnostics::report(checker->diagnostics, code_t::e1409, _range(context, part));
+                    diagnostics::note(checker->diagnostics, core::text("a method takes its type's type parameters, and has none of its own in this version"));
+                    _row(checker, function).flags |= SYMBOL_ERRONEOUS;
+                    return;
+                }
+                else if (_row(checker, function).flags & SYMBOL_INSTANCE)
+                {
+                    context.generic = _row(checker, function).target; // its generic's parameters, bound (03 R3)
+                }
+                else if (!_type_parameters(checker, context, function, part))
+                {
+                    return;
+                }
+                else
+                {
+                    context.generic = function;
+                }
+                part = syntax::child(context.tree, definition, ++index);
             }
             uint32_t list = part;
             core::clear(parameters);
@@ -3985,7 +4247,7 @@ namespace pyco_script
         {
             // A type written by an alias's name is the alias's, whose own right side is checked where it is defined; a
             // distinct type is its definition's, as a struct is (005/02 R4, R5).
-            symbol_t named = node != 0 && _kind(context, node) == syntax::node_kind_t::name ? core::at(&context.side->symbols, node) : symbol_t{0};
+            symbol_t named = node != 0 && _kind(context, node) == syntax::node_kind_t::name ? core::at(&context.side->symbols, _place(context, node)) : symbol_t{0};
             bool alias = named._value != 0 && _row(checker, named).kind == symbol_kind_t::alias;
             symbol_t owner = alias ? (_row(checker, named).flags & SYMBOL_EXPORTED ? symbol_t{0} : named) : _private_named(checker, type);
             if (owner._value == 0)
@@ -4018,21 +4280,37 @@ namespace pyco_script
                 {
                     // A method's face is its parameters and results; its receiver's type is E1708's (17).
                     uint32_t at = _past_annotations(checker, context, row.node) + (row.kind == symbol_kind_t::method ? 2 : 1);
+                    at += _kind(context, syntax::child(context.tree, row.node, at)) == syntax::node_kind_t::type_parameters ? 1 : 0;
                     uint32_t parameters = syntax::child(context.tree, row.node, at);
                     bool private_face = false;
+                    // A generic's constraints are part of its face (plans/006-abstraction 03 R9): a caller must name
+                    // what it meets, so a private interface there is E1709 at the constraint, with its fix.
+                    for (uint32_t parameter = row.first_field; (row.flags & SYMBOL_GENERIC) && parameter < row.first_field + row.field_count; parameter++)
+                    {
+                        const symbol_row_t &held = _row(checker, {parameter});
+                        for (uint32_t part = 1; part < syntax::child_count(context.tree, held.node); part++)
+                        {
+                            uint32_t node = syntax::child(context.tree, held.node, part);
+                            symbol_t named = _kind(context, node) == syntax::node_kind_t::name ? _meaning(checker, _lookup(checker, context, _name(context, node))) : symbol_t{0};
+                            if (named._value != 0 && _row(checker, named).kind == symbol_kind_t::interface_type)
+                            {
+                                PYCO_SCRIPT_UNUSED(_public_type(checker, context, node, _row(checker, named).type));
+                            }
+                        }
+                    }
                     for (uint32_t parameter = 0; parameter < syntax::child_count(context.tree, parameters); parameter++)
                     {
                         uint32_t node = syntax::child(context.tree, parameters, parameter);
                         uint32_t parts = syntax::child_count(context.tree, node);
                         uint32_t type_node = parts > 0 ? syntax::child(context.tree, node, parts - 1) : 0;
-                        private_face = (type_node != 0 && _public_type(checker, context, type_node, core::at(&context.side->types, type_node))) || private_face;
+                        private_face = (type_node != 0 && _public_type(checker, context, type_node, core::at(&context.side->types, _place(context, type_node)))) || private_face;
                     }
                     uint32_t results = syntax::child(context.tree, row.node, at + 1);
                     uint32_t count = _kind(context, results) == syntax::node_kind_t::results ? syntax::child_count(context.tree, results) : 0;
                     for (uint32_t result = 0; result < count; result++)
                     {
                         uint32_t type_node = syntax::child(context.tree, results, result);
-                        private_face = _public_type(checker, context, type_node, core::at(&context.side->types, type_node)) || private_face;
+                        private_face = _public_type(checker, context, type_node, core::at(&context.side->types, _place(context, type_node))) || private_face;
                     }
                     if (private_face)
                     {
@@ -4068,14 +4346,14 @@ namespace pyco_script
                             uint32_t parts = syntax::child_count(context.tree, node);
                             uint32_t name_index = _past_annotations(checker, context, node);
                             uint32_t type_node = name_index + 1 < parts ? syntax::child(context.tree, node, name_index + 1) : 0;
-                            PYCO_SCRIPT_UNUSED(type_node != 0 && _public_type(checker, context, type_node, core::at(&context.side->types, type_node)));
+                            PYCO_SCRIPT_UNUSED(type_node != 0 && _public_type(checker, context, type_node, core::at(&context.side->types, _place(context, type_node))));
                         }
                         uint32_t results = at + 1 < syntax::child_count(context.tree, definition) ? syntax::child(context.tree, definition, at + 1) : 0;
                         uint32_t count = results != 0 && _kind(context, results) == syntax::node_kind_t::results ? syntax::child_count(context.tree, results) : 0;
                         for (uint32_t result = 0; result < count; result++)
                         {
                             uint32_t type_node = syntax::child(context.tree, results, result);
-                            PYCO_SCRIPT_UNUSED(_public_type(checker, context, type_node, core::at(&context.side->types, type_node)));
+                            PYCO_SCRIPT_UNUSED(_public_type(checker, context, type_node, core::at(&context.side->types, _place(context, type_node))));
                         }
                     }
                 }
@@ -4456,8 +4734,11 @@ namespace pyco_script
             model->built_in_values.allocator = model->allocator;
             model->conversions.allocator = model->allocator;
             model->conversion_methods.allocator = model->allocator;
+            model->constraint_interfaces.allocator = model->allocator;
             model->string_bytes.allocator = model->allocator;
             model->files.allocator = model->allocator;
+            model->instance_tables.allocator = model->allocator;
+            model->instance_names.allocator = model->allocator;
             // The model's maps take the check's seed while they are empty (V13, plans/003 10 R8).
             uint64_t seed = checker->options->map_seed;
             model->types._by_hash.seed = model->types._by_hash._capacity == 0 ? seed : model->types._by_hash.seed;
@@ -4472,7 +4753,9 @@ namespace pyco_script
             {
                 file_model_t &side = core::at(&model->files, file);
                 uint32_t nodes = core::at(&program->files, file)->nodes.count;
-                side = {.symbols = {.allocator = model->allocator}, .types = {.allocator = model->allocator}, .values = {.allocator = model->allocator}, .resolutions = {.allocator = model->allocator}, .prefixes = {.allocator = model->allocator, .seed = seed}, .wraps = {.allocator = model->allocator, .seed = seed},
+                side = {.first_node = 0,
+                        .file = file,
+                        .symbols = {.allocator = model->allocator}, .types = {.allocator = model->allocator}, .values = {.allocator = model->allocator}, .resolutions = {.allocator = model->allocator}, .prefixes = {.allocator = model->allocator, .seed = seed}, .wraps = {.allocator = model->allocator, .seed = seed},
                         .conversions = {.allocator = model->allocator, .seed = seed}};
                 if (!core::resize(&side.symbols, nodes) || !core::resize(&side.types, nodes) || !core::resize(&side.values, nodes) || !core::resize(&side.resolutions, nodes))
                 {
@@ -4564,6 +4847,11 @@ namespace pyco_script
             core::destroy(&checker->built_in_values);
             core::destroy(&checker->conversions);
             core::destroy(&checker->misplaced);
+            core::destroy(&checker->bound);
+            core::destroy(&checker->instances);
+            core::destroy(&checker->instance_arguments);
+            core::destroy(&checker->instance_by_hash);
+            core::destroy(&checker->instance_same_hash);
             core::destroy(&checker->held);
             core::destroy(&checker->held_fields);
             core::destroy(&checker->held_last);
@@ -4636,6 +4924,22 @@ namespace pyco_script
                 .built_in_values = {.allocator = allocator, .seed = options.map_seed},
                 .conversions = {.allocator = allocator, .seed = options.map_seed},
                 .misplaced = {.allocator = allocator},
+                .binding = {0},
+                .bound = {.allocator = allocator},
+                .held_needs = 0,
+                .instances = {.allocator = allocator},
+                .instance_arguments = {.allocator = allocator},
+                .instance_by_hash = {.allocator = allocator, .seed = options.map_seed},
+                .instance_same_hash = {.allocator = allocator},
+                .instance_bytes = 0,
+                .instance_budget = 0,
+                .instance_depth = 0,
+                .instance_origin = {},
+                .instance_index = 0,
+                .instance_limited = false,
+                .instance_table = nullptr,
+                .reported = nullptr,
+                .instance_failed = false,
                 .no_results = {0},
                 .entry = {0},
                 .owner = {0},
@@ -4697,7 +5001,8 @@ namespace pyco_script
             }
             else
             {
-                model->status = _error_held(model) ? status_t::faulted : status_t::compiled;
+                // An instance's report, never shown, is a fault as a held error type is (plans/006-abstraction 03 R3).
+                model->status = _error_held(model) || checker.instance_failed ? status_t::faulted : status_t::compiled;
             }
             bool complete = !checker.refused;
             _finish(&checker);

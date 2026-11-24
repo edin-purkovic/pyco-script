@@ -472,33 +472,33 @@ void the_dump_shows_imports(test::context_t *context)
     core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
     PYCO_SCRIPT_REQUIRE(context, semantic::dump(&compiled.model, &compiled.program, &compiled.registry, &compiled.interner, &out));
     const char *expected = R"dump(symbols
-  #55 constant AREA main.pyco 4:1-4:5 : untyped integer = 16
-  #56 constant SIDE shapes.pyco 1:8-1:12 : untyped integer = 4 exported used 2
-  #57 module_name shapes main.pyco 1:8-1:14 -> module shapes used 1
-  #58 imported_name SIDE main.pyco 2:17-2:21 -> #56 used 1
+  #57 constant AREA main.pyco 4:1-4:5 : untyped integer = 16
+  #58 constant SIDE shapes.pyco 1:8-1:12 : untyped integer = 4 exported used 2
+  #59 module_name shapes main.pyco 1:8-1:14 -> module shapes used 1
+  #60 imported_name SIDE main.pyco 2:17-2:21 -> #58 used 1
 module main
 file main.pyco
 (module 1:1-5:1
   (import 1:1-1:14
     (module_path 1:8-1:14
-      (name shapes 1:8-1:14 -> #57 shapes)))
+      (name shapes 1:8-1:14 -> #59 shapes)))
   (import 2:1-2:23
     (module_path 2:8-2:14
       (name shapes 2:8-2:14))
     (import_names 2:15-2:23
-      (name SIDE 2:17-2:21 -> #58 SIDE)))
+      (name SIDE 2:17-2:21 -> #60 SIDE)))
   (definition 4:1-4:27
-    (name AREA 4:1-4:5 -> #55 AREA)
+    (name AREA 4:1-4:5 -> #57 AREA)
     (product 4:9-4:27 : untyped integer = 16
       (postfix 4:9-4:20 : untyped integer = 4
-        (name shapes 4:9-4:15 -> #57 shapes)
-        (selector .SIDE 4:15-4:20 -> #56 SIDE ~ export_name))
-      * (name SIDE 4:23-4:27 -> #56 SIDE : untyped integer = 4))))
+        (name shapes 4:9-4:15 -> #59 shapes)
+        (selector .SIDE 4:15-4:20 -> #58 SIDE ~ export_name))
+      * (name SIDE 4:23-4:27 -> #58 SIDE : untyped integer = 4))))
 module shapes
 file shapes.pyco
 (module 1:1-2:1
   (definition export 1:1-1:17
-    (name SIDE 1:8-1:12 -> #56 SIDE)
+    (name SIDE 1:8-1:12 -> #58 SIDE)
     (integer 4 1:16-1:17 : untyped integer = 4)))
 status compiled
 )dump";
@@ -523,9 +523,9 @@ void a_name_bound_once_records_the_first_import(test::context_t *context)
     core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
     PYCO_SCRIPT_REQUIRE(context, semantic::dump(&compiled.model, &compiled.program, &compiled.registry, &compiled.interner, &out));
     const char *expected = R"dump(symbols
-  #55 constant AREA main.pyco 4:1-4:5 : untyped integer = 4
-  #56 constant SIDE shapes.pyco 1:8-1:12 : untyped integer = 4 exported used 1
-  #57 imported_name SIDE main.pyco 1:17-1:21 -> #56 used 1
+  #57 constant AREA main.pyco 4:1-4:5 : untyped integer = 4
+  #58 constant SIDE shapes.pyco 1:8-1:12 : untyped integer = 4 exported used 1
+  #59 imported_name SIDE main.pyco 1:17-1:21 -> #58 used 1
 module main
 file main.pyco
 (module 1:1-5:1
@@ -533,20 +533,20 @@ file main.pyco
     (module_path 1:8-1:14
       (name shapes 1:8-1:14))
     (import_names 1:15-1:23
-      (name SIDE 1:17-1:21 -> #57 SIDE)))
+      (name SIDE 1:17-1:21 -> #59 SIDE)))
   (import 2:1-2:23
     (module_path 2:8-2:14
       (name shapes 2:8-2:14))
     (import_names 2:15-2:23
-      (name SIDE 2:17-2:21 -> #57 SIDE)))
+      (name SIDE 2:17-2:21 -> #59 SIDE)))
   (definition 4:1-4:13
-    (name AREA 4:1-4:5 -> #55 AREA)
-    (name SIDE 4:9-4:13 -> #56 SIDE : untyped integer = 4)))
+    (name AREA 4:1-4:5 -> #57 AREA)
+    (name SIDE 4:9-4:13 -> #58 SIDE : untyped integer = 4)))
 module shapes
 file shapes.pyco
 (module 1:1-2:1
   (definition export 1:1-1:17
-    (name SIDE 1:8-1:12 -> #56 SIDE)
+    (name SIDE 1:8-1:12 -> #58 SIDE)
     (integer 4 1:16-1:17 : untyped integer = 4)))
 status failed
 )dump";

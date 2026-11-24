@@ -41,6 +41,7 @@ void diagnostics_read_back_as_structs_text_and_json(pyco_script::test::context_t
 void an_unsupported_construct_is_named(pyco_script::test::context_t *context);
 void a_function_with_a_struct_is_found_by_no_host(pyco_script::test::context_t *context);
 void a_methods_receiver_counts_toward_e9910(pyco_script::test::context_t *context);
+void a_limit_of_an_instances_function_is_at_its_call(pyco_script::test::context_t *context);
 void nested_optionals_compile_to_their_limit(pyco_script::test::context_t *context);
 void a_method_is_found_by_no_host(pyco_script::test::context_t *context);
 void a_distinct_scalar_is_called_as_its_base(pyco_script::test::context_t *context);

@@ -39,6 +39,7 @@ static const test::case_t CASES[] = {
     {"the_drawn_seeds_write_every_production", the_drawn_seeds_write_every_production},
     {"the_census_holds_over_drawn_seeds", the_census_holds_over_drawn_seeds},
     {"the_programs_written_as_a_chapter", the_programs_written_as_a_chapter},
+    {"an_identity_assertion_reads_its_value_once", an_identity_assertion_reads_its_value_once},
 };
 
 int main(int argument_count, char **arguments)

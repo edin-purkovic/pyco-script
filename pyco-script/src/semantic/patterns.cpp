@@ -22,6 +22,8 @@ namespace pyco_script
         // ---- the subject's space ------------------------------------------------------------------------------------
 
         static constexpr uint64_t _SIGN = 1ull << 63;
+        // A type parameter's space past the constants every type `integer` admits holds (03 R4, R19).
+        static constexpr uint64_t _PARAMETER_REST = 128;
 
         // A subject's kind and its space, from its type: an enum's base and its cases, a distinct type's
         // representation.
@@ -35,6 +37,11 @@ namespace pyco_script
             if (same(type, TYPE_ERROR))
             {
                 match->kind = _subject_kind_t::error;
+            }
+            else if (is_parameter(types, type))
+            {
+                match->kind = _subject_kind_t::parameter;
+                match->highest = _PARAMETER_REST;
             }
             else if (is_result(types, type))
             {
@@ -184,6 +191,32 @@ namespace pyco_script
                 *point = _constant(checker, operand.value).bits;
                 return true;
             }
+            // A constant against a type parameter's value is a constant given to it (14, plans/006-abstraction 03 R4,
+            // R19): under `integer`, since a float `numeric` admits takes no constant pattern (07), E1404 else; then
+            // R4's range, 0 to 127, its point its value.
+            if (match->kind == _subject_kind_t::parameter && !truth)
+            {
+                if (!_parameter_allows(checker, match->type, CONSTRAINT_INTEGER, _range(context, pattern)))
+                {
+                    match->failed = true;
+                    return false;
+                }
+                bool untyped = same(operand.type, TYPE_UNTYPED_INTEGER);
+                uint64_t value = untyped ? _constant(checker, operand.value).integer.magnitude.low : 0;
+                _adapted_t adapted = _adapt(checker, context, node, _range(context, node), &operand, match->type);
+                if (adapted == _adapted_t::mismatch || (adapted == _adapted_t::adapted && !untyped))
+                {
+                    _not_of_subject(checker, context, match, pattern);
+                    return false;
+                }
+                if (adapted != _adapted_t::adapted)
+                {
+                    match->failed = true;
+                    return false;
+                }
+                *point = value;
+                return true;
+            }
             if (match->kind != _subject_kind_t::integer || truth)
             {
                 _not_of_subject(checker, context, match, pattern);
@@ -237,7 +270,7 @@ namespace pyco_script
             {
                 return of_result;
             }
-            symbol_t found = core::at(&context.side->symbols, pattern);
+            symbol_t found = core::at(&context.side->symbols, _place(context, pattern));
             if (found._value == 0 || _row(checker, found).kind != symbol_kind_t::enum_case || index >= _row(checker, found).field_count)
             {
                 return TYPE_ERROR;
@@ -358,8 +391,8 @@ namespace pyco_script
         type_t _result_field(_checker_t *checker, const _context_t &context, uint32_t pattern, uint32_t index)
         {
             const type_table_t *types = &checker->model->types;
-            value_t which = core::at(&context.side->values, pattern);
-            type_t result = core::at(&context.side->types, pattern);
+            value_t which = core::at(&context.side->values, _place(context, pattern));
+            type_t result = core::at(&context.side->types, _place(context, pattern));
             if (which._value == 0 || _kind(context, pattern) != syntax::node_kind_t::case_pattern || !is_result(types, result))
             {
                 return TYPE_NONE;
@@ -455,7 +488,7 @@ namespace pyco_script
             {
                 uint32_t low_node = syntax::child(context.tree, pattern, 0);
                 uint32_t high_node = syntax::child(context.tree, pattern, 1);
-                if (match->kind != _subject_kind_t::integer)
+                if (match->kind != _subject_kind_t::integer && match->kind != _subject_kind_t::parameter)
                 {
                     _expression(checker, context, low_node, TYPE_NONE);
                     _expression(checker, context, high_node, TYPE_NONE);
@@ -594,6 +627,21 @@ namespace pyco_script
                     return core::append(out, core::text("`")) && _append_point(out, match, low) && core::append(out, core::text("`"));
                 }
                 return core::append(out, core::text("`")) && _append_point(out, match, low) && core::append(out, core::text(" ..= ")) && _append_point(out, match, high) && core::append(out, core::text("`"));
+            case _subject_kind_t::parameter:
+            {
+                // The constants' runs as an integer's, then every other value, which no constant names (R19).
+                uint64_t last = high < _PARAMETER_REST ? high : _PARAMETER_REST - 1;
+                bool written = true;
+                if (low < _PARAMETER_REST)
+                {
+                    written = core::append(out, core::text("`")) && core::append_unsigned(out, low) && (low == last || (core::append(out, core::text(" ..= ")) && core::append_unsigned(out, last))) && core::append(out, core::text("`"));
+                }
+                if (written && high == _PARAMETER_REST)
+                {
+                    written = (low == _PARAMETER_REST || core::append(out, core::text(", "))) && core::append(out, core::text("every other value of the type parameter"));
+                }
+                return written;
+            }
             case _subject_kind_t::string:
                 return core::append(out, core::text("every other string"));
             case _subject_kind_t::other:
@@ -653,7 +701,7 @@ namespace pyco_script
             uint32_t first_token = _node(context, match->node).first_token;
             diagnostics::report(checker->diagnostics, code_t::e0704, _token_range(context, first_token));
             uint32_t runs = gaps.count / 2;
-            bool listed_all = match->kind != _subject_kind_t::integer;
+            bool listed_all = match->kind != _subject_kind_t::integer && match->kind != _subject_kind_t::parameter;
             uint32_t listed = listed_all ? runs : (runs < 3 ? runs : 3);
             core::string_builder_t *note = _scratch(checker);
             bool built = core::append(note, core::text("missing: "));
@@ -717,7 +765,7 @@ namespace pyco_script
             {
                 uint64_t low = gaps.data[2 * index];
                 uint64_t high = gaps.data[2 * index + 1];
-                if (match->kind == _subject_kind_t::integer || match->kind == _subject_kind_t::string || match->kind == _subject_kind_t::other)
+                if (match->kind == _subject_kind_t::integer || match->kind == _subject_kind_t::string || match->kind == _subject_kind_t::other || match->kind == _subject_kind_t::parameter)
                 {
                     built = core::append(arms, core::text("\n")) && core::append(arms, indentation) && core::append(arms, core::text("_ => ")) && core::append(arms, written_body);
                     break;
@@ -895,6 +943,7 @@ namespace pyco_script
                 break;
             }
             case _subject_kind_t::other:
+            case _subject_kind_t::parameter: // never constant in the generic (R3)
             case _subject_kind_t::error:
                 break;
             }

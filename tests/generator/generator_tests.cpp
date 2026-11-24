@@ -1278,6 +1278,54 @@ void the_programs_written_as_a_chapter(test::context_t *context)
     core::destroy(&chapter.bytes);
 }
 
+void an_identity_assertion_reads_its_value_once(test::context_t *context)
+{
+    // AQ461: the assertion that holds for every value, an integer exclusive-or'ed with itself, reads one local twice,
+    // the drawn expression bound to it once, so an expression that changes what it reads (a `pop()`) can't make it
+    // false (l0620: sanitize's generator fuzz, seed 2751480363, input 12244). Over 200 programs drawn from the run's
+    // seed, traps planted too: every assertion is the planted one or reads `v_N ^ v_N`.
+    test::random_t random = {.state = test::seed(context)};
+    generator::options_t options = generator::DEFAULT_OPTIONS;
+    uint32_t identities = 0;
+    bool held = true;
+    for (uint32_t input = 0; input < 200 && held; input++)
+    {
+        generator::program_t program = {.allocator = context->allocator};
+        PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, options, &program));
+        for (uint32_t file = 0; file < program.files.count && held; file++)
+        {
+            core::string_view_t text = generator::text(&program, file);
+            core::string_view_t rest = text;
+            uint32_t at = 0;
+            while (held && core::find(rest, core::text("assert(("), &at))
+            {
+                core::string_view_t from = core::slice(rest, at + 8, rest.length);
+                uint32_t end = 0;
+                core::string_view_t line = core::find(from, core::text("\n"), &end) ? core::slice(from, 0, end) : from;
+                uint32_t gap = 0;
+                bool planted = core::find(line, core::text(" & 0) == 1)"), &gap);
+                bool identity = false;
+                if (!planted && core::starts_with(line, core::text("v_")) && core::find(line, core::text(" ^ "), &gap))
+                {
+                    core::string_view_t first = core::slice(line, 0, gap);
+                    core::string_view_t second = core::slice(line, gap + 3, line.length);
+                    identity = core::starts_with(second, first) && second.length > first.length && second.data[first.length] == ')';
+                    identities += identity ? 1 : 0;
+                }
+                if (!planted && !identity)
+                {
+                    printf("input %u: an assertion that reads no one local twice: assert((%.*s\n", input, static_cast<int>(line.length), line.data);
+                    held = false;
+                }
+                rest = from;
+            }
+        }
+        generator::destroy(&program);
+    }
+    printf("pyco-script-generator-tests: %u identity assertions over 200 programs, each reading one local\n", identities);
+    PYCO_SCRIPT_CHECK(context, held && identities > 0);
+}
+
 void every_production_compiles(test::context_t *context)
 {
     generator::options_t options = generator::DEFAULT_OPTIONS;

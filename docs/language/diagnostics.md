@@ -278,13 +278,15 @@ what the fix does, and which kind it is.
 
 | Code | Meaning | Fix | Defined in |
 |---|---|---|---|
-| E1401 | A type parameter the call does not let the compiler infer | machine: write the type arguments | [Type arguments](14-generics.md#type-arguments) |
+| E1401 | A type parameter the call does not let the compiler infer | manual: write the type arguments, each parameter's name a placeholder (*pending user review, 03 R18*) | [Type arguments](14-generics.md#type-arguments) |
 | E1402 | A type parameter inferred as two different types, both named | | [Type arguments](14-generics.md#type-arguments) |
 | E1403 | A type argument that does not meet a constraint; the missing method or operator is named | | [Type arguments](14-generics.md#type-arguments) |
 | E1404 | An operation in a generic body that its constraints do not allow | machine: add the constraint | [Constraints](14-generics.md#constraints) |
 | E1405 | A wrong number of type arguments | | [Type parameters](14-generics.md#type-parameters) |
 | E1406 | A generic type written without its type arguments | | [Type parameters](14-generics.md#type-parameters) |
 | E1407 | A method of a generic type whose receiver does not restate the type parameters | machine: `stack[T].push` | [Type parameters](14-generics.md#type-parameters) |
+| E1408 | *Pending user review (plans/006-abstraction 03 R6).* A constraint that is none (a name that is neither one of the seven built-in constraints nor an interface), a constraint named twice on one type parameter, or two interface constraints of one parameter with a member of one name and different signatures; at the constraint's name, its note saying which | | [Constraints](14-generics.md#constraints) |
+| E1409 | *Pending user review (03 R8).* Type parameters on a definition that takes none in this version: an alias, a function type, a distinct type, an interface, a constant, or a method's own beside its type's; at the type parameters | | [Type parameters](14-generics.md#type-parameters) |
 
 ## 15 Vectors and matrices
 
@@ -314,7 +316,7 @@ what the fix does, and which kind it is.
 | E1706 | A second import of the same form of one module in a file | machine: remove it, adding the names it lists that no earlier list has to the first list, or writing the first import's name at each use of its own name | [Imports](17-modules.md#imports) |
 | E1707 | `from m import a`, the spelling of other languages | machine: `import m { a }` | [Imports](17-modules.md#imports) |
 | E1708 | An exported method of a private type | | [Export](17-modules.md#export) |
-| E1709 | A private type in an exported definition's signature | machine: export the type | [Export](17-modules.md#export) |
+| E1709 | A private type in an exported definition's signature; *pending user review (plans/006-abstraction 03 R9):* a private interface as an exported generic's constraint | machine: export the type | [Export](17-modules.md#export) |
 | E1710 | `export` before an import or a definition in a function body | | [Export](17-modules.md#export) |
 | E1711 | An import cycle; labels on each other import in it | | [The import graph](17-modules.md#the-import-graph) |
 | E1712 | A module path that is reserved or taken: `math`, `strings`, or a host module's | | [The import graph](17-modules.md#the-import-graph) |
@@ -401,6 +403,8 @@ what the fix does, and which kind it is.
 | E9920 | Retired in 005/06-2c: a constant string of 2^31 bytes or more. Compile-time evaluation's memory limit (E9903, 2^24 bytes over a compile) stops every fold long before it, and E9904 keeps every literal below it | [Strings](10-strings.md#strings) |
 | E9921 | A format specifier whose width or precision is more than 65,535. Reported at that part of the specifier: the width with its leading `0`, or the `.` and the precision. A specifier with both over is two errors | [Format specifiers](10-strings.md#format-specifiers) |
 | E9922 | An interface with more than 256 members, or a program whose interfaces' members have more than 65,536 distinct signatures between them, counted in the order the interfaces are defined. Reported at the interface's name, for the signatures at the first interface that passes it. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
+| E9923 | *Pending user review (03 R12).* An instance asked for more than 64 instances deep: one asked for by code in no instance is at depth 1, and one first asked for by an instance's body is one deeper than that instance. Reported at the call, through its arguments, or the type that asked, its note the instance and how depth is counted, labelled at the use the chain began at. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
+| E9924 | *Pending user review (03 R12).* A program's instances charged more than 1,048,576 bytes and 256 for each byte of the program's source, each instance charged its generic's source from its name to its closing brace. Reported at the call, through its arguments, or the type that asked for the instance that passed it, its note the count of instances and the generic with the most. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 
 E9904 and E9905 keep a compilation's memory bounded whatever its input: every location of a compilation is below
 2^31, and a hostile file can't make the list of diagnostics grow without end. No example can hold 2^31 bytes of source
@@ -434,6 +438,11 @@ of source could ask for a struct of 2^40 bytes; the size is computed in 64 bits,
 the limit is the one reported. A type nests at most 64 deep, so that reading or comparing a field takes at most 64 steps
 however the types are written, and no program's loader does more than that for each of its accesses. No value's size
 causes E9909 (a struct lives in memory, D19).
+
+*Pending user review (plans/006-abstraction 03 R4, AQ453).* A limit an instance's type arguments alone pass, E9915 or
+E9918 at a `?T` or a `[N]T`, or E9903 where its folds, charged as its generic's are, pass compile-time evaluation's
+memory or steps, is reported at the call or the type that asked for the instance, its note naming the instance and
+what passed, once an instance: the generic was checked once, and no limit is a check it failed.
 
 E9919 is an enum's limit ([07](07-enums-and-match.md#enum-definitions)), on its cases as E9914 is on a struct's fields:
 a case is named by its place in 16 bits, as a field is.

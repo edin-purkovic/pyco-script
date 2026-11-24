@@ -823,10 +823,16 @@ namespace pyco_script
             {
                 return false;
             }
-            if (is_interface(types, type))
+            // A type parameter has a default under `defaulted` alone (14, plans/006-abstraction 03 R7), and its caller
+            // reports E1404 for one that lacks it.
+            if (is_interface(types, type) || (is_parameter(types, type) && !_parameter_has(checker, type, CONSTRAINT_DEFAULTED)))
             {
                 *found = type;
                 return true;
+            }
+            if (is_parameter(types, type))
+            {
+                return false;
             }
             for (uint32_t index = 0; index < met->count; index++)
             {
@@ -937,11 +943,28 @@ namespace pyco_script
                 }
                 else
                 {
+                    // A refused append is the compile's refusal, never a field found to have a default (l0620,
+                    // bc7bba2's checker fuzz: the walk was skipped and the compile ended failed).
                     const symbol_row_t &row = _row(checker, fields.data[index]);
-                    lacking = core::append(&path, core::text(".")) && core::append(&path, core::text_of(checker->interner, row.name)) && _lacking_default(checker, row.type, &met, &path, &found);
+                    if (!core::append(&path, core::text(".")) || !core::append(&path, core::text_of(checker->interner, row.name)))
+                    {
+                        _refused(checker);
+                        break;
+                    }
+                    lacking = _lacking_default(checker, row.type, &met, &path, &found);
                 }
                 if (!lacking)
                 {
+                    continue;
+                }
+                if (is_parameter(types, found))
+                {
+                    // A type parameter without `defaulted` (03 R7): E1404 with its fix, once.
+                    if (!reported)
+                    {
+                        _parameter_lacks(checker, found, CONSTRAINT_DEFAULTED, range);
+                        reported = true;
+                    }
                     continue;
                 }
                 if (!reported)

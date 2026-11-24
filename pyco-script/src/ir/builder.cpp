@@ -189,9 +189,10 @@ namespace pyco_script
             {
                 _mark_vector(types, semantic::symbol(model, {symbol}).type, used);
             }
-            for (uint32_t file = 0; file < model->files.count; file++)
+            for (uint32_t file = 0; file < model->files.count + model->instance_tables.count; file++)
             {
-                const semantic::file_model_t &held = model->files.data[file];
+                // The instances' tables too (plans/006-abstraction 03 R3): a vector named in an instance alone.
+                const semantic::file_model_t &held = file < model->files.count ? model->files.data[file] : model->instance_tables.data[file - model->files.count];
                 for (uint32_t node = 0; node < held.types.count; node++)
                 {
                     _mark_vector(types, held.types.data[node], used);
@@ -340,6 +341,24 @@ namespace pyco_script
             return true;
         }
 
+        // The function an inline function is written in, through any inline functions around it; any other function
+        // itself.
+        static semantic::symbol_t _outermost(const semantic::model_t *model, semantic::symbol_t function)
+        {
+            while ((semantic::symbol(model, function).flags & semantic::SYMBOL_INLINE) != 0)
+            {
+                function = semantic::symbol(model, function).target;
+            }
+            return function;
+        }
+
+        // Whether a function is a generic's code, built only as its instances (plans/006-abstraction 03 R11): the
+        // generic, or an inline function in its body as the generic's check made it (AQ458).
+        static bool _generic_code(const semantic::model_t *model, semantic::symbol_t function)
+        {
+            return (semantic::symbol(model, _outermost(model, function)).flags & semantic::SYMBOL_GENERIC) != 0;
+        }
+
         static bool _declare_structures(const semantic::model_t *model, program_t *ir)
         {
             bool kept = true;
@@ -373,7 +392,7 @@ namespace pyco_script
                     kept = kept && core::push(&ir->structures, structure_t{.symbol = {symbol}, .first_field = 0, .field_count = 1 + row.field_count, .leaves = 0, .kind = structure_kind_t::enumeration}) &&
                            core::insert(&ir->_by_structure, row.type._value, TYPE_COUNT + index);
                 }
-                else if (row.kind == semantic::symbol_kind_t::function && (row.flags & semantic::SYMBOL_INLINE) != 0 && row.field_count > 0)
+                else if (row.kind == semantic::symbol_kind_t::function && (row.flags & semantic::SYMBOL_INLINE) != 0 && row.field_count > 0 && !_generic_code(model, {symbol}))
                 {
                     // An inline function's captures (006/01 R6): a struct of the captured types, in the order of their
                     // first use, named by the function's symbol.
@@ -853,7 +872,9 @@ namespace pyco_script
             for (uint32_t symbol = model->first_declared; symbol < model->symbols.count && declared_all; symbol++)
             {
                 const semantic::symbol_row_t &row = semantic::symbol(model, {symbol});
-                if (row.kind != semantic::symbol_kind_t::function && row.kind != semantic::symbol_kind_t::method)
+                // A generic is built only as its instances, each a function of its own after every collected symbol,
+                // so in the order they were first asked for (plans/006-abstraction 03 R11).
+                if ((row.kind != semantic::symbol_kind_t::function && row.kind != semantic::symbol_kind_t::method) || _generic_code(model, {symbol}))
                 {
                     continue;
                 }
@@ -872,7 +893,7 @@ namespace pyco_script
                     .symbol = {symbol},
                     .file = row.file,
                     .name = name,
-                    .callable = module == 0 && !method && !_holds_off_the_host(types, row.type), // a method is never a host's to call (005/02 R1), nor an enum (005/03 R10) or an optional (005/04 R9)
+                    .callable = module == 0 && !method && !(row.flags & semantic::SYMBOL_INSTANCE) && !_holds_off_the_host(types, row.type), // a method is never a host's to call (005/02 R1), nor an enum (005/03 R10) or an optional (005/04 R9), nor an instance (14)
                     .module_path_first = module < path_first.count ? path_first.data[module] : 0,
                     .module_path_length = module == 0 ? 0 : program->modules.data[module].path.length,
                     .signature = {.first_type = ir->types.count, .first_mode = ir->modes.count},
@@ -887,6 +908,20 @@ namespace pyco_script
                     function.callable = false;
                     function.name = syntax::range(core::at(&tree->tokens.tokens, core::at(&tree->nodes, row.node).first_token));
                     kept = kept && _inline_name(ir, registry, row.target, function.name, &function);
+                }
+                // Its limits at its name; an instance's, an inline function's in one too, at the call or type that
+                // asked for the instance, the note naming it (plans/006-abstraction 03 AQ453).
+                function.limited_at = function.name;
+                const semantic::symbol_row_t &outer = semantic::symbol(model, _outermost(model, {symbol}));
+                if ((outer.flags & semantic::SYMBOL_INSTANCE) != 0 && kept)
+                {
+                    const semantic::file_model_t &table = core::at(&model->instance_tables, outer.first_field - model->files.count);
+                    core::string_builder_t note = {.bytes = ir->names};
+                    function.limit_note_first = note.bytes.count;
+                    kept = core::append(&note, core::text("in its instance `")) && core::append(&note, {.data = model->instance_names.data + table.name_first, .length = table.name_length}) && core::append(&note, core::text("`"));
+                    function.limit_note_length = note.bytes.count - function.limit_note_first;
+                    ir->names = note.bytes;
+                    function.limited_at = table.asked;
                 }
                 uint32_t index = ir->functions.count;
                 declared_all = kept && core::push(&ir->functions, function) && core::insert(&ir->_by_symbol, symbol, index);
@@ -1411,6 +1446,8 @@ namespace pyco_script
             semantic::type_t type = node != 0 && node == builder->unconverted ? semantic::converted_of(builder->model, builder->file, node).type
                                     : node != 0 && node == builder->unwrapped ? semantic::wrapped_of(builder->model, builder->file, node)
                                                                               : semantic::type_of(builder->model, builder->file, node);
+            // An instance's types are its arguments', never a parameter (plans/006-abstraction 03 R11).
+            PYCO_SCRIPT_ASSERT(!semantic::mentions_parameter(&builder->model->types, type), "no type parameter reaches the builder");
             return _lowered(builder->model, builder->ir, type);
         }
 
@@ -5226,6 +5263,14 @@ namespace pyco_script
             switch (_token(builder, token))
             {
             case token_kind_t::minus:
+                if (is_integer(type) && !is_signed(type))
+                {
+                    // An unsigned type's `-x`, which only an instance has (plans/006-abstraction 03 R16): `0 - x`, 0
+                    // for 0 and `integer_overflow` otherwise, E0303's reason; the checker refuses it in code written by
+                    // hand.
+                    source::range_t range = _token_range(builder, token);
+                    return _binary_operation(builder, _arithmetic_opcode(token_kind_t::minus, type), _constant(builder, type, 0), operand, type, range);
+                }
                 opcode = is_float(type) ? opcode_t::float_negate : opcode_t::negate;
                 break;
             case token_kind_t::tilde:
@@ -6393,14 +6438,26 @@ namespace pyco_script
             _place_t captures;
         };
 
-        // A function value's own node (006/01 AQ392): parentheses name the value they hold, as the checker reads them.
+        // A function value's own node (006/01 AQ392): parentheses name the value they hold, as the checker reads them;
+        // an instance named with its type arguments, `largest[int]`, is its name's, where the checker recorded the
+        // instance (plans/006-abstraction 03 R17).
         static uint32_t _held_value(const _builder_t *builder, uint32_t node)
         {
-            while (_kind(builder, node) == node_kind_t::parenthesized)
+            while (true)
             {
-                node = _child(builder, node, 0);
+                if (_kind(builder, node) == node_kind_t::parenthesized)
+                {
+                    node = _child(builder, node, 0);
+                    continue;
+                }
+                if (_kind(builder, node) == node_kind_t::postfix && _count(builder, node) == 2 &&
+                    semantic::resolution_of(builder->model, builder->file, _child(builder, node, 1)) == semantic::resolution_t::type_argument)
+                {
+                    node = _child(builder, node, 0);
+                    continue;
+                }
+                return node;
             }
-            return node;
         }
 
         static _function_source_t _function_source(_builder_t *builder, uint32_t node)
@@ -11840,6 +11897,7 @@ namespace pyco_script
                 return true;
             }
             const semantic::symbol_row_t &row = semantic::symbol(model, function->symbol);
+            const semantic::symbol_row_t &outer = semantic::symbol(model, _outermost(model, function->symbol));
             const syntax::tree_t *tree = core::at(&program->files, row.file);
             const allocator_t *allocator = ir->allocator;
             _builder_t builder = {
@@ -11849,7 +11907,7 @@ namespace pyco_script
                 .ir = ir,
                 .function = function,
                 .tree = tree,
-                .file = row.file,
+                .file = (outer.flags & semantic::SYMBOL_INSTANCE) ? outer.first_field : row.file, // an instance's table, an inline function's in it too (03 R11, AQ458)
                 .allocator = allocator,
                 .refused = false,
                 .limited = false,
@@ -11925,6 +11983,10 @@ namespace pyco_script
                 // function's are its first child (006/01).
                 bool inline_function = (row.flags & semantic::SYMBOL_INLINE) != 0;
                 uint32_t parameters = syntax::child(tree, row.node, inline_function ? 0 : row.kind == semantic::symbol_kind_t::method ? 2 : 1);
+                if (syntax::kind(core::at(&tree->nodes, parameters)) == syntax::node_kind_t::type_parameters)
+                {
+                    parameters = syntax::child(tree, row.node, row.kind == semantic::symbol_kind_t::method ? 3 : 2); // an instance's generic's (14)
+                }
                 source::range_t extent = {.start = function->name.start, .end = syntax::range(tree, block).end};
                 builder.limit = FUNCTION_OPERANDS_BASE + static_cast<uint64_t>(FUNCTION_OPERANDS_PER_BYTE) * (extent.end._value - extent.start._value);
                 _build_phases(&builder, parameters, block);
@@ -11940,7 +12002,7 @@ namespace pyco_script
             if (limited)
             {
                 _clear(function);
-                diagnostics::report(diagnostics, code_t::e9908, function->name);
+                report_limit(diagnostics, ir, function, code_t::e9908);
                 return true;
             }
             function->built = true;

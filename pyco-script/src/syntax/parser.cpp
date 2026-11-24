@@ -3346,10 +3346,7 @@ namespace pyco_script
             }
             if (!_body_follows(parser))
             {
-                if (generic)
-                {
-                    return _expected(parser, token_spelling(token_kind_t::left_brace)); // generic aliases are not in this version
-                }
+                // A function type's alias, its type parameters kept for the checker's E1409 (03 R1, R8).
                 _pend(parser, _signature_type(parser, signature_token, parameters, results, flags & NODE_ASYNC));
                 return parser->skipping ? _drop(parser, mark) : _list(parser, node_kind_t::definition, mark, first_token, _previous(parser), flags & NODE_EXPORTED);
             }
@@ -3386,6 +3383,12 @@ namespace pyco_script
                 return _expected(parser, token_spelling(token_kind_t::keyword_function));
             }
             _function_word(parser, 0);
+            // A method's own type parameters, kept for the checker's E1409 (14, plans/006-abstraction 03 R8).
+            if (_kind(parser) == token_kind_t::left_bracket && _enter(parser))
+            {
+                _pend(parser, _type_parameters(parser));
+                _leave(parser);
+            }
             uint32_t parameters = 0;
             uint32_t results = 0;
             if (_enter(parser)) // the signature, a part of the definition
@@ -3650,10 +3653,8 @@ namespace pyco_script
                 }
                 return _list(parser, keyword == token_kind_t::keyword_struct ? node_kind_t::struct_definition : node_kind_t::enum_definition, mark, first_token, _previous(parser), flags);
             }
-            if (generic)
-            {
-                return _expected(parser, core::text("`struct` or `enum`"));
-            }
+            // Type parameters before any other right side stay the definition's part, and the checker refuses them with
+            // one code (E1409, plans/006-abstraction 03 R1, R8): an interface, a distinct type, an alias or a constant.
             if (keyword == token_kind_t::keyword_interface)
             {
                 _advance(parser);

@@ -201,10 +201,16 @@ namespace pyco_script
             {
                 return false;
             }
-            if (is_interface(types, type))
+            // A type parameter holds what its constraints say it may (plans/006-abstraction 03 R2): it blocks unless it
+            // has the constraint the walk's caller needs, `held_needs`, and the caller reports E1404 for it.
+            if (is_interface(types, type) || (is_parameter(types, type) && !_parameter_has(checker, type, checker->held_needs)))
             {
                 *found = type;
                 return true;
+            }
+            if (is_parameter(types, type))
+            {
+                return false;
             }
             for (uint32_t index = 0; index < met->count; index++)
             {
@@ -290,8 +296,10 @@ namespace pyco_script
             }
         }
 
-        bool _has_equality(_checker_t *checker, type_t type)
+        // Whether R20's walk finds nothing in `type` that refuses, a parameter it meets asked for `needs`.
+        static bool _walk_holds_nothing(_checker_t *checker, type_t type, uint32_t needs)
         {
+            checker->held_needs = needs;
             core::array_t<uint32_t> met = {.allocator = checker->allocator};
             core::string_builder_t path = {.bytes = {.allocator = checker->allocator}};
             type_t found = TYPE_NONE;
@@ -301,14 +309,32 @@ namespace pyco_script
             return !held;
         }
 
+        bool _has_equality(_checker_t *checker, type_t type)
+        {
+            return _walk_holds_nothing(checker, type, CONSTRAINT_COMPARABLE);
+        }
+
+        bool _has_text_form(_checker_t *checker, type_t type)
+        {
+            return _walk_holds_nothing(checker, type, CONSTRAINT_PRINTABLE);
+        }
+
         bool _interface_held(_checker_t *checker, type_t type, code_t code, source::range_t range, core::string_view_t lacking)
         {
             const type_table_t *types = &checker->model->types;
             core::array_t<uint32_t> met = {.allocator = checker->allocator};
             core::string_builder_t path = {.bytes = {.allocator = checker->allocator}};
             type_t found = TYPE_NONE;
+            // What a parameter needs here (03 R2, R15): `==` comparable, a text form printable; a constant's form none,
+            // since no value of a parameter's type is constant.
+            uint32_t needs = code == code_t::e0302 ? CONSTRAINT_COMPARABLE : code == code_t::e1004 ? CONSTRAINT_PRINTABLE : 0;
+            checker->held_needs = needs;
             bool held = _held_interface(checker, type, &met, &path, &found);
-            if (held)
+            if (held && is_parameter(types, found))
+            {
+                _parameter_lacks(checker, found, needs, range);
+            }
+            else if (held)
             {
                 diagnostics::report(checker->diagnostics, code, range);
                 core::string_builder_t *note = _scratch(checker);
@@ -330,7 +356,7 @@ namespace pyco_script
         // Each member of `target` the type's visible methods do not meet (13, 17 "Modules together"), one E1301 at the
         // value labelled with its type, a note for each: missing, different (both signatures), or not exported. True
         // when it satisfies. A member or a method in error is met quietly, its error reported where it is.
-        static bool _satisfies(_checker_t *checker, const _context_t &context, source::range_t range, type_t given, type_t target)
+        bool _satisfies(_checker_t *checker, const _context_t &context, source::range_t range, type_t given, type_t target, code_t code)
         {
             const type_table_t *types = &checker->model->types;
             uint32_t definition = interface_symbol(types, target);
@@ -360,7 +386,7 @@ namespace pyco_script
                 }
                 if (!reported)
                 {
-                    diagnostics::report(checker->diagnostics, code_t::e1301, range);
+                    diagnostics::report(checker->diagnostics, code, range);
                     core::string_builder_t *label = _scratch(checker);
                     if (!core::append(label, core::text("this is `")) || !append_type_name(label, types, given) || !core::append(label, core::text("`, which does not satisfy `")) ||
                         !append_type_name(label, types, target) || !core::append(label, core::text("`")))
@@ -410,7 +436,7 @@ namespace pyco_script
             _operand_t typed = _defaulted(checker, context, node, operand);
             if (!same(typed.type, TYPE_ERROR))
             {
-                PYCO_SCRIPT_UNUSED(_satisfies(checker, context, _range(context, node), typed.type, target));
+                PYCO_SCRIPT_UNUSED(_satisfies(checker, context, _range(context, node), typed.type, target, code_t::e1301));
             }
         }
 
@@ -445,6 +471,31 @@ namespace pyco_script
                 *operand = ERROR_OPERAND;
                 return _converted_t::failed;
             }
+            if (is_parameter(types, operand->type))
+            {
+                // A type parameter converts to its own interface constraints alone (14, plans/006-abstraction 03 R4):
+                // its argument meets them where it is given, so the instance's conversion never fails; to any other
+                // interface E1404, its fix adding it. A value of a parameter's type is never constant.
+                if (!_parameter_has_interface(checker, operand->type, target))
+                {
+                    // Its own builder: the report below writes its note into the checker's scratch.
+                    core::string_builder_t name = {.bytes = {.allocator = checker->allocator}};
+                    if (!append_type_name(&name, types, target))
+                    {
+                        _refused(checker);
+                    }
+                    _parameter_lacks_named(checker, operand->type, core::view(&name), range);
+                    core::destroy(&name);
+                    *operand = ERROR_OPERAND;
+                    return _converted_t::failed;
+                }
+                *operand = {.type = target, .value = {0}};
+                if (node != 0)
+                {
+                    _record(context, node, target, {0});
+                }
+                return _converted_t::converted;
+            }
             if (is_distinct(types, operand->type) && same(representation(types, operand->type), target))
             {
                 // A distinct type over this interface converts to it by its written conversion alone, its own methods
@@ -474,7 +525,7 @@ namespace pyco_script
                 *operand = ERROR_OPERAND;
                 return _converted_t::failed;
             }
-            if (!_satisfies(checker, context, range, operand->type, target))
+            if (!_satisfies(checker, context, range, operand->type, target, code_t::e1301))
             {
                 *operand = ERROR_OPERAND;
                 return _converted_t::failed;
@@ -502,7 +553,7 @@ namespace pyco_script
             // The node's value is the interface value's, never a constant (E1803): the held value's constant, which the
             // node's own check recorded, is the conversion's alone, and `_record` keeps a value it is not given.
             _record(context, node, target, {0});
-            core::at(&context.side->values, node) = {0};
+            core::at(&context.side->values, _place(context, node)) = {0};
             return _converted_t::converted;
         }
 
@@ -600,6 +651,40 @@ namespace pyco_script
             }
             if (!is_untyped(&checker->model->types, operand->type) || same(target, TYPE_NONE) || same(target, TYPE_ERROR))
             {
+                return _adapted_t::adapted;
+            }
+            // An untyped constant given to a type parameter (14, plans/006-abstraction 03 R4) takes every type its
+            // constraint admits, so it is checked here, at the generic, never in an instance: under `numeric` or
+            // `integer` an integer from 0 to 127 (int8's and uint8's alike), never a float constant; under no numeric
+            // constraint none. It is then a value of the parameter's type, which no fold reads.
+            if (is_parameter(&checker->model->types, target))
+            {
+                if (!_parameter_allows(checker, target, CONSTRAINT_NUMERIC, range))
+                {
+                    *operand = ERROR_OPERAND;
+                    return _adapted_t::failed;
+                }
+                const constant_t constant = _constant(checker, operand->value);
+                uint64_t bits = 0;
+                if (!same(constant.type, TYPE_UNTYPED_INTEGER))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0305, range);
+                    diagnostics::note(checker->diagnostics, core::text("the type parameter admits integer types, so a float constant can't be given to it"));
+                    *operand = ERROR_OPERAND;
+                    return _adapted_t::failed;
+                }
+                if (!core::fits(constant.integer, 8, true, &bits) || !core::fits(constant.integer, 8, false, &bits))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0304, range);
+                    diagnostics::note(checker->diagnostics, core::text("a constant given to a type parameter fits every type it admits, `int8` and `uint8` among them: 0 to 127"));
+                    *operand = ERROR_OPERAND;
+                    return _adapted_t::failed;
+                }
+                *operand = {.type = target, .value = {0}};
+                if (node != 0)
+                {
+                    _record(context, node, operand->type, operand->value);
+                }
                 return _adapted_t::adapted;
             }
             // An untyped constant takes a distinct type as it takes its representation, and is that type then, its
@@ -762,7 +847,13 @@ namespace pyco_script
             }
             case symbol_kind_t::function:
                 // A module function's name is a value of its signature (12), which only a parameter keeps: a store of
-                // it is E1103 where it is stored (`_escapes`, plans/006-abstraction 01 R10).
+                // it is E1103 where it is stored (`_escapes`, plans/006-abstraction 01 R10). A generic's, bare, has its
+                // type parameters unbound: E1401 with its fix (14, plans/006-abstraction 03 R17).
+                if (row.flags & SYMBOL_GENERIC)
+                {
+                    _not_inferred(checker, context, symbol, 0, node, range);
+                    return ERROR_OPERAND;
+                }
                 return {.type = row.type, .value = {0}};
             case symbol_kind_t::built_in_function:
                 // A built-in is a value only where a function type is expected, which chooses its form (R18, R21).
@@ -796,6 +887,14 @@ namespace pyco_script
                 // An interface has no default value (006's U1, plans/006-abstraction 02 R9), so E0607 has no fix to
                 // write.
                 diagnostics::report(checker->diagnostics, code_t::e0607, range);
+                return ERROR_OPERAND;
+            case symbol_kind_t::type_parameter:
+                // A type parameter where a value goes (14): its default is `T{}` only under `defaulted`, so no fix.
+                diagnostics::report(checker->diagnostics, code_t::e0607, range);
+                return ERROR_OPERAND;
+            case symbol_kind_t::constraint:
+                diagnostics::report(checker->diagnostics, code_t::e0607, range);
+                diagnostics::note(checker->diagnostics, core::text("a constraint names what a type parameter allows, and is no value"));
                 return ERROR_OPERAND;
             case symbol_kind_t::unsupported_built_in:
                 _unsupported(checker, row.feature, context.file, range);
@@ -868,6 +967,21 @@ namespace pyco_script
         PYCO_SCRIPT_NOINLINE static _operand_t _unary_operation(_checker_t *checker, const _context_t &context, uint32_t node, syntax::token_kind_t written, uint32_t inner, _operand_t operand)
         {
             source::range_t range = _range(context, node);
+            // A type parameter's (14, plans/006-abstraction 03 R2): `-` needs `numeric` and `~` `integer`; `!` takes a
+            // `bool`, which no parameter is. Nothing folds.
+            if (is_parameter(&checker->model->types, operand.type))
+            {
+                if (written == syntax::token_kind_t::bang)
+                {
+                    _no_constraint_allows(checker, range, "`!` takes a `bool`, and no constraint makes a type parameter one");
+                    return ERROR_OPERAND;
+                }
+                if (!_parameter_allows(checker, operand.type, written == syntax::token_kind_t::minus ? CONSTRAINT_NUMERIC : CONSTRAINT_INTEGER, range))
+                {
+                    return ERROR_OPERAND;
+                }
+                return {.type = operand.type, .value = {0}};
+            }
             // A distinct type's operators are its representation's, giving it (16, 005/02 R4).
             type_t scalar = operand_representation(&checker->model->types, operand.type);
             if (is_math_type(&checker->model->types, scalar))
@@ -967,6 +1081,12 @@ namespace pyco_script
                 diagnostics::report(checker->diagnostics, code_t::e0302, range);
                 return ERROR_OPERAND;
             }
+            if (is_integer(&checker->model->types, scalar) && !is_signed(&checker->model->types, scalar) && checker->instance_table != nullptr)
+            {
+                // In an instance at an unsigned type (plans/006-abstraction 03 R16): `0 - x`, 0 for 0 and a trap of
+                // `integer_overflow` otherwise, E0303's own reason, never folded; the builder lowers it so.
+                return {.type = operand.type, .value = {0}};
+            }
             if (is_integer(&checker->model->types, scalar) && !is_signed(&checker->model->types, scalar))
             {
                 // It could only give 0 or trap (03): the fixes say which was meant.
@@ -993,6 +1113,10 @@ namespace pyco_script
             uint64_t bits = 0;
             if (_fold_negate(scalar, _constant(checker, operand.value).bits, &bits) != core::scalar_trap_t::none)
             {
+                if (checker->instance_table != nullptr)
+                {
+                    return {.type = operand.type, .value = {0}}; // left to run, quietly (03 R3)
+                }
                 diagnostics::report(checker->diagnostics, code_t::e0308, range);
                 return ERROR_OPERAND;
             }
@@ -1414,6 +1538,8 @@ namespace pyco_script
                 _different_types(checker, left, right, range);
                 return ERROR_OPERAND;
             }
+            // An untyped zero divisor, read before it takes a type parameter's type, which leaves it no value (03 R4).
+            bool zero_divisor = right_untyped && same(_constant(checker, right.operand.value).type, TYPE_UNTYPED_INTEGER) && core::is_zero(_constant(checker, right.operand.value).integer);
             // An untyped side that can't take the other's type, a struct's (06), is no error of its own: the typed
             // side's type is then the operands', which E0302 refuses below (AQ104: it ended in an error unreported).
             _adapted_t left_adapted = left_untyped ? _adapt(checker, context, left.node, left.range, &left.operand, right.operand.type) : _adapted_t::adapted;
@@ -1432,6 +1558,22 @@ namespace pyco_script
             }
             // The operands' one type, which a distinct type's operators give, on its representation (16, 005/02 R4).
             type_t type = left_adapted == _adapted_t::mismatch ? right.operand.type : left.operand.type;
+            // A type parameter's (14, plans/006-abstraction 03 R2, R4): `+ - * /` need `numeric`, `%` and the bitwise
+            // operators `integer`; a constant zero divisor is E0306 here, since every numeric constraint admits an
+            // integer type; and nothing folds.
+            if (is_parameter(&checker->model->types, type))
+            {
+                if (!_parameter_allows(checker, type, bitwise || operation == _operator_t::remainder ? CONSTRAINT_INTEGER : CONSTRAINT_NUMERIC, range))
+                {
+                    return ERROR_OPERAND;
+                }
+                if (division && (zero_divisor || _is_constant_zero(checker, right.operand)))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0306, right.range);
+                    return ERROR_OPERAND;
+                }
+                return {.type = type, .value = {0}};
+            }
             type_t scalar = operand_representation(&checker->model->types, type);
             if (!is_numeric(&checker->model->types, scalar))
             {
@@ -1448,9 +1590,14 @@ namespace pyco_script
                 }
                 return ERROR_OPERAND;
             }
-            // A constant zero divisor is an error in any expression, constant or not (03 "Integers").
+            // A constant zero divisor is an error in any expression, constant or not (03 "Integers"); in an instance,
+            // where only a parameter's limits can make one, it is left to run and trap, quietly (03 R3).
             if (division && is_integer(&checker->model->types, scalar) && _is_constant_zero(checker, right.operand))
             {
+                if (checker->instance_table != nullptr)
+                {
+                    return {.type = type, .value = {0}};
+                }
                 diagnostics::report(checker->diagnostics, code_t::e0306, right.range);
                 return ERROR_OPERAND;
             }
@@ -1461,12 +1608,19 @@ namespace pyco_script
             uint64_t first = _constant(checker, left.operand.value).bits;
             uint64_t second = _constant(checker, right.operand.value).bits;
             uint64_t bits = 0;
-            if (_fold_binary(scalar, operation, first, second, &bits) != core::scalar_trap_t::none)
+            // In an instance a fold that would report is left to run, quietly (03 R3): a twin's E0308 is its trap.
+            bool trapped = _fold_binary(scalar, operation, first, second, &bits) != core::scalar_trap_t::none;
+            bool infinite = !trapped && _is_finite(scalar, first) && _is_finite(scalar, second) && !_is_finite(scalar, bits);
+            if ((trapped || infinite) && checker->instance_table != nullptr)
+            {
+                return {.type = type, .value = {0}};
+            }
+            if (trapped)
             {
                 diagnostics::report(checker->diagnostics, code_t::e0308, range);
                 return ERROR_OPERAND;
             }
-            if (_is_finite(scalar, first) && _is_finite(scalar, second) && !_is_finite(scalar, bits))
+            if (infinite)
             {
                 diagnostics::report(checker->diagnostics, code_t::e0309, range);
                 return ERROR_OPERAND;
@@ -1551,6 +1705,36 @@ namespace pyco_script
                 return ERROR_OPERAND;
             }
             const type_table_t *types = &checker->model->types;
+            // A type parameter's shift (14, plans/006-abstraction 03 R2, R4, R21) needs `integer`; its count is of the
+            // parameter's own type, or a constant below 8, since the same count traps at run time on the narrowest type
+            // `integer` admits. A count of another type, and a `T` as another type's count, is E0301, as 16 has it for
+            // a distinct type, which `integer` admits (U1, AQ459). Nothing folds.
+            if (is_parameter(types, left.operand.type) || is_parameter(types, count.operand.type))
+            {
+                type_t parameter = is_parameter(types, left.operand.type) ? left.operand.type : count.operand.type;
+                if (!_parameter_allows(checker, parameter, CONSTRAINT_INTEGER, range))
+                {
+                    return ERROR_OPERAND;
+                }
+                bool constant_count = count.operand.value._value != 0 && same(_constant(checker, count.operand.value).type, TYPE_UNTYPED_INTEGER);
+                if (!is_parameter(types, left.operand.type) || (!constant_count && !same(count.operand.type, left.operand.type)))
+                {
+                    _different_types(checker, left, count, range);
+                    diagnostics::note(checker->diagnostics, core::text("a type parameter's shift takes a count of its own type or a constant from 0 to 7, since a distinct type `integer` admits takes no other (16)"));
+                    return ERROR_OPERAND;
+                }
+                if (constant_count)
+                {
+                    const core::exact_integer_t by = _constant(checker, count.operand.value).integer;
+                    if (by.negative || by.magnitude.high != 0 || by.magnitude.low >= 8)
+                    {
+                        diagnostics::report(checker->diagnostics, code_t::e0307, count.range);
+                        diagnostics::note(checker->diagnostics, core::text("a count given to a type parameter's shift is below the narrowest width `integer` admits, 8"));
+                        return ERROR_OPERAND;
+                    }
+                }
+                return {.type = left.operand.type, .value = {0}};
+            }
             if (!is_integer(types, operand_representation(types, count.operand.type)) && !same(count.operand.type, TYPE_UNTYPED_INTEGER))
             {
                 diagnostics::report(checker->diagnostics, code_t::e0302, range);
@@ -1623,6 +1807,10 @@ namespace pyco_script
             }
             if (by.negative || by.magnitude.high != 0 || by.magnitude.low >= bit_width(types, scalar))
             {
+                if (checker->instance_table != nullptr)
+                {
+                    return {.type = type, .value = {0}}; // left to run, quietly (03 R3)
+                }
                 diagnostics::report(checker->diagnostics, code_t::e0307, count.range);
                 return ERROR_OPERAND;
             }
@@ -1930,6 +2118,17 @@ namespace pyco_script
             if (equality && !against_none && _interface_held(checker, left.operand.type, code_t::e0302, range, core::text("`==`")))
             {
                 return ERROR_OPERAND;
+            }
+            // A type parameter's own (14, plans/006-abstraction 03 R2): `==` needs `comparable` and an order `ordered`,
+            // and a value of one is never constant, so nothing folds. A type that only mentions one, `[]T`, is compared
+            // by its own kind below, R20's walk having asked for `comparable` above.
+            if (is_parameter(&checker->model->types, left.operand.type))
+            {
+                if (!_parameter_allows(checker, left.operand.type, equality ? CONSTRAINT_COMPARABLE : CONSTRAINT_ORDERED, range))
+                {
+                    return ERROR_OPERAND;
+                }
+                return {.type = TYPE_BOOL, .value = {0}};
             }
             if (is_optional(&checker->model->types, left.operand.type) || is_result(&checker->model->types, left.operand.type))
             {
@@ -2572,6 +2771,11 @@ namespace pyco_script
                 {
                     type = row.type; // its own type, interned where it is defined (13)
                 }
+                else if (row.kind == symbol_kind_t::type_parameter)
+                {
+                    // Its parameter type in the generic, its argument in an instance (03 R3).
+                    type = _bound_type(checker, symbol);
+                }
                 else if (row.kind == symbol_kind_t::alias || row.kind == symbol_kind_t::distinct_type)
                 {
                     type = _definition_type_walked(checker, symbol); // an alias is its target's handle (005/02 R5); its lengths' constants first (R34)
@@ -3000,6 +3204,18 @@ namespace pyco_script
         // abstraction 02 R10, AQ428); any other error is reported where it is.
         static _operand_t _default_of(_checker_t *checker, const _context_t &context, uint32_t node, type_t type)
         {
+            // A type that mentions a parameter (14, plans/006-abstraction 03 R2, R7): its default asks `defaulted` of
+            // each parameter R10's walk reaches (`[2]T{}`, `T{}`; never `[]T{}` or `?T{}`), E1404 where one lacks it,
+            // and is a value of its type, which no fold reads.
+            if (mentions_parameter(&checker->model->types, type))
+            {
+                if (_lacks_default(checker, type))
+                {
+                    _no_default(checker, type, _range(context, node), {});
+                    return ERROR_OPERAND;
+                }
+                return {.type = type, .value = {0}};
+            }
             value_t value = _default_value(checker, type);
             if (value._value != 0)
             {
@@ -3030,6 +3246,16 @@ namespace pyco_script
                 // An enum's default is its first case (07), resolved already: a constant's `T{}` depends on it.
                 return _default_of(checker, context, node, type);
             }
+            if (is_parameter(&checker->model->types, base))
+            {
+                // `T{}`, a type parameter's default (03 R7); with values, none, since a parameter has no fields.
+                if (count == 1)
+                {
+                    return _default_of(checker, context, node, type);
+                }
+                _no_constraint_allows(checker, _range(context, node), "a type parameter has no fields: its default is `T{}`, under `defaulted`");
+                return ERROR_OPERAND;
+            }
             if (is_string(&checker->model->types, base) && count == 1)
             {
                 // `string{}` is `""` (06, 005/05 AQ130); with values it is a type with no fields, below.
@@ -3050,6 +3276,12 @@ namespace pyco_script
                 // `shape{}`: an interface has no default value (R10), E0615.
                 _no_default(checker, type, _range(context, node), {});
                 return ERROR_OPERAND;
+            }
+            if (!is_structure(&checker->model->types, base) && count == 1)
+            {
+                // A scalar type's default reached by a type parameter's name, `T{}` in an instance at `int` (14,
+                // plans/006-abstraction 03 R3): what `int{}` written by hand is.
+                return _default_of(checker, context, node, type);
             }
             if (!is_structure(&checker->model->types, base))
             {
@@ -3691,6 +3923,10 @@ namespace pyco_script
         // fix writing an optional's empty value in its place.
         PYCO_SCRIPT_NOINLINE static _operand_t _none(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
         {
+            if (is_optional(&checker->model->types, expected) && mentions_parameter(&checker->model->types, expected))
+            {
+                return {.type = expected, .value = {0}}; // a `?T`'s: no value of a parameter's type is constant (03 R3)
+            }
             if (is_optional(&checker->model->types, expected))
             {
                 value_t value = _none_value(checker, expected);

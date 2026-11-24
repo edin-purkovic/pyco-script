@@ -81,7 +81,7 @@ static bool _is_host_module(void *user_data, core::string_view_t path)
     return core::equal(path, core::text("test")) || (memory->host && core::equal(path, core::text(memory->host)));
 }
 
-void compile_hosted(const allocator_t *allocator, const allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, const char *host, compiled_program_t *compiled, uint32_t *reads)
+void compile_hosted(const allocator_t *allocator, const allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, const char *host, compiled_program_t *compiled, uint32_t *reads, bool plant)
 {
     *compiled = {
         .memory = {.files = files, .count = count, .host = host, .reads = reads, .by_path = {.allocator = allocator}, .first_in = {.allocator = allocator}, .next_in = {.allocator = allocator}},
@@ -99,7 +99,7 @@ void compile_hosted(const allocator_t *allocator, const allocator_t *checker_all
     clock_t started = clock();
     compiled->resolved = _index(&compiled->memory) && semantic::resolve(source, core::text("main.pyco"), &compiled->registry, &compiled->interner, &compiled->diagnostics, &compiled->program);
     compiled->resolve_ticks = clock() - started;
-    semantic::check_options_t options = {.required_entry = entry ? core::text(entry) : core::string_view_t{}};
+    semantic::check_options_t options = {.required_entry = entry ? core::text(entry) : core::string_view_t{}, .plant_instance_report = plant};
     started = clock();
     compiled->checked = compiled->resolved && semantic::check(&compiled->program, &compiled->registry, &compiled->interner, &compiled->diagnostics, &compiled->model, options) &&
                         diagnostics::finish(&compiled->diagnostics, &compiled->registry);
@@ -109,6 +109,11 @@ void compile_hosted(const allocator_t *allocator, const allocator_t *checker_all
 void compile_program(const allocator_t *allocator, const allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, compiled_program_t *compiled, uint32_t *reads)
 {
     compile_hosted(allocator, checker_allocator, files, count, entry, nullptr, compiled, reads);
+}
+
+void compile_planted(const allocator_t *allocator, const program_file_t *files, uint32_t count, const char *entry, compiled_program_t *compiled)
+{
+    compile_hosted(allocator, allocator, files, count, entry, nullptr, compiled, nullptr, true);
 }
 
 void destroy_program(compiled_program_t *compiled)

@@ -1,0 +1,515 @@
+// semantic/generics.cpp - generics (docs/language 14, plans/006-abstraction 03): what a type parameter allows, the
+// one table that gives each class of operation the constraint it needs (R2), and E1404 with its fix where a body asks
+// for more than its constraints give.
+//
+// **A body is checked once, against its constraints.** A type parameter is a type of its own kind (`parameter`), and no
+// predicate of a kind of value answers true for it, so a routine that decides by type reaches a parameter only after it
+// has asked here. Where an operand's type mentions a parameter (`[]T`, `?T`), the routine's own walk (R20's for `==`
+// and a text form, R10's for a default, the key's for a map) answers with the parameter whose constraint is missing,
+// and E1404 is reported in place of the routine's own code (R2).
+
+#include "checker.h"
+
+namespace pyco_script
+{
+    namespace semantic
+    {
+        using code_t = diagnostics::code_t;
+
+        // The built-in constraints by their bits' order, as 14 writes them.
+        static const char *const _CONSTRAINT_NAMES[CONSTRAINT_COUNT] = {"comparable", "ordered", "numeric", "integer", "hashable", "defaulted", "printable"};
+
+        core::string_view_t constraint_name(uint32_t bit)
+        {
+            for (uint32_t index = 0; index < CONSTRAINT_COUNT; index++)
+            {
+                if (bit == (1u << index))
+                {
+                    return core::text(_CONSTRAINT_NAMES[index]);
+                }
+            }
+            return {};
+        }
+
+        bool _parameter_has(const _checker_t *checker, type_t parameter, uint32_t needed)
+        {
+            const symbol_row_t &row = core::at(&checker->model->symbols, parameter_symbol(&checker->model->types, parameter));
+            return (row.constraints & needed) == needed;
+        }
+
+        void _parameter_lacks(_checker_t *checker, type_t parameter, uint32_t needed, source::range_t range)
+        {
+            _parameter_lacks_named(checker, parameter, constraint_name(needed), range);
+        }
+
+        bool _parameter_has_interface(const _checker_t *checker, type_t parameter, type_t interface)
+        {
+            const symbol_row_t &row = core::at(&checker->model->symbols, parameter_symbol(&checker->model->types, parameter));
+            for (uint32_t at = row.first_field; at < row.first_field + row.field_count; at++)
+            {
+                if (same(checker->model->constraint_interfaces.data[at], interface))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        void _parameter_lacks_named(_checker_t *checker, type_t parameter, core::string_view_t name, source::range_t range)
+        {
+            const type_table_t *types = &checker->model->types;
+            symbol_t symbol = {parameter_symbol(types, parameter)};
+            const symbol_row_t &row = _row(checker, symbol);
+            diagnostics::report(checker->diagnostics, code_t::e1404, range);
+            core::string_builder_t *note = _scratch(checker);
+            core::string_view_t parameter_name = core::text_of(checker->interner, row.name);
+            bool written = core::append(note, core::text("`")) && core::append(note, parameter_name) && core::append(note, core::text("` needs `")) && core::append(note, name) &&
+                           core::append(note, core::text("`"));
+            if (!written)
+            {
+                _refused(checker);
+                return;
+            }
+            diagnostics::note(checker->diagnostics, core::view(note));
+            // The fix adds the constraint after the parameter's last part: `T` becomes `T: name`, `T: ordered` becomes
+            // `T: ordered + name`.
+            const _context_t context = _context(checker, row.file);
+            source::range_t declared = _range(context, row.node);
+            core::string_builder_t *added = _scratch(checker);
+            bool alone = syntax::child_count(context.tree, row.node) == 1;
+            if (!core::append(added, core::text(alone ? ": " : " + ")) || !core::append(added, name))
+            {
+                _refused(checker);
+                return;
+            }
+            diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("add the constraint"));
+            diagnostics::edit(checker->diagnostics, {.start = declared.end, .end = declared.end}, core::view(added));
+        }
+
+        bool _parameter_allows(_checker_t *checker, type_t type, uint32_t needed, source::range_t range)
+        {
+            const type_table_t *types = &checker->model->types;
+            if (!is_parameter(types, type))
+            {
+                return true;
+            }
+            if (_parameter_has(checker, type, needed))
+            {
+                return true;
+            }
+            _parameter_lacks(checker, type, needed, range);
+            return false;
+        }
+
+        void _constraints_agree(_checker_t *checker, symbol_t generic)
+        {
+            const type_table_t *types = &checker->model->types;
+            const symbol_row_t &row = _row(checker, generic);
+            const _context_t context = _context(checker, row.file);
+            for (uint32_t parameter = row.first_field; parameter < row.first_field + row.field_count && !checker->refused; parameter++)
+            {
+                const symbol_row_t &held = _row(checker, {parameter});
+                for (uint32_t second = held.first_field + 1; second < held.first_field + held.field_count; second++)
+                {
+                    uint32_t later = interface_symbol(types, checker->model->constraint_interfaces.data[second]);
+                    bool clash = false;
+                    for (uint32_t first = held.first_field; first < second && !clash; first++)
+                    {
+                        uint32_t earlier = interface_symbol(types, checker->model->constraint_interfaces.data[first]);
+                        for (uint32_t member = later + 1; member <= later + _row(checker, {later}).field_count && !clash; member++)
+                        {
+                            const symbol_row_t &one = _row(checker, {member});
+                            for (uint32_t other = earlier + 1; other <= earlier + _row(checker, {earlier}).field_count && !clash; other++)
+                            {
+                                const symbol_row_t &two = _row(checker, {other});
+                                clash = one.name._value == two.name._value && (!same(one.type, two.type) || (one.flags & SYMBOL_MUTABLE) != (two.flags & SYMBOL_MUTABLE));
+                            }
+                        }
+                    }
+                    if (!clash)
+                    {
+                        continue;
+                    }
+                    // At the second interface's name among the parameter's constraints, found by what each names.
+                    uint32_t at = held.name_node;
+                    uint32_t interfaces = 0;
+                    for (uint32_t part = 1; part < syntax::child_count(context.tree, held.node); part++)
+                    {
+                        uint32_t node = syntax::child(context.tree, held.node, part);
+                        symbol_t named = _kind(context, node) == syntax::node_kind_t::name ? _lookup(checker, context, _name(context, node)) : symbol_t{0};
+                        if (named._value != 0 && _row(checker, named).kind == symbol_kind_t::constraint)
+                        {
+                            continue;
+                        }
+                        if (held.first_field + interfaces++ == second)
+                        {
+                            at = node;
+                            break;
+                        }
+                    }
+                    source::range_t range = _range(context, at);
+                    diagnostics::report(checker->diagnostics, code_t::e1408, range, _text(checker, range));
+                    diagnostics::note(checker->diagnostics, core::text("two of the type parameter's interfaces have a member of one name with different signatures, so a call of it would have no one meaning"));
+                }
+            }
+        }
+
+        // ---- substitution and matching (03 R3, R5) ------------------------------------------------------------------
+
+        // The place of a generic's type parameter `type` among its parameters, or UINT32_MAX for any other type.
+        static uint32_t _parameter_place(const _checker_t *checker, symbol_t generic, type_t type)
+        {
+            const type_table_t *types = &checker->model->types;
+            if (!is_parameter(types, type))
+            {
+                return UINT32_MAX;
+            }
+            const symbol_row_t &row = core::at(&checker->model->symbols, generic._value);
+            uint32_t symbol = parameter_symbol(types, type);
+            return symbol >= row.first_field && symbol < row.first_field + row.field_count ? symbol - row.first_field : UINT32_MAX;
+        }
+
+        bool _substitute(_checker_t *checker, symbol_t generic, core::view_t<const type_t> bound, type_t type, type_t *out)
+        {
+            type_table_t *types = &checker->model->types;
+            *out = type;
+            if (!mentions_parameter(types, type))
+            {
+                return true;
+            }
+            uint32_t place = _parameter_place(checker, generic, type);
+            if (place != UINT32_MAX)
+            {
+                *out = place < bound.count && !same(bound.data[place], TYPE_NONE) ? bound.data[place] : type;
+                return true;
+            }
+            type_t first = TYPE_NONE;
+            type_t second = TYPE_NONE;
+            switch (kind_of(types, type))
+            {
+            case type_kind_t::optional:
+                return _substitute(checker, generic, bound, optional_value(types, type), &first) && intern_optional(types, first, out);
+            case type_kind_t::result:
+                return _substitute(checker, generic, bound, result_success(types, type), &first) && _substitute(checker, generic, bound, result_error(types, type), &second) &&
+                       intern_result(types, first, second, out);
+            case type_kind_t::array:
+                return _substitute(checker, generic, bound, array_element(types, type), &first) && intern_array(types, first, out);
+            case type_kind_t::fixed:
+                return _substitute(checker, generic, bound, fixed_element(types, type), &first) && intern_fixed(types, first, fixed_length(types, type), out);
+            case type_kind_t::map:
+                return _substitute(checker, generic, bound, map_key(types, type), &first) && _substitute(checker, generic, bound, map_value(types, type), &second) &&
+                       intern_map(types, first, second, out);
+            case type_kind_t::span:
+                return _substitute(checker, generic, bound, span_element(types, type), &first) && intern_span(types, first, out);
+            case type_kind_t::results:
+            {
+                core::array_t<type_t> each = {.allocator = checker->allocator};
+                bool kept = true;
+                for (uint32_t index = 0; index < result_count(types, type) && kept; index++)
+                {
+                    kept = _substitute(checker, generic, bound, result_at(types, type, index), &first) && core::push(&each, first);
+                }
+                kept = kept && intern_results(types, {.data = each.data, .count = each.count}, out);
+                core::destroy(&each);
+                return kept;
+            }
+            case type_kind_t::signature:
+            {
+                core::array_t<type_t> parameters = {.allocator = checker->allocator};
+                core::array_t<parameter_mode_t> modes = {.allocator = checker->allocator};
+                uint32_t count = parameter_count(types, type);
+                bool kept = true;
+                for (uint32_t index = 0; index < count && kept; index++)
+                {
+                    kept = _substitute(checker, generic, bound, parameter_type(types, type, index), &first) && core::push(&parameters, first) && core::push(&modes, parameter_mode(types, type, index));
+                }
+                kept = kept && _substitute(checker, generic, bound, result_type(types, type), &second) &&
+                       intern_signature(types, {.data = parameters.data, .count = parameters.count}, {.data = modes.data, .count = modes.count}, second, out);
+                core::destroy(&parameters);
+                core::destroy(&modes);
+                return kept;
+            }
+            default:
+                return true; // a parameter of another generic's, which this one's arguments do not bind
+            }
+        }
+
+        _matched_t _match(_checker_t *checker, symbol_t generic, type_t pattern, type_t actual, type_t *bound, uint32_t count, uint32_t *place)
+        {
+            const type_table_t *types = &checker->model->types;
+            if (!mentions_parameter(types, pattern) || same(actual, TYPE_ERROR))
+            {
+                return _matched_t::matched;
+            }
+            uint32_t at = _parameter_place(checker, generic, pattern);
+            if (at != UINT32_MAX && at < count)
+            {
+                if (same(bound[at], TYPE_NONE))
+                {
+                    bound[at] = actual;
+                    *place = at;
+                    return _matched_t::bound;
+                }
+                *place = at;
+                return same(bound[at], actual) ? _matched_t::matched : _matched_t::disagrees;
+            }
+            // By shape, each operand against its own: no conversion and no wrap (14, R5); a shape that differs binds
+            // nothing here, and the argument's own check against the signature, once bound, reports it.
+            type_kind_t kind = kind_of(types, pattern);
+            bool span_given = kind == type_kind_t::span && (is_array(types, actual) || is_fixed(types, actual) || is_span(types, actual));
+            if (kind != kind_of(types, actual) && !span_given)
+            {
+                return _matched_t::matched;
+            }
+            _matched_t first = _matched_t::matched;
+            _matched_t second = _matched_t::matched;
+            uint32_t ignored = 0;
+            switch (kind)
+            {
+            case type_kind_t::optional:
+                return _match(checker, generic, optional_value(types, pattern), optional_value(types, actual), bound, count, place);
+            case type_kind_t::array:
+                return _match(checker, generic, array_element(types, pattern), array_element(types, actual), bound, count, place);
+            case type_kind_t::fixed:
+                return fixed_length(types, pattern) != fixed_length(types, actual) ? _matched_t::matched : _match(checker, generic, fixed_element(types, pattern), fixed_element(types, actual), bound, count, place);
+            case type_kind_t::span:
+            {
+                type_t element = is_array(types, actual) ? array_element(types, actual) : is_fixed(types, actual) ? fixed_element(types, actual) : span_element(types, actual);
+                return _match(checker, generic, span_element(types, pattern), element, bound, count, place);
+            }
+            case type_kind_t::result:
+                first = _match(checker, generic, result_success(types, pattern), result_success(types, actual), bound, count, place);
+                return first == _matched_t::disagrees ? first : (second = _match(checker, generic, result_error(types, pattern), result_error(types, actual), bound, count, first == _matched_t::bound ? &ignored : place)) == _matched_t::matched ? first : second;
+            case type_kind_t::map:
+                first = _match(checker, generic, map_key(types, pattern), map_key(types, actual), bound, count, place);
+                return first == _matched_t::disagrees ? first : (second = _match(checker, generic, map_value(types, pattern), map_value(types, actual), bound, count, first == _matched_t::bound ? &ignored : place)) == _matched_t::matched ? first : second;
+            case type_kind_t::signature:
+            {
+                if (parameter_count(types, pattern) != parameter_count(types, actual))
+                {
+                    return _matched_t::matched;
+                }
+                _matched_t made = _matched_t::matched;
+                for (uint32_t index = 0; index <= parameter_count(types, pattern) && made != _matched_t::disagrees; index++)
+                {
+                    bool result = index == parameter_count(types, pattern);
+                    _matched_t one = _match(checker, generic, result ? result_type(types, pattern) : parameter_type(types, pattern, index), result ? result_type(types, actual) : parameter_type(types, actual, index), bound, count,
+                                            made == _matched_t::bound ? &ignored : place);
+                    made = one == _matched_t::matched ? made : one;
+                }
+                return made;
+            }
+            default:
+                return _matched_t::matched;
+            }
+        }
+
+        // ---- instances (03 R3, R12)
+        // -----------------------------------------------------------------------------------
+
+        // An instance's key: its generic and its arguments' handles, mixed.
+        static uint64_t _instance_hash(symbol_t generic, core::view_t<const type_t> arguments)
+        {
+            uint64_t hash = core::mix64(generic._value + 1ull);
+            for (uint32_t index = 0; index < arguments.count; index++)
+            {
+                hash = core::mix64(hash ^ (arguments.data[index]._value + 0x9E3779B97F4A7C15ull * (index + 1)));
+            }
+            return hash;
+        }
+
+        // A generic's charge (R12): its source from its name to its closing brace, in bytes.
+        static uint64_t _source_bytes(_checker_t *checker, symbol_t generic)
+        {
+            const symbol_row_t &row = _row(checker, generic);
+            const _context_t context = _context(checker, row.file);
+            return _range(context, row.node).end._value - _range(context, row.name_node).start._value;
+        }
+
+        // E9924's bound (R12): 1,048,576 bytes and 256 for each byte of the program's source.
+        static uint64_t _instance_budget(_checker_t *checker)
+        {
+            uint64_t source = 0;
+            for (uint32_t file = 0; file < checker->program->files.count; file++)
+            {
+                source::range_t whole = syntax::range(core::at(&checker->program->files, file), 0);
+                source += whole.end._value - whole.start._value;
+            }
+            return INSTANCE_BYTES_FLOOR + INSTANCE_BYTES_PER_SOURCE_BYTE * source;
+        }
+
+        bool _append_instance_name(_checker_t *checker, core::string_builder_t *out, symbol_t generic, core::view_t<const type_t> arguments)
+        {
+            bool written = core::append(out, core::text_of(checker->interner, _row(checker, generic).name)) && core::append(out, core::text("["));
+            for (uint32_t index = 0; index < arguments.count && written; index++)
+            {
+                written = (index == 0 || core::append(out, core::text(", "))) && append_type_name(out, &checker->model->types, arguments.data[index]);
+            }
+            return written && core::append(out, core::text("]"));
+        }
+
+        // The generic with the most instances, and their count: E9924's note (R12).
+        static symbol_t _most_instances(_checker_t *checker, uint32_t *most)
+        {
+            core::hash_map_t<uint32_t, uint32_t> counts = {.allocator = checker->allocator, .seed = checker->options->map_seed};
+            symbol_t generic = {0};
+            *most = 0;
+            for (uint32_t index = 0; index < checker->instances.count; index++)
+            {
+                uint32_t symbol = checker->instances.data[index].generic._value;
+                uint32_t *count = core::find(&counts, symbol);
+                uint32_t now = count ? *count + 1 : 1;
+                if (!core::insert(&counts, symbol, now))
+                {
+                    _refused(checker);
+                    break;
+                }
+                if (now > *most)
+                {
+                    *most = now;
+                    generic = {symbol};
+                }
+            }
+            core::destroy(&counts);
+            return generic;
+        }
+
+        bool _instance_of(_checker_t *checker, source::range_t asked, symbol_t generic, core::view_t<const type_t> arguments, symbol_t *instance)
+        {
+            *instance = {0};
+            uint64_t hash = _instance_hash(generic, arguments);
+            const uint32_t *last = core::find(&checker->instance_by_hash, hash);
+            for (uint32_t candidate = last ? *last : 0; candidate != 0; candidate = checker->instance_same_hash.data[candidate - 1])
+            {
+                const _instance_t &made = checker->instances.data[candidate - 1];
+                bool equal = made.generic._value == generic._value;
+                for (uint32_t index = 0; index < arguments.count && equal; index++)
+                {
+                    equal = same(checker->instance_arguments.data[made.first_argument + index], arguments.data[index]);
+                }
+                if (equal)
+                {
+                    *instance = made.function;
+                    _use(checker, made.function);
+                    return true;
+                }
+            }
+            // The two limits (R12), each reported to the user's own list at the call or type that asked, whether that
+            // is in an instance's body or not: an instance first asked for by an instance is one deeper than it.
+            diagnostics::list_t *list = checker->reported ? checker->reported : checker->diagnostics;
+            uint32_t depth = checker->instance_depth + 1;
+            source::range_t origin = checker->instance_depth == 0 ? asked : checker->instance_origin;
+            if (depth > INSTANCE_DEPTH_MAXIMUM)
+            {
+                // Its note the instance and how deep, and its label the use the chain began at (R12, AQ451).
+                diagnostics::report(list, code_t::e9923, asked);
+                core::string_builder_t *note = _scratch(checker);
+                bool written = core::append(note, core::text("`")) && _append_instance_name(checker, note, generic, arguments) && core::append(note, core::text("` would be ")) &&
+                               core::append_unsigned(note, depth) &&
+                               core::append(note, core::text(" deep: each instance asked for by an instance's own code is one deeper than it, and one asked for by code in no instance is at depth 1"));
+                if (!written)
+                {
+                    _refused(checker);
+                    return false;
+                }
+                diagnostics::note(list, core::view(note));
+                diagnostics::label(list, origin, core::text("the chain began at this use"));
+                return false;
+            }
+            if (checker->instance_budget == 0)
+            {
+                checker->instance_budget = _instance_budget(checker);
+            }
+            uint64_t charge = _source_bytes(checker, generic);
+            if (checker->instance_budget == UINT64_MAX)
+            {
+                return false; // E9924 reported once already: no instance after it, quietly (R12)
+            }
+            if (checker->instance_bytes + charge > checker->instance_budget)
+            {
+                checker->instance_budget = UINT64_MAX;
+                diagnostics::report(list, code_t::e9924, asked);
+                // Its note the count of instances and the generic with the most (R12, AQ451).
+                uint32_t most = 0;
+                symbol_t largest = _most_instances(checker, &most);
+                core::string_builder_t *note = _scratch(checker);
+                bool written = !checker->refused && core::append(note, core::text("the program's ")) && core::append_unsigned(note, checker->instances.count) &&
+                               core::append(note, core::text(" instances are charged their generics' source, and this one passes 1,048,576 bytes and 256 for each byte of the program's source; `")) &&
+                               (largest._value == 0 || core::append(note, core::text_of(checker->interner, _row(checker, largest).name))) && core::append(note, core::text("` has the most, ")) &&
+                               core::append_unsigned(note, most);
+                if (!written)
+                {
+                    _refused(checker);
+                    return false;
+                }
+                diagnostics::note(list, core::view(note));
+                return false;
+            }
+            checker->instance_bytes += charge;
+            const symbol_row_t &row = _row(checker, generic);
+            type_t signature = TYPE_ERROR;
+            if (!_substitute(checker, generic, arguments, row.type, &signature))
+            {
+                _refused(checker);
+                return false;
+            }
+            uint32_t table = checker->model->files.count + checker->instances.count;
+            symbol_t made = _add_symbol(checker, {.kind = symbol_kind_t::function, .name = row.name, .module = row.module, .file = row.file, .node = row.node, .name_node = row.name_node, .type = signature,
+                                                  .flags = (row.flags & ~SYMBOL_GENERIC) | SYMBOL_INSTANCE, .target = generic, .first_field = table});
+            if (made._value == 0)
+            {
+                return false;
+            }
+            core::at(&checker->declared, made._value).state = _resolution_state_t::resolved;
+            uint32_t first = checker->instance_arguments.count;
+            bool kept = true;
+            for (uint32_t index = 0; index < arguments.count && kept; index++)
+            {
+                kept = core::push(&checker->instance_arguments, arguments.data[index]);
+            }
+            kept = kept && core::push(&checker->instances, _instance_t{.generic = generic, .function = made, .first_argument = first, .depth = depth, .asked = asked, .origin = origin}) &&
+                   core::push(&checker->instance_same_hash, last ? *last : 0u) && core::insert(&checker->instance_by_hash, hash, checker->instances.count);
+            if (!kept)
+            {
+                _refused(checker);
+                return false;
+            }
+            *instance = made;
+            _use(checker, made);
+            return true;
+        }
+
+        void _limit_passed(_checker_t *checker, code_t code, source::range_t range, core::string_view_t argument, core::string_view_t what)
+        {
+            if (checker->instance_table == nullptr)
+            {
+                PYCO_SCRIPT_UNUSED(argument.length > 0 ? diagnostics::report(checker->diagnostics, code, range, argument) : diagnostics::report(checker->diagnostics, code, range));
+                return;
+            }
+            if (checker->instance_limited)
+            {
+                return; // one report an instance, at its first (AQ453)
+            }
+            checker->instance_limited = true;
+            const _instance_t &instance = checker->instances.data[checker->instance_index];
+            PYCO_SCRIPT_UNUSED(argument.length > 0 ? diagnostics::report(checker->reported, code, instance.asked, argument) : diagnostics::report(checker->reported, code, instance.asked));
+            core::string_builder_t *note = _scratch(checker);
+            bool written = core::append(note, core::text("in its instance `")) &&
+                           _append_instance_name(checker, note, instance.generic, {.data = checker->instance_arguments.data + instance.first_argument, .count = _row(checker, instance.generic).field_count}) &&
+                           core::append(note, core::text("`, ")) && core::append(note, what);
+            if (!written)
+            {
+                _refused(checker);
+                return;
+            }
+            diagnostics::note(checker->reported, core::view(note));
+        }
+
+        // E1404 with no fix: an operation no constraint gives (a conversion, `!`, a text form of a function value).
+        void _no_constraint_allows(_checker_t *checker, source::range_t range, const char *why)
+        {
+            diagnostics::report(checker->diagnostics, code_t::e1404, range);
+            diagnostics::note(checker->diagnostics, core::text(why));
+        }
+    } // namespace semantic
+} // namespace pyco_script

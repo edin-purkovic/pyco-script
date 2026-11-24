@@ -104,6 +104,12 @@ ours_footprint() {
     done
     echo "$((total / 1024)) MB"
 }
+# Whether the half in `$1` has met the gate, waiting or holding its slot, or has ended: the half that sets the end (the
+# fuzz preset's) is put at the gate before the other half starts, so it takes the first slot freed (006-02-2d's time
+# account: the fuzz preset waited 8 min 23 s behind dev and set the verification's end).
+at_the_gate() {
+    if grep -qE ' gate: the [a-z-]+ preset (waits|claims)| RUN ENDED' "$1" 2>/dev/null; then echo yes; else echo no; fi
+}
 # The presets run after the checks, beside the table: none in `checks+rows:` (AQ173), every other preset otherwise.
 rest_presets() {
     case "$1" in
@@ -160,6 +166,14 @@ if [ "${1:-}" = self-test ]; then
     # AQ173: `checks+rows:` starts no other preset; `rows:` starts every other one.
     [ -z "$(rest_presets checks+rows:A1,A2)" ] || { echo "verify self-test: FAILED: checks+rows: must start no other preset"; failed=1; }
     [ "$(rest_presets rows:A1,A2)" = "dev release debug-switch fuzz coverage" ] || { echo "verify self-test: FAILED: rows: must start every other preset"; failed=1; }
+    # The fuzz half at the gate first: a waiting or claiming line, or its end, is at the gate; its start alone is not.
+    echo '2026-11-24 07:24:58 RUN BEGINS: the presets, fuzz' > $D/half
+    [ "$(at_the_gate $D/half)" = no ] || { echo "verify self-test: FAILED: a half that only began must not be at the gate"; failed=1; }
+    echo '2026-11-24 07:24:59 gate: the fuzz preset waits: 2 of pyco-script'"'"'s 2 heavy runs in use' >> $D/half
+    [ "$(at_the_gate $D/half)" = yes ] || { echo "verify self-test: FAILED: a half waiting at the gate must be at it"; failed=1; }
+    printf '2026-11-24 07:24:58 RUN BEGINS: the presets, fuzz\n2026-11-24 07:25:00 gate: the fuzz preset claims its slot beside 1 of 2\n' > $D/half
+    [ "$(at_the_gate $D/half)" = yes ] || { echo "verify self-test: FAILED: a half holding its slot must be at the gate"; failed=1; }
+    [ "$(at_the_gate $D/no_such_log)" = no ] || { echo "verify self-test: FAILED: no log must not be at the gate"; failed=1; }
     rm -rf $D
     [ $failed = 0 ] && echo "verify self-test: passed"
     exit $failed
@@ -263,14 +277,19 @@ printf '%s\n%s\n%s\n' $T $P2 $P2B > $FLIGHT
     fi
     REST_A=$(echo $REST | tr ' ' '\n' | grep -vx fuzz | tr '\n' ' ')
     REST_B=$(echo $REST | tr ' ' '\n' | grep -x fuzz | tr '\n' ' ')
-    say "the other presets begin in two halves at once (AQ339), ${REST_A}and ${REST_B:-nothing}, through the gate; in use before them: $(in_use); our footprint $(ours_footprint)"
-    PRESETS="$REST_A" PRESETS_LIMIT=2 PRESETS_SHARED=1 PRESETS_STORE=$V/presets/rest/store.json bash $TOOLS/presets.sh $V/presets/rest "$TITLE: the other presets (${REST_A% }), beside the table" > $V/presets/rest/stdout.log 2>&1 &
-    half_a=$!
+    say "the other presets begin in two halves at once (AQ339), ${REST_B:-nothing}first, at the gate before ${REST_A}start, through the gate; in use before them: $(in_use); our footprint $(ours_footprint)"
     half_b=""
     if [ -n "$REST_B" ]; then
         PRESETS="$REST_B" PRESETS_LIMIT=2 PRESETS_SHARED=1 PRESETS_STORE=$V/presets/rest-b/store.json bash $TOOLS/presets.sh $V/presets/rest-b "$TITLE: the other presets (${REST_B% }), beside the table" > $V/presets/rest-b/stdout.log 2>&1 &
         half_b=$!
+        # The half that sets the end first in the gate's line (2026-11-24): the other starts once it is there.
+        while [ "$(at_the_gate $P2B)" = no ] && kill -0 $half_b 2>/dev/null; do
+            sleep 2
+        done
+        say "the fuzz half is at the gate: $(grep -E ' gate: the [a-z-]+ preset (waits|claims)' $P2B | head -1 | sed 's/^[0-9-]* [0-9:]* //' | cut -c1-120)"
     fi
+    PRESETS="$REST_A" PRESETS_LIMIT=2 PRESETS_SHARED=1 PRESETS_STORE=$V/presets/rest/store.json bash $TOOLS/presets.sh $V/presets/rest "$TITLE: the other presets (${REST_A% }), beside the table" > $V/presets/rest/stdout.log 2>&1 &
+    half_a=$!
     wait $half_a
     [ -n "$half_b" ] && wait $half_b
     # Their slot to the table's held worker, when the table still has work a second worker can shorten (AQ148 (b)).

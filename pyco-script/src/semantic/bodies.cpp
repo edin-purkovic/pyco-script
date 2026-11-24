@@ -628,7 +628,7 @@ namespace pyco_script
             if (indexed != 0 && indexed == count - 1)
             {
                 checker->current->map_insert = true;
-                return map_value(&checker->model->types, core::at(&context.side->types, syntax::child(context.tree, target, indexed)));
+                return map_value(&checker->model->types, core::at(&context.side->types, _place(context, syntax::child(context.tree, target, indexed))));
             }
             return operand;
         }
@@ -740,7 +740,7 @@ namespace pyco_script
             for (uint32_t index = 1; index < count; index++)
             {
                 uint32_t suffix = syntax::child(context.tree, target, index);
-                if (core::at(&context.side->resolutions, suffix) != resolution_t::vector_swizzle)
+                if (core::at(&context.side->resolutions, _place(context, suffix)) != resolution_t::vector_swizzle)
                 {
                     continue;
                 }
@@ -1144,7 +1144,7 @@ namespace pyco_script
             if (_kind(context, expression) == syntax::node_kind_t::postfix)
             {
                 uint32_t last = syntax::child(context.tree, expression, syntax::child_count(context.tree, expression) - 1);
-                resolution_t resolution = core::at(&context.side->resolutions, last);
+                resolution_t resolution = core::at(&context.side->resolutions, _place(context, last));
                 bool array_method = (resolution >= resolution_t::array_length && resolution <= resolution_t::array_swap) || resolution == resolution_t::string_split ||
                                     (resolution >= resolution_t::map_length && resolution <= resolution_t::map_values);
                 if (_kind(context, last) == syntax::node_kind_t::arguments && (resolution == resolution_t::call || resolution == resolution_t::call_through || resolution == resolution_t::method_call || resolution == resolution_t::built_in_call ||
@@ -1313,7 +1313,7 @@ namespace pyco_script
                 for (uint32_t index = 0; _kind(context, first) == syntax::node_kind_t::case_pattern && index < syntax::child_count(context.tree, first) && kept; index++)
                 {
                     uint32_t binding = syntax::child(context.tree, first, index);
-                    symbol_t declared = _kind(context, binding) == syntax::node_kind_t::name ? core::at(&context.side->symbols, binding) : symbol_t{0};
+                    symbol_t declared = _kind(context, binding) == syntax::node_kind_t::name ? core::at(&context.side->symbols, _place(context, binding)) : symbol_t{0};
                     kept = declared._value == 0 || core::insert(&names, _name(context, binding)._value, declared);
                 }
                 for (uint32_t alternative = 1; alternative < syntax::child_count(context.tree, pattern) && kept && !checker->refused; alternative++)
@@ -1334,7 +1334,7 @@ namespace pyco_script
                         }
                         symbol_row_t row = _local_row(context, symbol_kind_t::binding, binding, binding, {.type = TYPE_ERROR, .value = {0}});
                         _declare(checker, context, binding, row, 0);
-                        symbol_t made = core::at(&context.side->symbols, binding);
+                        symbol_t made = core::at(&context.side->symbols, _place(context, binding));
                         kept = made._value == 0 || core::insert(&names, _name(context, binding)._value, made);
                     }
                 }
@@ -1346,7 +1346,7 @@ namespace pyco_script
                 return;
             }
             uint32_t count = _kind(context, pattern) == syntax::node_kind_t::case_pattern ? syntax::child_count(context.tree, pattern) : 0;
-            symbol_t found = count > 0 ? core::at(&context.side->symbols, pattern) : symbol_t{0};
+            symbol_t found = count > 0 ? core::at(&context.side->symbols, _place(context, pattern)) : symbol_t{0};
             bool sound = found._value != 0 && _row(checker, found).kind == symbol_kind_t::enum_case && _row(checker, found).field_count == count && !(_row(checker, found).flags & SYMBOL_ERRONEOUS);
             for (uint32_t index = 0; index < count && !checker->refused; index++)
             {
@@ -1791,7 +1791,7 @@ namespace pyco_script
             _operand_t operand = _expression(checker, context, value, TYPE_NONE);
             uint32_t count = _kind(context, value) == syntax::node_kind_t::postfix ? syntax::child_count(context.tree, value) : 0;
             uint32_t last = count > 1 ? syntax::child(context.tree, value, count - 1) : 0;
-            bool indexed = last != 0 && _kind(context, last) == syntax::node_kind_t::bracket && is_map(types, core::at(&context.side->types, last));
+            bool indexed = last != 0 && _kind(context, last) == syntax::node_kind_t::bracket && is_map(types, core::at(&context.side->types, _place(context, last)));
             type_t type = TYPE_ERROR;
             if (!same(operand.type, TYPE_ERROR) && !indexed)
             {
@@ -1799,7 +1799,7 @@ namespace pyco_script
             }
             else if (indexed)
             {
-                type = map_value(types, core::at(&context.side->types, last));
+                type = map_value(types, core::at(&context.side->types, _place(context, last)));
                 // The map is the value less its last index: `scores`, `make()` or `this.counts` (AQ259).
                 source::range_t map = _span(_range(context, syntax::child(context.tree, value, 0)), _range(context, syntax::child(context.tree, value, count - 2)));
                 _held_place(checker, context, value, map, writable);
@@ -2368,14 +2368,15 @@ namespace pyco_script
             context.body = body;
             uint32_t count = syntax::child_count(context.tree, row.node);
             uint32_t block = syntax::child(context.tree, row.node, count - 1);
-            uint32_t parameters = syntax::child(context.tree, row.node, _past_annotations(checker, context, row.node) + (row.kind == symbol_kind_t::method ? 2 : 1));
+            context.generic = (row.flags & SYMBOL_GENERIC) ? function : (row.flags & SYMBOL_INSTANCE) ? row.target : symbol_t{0};
+            uint32_t parameters = _parameters_node(checker, context, row.node, row.kind == symbol_kind_t::method);
             if (_kind(context, block) != syntax::node_kind_t::block || _kind(context, parameters) != syntax::node_kind_t::parameters)
             {
                 return;
             }
             for (uint32_t index = 0; index < syntax::child_count(context.tree, parameters); index++)
             {
-                symbol_t parameter = core::at(&context.side->symbols, syntax::child(context.tree, parameters, index));
+                symbol_t parameter = core::at(&context.side->symbols, _place(context, syntax::child(context.tree, parameters, index)));
                 if (parameter._value != 0 && !core::find(&body->names, _row(checker, parameter).name) && !core::insert(&body->names, _row(checker, parameter).name, parameter))
                 {
                     _refused(checker);
@@ -2506,6 +2507,112 @@ namespace pyco_script
             return (row.kind == symbol_kind_t::function || row.kind == symbol_kind_t::method) && !same(row.type, TYPE_ERROR) && kind_of(&checker->model->types, row.type) == type_kind_t::signature;
         }
 
+        // The first node of a definition's subtree, which its table's entries start at: a node's children are made
+        // before it, so its subtree is the nodes from its first leaf to itself.
+        static uint32_t _first_node(const syntax::tree_t *tree, uint32_t node)
+        {
+            uint32_t first = node;
+            while (syntax::child_count(tree, first) > 0)
+            {
+                first = syntax::child(tree, first, 0);
+            }
+            return first;
+        }
+
+        // An instance's check (14, plans/006-abstraction 03 R3): its table, the generic's definition's nodes alone;
+        // its generic's parameters bound to its arguments; its signature made again, its parameters' rows its own; its
+        // body checked by the same routine. A report made meanwhile is not shown: it ends the compile `faulted`
+        // (`instance_failed`), since a generic checked once must never fail in an instance. No warning comes of it.
+        static void _check_instance(_checker_t *checker, uint32_t index)
+        {
+            const _instance_t instance = checker->instances.data[index];
+            const symbol_row_t generic = _row(checker, instance.generic);
+            model_t *model = checker->model;
+            const syntax::tree_t *tree = core::at(&checker->program->files, generic.file);
+            uint32_t first = _first_node(tree, generic.node);
+            uint32_t nodes = generic.node + 1 - first;
+            uint64_t seed = core::at(&model->files, generic.file).prefixes.seed;
+            // Its name as a diagnostic writes it, where a limit its function passes is reported (AQ453).
+            core::string_builder_t name = {.bytes = {.allocator = checker->allocator}};
+            uint32_t name_first = model->instance_names.count;
+            bool named = _append_instance_name(checker, &name, instance.generic, {.data = checker->instance_arguments.data + instance.first_argument, .count = generic.field_count});
+            for (uint32_t at = 0; at < name.bytes.count && named; at++)
+            {
+                named = core::push(&model->instance_names, name.bytes.data[at]);
+            }
+            core::destroy(&name.bytes);
+            if (!named)
+            {
+                _refused(checker);
+                return;
+            }
+            file_model_t made = {.first_node = first,
+                                 .file = generic.file,
+                                 .symbols = {.allocator = model->allocator},
+                                 .types = {.allocator = model->allocator},
+                                 .values = {.allocator = model->allocator},
+                                 .resolutions = {.allocator = model->allocator},
+                                 .prefixes = {.allocator = model->allocator, .seed = seed},
+                                 .wraps = {.allocator = model->allocator, .seed = seed},
+                                 .conversions = {.allocator = model->allocator, .seed = seed},
+                                 .asked = instance.asked,
+                                 .name_first = name_first,
+                                 .name_length = model->instance_names.count - name_first};
+            PYCO_SCRIPT_ASSERT(model->instance_tables.count == index, "an instance's table at its place");
+            if (!core::push(&model->instance_tables, made))
+            {
+                _refused(checker);
+                return;
+            }
+            file_model_t *table = &core::at(&model->instance_tables, index);
+            core::clear(&checker->bound);
+            bool kept = core::resize(&table->symbols, nodes) && core::resize(&table->types, nodes) && core::resize(&table->values, nodes) && core::resize(&table->resolutions, nodes);
+            for (uint32_t argument = 0; argument < generic.field_count && kept; argument++)
+            {
+                kept = core::push(&checker->bound, checker->instance_arguments.data[instance.first_argument + argument]);
+            }
+            if (!kept)
+            {
+                _refused(checker);
+                return;
+            }
+            checker->binding = instance.generic;
+            checker->instance_depth = instance.depth;
+            checker->instance_origin = instance.origin;
+            checker->instance_index = index;
+            checker->instance_limited = false;
+            checker->instance_table = table;
+            diagnostics::list_t reports = {.allocator = checker->allocator};
+            checker->reported = checker->diagnostics;
+            checker->diagnostics = &reports;
+            core::array_t<symbol_t> parameters = {.allocator = checker->allocator};
+            core::array_t<type_t> types = {.allocator = checker->allocator};
+            core::array_t<parameter_mode_t> modes = {.allocator = checker->allocator};
+            _signature(checker, instance.function, &parameters, &types, &modes);
+            if (!checker->refused && _has_body(checker, instance.function))
+            {
+                _check_body(checker, instance.function);
+            }
+            if (index == 0 && checker->options->plant_instance_report)
+            {
+                diagnostics::report(checker->diagnostics, diagnostics::code_t::e1404, _range(_context(checker, generic.file), generic.name_node)); // the test's plant (R3)
+            }
+            core::destroy(&parameters);
+            core::destroy(&types);
+            core::destroy(&modes);
+            // A limit its arguments alone passed was reported at its call, and what the check found after it is quiet
+            // (AQ453); any other report is the fault R3 names.
+            checker->instance_failed = checker->instance_failed || (!checker->instance_limited && diagnostics::has_errors(&reports));
+            checker->instance_limited = false;
+            checker->diagnostics = checker->reported;
+            checker->reported = nullptr;
+            diagnostics::destroy(&reports);
+            checker->instance_table = nullptr;
+            checker->instance_depth = 0;
+            checker->instance_origin = {};
+            checker->binding = {0};
+        }
+
         void _check_bodies(_checker_t *checker)
         {
             const program_t *program = checker->program;
@@ -2523,7 +2630,11 @@ namespace pyco_script
                     }
                     // A method's symbol is recorded at its own name, after its type's (02 R1).
                     uint32_t name = _past_annotations(checker, context, item) + (kind == syntax::node_kind_t::method_definition ? 1 : 0);
-                    symbol_t function = core::at(&context.side->symbols, syntax::child(context.tree, item, name));
+                    symbol_t function = core::at(&context.side->symbols, _place(context, syntax::child(context.tree, item, name)));
+                    if (function._value != 0 && (_row(checker, function).flags & SYMBOL_GENERIC))
+                    {
+                        _constraints_agree(checker, function); // 14, plans/006-abstraction 03 R6
+                    }
                     if (function._value != 0 && _has_body(checker, function))
                     {
                         _check_body(checker, function);
@@ -2538,6 +2649,12 @@ namespace pyco_script
                 {
                     _check_body(checker, function);
                 }
+            }
+            // The instances (plans/006-abstraction 03 R3), in the order they were first asked for, each of which may
+            // ask for more: checked from this queue, so each body starts at a top-level body's depth (AQ427).
+            for (uint32_t index = 0; index < checker->instances.count && !checker->refused; index++)
+            {
+                _check_instance(checker, index);
             }
         }
     } // namespace semantic

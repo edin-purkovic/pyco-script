@@ -408,74 +408,74 @@ void the_dump_shows_a_body(test::context_t *context)
     core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
     PYCO_SCRIPT_REQUIRE(context, semantic::dump(&compiled.model, &compiled.program, &compiled.registry, &compiled.interner, &out));
     const char *expected = R"dump(symbols
-  #55 function swap main.pyco 1:1-1:5 : function(&mutable int, &int) used 1
-  #56 function main main.pyco 5:1-5:5 : function() int
-  #57 parameter first main.pyco 1:27-1:32 : int by &mutable written 1
-  #58 parameter second main.pyco 1:39-1:45 : int by & used 1
-  #59 local total main.pyco 6:5-6:10 : int used 3 written 1
-  #60 local_constant LIMIT main.pyco 7:5-7:10 : untyped integer = 2 used 1
-  #61 label outer main.pyco 8:5-8:11 used 1
-  #62 loop_variable index main.pyco 8:16-8:21 : int used 1
+  #57 function swap main.pyco 1:1-1:5 : function(&mutable int, &int) used 1
+  #58 function main main.pyco 5:1-5:5 : function() int
+  #59 parameter first main.pyco 1:27-1:32 : int by &mutable written 1
+  #60 parameter second main.pyco 1:39-1:45 : int by & used 1
+  #61 local total main.pyco 6:5-6:10 : int used 3 written 1
+  #62 local_constant LIMIT main.pyco 7:5-7:10 : untyped integer = 2 used 1
+  #63 label outer main.pyco 8:5-8:11 used 1
+  #64 loop_variable index main.pyco 8:16-8:21 : int used 1
 module main
 file main.pyco
 (module 1:1-17:1
   (function 1:1-3:2
-    (name swap 1:1-1:5 -> #55 swap)
+    (name swap 1:1-1:5 -> #57 swap)
     (parameters 1:17-1:50
-      (parameter &mutable 1:18-1:36 -> #57 first
-        (name first 1:27-1:32 -> #57 first)
+      (parameter &mutable 1:18-1:36 -> #59 first
+        (name first 1:27-1:32 -> #59 first)
         (name int 1:33-1:36 -> #2 int : int))
-      (parameter & 1:38-1:49 -> #58 second
-        (name second 1:39-1:45 -> #58 second)
+      (parameter & 1:38-1:49 -> #60 second
+        (name second 1:39-1:45 -> #60 second)
         (name int 1:46-1:49 -> #2 int : int)))
     (block 1:51-3:2
       (assignment 2:5-2:19
         (targets 2:5-2:10
-          (name first 2:5-2:10 -> #57 first : int))
+          (name first 2:5-2:10 -> #59 first : int))
         (expressions 2:13-2:19
-          (name second 2:13-2:19 -> #58 second : int)))))
+          (name second 2:13-2:19 -> #60 second : int)))))
   (function 5:1-16:2
-    (name main 5:1-5:5 -> #56 main)
+    (name main 5:1-5:5 -> #58 main)
     (parameters 5:17-5:19)
     (results 5:20-5:23
       (name int 5:20-5:23 -> #2 int : int))
     (block 5:24-16:2
       (declaration 6:5-6:15
         (bindings 6:5-6:10
-          (name total 6:5-6:10 -> #59 total))
+          (name total 6:5-6:10 -> #61 total))
         (expressions 6:14-6:15
           (integer 0 6:14-6:15 : int = 0)))
       (definition 7:5-7:15
-        (name LIMIT 7:5-7:10 -> #60 LIMIT)
+        (name LIMIT 7:5-7:10 -> #62 LIMIT)
         (integer 2 7:14-7:15 : untyped integer = 2))
       (for 8:5-13:6
-        (label outer 8:5-8:11 -> #61 outer)
+        (label outer 8:5-8:11 -> #63 outer)
         (bindings 8:16-8:21
-          (name index 8:16-8:21 -> #62 index))
+          (name index 8:16-8:21 -> #64 index))
         (range ..< 8:25-8:36 : int
           (integer 0 8:25-8:26 : int = 0)
-          (name LIMIT 8:31-8:36 -> #60 LIMIT : int = 2))
+          (name LIMIT 8:31-8:36 -> #62 LIMIT : int = 2))
         (block 8:37-13:6
           (compound_assignment += 9:9-9:23 : int
-            (name total 9:9-9:14 -> #59 total : int)
-            (name index 9:18-9:23 -> #62 index : int))
+            (name total 9:9-9:14 -> #61 total : int)
+            (name index 9:18-9:23 -> #64 index : int))
           (if 10:9-12:10
             (comparison > 10:12-10:21 : bool
-              (name total 10:12-10:17 -> #59 total : int)
+              (name total 10:12-10:17 -> #61 total : int)
               (integer 3 10:20-10:21 : int = 3))
             (block 10:22-12:10
               (break 11:13-11:24
-                (name outer 11:19-11:24 -> #61 outer))))))
+                (name outer 11:19-11:24 -> #63 outer))))))
       (expression 14:5-14:28
         (postfix 14:5-14:28 : ()
-          (name swap 14:5-14:9 -> #55 swap)
+          (name swap 14:5-14:9 -> #57 swap)
           (arguments 14:9-14:28 ~ call
             (mutable_argument 14:10-14:24
-              (name total 14:19-14:24 -> #59 total : int))
+              (name total 14:19-14:24 -> #61 total : int))
             (integer 1 14:26-14:27 : int = 1))))
       (return 15:5-15:21
         (product 15:12-15:21 : int
-          (name total 15:12-15:17 -> #59 total : int)
+          (name total 15:12-15:17 -> #61 total : int)
           * (integer 2 15:20-15:21 : int = 2))))))
 status compiled
 )dump";
@@ -503,21 +503,21 @@ void the_model_holds_every_value_the_ir_builder_reads(test::context_t *context)
     core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
     PYCO_SCRIPT_REQUIRE(context, semantic::dump(&compiled.model, &compiled.program, &compiled.registry, &compiled.interner, &out));
     const char *expected = R"dump(symbols
-  #55 function f main.pyco 1:1-1:2 : function(int8, float) (int8, float)
-  #56 parameter small main.pyco 1:15-1:20 : int8 used 1
-  #57 parameter ratio main.pyco 1:27-1:32 : float used 1
-  #58 local value main.pyco 2:5-2:10 : int8 used 3 written 1
+  #57 function f main.pyco 1:1-1:2 : function(int8, float) (int8, float)
+  #58 parameter small main.pyco 1:15-1:20 : int8 used 1
+  #59 parameter ratio main.pyco 1:27-1:32 : float used 1
+  #60 local value main.pyco 2:5-2:10 : int8 used 3 written 1
 module main
 file main.pyco
 (module 1:1-6:1
   (function 1:1-5:2
-    (name f 1:1-1:2 -> #55 f)
+    (name f 1:1-1:2 -> #57 f)
     (parameters 1:14-1:41
-      (parameter 1:15-1:25 -> #56 small
-        (name small 1:15-1:20 -> #56 small)
+      (parameter 1:15-1:25 -> #58 small
+        (name small 1:15-1:20 -> #58 small)
         (name int8 1:21-1:25 -> #3 int8 : int8))
-      (parameter 1:27-1:40 -> #57 ratio
-        (name ratio 1:27-1:32 -> #57 ratio)
+      (parameter 1:27-1:40 -> #59 ratio
+        (name ratio 1:27-1:32 -> #59 ratio)
         (name float32 1:33-1:40 -> #12 float32 : float)))
     (results 1:42-1:57
       (name int8 1:43-1:47 -> #3 int8 : int8)
@@ -525,17 +525,17 @@ file main.pyco
     (block 1:58-5:2
       (declaration 2:5-2:19
         (bindings 2:5-2:10
-          (name value 2:5-2:10 -> #58 value))
+          (name value 2:5-2:10 -> #60 value))
         (expressions 2:14-2:19
-          (name small 2:14-2:19 -> #56 small : int8)))
+          (name small 2:14-2:19 -> #58 small : int8)))
       (compound_assignment <<= 3:5-3:16 : int8
-        (name value 3:5-3:10 -> #58 value : int8)
+        (name value 3:5-3:10 -> #60 value : int8)
         (integer 2 3:15-3:16 : int = 2))
       (return 4:5-4:96
         (sum 4:12-4:77 : int8 prefix = 120
           (integer 100 4:12-4:15 : untyped integer = 100)
           + (integer 20 4:18-4:20 : untyped integer = 20)
-          + (name value 4:23-4:28 -> #58 value : int8)
+          + (name value 4:23-4:28 -> #60 value : int8)
           - (integer 3 4:31-4:32 : int8 = 3)
           + (parenthesized 4:35-4:63 : int8
             (bit_or 4:36-4:62 : int8 prefix = 63
@@ -543,16 +543,16 @@ file main.pyco
               | (integer 0x0F 4:43-4:47 : untyped integer = 15)
               | (parenthesized 4:50-4:62 : int8
                 (shift 4:51-4:61 : int8
-                  (name value 4:51-4:56 -> #58 value : int8)
+                  (name value 4:51-4:56 -> #60 value : int8)
                   >> (integer 1 4:60-4:61 : int = 1)))))
           - (parenthesized 4:66-4:77 : int8
             (product 4:67-4:76 : int8
               (integer 2 4:67-4:68 : int8 = 2)
-              * (name value 4:71-4:76 -> #58 value : int8))))
+              * (name value 4:71-4:76 -> #60 value : int8))))
         (product 4:79-4:96 : float prefix = 3.0
           (float 1.5 4:79-4:82 : untyped float = 1.5 | 1.5)
           * (float 2.0 4:85-4:88 : untyped float = 2.0 | 2.0)
-          * (name ratio 4:91-4:96 -> #57 ratio : float))))))
+          * (name ratio 4:91-4:96 -> #59 ratio : float))))))
 status compiled
 )dump";
     bool same = same_text(core::view(&out), expected);

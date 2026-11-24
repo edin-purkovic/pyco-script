@@ -53,7 +53,11 @@ struct program_case_t
 };
 
 // `reads`, when given, holds a count for each file, which each read of it adds to.
-void compile_hosted(const pyco_script::allocator_t *allocator, const pyco_script::allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, const char *host, compiled_program_t *compiled, uint32_t *reads = nullptr);
+// `plant` sets the checker's test plant (plans/006-abstraction 03 R3): its first instance's check reports once.
+void compile_hosted(const pyco_script::allocator_t *allocator, const pyco_script::allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, const char *host, compiled_program_t *compiled, uint32_t *reads = nullptr,
+                    bool plant = false);
+// As compile_program, with the checker's plant set (03 R3).
+void compile_planted(const pyco_script::allocator_t *allocator, const program_file_t *files, uint32_t count, const char *entry, compiled_program_t *compiled);
 // As compile_hosted, with the runner's test host alone.
 void compile_program(const pyco_script::allocator_t *allocator, const pyco_script::allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, compiled_program_t *compiled, uint32_t *reads = nullptr);
 void destroy_program(compiled_program_t *compiled);

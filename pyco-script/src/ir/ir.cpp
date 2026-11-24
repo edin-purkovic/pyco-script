@@ -579,6 +579,17 @@ namespace pyco_script
             return source::text(registry, function->name);
         }
 
+        void report_limit(diagnostics::list_t *diagnostics, const program_t *program, const function_t *function, diagnostics::code_t code)
+        {
+            source::range_t at = function->limited_at;
+            bool placed = at.start._value != 0 || at.end._value != 0;
+            diagnostics::report(diagnostics, code, placed ? at : function->name);
+            if (function->limit_note_length > 0)
+            {
+                diagnostics::note(diagnostics, {.data = program->names.data + function->limit_note_first, .length = function->limit_note_length});
+            }
+        }
+
         type_t captures_type(const program_t *program, semantic::symbol_t function)
         {
             const uint32_t *found = core::find(&program->_by_captures, function._value);

@@ -86,3 +86,4 @@ void a_hosted_run_is_held_to_the_oracle(pyco_script::test::context_t *context);
 void the_drawn_seeds_write_every_production(pyco_script::test::context_t *context);
 void the_census_holds_over_drawn_seeds(pyco_script::test::context_t *context);
 void the_programs_written_as_a_chapter(pyco_script::test::context_t *context);
+void an_identity_assertion_reads_its_value_once(pyco_script::test::context_t *context);

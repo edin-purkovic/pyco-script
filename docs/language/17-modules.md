@@ -450,7 +450,9 @@ main :: function() int {
   compiled with the program that uses it. The names in its body mean what they mean in its own module; nothing of an
   importer's reaches in. A constraint's methods are bound where the type arguments are given: a module may pass its
   own type, private methods included, to another module's generic, as it could pass a function value. The body is still
-  checked once, against its constraints ([14](14-generics.md#constraints)).
+  checked once, against its constraints ([14](14-generics.md#constraints)). *Pending user review
+  (plans/006-abstraction 03 R9):* a generic's constraints are part of its exported face, so a private interface as an
+  exported generic's constraint is an error at the constraint (E1709), since a caller must name what it meets.
 
 ```pyco
 import collections

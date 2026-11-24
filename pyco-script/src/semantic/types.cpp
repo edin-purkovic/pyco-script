@@ -41,6 +41,29 @@ namespace pyco_script
             return 0;
         }
 
+        // Whether a row's operand `index` of `count` is a type's handle, not a symbol, a mode or a length.
+        static bool _type_operand(type_kind_t kind, uint32_t index, uint32_t count)
+        {
+            switch (kind)
+            {
+            case type_kind_t::optional:
+            case type_kind_t::result:
+            case type_kind_t::array:
+            case type_kind_t::map:
+            case type_kind_t::span:
+            case type_kind_t::results:
+                return true;
+            case type_kind_t::fixed:
+                return index == 0;
+            case type_kind_t::distinct:
+                return index == 1;
+            case type_kind_t::signature:
+                return index % 2 == 0 || index + 1 == count;
+            default:
+                return false;
+            }
+        }
+
         static bool _intern(type_table_t *table, type_kind_t kind, core::view_t<const uint32_t> operands, type_t *type)
         {
             uint64_t hash = _row_hash(kind, operands);
@@ -80,7 +103,13 @@ namespace pyco_script
                     return false; // reserved above, so never
                 }
             }
-            if (!core::push(&table->rows, {.kind = kind, .first = first, .count = operands.count}) || !core::push(&table->_same_hash, previous))
+            // Every operand is an earlier row, so whether this one mentions a parameter is a look at each (03 R2).
+            bool mentions = kind == type_kind_t::parameter;
+            for (uint32_t index = 0; index < operands.count && !mentions; index++)
+            {
+                mentions = _type_operand(kind, index, operands.count) && operands.data[index] < handle && core::at(&table->rows, operands.data[index]).mentions;
+            }
+            if (!core::push(&table->rows, {.kind = kind, .first = first, .count = operands.count, .mentions = mentions}) || !core::push(&table->_same_hash, previous))
             {
                 return false; // reserved above, so never
             }
@@ -152,6 +181,11 @@ namespace pyco_script
         bool intern_interface(type_table_t *table, uint32_t symbol, core::string_view_t name, type_t *interface_type)
         {
             return _intern(table, type_kind_t::interface, {.data = &symbol, .count = 1}, interface_type) && _name(table, *interface_type, name);
+        }
+
+        bool intern_parameter(type_table_t *table, uint32_t symbol, core::string_view_t name, type_t *parameter)
+        {
+            return _intern(table, type_kind_t::parameter, {.data = &symbol, .count = 1}, parameter) && _name(table, *parameter, name);
         }
 
         bool intern_enumeration(type_table_t *table, uint32_t symbol, type_t underlying, core::string_view_t name, type_t *enumeration)
@@ -243,7 +277,7 @@ namespace pyco_script
             }
             for (uint32_t kind = 0; kind < BUILT_IN_TYPE_COUNT; kind++)
             {
-                if (!core::push(&table->rows, {.kind = static_cast<type_kind_t>(kind), .first = 0, .count = 0}) || !core::push(&table->_same_hash, 0u))
+                if (!core::push(&table->rows, {.kind = static_cast<type_kind_t>(kind), .first = 0, .count = 0, .mentions = false}) || !core::push(&table->_same_hash, 0u))
                 {
                     return false; // reserved above, so never
                 }
@@ -417,6 +451,22 @@ namespace pyco_script
         bool is_interface(const type_table_t *table, type_t type)
         {
             return type._value >= BUILT_IN_TYPE_COUNT && kind_of(table, type) == type_kind_t::interface;
+        }
+
+        uint32_t parameter_symbol(const type_table_t *table, type_t parameter)
+        {
+            PYCO_SCRIPT_ASSERT(kind_of(table, parameter) == type_kind_t::parameter, "a type parameter");
+            return _operand(table, parameter, 0);
+        }
+
+        bool is_parameter(const type_table_t *table, type_t type)
+        {
+            return type._value >= BUILT_IN_TYPE_COUNT && kind_of(table, type) == type_kind_t::parameter;
+        }
+
+        bool mentions_parameter(const type_table_t *table, type_t type)
+        {
+            return type._value >= BUILT_IN_TYPE_COUNT && type._value < table->rows.count && core::at(&table->rows, type._value).mentions;
         }
 
         bool is_distinct(const type_table_t *table, type_t type)
@@ -691,6 +741,7 @@ namespace pyco_script
             case type_kind_t::quaternion:
             case type_kind_t::matrix:
             case type_kind_t::interface:
+            case type_kind_t::parameter:
                 return 0;
             }
             return 0;
@@ -748,6 +799,7 @@ namespace pyco_script
             case type_kind_t::quaternion:
             case type_kind_t::matrix:
             case type_kind_t::interface:
+            case type_kind_t::parameter:
                 return {};
             }
             return {};
@@ -787,7 +839,7 @@ namespace pyco_script
                 }
                 return written && core::append(out, core::text(")"));
             }
-            if (kind == type_kind_t::structure || kind == type_kind_t::distinct || kind == type_kind_t::enumeration || kind == type_kind_t::interface)
+            if (kind == type_kind_t::structure || kind == type_kind_t::distinct || kind == type_kind_t::enumeration || kind == type_kind_t::interface || kind == type_kind_t::parameter)
             {
                 return core::append(out, core::at(&table->names, type._value));
             }

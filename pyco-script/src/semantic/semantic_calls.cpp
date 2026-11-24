@@ -202,6 +202,13 @@ namespace pyco_script
             {
                 return ERROR_OPERAND;
             }
+            // A conversion between a type parameter and another type (14, plans/006-abstraction 03 R4): E1404 with no
+            // fix, since no constraint gives one and none could be checked once.
+            if ((mentions_parameter(&checker->model->types, operand.type) || mentions_parameter(&checker->model->types, target)) && !same(operand.type, target))
+            {
+                _no_constraint_allows(checker, call, "no constraint gives a type parameter a conversion: a value of another type can't be made a `T`, nor a `T` another type's, in this version");
+                return ERROR_OPERAND;
+            }
             // A distinct type at either end first: to or from its base, an optional's or a result's whole value among
             // them (16, AQ163).
             if (is_distinct(&checker->model->types, target) || is_distinct(&checker->model->types, operand.type))
@@ -1207,6 +1214,10 @@ namespace pyco_script
             }
             if (_fold_built_in(built_in, scalar, {.data = bits, .count = arity}, operand_representation(types, count_type), &result) != core::scalar_trap_t::none)
             {
+                if (checker->instance_table != nullptr)
+                {
+                    return {.type = operands[0].type, .value = {0}}; // `abs(T.MINIMUM)`: left to run, quietly (03 R3)
+                }
                 diagnostics::report(checker->diagnostics, code_t::e0308, call);
                 return ERROR_OPERAND;
             }
@@ -1255,6 +1266,45 @@ namespace pyco_script
             if (failed)
             {
                 return ERROR_OPERAND;
+            }
+            // A type parameter's argument (14, plans/006-abstraction 03 R2): `numeric` gives `min`, `max`, `clamp` and
+            // `abs`, every argument of the one parameter's type or a constant given to it (R4); no constraint gives any
+            // other built-in. Nothing folds.
+            type_t parameter = TYPE_NONE;
+            for (uint32_t index = 0; index < count && index < _MAXIMUM_ARITY; index++)
+            {
+                parameter = mentions_parameter(&checker->model->types, operands[index].type) ? operands[index].type : parameter;
+            }
+            if (!same(parameter, TYPE_NONE))
+            {
+                bool numeric = built_in == built_in_t::min || built_in == built_in_t::max || built_in == built_in_t::clamp || built_in == built_in_t::abs;
+                if (!numeric || !is_parameter(&checker->model->types, parameter))
+                {
+                    _no_constraint_allows(checker, call, "of the built-in functions, a type parameter is given to `min`, `max`, `clamp` and `abs` alone, under `numeric`");
+                    return ERROR_OPERAND;
+                }
+                if (!_parameter_allows(checker, parameter, CONSTRAINT_NUMERIC, call))
+                {
+                    return ERROR_OPERAND;
+                }
+                for (uint32_t index = 0; index < count && index < _MAXIMUM_ARITY; index++)
+                {
+                    uint32_t argument = syntax::child(context.tree, arguments, index);
+                    if (is_untyped(&checker->model->types, operands[index].type))
+                    {
+                        if (_adapt(checker, context, nodes[index], _range(context, argument), &operands[index], parameter) != _adapted_t::adapted)
+                        {
+                            return ERROR_OPERAND;
+                        }
+                    }
+                    else if (!same(operands[index].type, parameter))
+                    {
+                        diagnostics::report(checker->diagnostics, code_t::e0301, call);
+                        return ERROR_OPERAND;
+                    }
+                }
+                _record(context, arguments, parameter, {0});
+                return {.type = parameter, .value = {0}};
             }
             // Its type recorded at its arguments, which the IR reads where a selector follows (`min(a, b).y`, AQ294).
             _operand_t result = is_math_function(built_in) ? _math_value(checker, context, built_in, operands, nodes) : _built_in_value(checker, context, built_in, operands, nodes, call);
@@ -1499,7 +1549,7 @@ namespace pyco_script
             }
             else
             {
-                uint32_t parameters = syntax::child(defined.tree, row.node, _past_annotations(checker, defined, row.node) + (method ? 2 : 1));
+                uint32_t parameters = _parameters_node(checker, defined, row.node, method);
                 parameter = syntax::child(defined.tree, parameters, method ? index - 1 : index);
             }
             uint32_t parts = syntax::child_count(defined.tree, parameter);
@@ -1573,13 +1623,13 @@ namespace pyco_script
         // R2: `v.x` and `v.r` one step); UINT32_MAX for any other selector, a swizzle's among them, which is a value.
         static uint32_t _selector_step(_checker_t *checker, const _context_t &context, uint32_t suffix)
         {
-            if (core::at(&context.side->resolutions, suffix) == resolution_t::vector_component)
+            if (core::at(&context.side->resolutions, _place(context, suffix)) == resolution_t::vector_component)
             {
                 uint32_t index = 0;
                 PYCO_SCRIPT_UNUSED(component_index(_text(checker, _token_range(context, _node(context, suffix).last_token)), &index));
                 return index;
             }
-            symbol_t field = core::at(&context.side->symbols, suffix);
+            symbol_t field = core::at(&context.side->symbols, _place(context, suffix));
             return field._value != 0 && _row(checker, field).kind == symbol_kind_t::field ? field_index(checker->model, field) : UINT32_MAX;
         }
 
@@ -1623,7 +1673,7 @@ namespace pyco_script
                     continue;
                 }
                 bool plain = _kind(context, suffix) == syntax::node_kind_t::selector && syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, suffix).first_token)) == syntax::token_kind_t::dot;
-                symbol_t field = plain ? core::at(&context.side->symbols, suffix) : symbol_t{0};
+                symbol_t field = plain ? core::at(&context.side->symbols, _place(context, suffix)) : symbol_t{0};
                 if (field._value == 0 || _row(checker, field).kind != symbol_kind_t::field)
                 {
                     return {0};
@@ -1766,7 +1816,7 @@ namespace pyco_script
         // A `&mutable` argument: `&mutable variable`, or a field of one, a path (E0508 without the marker, E0522 for a
         // bare `&`), the variable a local or a `&mutable` parameter of the caller (E0510 for anything else), of the
         // parameter's type exactly.
-        PYCO_SCRIPT_NOINLINE static bool _mutable_argument(_checker_t *checker, const _context_t &context, symbol_t function, uint32_t index, type_t type, uint32_t argument, uint32_t serial)
+        PYCO_SCRIPT_NOINLINE static bool _mutable_argument(_checker_t *checker, const _context_t &context, symbol_t function, uint32_t index, type_t type, uint32_t argument, uint32_t serial, type_t *passed_out = nullptr)
         {
             syntax::node_kind_t kind = _kind(context, argument);
             uint32_t inner = kind == syntax::node_kind_t::mutable_argument || kind == syntax::node_kind_t::reference_argument ? syntax::child(context.tree, argument, 0) : argument;
@@ -1818,7 +1868,7 @@ namespace pyco_script
                 // `&mutable v.xy` passes no place: a swizzle is a value (005/08 R5).
                 for (uint32_t at = 1; at < syntax::child_count(context.tree, inner) && !same(passed, TYPE_ERROR); at++)
                 {
-                    if (core::at(&context.side->resolutions, syntax::child(context.tree, inner, at)) == resolution_t::vector_swizzle)
+                    if (core::at(&context.side->resolutions, _place(context, syntax::child(context.tree, inner, at))) == resolution_t::vector_swizzle)
                     {
                         diagnostics::report(checker->diagnostics, code_t::e0510, _range(context, inner));
                         checker->current->writing_use = writing;
@@ -1838,10 +1888,16 @@ namespace pyco_script
             {
                 return false;
             }
-            if (!same(passed, type) && !(is_span(&checker->model->types, type) && _binds_span(&checker->model->types, type, passed)))
+            // A generic's call (14, plans/006-abstraction 03 R5) takes the type to bind its parameters with, and holds
+            // it to the signature once they are bound.
+            if (passed_out == nullptr && !same(passed, type) && !(is_span(&checker->model->types, type) && _binds_span(&checker->model->types, type, passed)))
             {
                 _wrong_argument(checker, function, index, type, passed, _range(context, inner));
                 return false;
+            }
+            if (passed_out != nullptr)
+            {
+                *passed_out = passed;
             }
             _record(context, inner, passed, {0});
             return _exclusive(checker, context, serial, _held(checker, context, inner, variable, serial, true));
@@ -1923,6 +1979,562 @@ namespace pyco_script
                 return ERROR_OPERAND;
             }
             return {.type = result_type(types, row.type), .value = {0}};
+        }
+
+        // ---- a generic's call (14, plans/006-abstraction 03 R5, R6)
+        // ---------------------------------------------------
+
+        static bool _ordered(const type_table_t *types, type_t type);
+        static source::range_t _through(const _context_t &context, uint32_t node, uint32_t suffix);
+        static bool _built_in_form(_checker_t *checker, built_in_t built_in, type_t argument, core::view_t<const type_t> parameters, type_t *result);
+
+        // Whether a type argument meets one type parameter's constraints (14, R6), E1403 at `range` where it does not,
+        // naming what is missing. A type parameter given as the argument, a generic's call inside another's body, meets
+        // what its own constraints give; a span or a function type is no type argument (E1103, R6).
+        static bool _meets_constraints(_checker_t *checker, const _context_t &context, type_t argument, symbol_t parameter, source::range_t range)
+        {
+            const type_table_t *types = &checker->model->types;
+            const symbol_row_t &row = _row(checker, parameter);
+            if (is_span(types, argument) || is_signature(types, argument))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e1103, range);
+                diagnostics::note(checker->diagnostics, core::text("a type argument may be stored, and a span or a function value can't be"));
+                return false;
+            }
+            for (uint32_t bit = 0; bit < CONSTRAINT_COUNT; bit++)
+            {
+                uint32_t needed = 1u << bit;
+                if (!(row.constraints & needed))
+                {
+                    continue;
+                }
+                bool met = false;
+                type_t scalar = operand_representation(types, argument);
+                if (is_parameter(types, argument))
+                {
+                    met = _parameter_has(checker, argument, needed);
+                }
+                else if (needed == CONSTRAINT_COMPARABLE)
+                {
+                    met = _has_equality(checker, argument);
+                }
+                else if (needed == CONSTRAINT_ORDERED)
+                {
+                    met = _ordered(types, argument);
+                }
+                else if (needed == CONSTRAINT_NUMERIC)
+                {
+                    met = is_numeric(types, scalar);
+                }
+                else if (needed == CONSTRAINT_INTEGER)
+                {
+                    met = is_integer(types, scalar);
+                }
+                else if (needed == CONSTRAINT_HASHABLE)
+                {
+                    met = _is_hashable(checker, argument);
+                }
+                else if (needed == CONSTRAINT_DEFAULTED)
+                {
+                    met = !_lacks_default(checker, argument);
+                }
+                else
+                {
+                    met = _has_text_form(checker, argument); // a text form's: R20's routine, a parameter in it asked for `printable` (R15, AQ450)
+                }
+                if (!met)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e1403, range);
+                    core::string_builder_t *note = _scratch(checker);
+                    bool written = is_parameter(types, argument)
+                                       ? core::append(note, core::text("the type parameter given here has no `")) && core::append(note, constraint_name(needed)) && core::append(note, core::text("` constraint, which the call asks for"))
+                                       : core::append(note, core::text("`")) && append_type_name(note, types, argument) && core::append(note, core::text("` is not `")) && core::append(note, constraint_name(needed)) &&
+                                             core::append(note, core::text("`, which `")) && core::append(note, core::text_of(checker->interner, row.name)) && core::append(note, core::text("` asks for"));
+                    if (!written)
+                    {
+                        _refused(checker);
+                    }
+                    diagnostics::note(checker->diagnostics, core::view(note));
+                    return false;
+                }
+            }
+            for (uint32_t at = row.first_field; at < row.first_field + row.field_count; at++)
+            {
+                type_t interface = checker->model->constraint_interfaces.data[at];
+                if (is_parameter(types, argument))
+                {
+                    if (!_parameter_has_interface(checker, argument, interface))
+                    {
+                        diagnostics::report(checker->diagnostics, code_t::e1403, range);
+                        diagnostics::note(checker->diagnostics, core::text("the type parameter given here has no such interface constraint"));
+                        return false;
+                    }
+                    continue;
+                }
+                // An interface type meets an interface constraint by its members (U2); a distinct type over the
+                // constraint's own interface does not (02 R21); any other type by its visible methods (13, 17).
+                if (same(argument, interface))
+                {
+                    continue;
+                }
+                if (is_distinct(types, argument) && same(representation(types, argument), interface))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e1403, range);
+                    diagnostics::note(checker->diagnostics, core::text("a distinct type of an interface meets no constraint that is its own base: its conversion to the base gives one"));
+                    return false;
+                }
+                if (!_satisfies(checker, context, range, argument, interface, code_t::e1403))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // Whether an argument takes its type from where it goes, so it is checked once the parameters it meets are
+        // bound (R5): `none`, an empty `[]` or `[:]`, a built-in function's name. An inline function is written with
+        // its whole signature (12), so it is a typed argument, matched by it as a named function is (AQ449).
+        static bool _needs_expected(_checker_t *checker, const _context_t &context, uint32_t argument)
+        {
+            syntax::node_kind_t kind = _kind(context, argument);
+            if (kind == syntax::node_kind_t::none)
+            {
+                return true;
+            }
+            if ((kind == syntax::node_kind_t::array_literal || kind == syntax::node_kind_t::map_literal) && syntax::child_count(context.tree, argument) == 0)
+            {
+                return true;
+            }
+            if (kind == syntax::node_kind_t::name)
+            {
+                symbol_t found = _meaning(checker, _lookup(checker, context, _name(context, argument)));
+                return found._value != 0 && _row(checker, found).kind == symbol_kind_t::built_in_function;
+            }
+            return false;
+        }
+
+        // E1401 at `range` for the generic's parameter `place` (14): no argument's type gives it, so its fix writes the
+        // type arguments after the name, each its parameter's name for the program to fill in (R5, R17), a `manual`
+        // fix, since the compiler cannot know the types it could not infer (R18).
+        void _not_inferred(_checker_t *checker, const _context_t &context, symbol_t generic, uint32_t place, uint32_t callee_node, source::range_t range)
+        {
+            const symbol_row_t &row = _row(checker, generic);
+            diagnostics::report(checker->diagnostics, code_t::e1401, range, core::text_of(checker->interner, _row(checker, {row.first_field + place}).name));
+            diagnostics::note(checker->diagnostics, core::text("no argument's type gives it, so the type arguments are written after the function's name"));
+            core::string_builder_t *written = _scratch(checker);
+            bool kept = core::append(written, core::text("["));
+            for (uint32_t parameter = 0; parameter < row.field_count && kept; parameter++)
+            {
+                kept = (parameter == 0 || core::append(written, core::text(", "))) && core::append(written, core::text_of(checker->interner, _row(checker, {row.first_field + parameter}).name));
+            }
+            if (!kept || !core::append(written, core::text("]")))
+            {
+                _refused(checker);
+                return;
+            }
+            source::location_t end = _range(context, callee_node).end;
+            diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::manual, core::text("write the type arguments"));
+            diagnostics::edit(checker->diagnostics, {.start = end, .end = end}, core::view(written));
+        }
+
+        static bool _meets_constraints(_checker_t *checker, const _context_t &context, type_t argument, symbol_t parameter, source::range_t range);
+
+        // A generic function named as a value (14, plans/006-abstraction 03 R17): with its type arguments written,
+        // `largest[int]`, its instance's function value, asked for where it is named, E1405 and E1403 at the written
+        // arguments as at a call; bare, E1401 with its fix, since no expected function type infers them in this
+        // version.
+        PYCO_SCRIPT_NOINLINE static _operand_t _generic_value(_checker_t *checker, const _context_t &context, uint32_t node, symbol_t generic, uint32_t callee_index, uint32_t callee_node, uint32_t *next)
+        {
+            const symbol_row_t row = _row(checker, generic);
+            uint32_t count = syntax::child_count(context.tree, node);
+            uint32_t bracket = callee_index < count ? syntax::child(context.tree, node, callee_index) : 0;
+            *next = callee_index;
+            if (bracket == 0 || _kind(context, bracket) != syntax::node_kind_t::bracket)
+            {
+                _not_inferred(checker, context, generic, 0, callee_node, _range(context, callee_node));
+                return ERROR_OPERAND;
+            }
+            *next = callee_index + 1;
+            _record_resolution(context, bracket, resolution_t::type_argument);
+            if (syntax::child_count(context.tree, bracket) != row.field_count)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e1405, _span(_range(context, callee_node), _range(context, bracket))); // the name with its arguments, as 14 has it (AQ452)
+                return ERROR_OPERAND;
+            }
+            core::array_t<type_t> bound = {.allocator = checker->allocator};
+            bool failed = !core::resize(&bound, row.field_count);
+            for (uint32_t place = 0; place < row.field_count && !failed; place++)
+            {
+                uint32_t written = syntax::child(context.tree, bracket, place);
+                bound.data[place] = _resolve_type(checker, context, written);
+                failed = same(bound.data[place], TYPE_ERROR) || !_meets_constraints(checker, context, bound.data[place], {row.first_field + place}, _range(context, written));
+            }
+            bool abstract = false;
+            for (uint32_t place = 0; place < row.field_count && !failed; place++)
+            {
+                abstract = abstract || mentions_parameter(&checker->model->types, bound.data[place]);
+            }
+            _operand_t result = ERROR_OPERAND;
+            if (!failed && !abstract)
+            {
+                symbol_t instance = {0};
+                if (_instance_of(checker, _span(_range(context, callee_node), _range(context, bracket)), generic, {.data = bound.data, .count = bound.count}, &instance))
+                {
+                    result = _symbol_operand(checker, context, callee_node, instance, TYPE_NONE);
+                }
+            }
+            else if (!failed)
+            {
+                // Inside another generic's body, with that one's parameters: its signature with them, no instance.
+                type_t signature = TYPE_ERROR;
+                if (_substitute(checker, generic, {.data = bound.data, .count = bound.count}, row.type, &signature))
+                {
+                    result = {.type = signature, .value = {0}};
+                }
+            }
+            core::destroy(&bound);
+            return result;
+        }
+
+        // A generic function's call (14, R5): its type arguments written, all or none (E1405), or inferred from the
+        // arguments, each argument checked once. Typed arguments first, matched by shape and exactly (E1402 at one
+        // that disagrees); then each that takes its type from where it goes, a built-in's form chosen from what is
+        // bound (01 R21); untyped constants last, a parameter they alone give their kind's default type. A parameter
+        // left unbound is E1401; a type argument that does not meet a constraint E1403 at the first argument it was
+        // inferred from (R6). Its instance, where no argument is itself a parameter, is recorded at the callee.
+        PYCO_SCRIPT_NOINLINE static _operand_t _generic_call(_checker_t *checker, const _context_t &context, uint32_t node, symbol_t generic, uint32_t callee_index, uint32_t callee_node, uint32_t *next)
+        {
+            const symbol_row_t row = _row(checker, generic);
+            uint32_t at = callee_index;
+            uint32_t suffix = syntax::child(context.tree, node, at);
+            uint32_t written_types = 0;
+            if (_kind(context, suffix) == syntax::node_kind_t::bracket)
+            {
+                written_types = suffix;
+                suffix = syntax::child(context.tree, node, ++at);
+            }
+            *next = at + 1;
+            uint32_t arguments = suffix;
+            source::range_t call = _through(context, node, at);
+            _record_resolution(context, arguments, resolution_t::call);
+            uint32_t count = syntax::child_count(context.tree, arguments);
+            uint32_t parameters = row.field_count;
+            const type_table_t *types = &checker->model->types;
+            bool known = !same(row.type, TYPE_ERROR) && !(row.flags & SYMBOL_ERRONEOUS);
+            uint32_t wanted = known ? parameter_count(types, row.type) : 0;
+            core::array_t<type_t> bound = {.allocator = checker->allocator};
+            core::array_t<uint32_t> origins = {.allocator = checker->allocator};
+            core::array_t<_operand_t> operands = {.allocator = checker->allocator};
+            core::array_t<uint32_t> inners = {.allocator = checker->allocator};
+            core::array_t<uint8_t> states = {.allocator = checker->allocator}; // 0 done, 1 a value, 2 an untyped constant, 3 `&mutable`, 4 waiting
+            bool failed = !core::resize(&bound, parameters) || !core::resize(&origins, parameters) || !core::resize(&operands, count) || !core::resize(&inners, count) || !core::resize(&states, count);
+            if (failed)
+            {
+                _refused(checker);
+            }
+            if (!failed && written_types != 0)
+            {
+                _record_resolution(context, written_types, resolution_t::type_argument);
+                if (syntax::child_count(context.tree, written_types) != parameters)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e1405, _span(_range(context, callee_node), _range(context, written_types))); // the name with its arguments (AQ452)
+                    failed = true;
+                }
+                for (uint32_t index = 0; index < parameters && !failed; index++)
+                {
+                    uint32_t written = syntax::child(context.tree, written_types, index);
+                    bound.data[index] = _resolve_type(checker, context, written);
+                    origins.data[index] = written;
+                    failed = same(bound.data[index], TYPE_ERROR);
+                }
+            }
+            if (failed || !known || count != wanted)
+            {
+                for (uint32_t index = 0; index < count; index++)
+                {
+                    uint32_t argument = syntax::child(context.tree, arguments, index);
+                    syntax::node_kind_t kind = _kind(context, argument);
+                    bool marked = kind == syntax::node_kind_t::mutable_argument || kind == syntax::node_kind_t::reference_argument;
+                    if (kind != syntax::node_kind_t::named_argument)
+                    {
+                        _expression(checker, context, marked ? syntax::child(context.tree, argument, 0) : argument, TYPE_NONE);
+                    }
+                }
+                if (!failed && known)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0505, call);
+                    diagnostics::label(checker->diagnostics, _range(_context(checker, row.file), row.name_node), core::text("defined here"));
+                }
+                core::destroy(&bound);
+                core::destroy(&origins);
+                core::destroy(&operands);
+                core::destroy(&inners);
+                core::destroy(&states);
+                return ERROR_OPERAND;
+            }
+            uint32_t serial = ++checker->calls;
+            uint32_t first_held = checker->held.count;
+            uint32_t first_field = checker->held_fields.count;
+            // Binds a parameter by an argument's type, E1402 where one bound before disagrees.
+            auto bind = [&](uint32_t index, type_t pattern, type_t actual, uint32_t argument) {
+                uint32_t place = 0;
+                _matched_t matched = _match(checker, generic, pattern, actual, bound.data, parameters, &place);
+                if (matched == _matched_t::bound)
+                {
+                    origins.data[place] = argument;
+                }
+                else if (matched == _matched_t::disagrees)
+                {
+                    const symbol_row_t &named = _row(checker, {row.first_field + place});
+                    diagnostics::report(checker->diagnostics, code_t::e1402, _range(context, argument), core::text_of(checker->interner, named.name));
+                    core::string_builder_t *note = _scratch(checker);
+                    bool written = core::append(note, core::text("inferred as `")) && append_type_name(note, types, bound.data[place]) && core::append(note, core::text("` before, and as `")) &&
+                                   append_type_name(note, types, actual) && core::append(note, core::text("` here"));
+                    if (!written)
+                    {
+                        _refused(checker);
+                    }
+                    diagnostics::note(checker->diagnostics, core::view(note));
+                    failed = true;
+                }
+                PYCO_SCRIPT_UNUSED(index);
+            };
+            // Typed arguments, and each one whose parameter's type is known whole, the ordinary way.
+            for (uint32_t index = 0; index < count && !checker->refused; index++)
+            {
+                uint32_t argument = syntax::child(context.tree, arguments, index);
+                type_t pattern = parameter_type(types, row.type, index);
+                parameter_mode_t mode = parameter_mode(types, row.type, index);
+                if (_kind(context, argument) == syntax::node_kind_t::named_argument)
+                {
+                    failed = true; // E0517, the parser's
+                    continue;
+                }
+                type_t substituted = TYPE_ERROR;
+                if (!_substitute(checker, generic, {.data = bound.data, .count = bound.count}, pattern, &substituted))
+                {
+                    _refused(checker);
+                    break;
+                }
+                // A parameter whose written type names no type parameter is checked the ordinary way; one that names
+                // one is matched, even once bound, so a disagreement is E1402's and never E0506's.
+                if (!mentions_parameter(types, pattern))
+                {
+                    bool passed = mode == parameter_mode_t::mutable_reference ? _mutable_argument(checker, context, generic, index, substituted, argument, serial) : _value_argument(checker, context, generic, index, substituted, argument);
+                    symbol_t variable = mode == parameter_mode_t::reference && passed ? _path_variable(checker, context, argument, is_span(types, substituted)) : symbol_t{0};
+                    passed = variable._value != 0 ? _exclusive(checker, context, serial, _held(checker, context, argument, variable, serial, false)) : passed;
+                    failed = failed || !passed;
+                    continue;
+                }
+                if (mode == parameter_mode_t::mutable_reference)
+                {
+                    type_t passed = TYPE_ERROR;
+                    if (!_mutable_argument(checker, context, generic, index, substituted, argument, serial, &passed))
+                    {
+                        failed = true;
+                        continue;
+                    }
+                    operands.data[index] = {.type = passed, .value = {0}};
+                    states.data[index] = 3;
+                    bind(index, pattern, passed, argument);
+                    continue;
+                }
+                if (_needs_expected(checker, context, argument))
+                {
+                    states.data[index] = 4;
+                    continue;
+                }
+                syntax::node_kind_t kind = _kind(context, argument);
+                uint32_t inner = argument;
+                if (kind == syntax::node_kind_t::mutable_argument || kind == syntax::node_kind_t::reference_argument)
+                {
+                    inner = syntax::child(context.tree, argument, 0);
+                    _marked_argument(checker, context, argument, kind, inner);
+                }
+                inners.data[index] = inner;
+                // Checked with what is bound already as its expected type, so a literal takes it, and then matched. An
+                // inline function writes its whole signature (12): checked where its function type goes, open or not,
+                // and its own type matched as a named function's is (AQ449).
+                bool written_signature = _kind(context, inner) == syntax::node_kind_t::inline_function && is_signature(types, substituted);
+                _operand_t operand = _expression(checker, context, inner, mentions_parameter(types, substituted) && !written_signature ? TYPE_NONE : substituted);
+                if (same(operand.type, TYPE_ERROR))
+                {
+                    failed = true;
+                    continue;
+                }
+                operands.data[index] = operand;
+                if (is_untyped(types, operand.type))
+                {
+                    states.data[index] = 2;
+                    continue;
+                }
+                states.data[index] = 1;
+                bind(index, pattern, operand.type, argument);
+            }
+            // Untyped constants: a parameter they alone give takes their kind's default, `int`, or `float` where they
+            // are of the two kinds (14).
+            for (uint32_t index = 0; index < count && !failed; index++)
+            {
+                uint32_t place = UINT32_MAX;
+                type_t pattern = parameter_type(types, row.type, index);
+                if (states.data[index] != 2 || !is_parameter(types, pattern))
+                {
+                    continue;
+                }
+                place = parameter_symbol(types, pattern) - row.first_field;
+                if (place >= parameters || !same(bound.data[place], TYPE_NONE))
+                {
+                    continue;
+                }
+                bool any_float = false;
+                for (uint32_t other = 0; other < count; other++)
+                {
+                    any_float = any_float || (states.data[other] == 2 && same(parameter_type(types, row.type, other), pattern) && same(operands.data[other].type, TYPE_UNTYPED_FLOAT));
+                }
+                bound.data[place] = any_float ? TYPE_FLOAT32 : TYPE_INT32;
+                origins.data[place] = syntax::child(context.tree, arguments, index);
+            }
+            // The arguments that take their type from where they go, a built-in's form from what is bound (01 R21).
+            for (uint32_t index = 0; index < count && !failed && !checker->refused; index++)
+            {
+                if (states.data[index] != 4)
+                {
+                    continue;
+                }
+                uint32_t argument = syntax::child(context.tree, arguments, index);
+                type_t pattern = parameter_type(types, row.type, index);
+                type_t substituted = TYPE_ERROR;
+                if (!_substitute(checker, generic, {.data = bound.data, .count = bound.count}, pattern, &substituted))
+                {
+                    _refused(checker);
+                    break;
+                }
+                if (mentions_parameter(types, substituted) && is_signature(types, substituted) && _kind(context, argument) == syntax::node_kind_t::name)
+                {
+                    // A built-in given for a function type whose parameters are bound: its form by them, its result
+                    // binding what is left (01 R21).
+                    symbol_t built_in = _meaning(checker, _lookup(checker, context, _name(context, argument)));
+                    core::array_t<type_t> given = {.allocator = checker->allocator};
+                    bool ready = true;
+                    for (uint32_t parameter = 0; parameter < parameter_count(types, substituted) && ready; parameter++)
+                    {
+                        ready = !mentions_parameter(types, parameter_type(types, substituted, parameter)) && core::push(&given, parameter_type(types, substituted, parameter));
+                    }
+                    type_t formed = TYPE_ERROR;
+                    if (ready && _built_in_form(checker, _row(checker, built_in).built_in, TYPE_NONE, {.data = given.data, .count = given.count}, &formed))
+                    {
+                        bind(index, result_type(types, pattern), formed, argument);
+                    }
+                    core::destroy(&given);
+                    if (!_substitute(checker, generic, {.data = bound.data, .count = bound.count}, pattern, &substituted))
+                    {
+                        _refused(checker);
+                        break;
+                    }
+                }
+                if (mentions_parameter(types, substituted))
+                {
+                    continue; // E1401, below
+                }
+                states.data[index] = 0;
+                failed = !_value_argument(checker, context, generic, index, substituted, argument) || failed;
+            }
+            // A parameter left unbound: E1401, its fix the arguments written.
+            for (uint32_t place = 0; place < parameters && !failed; place++)
+            {
+                if (same(bound.data[place], TYPE_NONE))
+                {
+                    _not_inferred(checker, context, generic, place, callee_node, call);
+                    failed = true;
+                    break;
+                }
+            }
+            // Each argument checked against its bound type, as any call's is: an untyped constant takes it, a `T` wraps
+            // to a `?T` and converts to an interface (R19), and a `&mutable` argument's type is the parameter's
+            // exactly.
+            for (uint32_t index = 0; index < count && !failed && !checker->refused; index++)
+            {
+                if (states.data[index] == 0 || states.data[index] == 4)
+                {
+                    continue;
+                }
+                uint32_t argument = syntax::child(context.tree, arguments, index);
+                type_t substituted = TYPE_ERROR;
+                if (!_substitute(checker, generic, {.data = bound.data, .count = bound.count}, parameter_type(types, row.type, index), &substituted))
+                {
+                    _refused(checker);
+                    break;
+                }
+                if (states.data[index] == 3)
+                {
+                    if (!same(operands.data[index].type, substituted) && !(is_span(types, substituted) && _binds_span(types, substituted, operands.data[index].type)))
+                    {
+                        _wrong_argument(checker, generic, index, substituted, operands.data[index].type, _range(context, argument));
+                        failed = true;
+                    }
+                    continue;
+                }
+                uint32_t inner = inners.data[index];
+                _operand_t operand = operands.data[index];
+                if (is_span(types, substituted))
+                {
+                    if (!_binds_span(types, substituted, operand.type))
+                    {
+                        _wrong_argument(checker, generic, index, substituted, operand.type, _range(context, inner));
+                        failed = true;
+                    }
+                }
+                else
+                {
+                    _adapted_t adapted = _adapt(checker, context, inner, _range(context, inner), &operand, substituted);
+                    if (adapted == _adapted_t::failed)
+                    {
+                        failed = true;
+                        continue;
+                    }
+                    if (adapted == _adapted_t::mismatch || !same(operand.type, substituted))
+                    {
+                        _wrong_argument(checker, generic, index, substituted, operand.type, _range(context, inner));
+                        failed = true;
+                        continue;
+                    }
+                }
+                if (parameter_mode(types, row.type, index) == parameter_mode_t::reference)
+                {
+                    symbol_t variable = _path_variable(checker, context, argument, is_span(types, substituted));
+                    failed = (variable._value != 0 && !_exclusive(checker, context, serial, _held(checker, context, argument, variable, serial, false))) || failed;
+                }
+            }
+            // The constraints, each at the first argument its parameter was inferred from (R6).
+            bool abstract = false; // an argument that is itself a parameter: a generic's call in another's body
+            for (uint32_t place = 0; place < parameters && !failed; place++)
+            {
+                source::range_t range = origins.data[place] != 0 ? _range(context, origins.data[place]) : call;
+                failed = !_meets_constraints(checker, context, bound.data[place], {row.first_field + place}, range);
+                abstract = abstract || mentions_parameter(types, bound.data[place]);
+            }
+            _release(checker, first_held, first_field);
+            type_t result = TYPE_ERROR;
+            failed = failed || !_substitute(checker, generic, {.data = bound.data, .count = bound.count}, result_type(types, row.type), &result);
+            symbol_t instance = {0};
+            if (!failed && !abstract)
+            {
+                failed = !_instance_of(checker, call, generic, {.data = bound.data, .count = bound.count}, &instance);
+                if (!failed)
+                {
+                    _record_symbol(context, callee_node, instance);
+                }
+            }
+            core::destroy(&bound);
+            core::destroy(&origins);
+            core::destroy(&operands);
+            core::destroy(&inners);
+            core::destroy(&states);
+            if (failed)
+            {
+                return ERROR_OPERAND;
+            }
+            return {.type = result, .value = {0}};
         }
 
         // A call of a script function (05 "Calls", D15).
@@ -2890,6 +3502,7 @@ namespace pyco_script
             type_function,        // `counter.zero()`: E0607
             interface_conversion, // `shape(value)` (plans/006-abstraction 02 R9)
             structure_conversion, // a struct's one conversion, from a distinct struct over it (16)
+            type_parameter,       // a generic's type parameter: `T(7)`, `T.MAXIMUM` (14, plans/006-abstraction 03)
             value,                // any other operand
             count,
         };
@@ -2947,10 +3560,16 @@ namespace pyco_script
                 {
                     return _callee_form_t::script_call;
                 }
+                // A generic's type arguments written, then its arguments (14, plans/006-abstraction 03 R5).
+                if ((row.flags & SYMBOL_GENERIC) && suffix_kind == syntax::node_kind_t::bracket && count > callee + 1 && _kind(context, syntax::child(context.tree, node, callee + 1)) == syntax::node_kind_t::arguments &&
+                    !context.requires_constant)
+                {
+                    return _callee_form_t::script_call;
+                }
                 // A call in a constant expression runs at compile time (18, V15): M3's evaluator has none. A bracket
-                // is a generic function's type arguments (14). Any other suffix follows the function as a value (12),
-                // which has no member and no element.
-                if (suffix_kind != syntax::node_kind_t::arguments && suffix_kind != syntax::node_kind_t::bracket)
+                // is a generic function's type arguments (14), its instance a value when no call follows (03 R17). Any
+                // other suffix follows the function as a value (12), which has no member and no element.
+                if ((suffix_kind != syntax::node_kind_t::arguments && suffix_kind != syntax::node_kind_t::bracket) || ((row.flags & SYMBOL_GENERIC) && suffix_kind == syntax::node_kind_t::bracket))
                 {
                     return _callee_form_t::script_value;
                 }
@@ -2998,17 +3617,85 @@ namespace pyco_script
             return _type_postfix(checker, context, node, _row(checker, callee.symbol).type, callee.callee, callee.callee_node, next);
         }
 
+        // A type parameter as a callee (14, plans/006-abstraction 03 R3, R4). In an instance it names its argument, a
+        // type like any, whose conversion or limit it is, as in the code written by hand. In its generic: a limit needs
+        // `numeric` and is a value of the parameter's type, `MAXIMUM` and `MINIMUM` alone, since `numeric` admits
+        // integers; `T(7)` is the giving of the constant written out (R4); `T(value)` of a `T` is the value; any other
+        // conversion between a `T` and another type is E1404 with no fix, as 14 gives `numeric` no conversion.
+        PYCO_SCRIPT_NOINLINE static _operand_t _type_parameter_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *next)
+        {
+            _callee_used(checker, context, callee, callee.callee_node);
+            type_t type = _bound_type(checker, callee.symbol);
+            if (!is_parameter(&checker->model->types, type))
+            {
+                return _type_postfix(checker, context, node, type, callee.callee, callee.callee_node, next);
+            }
+            uint32_t first_suffix = syntax::child(context.tree, node, callee.callee);
+            syntax::node_kind_t suffix_kind = _kind(context, first_suffix);
+            _record(context, callee.callee_node, type, {0});
+            *next = callee.callee + 1;
+            source::range_t through = _through(context, node, callee.callee);
+            if (suffix_kind == syntax::node_kind_t::selector)
+            {
+                if (!_parameter_allows(checker, type, CONSTRAINT_NUMERIC, through))
+                {
+                    return ERROR_OPERAND;
+                }
+                core::string_view_t name = _text(checker, _token_range(context, _node(context, first_suffix).last_token));
+                if (!core::equal(name, core::text("MAXIMUM")) && !core::equal(name, core::text("MINIMUM")))
+                {
+                    _no_constraint_allows(checker, through, "a type parameter under `numeric` has `MAXIMUM` and `MINIMUM` alone, since `numeric` admits integer types, which have no other limit");
+                    return ERROR_OPERAND;
+                }
+                _record_resolution(context, first_suffix, resolution_t::limit);
+                return {.type = type, .value = {0}};
+            }
+            if (suffix_kind != syntax::node_kind_t::arguments || syntax::child_count(context.tree, first_suffix) != 1)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0607, _range(context, callee.callee_node));
+                return ERROR_OPERAND;
+            }
+            uint32_t argument = syntax::child(context.tree, first_suffix, 0);
+            _operand_t operand = _argument(checker, context, argument, type);
+            if (same(operand.type, TYPE_ERROR))
+            {
+                return ERROR_OPERAND;
+            }
+            if (is_untyped(&checker->model->types, operand.type))
+            {
+                if (_adapt(checker, context, argument, _range(context, argument), &operand, type) != _adapted_t::adapted)
+                {
+                    return ERROR_OPERAND;
+                }
+            }
+            else if (!same(operand.type, type))
+            {
+                _no_constraint_allows(checker, through, "no constraint gives a type parameter a conversion: a value of another type can't be made a `T`, nor a `T` another type's, in this version");
+                return ERROR_OPERAND;
+            }
+            _record(context, first_suffix, type, {0});
+            return {.type = type, .value = {0}};
+        }
+
         PYCO_SCRIPT_NOINLINE static _operand_t _script_call_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *next)
         {
             _function_named(checker, context, callee);
+            if (_row(checker, callee.symbol).flags & SYMBOL_GENERIC)
+            {
+                return _generic_call(checker, context, node, callee.symbol, callee.callee, callee.callee_node, next); // 14, 03 R5
+            }
             *next = callee.callee + 1;
             return _script_call(checker, context, callee.symbol, syntax::child(context.tree, node, callee.callee), _through(context, node, callee.callee));
         }
 
-        PYCO_SCRIPT_NOINLINE static _operand_t _script_value_callee(_checker_t *checker, const _context_t &context, uint32_t, const _callee_t &callee, type_t, uint32_t *next)
+        PYCO_SCRIPT_NOINLINE static _operand_t _script_value_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *next)
         {
             _function_named(checker, context, callee);
             *next = callee.callee;
+            if (_row(checker, callee.symbol).flags & SYMBOL_GENERIC)
+            {
+                return _generic_value(checker, context, node, callee.symbol, callee.callee, callee.callee_node, next);
+            }
             return _symbol_operand(checker, context, callee.callee_node, callee.symbol);
         }
 
@@ -3325,6 +4012,36 @@ namespace pyco_script
             return _method_call(checker, context, node, index, member);
         }
 
+        // A member of a type parameter's interface constraints (14, plans/006-abstraction 03 R2, R15): found in each
+        // constraint in order, and checked as an interface value's member call is, the receiver's `mutable` rule and
+        // all; in an instance the argument's own method is called, with no dispatch (X7). No constraint giving the name
+        // is E1404, since only a constraint gives a type parameter a method.
+        PYCO_SCRIPT_NOINLINE static _operand_t _constraint_member_call(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, bool called, core::name_t name, _operand_t value)
+        {
+            const type_table_t *types = &checker->model->types;
+            const symbol_row_t &parameter = _row(checker, {parameter_symbol(types, value.type)});
+            symbol_t member = {0};
+            for (uint32_t at = parameter.first_field; at < parameter.first_field + parameter.field_count && member._value == 0; at++)
+            {
+                symbol_t found = _member(checker, {interface_symbol(types, checker->model->constraint_interfaces.data[at])}, name);
+                member = found._value != 0 && _row(checker, found).kind == symbol_kind_t::member ? found : member;
+            }
+            if (member._value == 0)
+            {
+                uint32_t suffix = syntax::child(context.tree, node, index);
+                _no_constraint_allows(checker, _token_range(context, _node(context, suffix).last_token), "a type parameter has the methods of its interface constraints alone, and none of them has this one");
+                _suffix_parts(checker, context, node, index + 1);
+                return ERROR_OPERAND;
+            }
+            if (!called)
+            {
+                _record_symbol(context, syntax::child(context.tree, node, index), member);
+                _use(checker, member);
+                return _method_value(checker, context, node, index);
+            }
+            return _method_call(checker, context, node, index, member);
+        }
+
         // A plain `.` on an optional (08): `.unwrap()` is E0805, its machine fix `must(...)` around what it unwraps;
         // anything else E0802 at the optional, whose value is taken out first. The suffixes after it are checked.
         PYCO_SCRIPT_NOINLINE static void _optional_member(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, bool called, core::name_t name)
@@ -3376,9 +4093,22 @@ namespace pyco_script
             bool present = known && constant(checker->model, member(checker->model, value.value, 1)).bits != 0;
             _operand_t inner = {.type = optional_value(types, value.type), .value = present ? member(checker->model, value.value, 0) : value_t{0}};
             core::name_t name = {core::at(&context.tree->tokens.tokens, _node(context, suffix).last_token).payload};
-            symbol_t found = is_string(types, inner.type) || is_interface(types, inner.type) ? symbol_t{0} : _type_member(checker, inner.type, name);
+            symbol_t found = is_string(types, inner.type) || is_interface(types, inner.type) || is_parameter(types, inner.type) ? symbol_t{0} : _type_member(checker, inner.type, name);
             _operand_t result = ERROR_OPERAND;
-            if (is_interface(types, inner.type))
+            if (is_parameter(types, inner.type))
+            {
+                // A `?T`'s member through `?.` (03 R2): the constraint's member, its result wrapped as a method's is.
+                if (called && index >= 2 && _kind(context, syntax::child(context.tree, node, index - 1)) == syntax::node_kind_t::arguments)
+                {
+                    _record(context, syntax::child(context.tree, node, index - 1), value.type, value.value);
+                }
+                result = _constraint_member_call(checker, context, node, index, called, name, inner);
+                if (same(result.type, TYPE_ERROR))
+                {
+                    return ERROR_OPERAND;
+                }
+            }
+            else if (is_interface(types, inner.type))
             {
                 // A member's call through `?.` (plans/006-abstraction 02, ruled 2026-11-23 09:06): its checks a member
                 // call's, the call made in place on the payload, its result wrapped as a method's is; its errors end
@@ -3965,7 +4695,10 @@ namespace pyco_script
         // it, its note naming both (R11). The key's type is then a parameter's, of `function(key)` interned for it, as
         // every function value's type is one (R19), so the IR holds a value of it; and the keys' array, `[]K`, which
         // the IR builder fills, is the type of the call's arguments.
-        static bool _sort_key(_checker_t *checker, const _context_t &context, uint32_t arguments, uint32_t argument, type_t element)
+        //
+        // A key's result that is a type parameter is ordered under `ordered` (14, plans/006-abstraction 03 R2, AQ457),
+        // E1404 at `method`, the method's name, else.
+        static bool _sort_key(_checker_t *checker, const _context_t &context, uint32_t arguments, uint32_t argument, type_t element, source::range_t method)
         {
             type_table_t *types = &checker->model->types;
             // A function type is expected, `function(T)` by value, its result open: a built-in key takes its form by
@@ -3986,10 +4719,16 @@ namespace pyco_script
             {
                 return false;
             }
-            bool fits = is_signature(types, key.type) && parameter_count(types, key.type) == 1 && same(parameter_type(types, key.type, 0), element) &&
-                        parameter_mode(types, key.type, 0) != parameter_mode_t::mutable_reference && kind_of(types, result_type(types, key.type)) != type_kind_t::results &&
-                        _ordered(types, result_type(types, key.type));
-            if (!fits)
+            bool shaped = is_signature(types, key.type) && parameter_count(types, key.type) == 1 && same(parameter_type(types, key.type, 0), element) &&
+                          parameter_mode(types, key.type, 0) != parameter_mode_t::mutable_reference && kind_of(types, result_type(types, key.type)) != type_kind_t::results;
+            if (shaped && is_parameter(types, result_type(types, key.type)))
+            {
+                if (!_parameter_allows(checker, result_type(types, key.type), CONSTRAINT_ORDERED, method))
+                {
+                    return false;
+                }
+            }
+            else if (!shaped || !_ordered(types, result_type(types, key.type)))
             {
                 diagnostics::report(checker->diagnostics, code_t::e0506, _range(context, argument));
                 core::string_builder_t *note = _scratch(checker);
@@ -4123,7 +4862,17 @@ namespace pyco_script
                 // Its elements ordered (11: integers, floats, strings, a distinct type of one), E0302 at `sort`
                 // otherwise, its note naming the element type.
                 type_t ordered = operand_representation(types, element);
-                if (!same(element, TYPE_ERROR) && !is_integer(types, ordered) && !is_float(types, ordered) && !is_string(types, ordered))
+                // A type parameter's elements are ordered under `ordered` (14, plans/006-abstraction 03 R2), E1404
+                // else.
+                if (is_parameter(types, element))
+                {
+                    if (!_parameter_allows(checker, element, CONSTRAINT_ORDERED, _token_range(context, token)))
+                    {
+                        _suffix_parts(checker, context, node, index + 2);
+                        return ERROR_OPERAND;
+                    }
+                }
+                else if (!same(element, TYPE_ERROR) && !is_integer(types, ordered) && !is_float(types, ordered) && !is_string(types, ordered))
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0302, _token_range(context, token));
                     core::string_builder_t *note = _scratch(checker);
@@ -4197,7 +4946,7 @@ namespace pyco_script
                 }
                 if (resolution == resolution_t::array_sort_by)
                 {
-                    failed = !_sort_key(checker, context, arguments, argument, element) || failed;
+                    failed = !_sort_key(checker, context, arguments, argument, element, _token_range(context, token)) || failed;
                     continue;
                 }
                 _operand_t given = _argument(checker, context, argument, element);
@@ -4676,7 +5425,7 @@ namespace pyco_script
             {
                 return false;
             }
-            type_t held = map_value(types, core::at(&context.side->types, syntax::child(context.tree, node, index - 1)));
+            type_t held = map_value(types, core::at(&context.side->types, _place(context, syntax::child(context.tree, node, index - 1))));
             core::string_view_t text = core::text_of(checker->interner, name);
             if (is_array(types, held) || is_fixed(types, held))
             {
@@ -4714,7 +5463,7 @@ namespace pyco_script
                     // called by its name, its arguments checked as a call's against its signature. A function value
                     // is only ever a parameter (R19), so nothing else of a function type is called.
                     uint32_t callee_node = syntax::child(context.tree, node, index - 1);
-                    symbol_t held = index == 1 && _kind(context, callee_node) == syntax::node_kind_t::name ? core::at(&context.side->symbols, callee_node) : symbol_t{0};
+                    symbol_t held = index == 1 && _kind(context, callee_node) == syntax::node_kind_t::name ? core::at(&context.side->symbols, _place(context, callee_node)) : symbol_t{0};
                     if (held._value != 0 && _row(checker, held).kind == symbol_kind_t::parameter && is_signature(&checker->model->types, value.type))
                     {
                         _record_resolution(context, suffix, resolution_t::call_through);
@@ -4751,6 +5500,12 @@ namespace pyco_script
                     if (is_interface(&checker->model->types, value.type))
                     {
                         value = _member_call(checker, context, node, index, called, name, value);
+                        index += called ? 1 : 0; // its arguments
+                        break;
+                    }
+                    if (is_parameter(&checker->model->types, value.type))
+                    {
+                        value = _constraint_member_call(checker, context, node, index, called, name, value);
                         index += called ? 1 : 0; // its arguments
                         break;
                     }
@@ -4942,6 +5697,10 @@ namespace pyco_script
             {
                 callee.form = _callee_form_t::defined_type;
             }
+            else if (kind == symbol_kind_t::type_parameter)
+            {
+                callee.form = _callee_form_t::type_parameter;
+            }
             else if (kind == symbol_kind_t::built_in_type || kind == symbol_kind_t::built_in_function || kind == symbol_kind_t::function)
             {
                 callee.form = _function_form(checker, context, node, symbol, at);
@@ -5111,6 +5870,7 @@ namespace pyco_script
             table.handlers[static_cast<uint32_t>(_callee_form_t::type_function)] = _type_function_callee;
             table.handlers[static_cast<uint32_t>(_callee_form_t::interface_conversion)] = _interface_conversion_callee;
             table.handlers[static_cast<uint32_t>(_callee_form_t::structure_conversion)] = _structure_conversion_callee;
+            table.handlers[static_cast<uint32_t>(_callee_form_t::type_parameter)] = _type_parameter_callee;
             table.handlers[static_cast<uint32_t>(_callee_form_t::value)] = _value_callee;
             return table;
         }

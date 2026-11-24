@@ -467,6 +467,14 @@ namespace pyco_script
             {
                 return !wide && !precise;
             }
+            // No constraint gives a type parameter's value a specifier, nor a value whose type mentions one: every
+            // type a constraint admits takes it by hand, a distinct type among them, which takes none (plans/
+            // 006-abstraction 03 R21, AQ455). E1404 with no fix, as a conversion's.
+            if (mentions_parameter(&checker->model->types, type))
+            {
+                _no_constraint_allows(checker, range, "a format specifier is an integer's or a float's, and a type parameter may be a distinct type, whose value takes none (10, 16)");
+                return false;
+            }
             _formats_t formats = _formats(checker, type);
             bool padded = specifier.zero_pad || specifier.has_width;
             bool lettered = specifier.letter != core::specifier_letter_t::none;

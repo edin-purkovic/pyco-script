@@ -685,7 +685,6 @@ static const _unsupported_t UNSUPPORTED[] = {
     {"pair[T] :: struct { first T }", "generics", "pair[T] :: struct { first T }"},
     {"point :: struct { x int }\n\npoint.wait :: async function() {\n}", "coroutines", "point.wait :: async function() {\n}"},
     {"pair :: struct { x int }\n\npair[T].swap :: function() {\n}", "generics", "[T]"},
-    {"identity :: function[T](value T) T {\n    return value\n}", "generics", "[T]"},
     {"wait :: async function() {\n}", "coroutines", "wait :: async function() {\n}"},
     {"@inline\narea :: function() {\n}", "annotations", "@inline"},
     {"X :: helper()\nhelper :: function() int {\n    return 1\n}", "compile_time_calls", "helper()"},
@@ -852,53 +851,53 @@ void the_dump_shows_the_model(test::context_t *context)
     _check(context, "HALF :: LIMIT / 2.0\nLIMIT :: 21\nSMALL :: uint8(LIMIT) + 1\ntwice :: function(value int) int {\n    return value\n}\n", &checked);
     PYCO_SCRIPT_REQUIRE(context, checked.checked);
     PYCO_SCRIPT_CHECK(context, _dumps_as(context, &checked, R"dump(symbols
-  #55 constant HALF main.pyco 1:1-1:5 : untyped float = 10.5 | 10.5
-  #56 constant LIMIT main.pyco 2:1-2:6 : untyped integer = 21 used 2
-  #57 constant SMALL main.pyco 3:1-3:6 : uint8 = 22
-  #58 function twice main.pyco 4:1-4:6 : function(int) int
-  #59 parameter value main.pyco 4:19-4:24 : int used 1
+  #57 constant HALF main.pyco 1:1-1:5 : untyped float = 10.5 | 10.5
+  #58 constant LIMIT main.pyco 2:1-2:6 : untyped integer = 21 used 2
+  #59 constant SMALL main.pyco 3:1-3:6 : uint8 = 22
+  #60 function twice main.pyco 4:1-4:6 : function(int) int
+  #61 parameter value main.pyco 4:19-4:24 : int used 1
 module main
 file main.pyco
 (module 1:1-7:1
   (definition 1:1-1:20
-    (name HALF 1:1-1:5 -> #55 HALF)
+    (name HALF 1:1-1:5 -> #57 HALF)
     (product 1:9-1:20 : untyped float = 10.5 | 10.5
-      (name LIMIT 1:9-1:14 -> #56 LIMIT : untyped integer = 21)
+      (name LIMIT 1:9-1:14 -> #58 LIMIT : untyped integer = 21)
       / (float 2.0 1:17-1:20 : untyped float = 2.0 | 2.0)))
   (definition 2:1-2:12
-    (name LIMIT 2:1-2:6 -> #56 LIMIT)
+    (name LIMIT 2:1-2:6 -> #58 LIMIT)
     (integer 21 2:10-2:12 : untyped integer = 21))
   (definition 3:1-3:26
-    (name SMALL 3:1-3:6 -> #57 SMALL)
+    (name SMALL 3:1-3:6 -> #59 SMALL)
     (sum 3:10-3:26 : uint8 = 22
       (postfix 3:10-3:22 : uint8 = 21
         (name uint8 3:10-3:15 -> #7 uint8 : uint8)
         (arguments 3:15-3:22 ~ conversion
-          (name LIMIT 3:16-3:21 -> #56 LIMIT : untyped integer = 21)))
+          (name LIMIT 3:16-3:21 -> #58 LIMIT : untyped integer = 21)))
       + (integer 1 3:25-3:26 : uint8 = 1)))
   (function 4:1-6:2
-    (name twice 4:1-4:6 -> #58 twice)
+    (name twice 4:1-4:6 -> #60 twice)
     (parameters 4:18-4:29
-      (parameter 4:19-4:28 -> #59 value
-        (name value 4:19-4:24 -> #59 value)
+      (parameter 4:19-4:28 -> #61 value
+        (name value 4:19-4:24 -> #61 value)
         (name int 4:25-4:28 -> #2 int : int)))
     (results 4:30-4:33
       (name int 4:30-4:33 -> #2 int : int))
     (block 4:34-6:2
       (return 5:5-5:17
-        (name value 5:12-5:17 -> #59 value : int)))))
+        (name value 5:12-5:17 -> #61 value : int)))))
 status compiled
 )dump"));
     _destroy(&checked);
     _check(context, "X :: \"{1}\"\n", &checked);
     PYCO_SCRIPT_REQUIRE(context, checked.checked);
     PYCO_SCRIPT_CHECK(context, _dumps_as(context, &checked, R"dump(symbols
-  #55 constant X main.pyco 1:1-1:2 : string = "1"
+  #57 constant X main.pyco 1:1-1:2 : string = "1"
 module main
 file main.pyco
 (module 1:1-2:1
   (definition 1:1-1:11
-    (name X 1:1-1:2 -> #55 X)
+    (name X 1:1-1:2 -> #57 X)
     (interpolated_string 1:6-1:11 : string = "1"
       (part "{ 1:6-1:8)
       (interpolation 1:8-1:9
@@ -910,12 +909,12 @@ status compiled
     _check(context, "export LIMIT :: 1\n", &checked);
     PYCO_SCRIPT_REQUIRE(context, checked.checked);
     PYCO_SCRIPT_CHECK(context, _dumps_as(context, &checked, R"dump(symbols
-  #55 constant LIMIT main.pyco 1:8-1:13 : untyped integer = 1 exported
+  #57 constant LIMIT main.pyco 1:8-1:13 : untyped integer = 1 exported
 module main
 file main.pyco
 (module 1:1-2:1
   (definition export 1:1-1:18
-    (name LIMIT 1:8-1:13 -> #55 LIMIT)
+    (name LIMIT 1:8-1:13 -> #57 LIMIT)
     (integer 1 1:17-1:18 : untyped integer = 1)))
 status compiled
 )dump"));
@@ -1095,5 +1094,12 @@ void checker_refusal_is_reported(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, _refusal_sweep(context,
                                               "s :: struct { a bool, b int64 = int64(14) }\n"
                                               "main :: function() int {\n    return (if s { .b = int64(11) } != s { .a = false, .b = int64(14) } then 1 else 0) + (if s{} == s{} then 2 else 0)\n}\n",
+                                              {.required_entry = core::text("main")}));
+    // 13's E0615 example mutated, its method reading a field its struct no longer has (l0620, bc7bba2's checker
+    // fuzz, seed 3830122764).
+    PYCO_SCRIPT_CHECK(context, _refusal_sweep(context,
+                                              "sized :: interface {\n    size :: function() int,\n}\n\nline :: struct { lengthlength int }\n\nline.size :: function() int {\n    return this.length\n}\n\n"
+                                              "holder :: struct { item sized, tag int }\n\nmain :: function() int {\n    given := holder { .item = line { .length = 3 }, .tag = 1 }\n    blank := holder { .tag = 2 }\n"
+                                              "    return given.item.size() + blank.tag\n}\n",
                                               {.required_entry = core::text("main")}));
 }

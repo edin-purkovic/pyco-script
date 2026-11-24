@@ -282,7 +282,7 @@ namespace pyco_script
             _context_t context = _context(checker, rename.file);
             core::string_view_t written = _text(checker, rename.range);
             diagnostics::report(checker->diagnostics, rename.code, rename.range, written);
-            symbol_t symbol = core::at(&context.side->symbols, rename.node);
+            symbol_t symbol = core::at(&context.side->symbols, _place(context, rename.node));
             core::string_builder_t *made = _scratch(checker);
             core::name_t renamed = {};
             bool fixes = false;
@@ -339,7 +339,7 @@ namespace pyco_script
                 _refused(checker);
             }
             source::range_t removed = _removal(checker, context, repetition.node);
-            symbol_t second = core::at(&context.side->symbols, repetition.bound);
+            symbol_t second = core::at(&context.side->symbols, _place(context, repetition.bound));
             if (second._value == 0 || checker->model->feature != feature_t::none)
             {
                 diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::manual, core::view(message));
@@ -468,7 +468,7 @@ namespace pyco_script
             for (uint32_t listed = 0; listed < count && !known; listed++)
             {
                 uint32_t name_node = syntax::child(context.tree, names, listed);
-                symbol_t named = core::at(&context.side->symbols, name_node);
+                symbol_t named = core::at(&context.side->symbols, _place(context, name_node));
                 all = all && (named._value == 0 || _row(checker, named).uses == 0);
                 if (!core::insert(&lists->place, _in_file(context.file, name_node), listed))
                 {
@@ -508,7 +508,8 @@ namespace pyco_script
             for (uint32_t symbol = model->first_declared; symbol < model->symbols.count && !checker->refused; symbol++)
             {
                 const symbol_row_t row = model->symbols.data[symbol];
-                if ((row.flags & SYMBOL_ERRONEOUS) || row.name_node == 0)
+                // An instance's own symbols warn nothing: its generic's gave each warning once (03 R3).
+                if ((row.flags & (SYMBOL_ERRONEOUS | SYMBOL_IN_INSTANCE | SYMBOL_INSTANCE)) || row.name_node == 0)
                 {
                     continue;
                 }

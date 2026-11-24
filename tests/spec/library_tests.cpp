@@ -1041,6 +1041,71 @@ void a_calls_diagnostic_ends_refused_at_any_allocation(test::context_t *context)
     }
 }
 
+// Every allocation of `files`' compile refused in turn, as a host compiles it (R7): each must end refused, with nothing
+// leaked. False, the program and the allocation printed, at the first that does not.
+static bool _refused_at_every_allocation(test::context_t *context, core::view_t<const differential::hosted_file_t> files, const char *name)
+{
+    differential::hosted_input_t hosted = {.files = files, .calls = false, .results = {}, .result_count = 0, .judged = false, .trap = {}, .result_bits = {}};
+    differential::refusal_report_t refusal = {};
+    // The first draw counts the compile's allocations; then each is refused in turn (draw 3(k - 1): the compile's
+    // part, its k-th allocation).
+    bool clean = differential::refuses_cleanly(context->allocator, &hosted, 0, &refusal);
+    uint64_t allocations = refusal.allocations;
+    for (uint64_t k = 2; k <= allocations && clean; k++)
+    {
+        clean = differential::refuses_cleanly(context->allocator, &hosted, 3 * (k - 1), &refusal);
+    }
+    if (!clean)
+    {
+        printf("%s: allocation %llu of %llu refused: %s (compiled %u)\n", name, static_cast<unsigned long long>(refusal.refused_at), static_cast<unsigned long long>(refusal.allocations), refusal.ended, refusal.compiled);
+    }
+    return clean && allocations > 10;
+}
+
+void the_abstraction_chapters_end_refused_at_any_allocation(test::context_t *context)
+{
+    // Every example of 12, 13 and 14 (M4b's chapters), each allocation of its compile refused in turn: a refusal is
+    // carried to the compile's end on every path the specification's examples reach. Three refusals stage 02's code did
+    // not carry (AQ444, AQ446, and l0620's in E0615's walk) were each found by one fuzzed draw, while the checker's own
+    // sweep held programs that reached none of their paths; here every path an example reaches is swept. Then
+    // l0620's program, 13's E0615 example mutated, the walk's reproduction.
+    spec::specification_t specification = {};
+    PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification));
+    uint32_t swept = 0;
+    bool clean = true;
+    for (uint32_t index = 0; index < specification.examples.count && clean; index++)
+    {
+        const spec::example_t &example = specification.examples.data[index];
+        core::string_view_t path = specification.documents.data[specification.fences.data[example.fence].document].path;
+        bool chapter = core::starts_with(path, core::text("docs/language/12-")) || core::starts_with(path, core::text("docs/language/13-")) || core::starts_with(path, core::text("docs/language/14-"));
+        if (!chapter || example.file_count == 0 || example.bytes)
+        {
+            continue;
+        }
+        core::array_t<differential::hosted_file_t> files = {.allocator = context->allocator};
+        bool kept = true;
+        for (uint32_t file = 0; file < example.file_count && kept; file++)
+        {
+            const spec::example_file_t &one = specification.files.data[example.first_file + file];
+            kept = core::push(&files, {.path = one.path, .text = one.text});
+        }
+        PYCO_SCRIPT_REQUIRE(context, kept);
+        char name[256];
+        snprintf(name, sizeof(name), "%.*s:%u", static_cast<int>(path.length), path.data, specification.fences.data[example.fence].line);
+        clean = _refused_at_every_allocation(context, {.data = files.data, .count = files.count}, name);
+        swept++;
+        core::destroy(&files);
+    }
+    printf("pyco-script-spec-tests: every allocation refused in turn in %u examples of 12, 13 and 14\n", swept);
+    PYCO_SCRIPT_CHECK(context, clean && swept > 25);
+    static const char MUTATED[] = "sized :: interface {\n    size :: function() int,\n}\n\nline :: struct { lengthlength int }\n\nline.size :: function() int {\n    return this.length\n}\n\n"
+                                  "holder :: struct { item sized, tag int }\n\nmain :: function() int {\n    given := holder { .item = line { .length = 3 }, .tag = 1 }\n"
+                                  "    blank := holder { .tag = 2 }\n    return given.item.size() + blank.tag\n}\n";
+    const differential::hosted_file_t file = {.path = core::text("main.pyco"), .text = core::text(MUTATED)};
+    PYCO_SCRIPT_CHECK(context, _refused_at_every_allocation(context, {.data = &file, .count = 1}, "13's E0615 example mutated (l0620)"));
+    spec::destroy(&specification);
+}
+
 void ir_survives_mutated_programs(test::context_t *context)
 {
     // R11: an example that runs (one with a value or a trap tag, so it compiles), or a generated program (plans/003 10

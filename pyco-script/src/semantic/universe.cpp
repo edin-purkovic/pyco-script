@@ -49,11 +49,15 @@ namespace pyco_script
             // Generic types (08, 11) and the constraints (14).
             {"optional", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::generics, SYMBOL_TYPE},
             {"span", symbol_kind_t::span_type, TYPE_ERROR, built_in_t::none, feature_t::none, SYMBOL_TYPE},
-            {"comparable", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::generics, SYMBOL_TYPE},
-            {"ordered", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::generics, SYMBOL_TYPE},
-            {"numeric", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::generics, SYMBOL_TYPE},
-            {"integer", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::generics, SYMBOL_TYPE},
-            {"hashable", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::generics, SYMBOL_TYPE},
+            // The seven constraints (14, plans/006-abstraction 03 R6, R7, R15): no types, their bits by their names
+            // below.
+            {"comparable", symbol_kind_t::constraint, TYPE_ERROR, built_in_t::none, feature_t::none, 0},
+            {"ordered", symbol_kind_t::constraint, TYPE_ERROR, built_in_t::none, feature_t::none, 0},
+            {"numeric", symbol_kind_t::constraint, TYPE_ERROR, built_in_t::none, feature_t::none, 0},
+            {"integer", symbol_kind_t::constraint, TYPE_ERROR, built_in_t::none, feature_t::none, 0},
+            {"hashable", symbol_kind_t::constraint, TYPE_ERROR, built_in_t::none, feature_t::none, 0},
+            {"defaulted", symbol_kind_t::constraint, TYPE_ERROR, built_in_t::none, feature_t::none, 0},
+            {"printable", symbol_kind_t::constraint, TYPE_ERROR, built_in_t::none, feature_t::none, 0},
             // Scalar functions (03); the checked forms give an optional (08).
             {"min", symbol_kind_t::built_in_function, TYPE_NONE, built_in_t::min, feature_t::none, 0},
             {"max", symbol_kind_t::built_in_function, TYPE_NONE, built_in_t::max, feature_t::none, 0},
@@ -208,7 +212,15 @@ namespace pyco_script
                 {
                     return false;
                 }
-                symbol_t symbol = _add_symbol(checker, {.kind = row.kind, .name = name, .type = row.type, .built_in = row.built_in, .feature = row.feature, .flags = row.flags});
+                // A constraint's bit by its place among the seven, in CONSTRAINT_*'s order.
+                static const char *const CONSTRAINTS[CONSTRAINT_COUNT] = {"comparable", "ordered", "numeric", "integer", "hashable", "defaulted", "printable"};
+                uint32_t constraints = 0;
+                for (uint32_t bit = 0; bit < CONSTRAINT_COUNT && row.kind == symbol_kind_t::constraint; bit++)
+                {
+                    constraints = core::equal(core::text(row.spelling), core::text(CONSTRAINTS[bit])) ? (1u << bit) : constraints;
+                }
+                PYCO_SCRIPT_ASSERT(row.kind != symbol_kind_t::constraint || constraints != 0, "a constraint's bit by its name");
+                symbol_t symbol = _add_symbol(checker, {.kind = row.kind, .name = name, .type = row.type, .built_in = row.built_in, .feature = row.feature, .flags = row.flags, .constraints = constraints});
                 if (symbol._value == 0 || !core::insert(&checker->universe, name, symbol))
                 {
                     return false;

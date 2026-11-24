@@ -444,7 +444,15 @@ namespace pyco_script
         {
             semantic::symbol_t symbol;
             uint32_t file;        // the program's file it is in
-            source::range_t name; // its name's range, where E9908 is reported
+            source::range_t name; // its name's range
+            // Where its limits are reported, E9908 and the code generator's E9909, E9912, E9913, E9916 and E9917: its
+            // name's range, or for an instance's function, an inline function's written in one among them, the call
+            // or type that asked for the instance, with a note naming it, `limit_note_length` bytes at
+            // `limit_note_first` in the program's `names`, 0 for none (plans/006-abstraction 03 AQ453). Read by those
+            // reports alone.
+            source::range_t limited_at;
+            uint32_t limit_note_first;
+            uint32_t limit_note_length;
             // Whether a host can call it: a module-level function of the root module (20's entry points). Any other
             // is named in bytecode by its module's dotted path before its own name, the path at `module_path` in the
             // program's `module_paths`.
@@ -832,6 +840,8 @@ namespace pyco_script
         // A function's name as bytecode and a trap's frames give it, its module's path apart: its own name when it has
         // one (006/01 R7, R22), else its `name` range's text.
         core::string_view_t function_name(const program_t *program, const source::registry_t *registry, const function_t *function);
+        // A limit `function` passes (AQ453): `code` at its `limited_at`, with its note when it has one.
+        void report_limit(diagnostics::list_t *diagnostics, const program_t *program, const function_t *function, diagnostics::code_t code);
         // An inline function's captures' struct (006/01 R6), or TYPE_NONE when it captures nothing.
         type_t captures_type(const program_t *program, semantic::symbol_t function);
         type_t span_element(const program_t *program, type_t type);

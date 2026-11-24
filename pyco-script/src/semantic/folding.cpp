@@ -51,7 +51,10 @@ namespace pyco_script
                 return true;
             }
             checker->fold_limited = true;
-            diagnostics::report(checker->diagnostics, diagnostics::code_t::e9903, range, memory ? core::text("memory limit") : core::text("step limit"));
+            // An instance's folds are charged as its generic's are, so one may pass the limit its generic did not: at
+            // the call that asked for it then (AQ453).
+            _limit_passed(checker, diagnostics::code_t::e9903, range, memory ? core::text("memory limit") : core::text("step limit"),
+                          memory ? core::text("a constant's computation passes compile-time evaluation's memory limit") : core::text("a constant's computation passes compile-time evaluation's step limit"));
             return false;
         }
 
@@ -308,6 +311,7 @@ namespace pyco_script
             case type_kind_t::quaternion:
             case type_kind_t::matrix:
             case type_kind_t::interface:
+            case type_kind_t::parameter: // no value of a parameter's type is constant in its generic (03 R3)
                 break;
             }
             PYCO_SCRIPT_ASSERT(false, "folding is of scalar types, a distinct type's on its representation");

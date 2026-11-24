@@ -1302,3 +1302,89 @@ void interface_conversions_scale_linearly(test::context_t *context)
     // interfaces, 16,384 pairs, each type with 130 methods.
     _scales_linearly(context, "interface conversions", _phase_t::check, _write_conversions, _compiled_clean, 16384);
 }
+
+// ---- instances (plans/006-abstraction 03 R12) -----------------------------------------------------------------------
+
+// Compiled with no diagnostic, its status and first code printed when not, so a size that ends otherwise says how.
+static bool _instances_compiled(const compiled_program_t *compiled, uint32_t count)
+{
+    bool clean = _ends(compiled, semantic::status_t::compiled, 0);
+    if (!clean)
+    {
+        uint32_t listed = diagnostics::count(&compiled->diagnostics);
+        core::string_view_t code = listed > 0 ? diagnostics::code_text(diagnostics::diagnostic(&compiled->diagnostics, 0).code) : core::text("none");
+        printf("%u items: status %u, %u diagnostics, the first %.*s\n", count, static_cast<uint32_t>(compiled->model.status), listed, static_cast<int>(code.length), code.data);
+    }
+    return clean;
+}
+
+// `count` generic functions, each asked for at `int` and at `float` by main: 2 * `count` instances, each checked once
+// on its own table, and charged once against E9924's budget.
+static void _write_generic_instances(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "g");
+        _put_number(written, index);
+        _put(written, " :: function[T: numeric](value T) T {\n    return value + value\n}\n\n");
+    }
+    _put(written, "main :: function() int {\n    total := 0\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "    total += g");
+        _put_number(written, index);
+        _put(written, "(1) + int(g");
+        _put_number(written, index);
+        _put(written, "(1.5))\n");
+    }
+    _put(written, "    return total\n}\n");
+    _end_part(written);
+}
+
+void generic_instances_scale_linearly(test::context_t *context)
+{
+    // R12: 32,768 instances of 16,384 generics, each found by its hash, checked once and charged once, so neither the
+    // instances' table nor the budget's count walks the instances made before.
+    _scales_linearly(context, "generic instances", _phase_t::check, _write_generic_instances, _instances_compiled, 16384);
+}
+
+// `count` chains of instances 63 deep, E9923's edge but one: `step0` to `step61` each asking the next at `[]T`,
+// `step62` the last, each chain begun by main at a struct of its own.
+static void _write_instance_chains(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    for (uint32_t step = 0; step < 62; step++)
+    {
+        _put(written, "step");
+        _put_number(written, step);
+        _put(written, " :: function[T](value T) int {\n    return step");
+        _put_number(written, step + 1);
+        _put(written, "([value])\n}\n\n");
+    }
+    _put(written, "step62 :: function[T](value T) int {\n    return [value].length()\n}\n\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "s");
+        _put_number(written, index);
+        _put(written, " :: struct { x int }\n\n");
+    }
+    _put(written, "main :: function() int {\n    total := 0\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "    total += step0(s");
+        _put_number(written, index);
+        _put(written, " {})\n");
+    }
+    _put(written, "    return total\n}\n");
+    _end_part(written);
+}
+
+void instance_chains_scale_linearly(test::context_t *context)
+{
+    // R12: 2,048 chains each 63 instances deep, 129,024 instances whose types nest 62 arrays deep: an instance's depth
+    // is its asker's and one, never found by walking the chain, and E9924's charge is once an instance.
+    _scales_linearly(context, "instance chains", _phase_t::check, _write_instance_chains, _instances_compiled, 2048);
+}

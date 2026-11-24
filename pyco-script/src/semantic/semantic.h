@@ -87,6 +87,7 @@ namespace pyco_script
             quaternion,      // `quat` (15): four `float` components, `x y z w`, no operands (005/08 R2)
             matrix,          // `mat3`, `mat4` (15): its count of columns, each a `vec` of that count (005/08 R2)
             interface,       // an interface (13, 006/02): its definition's symbol, so two interfaces are two types
+            parameter,       // a generic's type parameter (14, 006/03 R2): its symbol, so two parameters are two types
         };
 
         // The built-in types have fixed handles, in type_kind_t's order, so a handle's kind is its value for them.
@@ -140,6 +141,7 @@ namespace pyco_script
             type_kind_t kind;
             uint32_t first;
             uint32_t count;
+            bool mentions; // a parameter, or a type mentioning one, among its operands (03 R2): set when interned
         };
 
         // One compilation's types. `type_table_t types = {}` is empty; the checker fills in the built-ins first.
@@ -169,6 +171,14 @@ namespace pyco_script
         [[nodiscard]] bool intern_interface(type_table_t *table, uint32_t symbol, core::string_view_t name, type_t *interface_type);
         uint32_t interface_symbol(const type_table_t *table, type_t interface_type);
         bool is_interface(const type_table_t *table, type_t type);
+        // A generic's type parameter (14, plans/006-abstraction 03 R2): its symbol, which holds its constraints, named
+        // as written. No predicate of a kind of value answers true for it; the constraints say what it allows.
+        [[nodiscard]] bool intern_parameter(type_table_t *table, uint32_t symbol, core::string_view_t name, type_t *parameter);
+        uint32_t parameter_symbol(const type_table_t *table, type_t parameter);
+        bool is_parameter(const type_table_t *table, type_t type);
+        // Whether a type is a parameter or holds one anywhere in its operands: an optional's value, an array's element,
+        // a signature's parameter (03 R2: the constraint table is asked wherever an operand's type mentions one).
+        bool mentions_parameter(const type_table_t *table, type_t type);
         bool is_distinct(const type_table_t *table, type_t type);
         uint32_t distinct_symbol(const type_table_t *table, type_t distinct); // its definition's symbol
         type_t distinct_base(const type_table_t *table, type_t distinct);     // the type it was defined over: a distinct type's own base
@@ -318,6 +328,10 @@ namespace pyco_script
             loop_variable,          // a `for` loop's variable, read-only (04)
             binding,                // a pattern's binding: a read-only copy of its payload field, taken when its arm begins; `target` its field (005/03 R5)
             label,                  // a loop's label (04), in a namespace of its own: `node` is its loop
+            constraint,             // a built-in constraint (14, plans/006-abstraction 03 R6): `constraints` its bits
+            type_parameter,         // a generic's type parameter (03 R2): `type` its parameter type, `constraints` the built-in
+                                    // ones' bits, `first_field` and `field_count` its interface constraints in the
+                                    // model's run
             // An inline function's capture (12, plans/006-abstraction 01 R6, R9): a read-only copy of the variable
             // `target` of the body around it, taken when the inline function is made; `node` is its first use, and
             // every write to it is E1201.
@@ -407,6 +421,20 @@ namespace pyco_script
         // function it is written in, its captures `field_count` of the model's `captures` from `first_field`, in the
         // order of their first use (R6).
         constexpr uint32_t SYMBOL_INLINE = 1u << 6;
+        // A generic function (14, plans/006-abstraction 03): its type parameters `field_count` symbols from
+        // `first_field`. Checked once; no function is built of it, only of its instances.
+        constexpr uint32_t SYMBOL_GENERIC = 1u << 7;
+        // A generic function's instance (03 R3): `target` its generic, `first_field` its table's index past the files
+        // (the accessors' `file`), its signature the generic's with its arguments bound. Built as a function is.
+        constexpr uint32_t SYMBOL_INSTANCE = 1u << 8;
+        // A symbol made while an instance is checked, its parameter or local: no warning comes of it (03 R3), since
+        // its generic's own gave them once.
+        constexpr uint32_t SYMBOL_IN_INSTANCE = 1u << 9;
+        // R12's two limits: how deep one instance may ask for another (E9923), and the source bytes a program's
+        // instances are charged together, past a floor, for each byte of its source (E9924).
+        constexpr uint32_t INSTANCE_DEPTH_MAXIMUM = 64;
+        constexpr uint64_t INSTANCE_BYTES_FLOOR = 1048576;
+        constexpr uint64_t INSTANCE_BYTES_PER_SOURCE_BYTE = 256;
 
         // A value: an index into the model's constants, 0 for none.
         struct value_t
@@ -434,7 +462,28 @@ namespace pyco_script
             uint32_t target_module; // a module name's: the program's module it reaches
             uint32_t field_count;   // a struct's: its fields, whose symbols follow its own in declaration order; an enum's: its cases, likewise; a case's: its payload's fields
             uint32_t first_field;   // a case's: its payload's first field, every case's fields after all the cases, in order (005/03 R1); an enum's: its first case's
+            uint32_t constraints;   // a constraint's bits, or a type parameter's built-in constraints' (CONSTRAINT_*, 03 R6)
         };
+
+        // The built-in constraints (14, plans/006-abstraction 03 R6, R7, R15), each a bit, each with the ones it
+        // includes: `ordered` is comparable too, `numeric` ordered, `integer` numeric, `hashable` comparable.
+        constexpr uint32_t CONSTRAINT_COMPARABLE = 1u << 0;
+        constexpr uint32_t CONSTRAINT_ORDERED = 1u << 1;
+        constexpr uint32_t CONSTRAINT_NUMERIC = 1u << 2;
+        constexpr uint32_t CONSTRAINT_INTEGER = 1u << 3;
+        constexpr uint32_t CONSTRAINT_HASHABLE = 1u << 4;
+        constexpr uint32_t CONSTRAINT_DEFAULTED = 1u << 5;
+        constexpr uint32_t CONSTRAINT_PRINTABLE = 1u << 6;
+        constexpr uint32_t CONSTRAINT_COUNT = 7;
+        // What a constraint written by its bit gives, the ones it includes with it.
+        constexpr uint32_t constraint_closure(uint32_t bit)
+        {
+            return bit == CONSTRAINT_ORDERED    ? (CONSTRAINT_ORDERED | CONSTRAINT_COMPARABLE)
+                   : bit == CONSTRAINT_NUMERIC  ? (CONSTRAINT_NUMERIC | CONSTRAINT_ORDERED | CONSTRAINT_COMPARABLE)
+                   : bit == CONSTRAINT_INTEGER  ? (CONSTRAINT_INTEGER | CONSTRAINT_NUMERIC | CONSTRAINT_ORDERED | CONSTRAINT_COMPARABLE)
+                   : bit == CONSTRAINT_HASHABLE ? (CONSTRAINT_HASHABLE | CONSTRAINT_COMPARABLE)
+                                                : bit;
+        }
 
         // ---- constants ----------------------------------------------------------------------------------------------
 
@@ -517,8 +566,13 @@ namespace pyco_script
         };
 
         // What the checker learns of one file, indexed by node (02 R2). A node it never reached keeps zeros.
+        // A file's checked nodes, or an instance's (plans/006-abstraction 03 R3, X6): the same entries for the nodes of
+        // its generic's definition alone, `first_node` the first of them, its file's tree the one they are in. A node
+        // outside an instance's is its file's.
         struct file_model_t
         {
+            uint32_t first_node; // 0 for a file's own
+            uint32_t file;       // the file whose tree the nodes are in
             core::array_t<symbol_t> symbols; // what a name or a declaration resolves to
             core::array_t<type_t> types;     // an expression's type where it is used, after any adaptation (R7)
             core::array_t<value_t> values;   // a constant expression's value, in that type
@@ -535,6 +589,12 @@ namespace pyco_script
             // interface value's, which no constant is (E1803). The interface is the node's type, or the optional's or
             // the result's value when the node is wrapped too, the conversion first.
             core::hash_map_t<uint32_t, converted_t> conversions;
+            // An instance's table's (plans/006-abstraction 03 AQ453): the call or type that asked for the instance,
+            // where a limit its function passes is reported, and its name as a diagnostic writes it, `largest[int]`,
+            // `name_length` bytes at `name_first` in the model's `instance_names`. Empty in a file's.
+            source::range_t asked;
+            uint32_t name_first;
+            uint32_t name_length;
         };
 
         // How a compilation ended. **Unsupported is not a catalogue code** (02 R1): the compiler stopped short of a
@@ -695,6 +755,13 @@ namespace pyco_script
             // the methods that satisfy each member (02 R3, R8).
             core::array_t<conversion_t> conversions;
             core::array_t<conversion_method_t> conversion_methods;
+            // The type parameters' interface constraints, a run for each (03 R2), as `first_field` and `field_count` of
+            // its row name.
+            core::array_t<type_t> constraint_interfaces;
+            // Each instance's checked nodes (03 R3), named by `files.count` and on: an accessor's `file` past the files
+            // is an instance's table.
+            core::array_t<file_model_t> instance_tables;
+            core::array_t<char> instance_names; // each instance's name, a run for each (AQ453)
             core::array_t<uint8_t> string_bytes; // the string constants' bytes, a run for each (005/05 R1)
             core::array_t<file_model_t> files;   // the program's files, in its order
             status_t status;
@@ -712,6 +779,10 @@ namespace pyco_script
         {
             core::string_view_t required_entry; // empty: none
             uint64_t map_seed;                  // every map the check makes, the model's included (V13, plans/003 10 R8)
+            // A test's plant (plans/006-abstraction 03 R3): the first instance's check reports once, as no instance of
+            // a generic checked once may, so the compile must end `faulted` with nothing shown. Never set but by a
+            // test.
+            bool plant_instance_report;
         };
 
         // Checks `program`, whose trees' names are in `interner`, into `model`, reporting into `diagnostics`. It reads

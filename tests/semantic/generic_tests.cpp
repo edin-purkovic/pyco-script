@@ -1,0 +1,388 @@
+// tests/semantic/generic_tests.cpp - generic functions in the checker (14, plans/006-abstraction 03-1): type
+// parameters and their constraints (R2, R6, R8), the body checked once against them (R2, R4, R15), inference and
+// written type arguments (R5), instances (R3) and the limits on them (R12), each diagnostic at its place. The examples
+// of 14 are the spec suite's; these hold what no example shows.
+
+#include "cases.h"
+#include "programs.h"
+
+#include <stdio.h>
+#include <string.h>
+
+using namespace pyco_script;
+
+static program_case_t _one(const char *name, const char *text, const char *listing)
+{
+    return {.name = name, .files = {{"main.pyco", text}}, .count = 1, .listing = listing};
+}
+
+void generic_definitions_are_collected(test::context_t *context)
+{
+    // R6: a constraint that is none, one named twice, and two interfaces with a member of one name and different
+    // signatures are E1408 at the name; R8: type parameters on a definition that takes none are E1409 at them; a
+    // parameter's name is a constant's (E0206) and under the shadowing ban (E0201).
+    const program_case_t PROGRAMS[] = {
+        _one("a generic function", "largest :: function[T: ordered](first T, second T) T {\n    return if first > second then first else second\n}\n\nmain :: function() int {\n    return largest(2, 3)\n}\n", ""),
+        _one("a constraint that is no constraint", "pick :: function[T: int](value T) T {\n    return value\n}\n\nmain :: function() int {\n    return 0\n}\n", "E1408 main.pyco:1 `int`\n  note a constraint is one of the seven built-in ones (`comparable`, `ordered`, `numeric`, `integer`, `hashable`, `defaulted`, `printable`) or an interface\n"),
+        _one("a constraint named twice", "pick :: function[T: ordered + ordered](value T) T {\n    return value\n}\n\nmain :: function() int {\n    return 0\n}\n", "E1408 main.pyco:1 `ordered`\n  note the type parameter names it twice\n"),
+        _one("two interfaces whose members disagree",
+             "sized :: interface {\n    size :: function() int,\n}\n\nmeasured :: interface {\n    size :: function() float,\n}\n\npick :: function[T: sized + measured](value T) T {\n    return value\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E1408 main.pyco:9 `measured`\n  note two of the type parameter's interfaces have a member of one name with different signatures, so a call of it would have no one meaning\n"),
+        _one("an alias with type parameters", "pair[T] :: [2]T\n\nmain :: function() int {\n    return 0\n}\n", "E1409 main.pyco:1 `[T]`\n  note a function, a struct and an enum take type parameters; an alias, a function type, a distinct type, an interface and a constant do not in this version\n"),
+        _one("a function type with type parameters", "mapper :: function[T](T) T\n\nmain :: function() int {\n    return 0\n}\n", "E1409 main.pyco:1 `[T]`\n  note a function, a struct and an enum take type parameters; an alias, a function type, a distinct type, an interface and a constant do not in this version\n"),
+        _one("a distinct type with type parameters", "meters[T] :: distinct T\n\nmain :: function() int {\n    return 0\n}\n", "E1409 main.pyco:1 `[T]`\n  note a function, a struct and an enum take type parameters; an alias, a function type, a distinct type, an interface and a constant do not in this version\n"),
+        _one("an interface with type parameters", "holder[T] :: interface {\n    get :: function() int,\n}\n\nmain :: function() int {\n    return 0\n}\n", "E1409 main.pyco:1 `[T]`\n  note a function, a struct and an enum take type parameters; an alias, a function type, a distinct type, an interface and a constant do not in this version\n"),
+        _one("a constant with type parameters", "LIMIT[T] :: 3\n\nmain :: function() int {\n    return 0\n}\n", "E1409 main.pyco:1 `[T]`\n  note a function, a struct and an enum take type parameters; an alias, a function type, a distinct type, an interface and a constant do not in this version\n"),
+        _one("a method's own type parameters", "point :: struct { x int }\n\npoint.scaled :: function[T](factor T) int {\n    return this.x\n}\n\nmain :: function() int {\n    return 0\n}\n", "E1409 main.pyco:3 `[T]`\n  note a method takes its type's type parameters, and has none of its own in this version\n"),
+        _one("a type parameter in lower case", "pick :: function[t](value t) t {\n    return value\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0206 main.pyco:1 `t`\n"),
+        _one("a type parameter that shadows", "LIMIT :: 3\n\npick :: function[LIMIT](value LIMIT) LIMIT {\n    return value\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0201 main.pyco:3 `LIMIT`\n  label main.pyco:1 `LIMIT` declared here first\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void a_generic_body_is_checked_against_its_constraints(test::context_t *context)
+{
+    // R2, R7, R15: each operation a body asks of a `T`, and of a type that mentions one, needs the constraint that
+    // gives it, E1404 with its fix otherwise; a conversion has none (R4).
+    const program_case_t PROGRAMS[] = {
+        _one("== without comparable", "same :: function[T](first T, second T) bool {\n    return first == second\n}\n\nmain :: function() int {\n    return 0\n}\n", "E1404 main.pyco:2 `first == second`\n  note `T` needs `comparable`\n"),
+        _one("< without ordered", "less :: function[T: comparable](first T, second T) bool {\n    return first < second\n}\n\nmain :: function() int {\n    return 0\n}\n", "E1404 main.pyco:2 `first < second`\n  note `T` needs `ordered`\n"),
+        _one("+ without numeric", "sum :: function[T: ordered](first T, second T) T {\n    return first + second\n}\n\nmain :: function() int {\n    return 0\n}\n", "E1404 main.pyco:2 `first + second`\n  note `T` needs `numeric`\n"),
+        _one("% without integer", "rest :: function[T: numeric](first T, second T) T {\n    return first % second\n}\n\nmain :: function() int {\n    return 0\n}\n", "E1404 main.pyco:2 `first % second`\n  note `T` needs `integer`\n"),
+        _one("T{} without defaulted", "fresh :: function[T]() T {\n    return T{}\n}\n\nmain :: function() int {\n    return 0\n}\n", "E1404 main.pyco:2 `T{}`\n  note `T` needs `defaulted`\n"),
+        _one("[2]T{} without defaulted", "pair :: function[T](value T) [2]T {\n    return [2]T{}\n}\n\nmain :: function() int {\n    return 0\n}\n", "E1404 main.pyco:2 `[2]T{}`\n  note `T` needs `defaulted`\n"),
+        _one("[]T{} needs nothing", "export none_yet :: function[T](value T) []T {\n    items := []T{}\n    items.push(value)\n    return items\n}\n\nmain :: function() int {\n    return 0\n}\n", ""),
+        _one("== of []T without comparable", "same :: function[T](first []T, second []T) bool {\n    return first == second\n}\n\nmain :: function() int {\n    return 0\n}\n", "E1404 main.pyco:2 `first == second`\n  note `T` needs `comparable`\n"),
+        _one("a ?T against none needs nothing", "export absent :: function[T](value ?T) bool {\n    return value == none\n}\n\nmain :: function() int {\n    return 0\n}\n", ""),
+        _one("a map keyed by T without hashable", "count :: function[T](keys []T) int {\n    seen := [T: int]{}\n    return seen.length()\n}\n\nmain :: function() int {\n    return 0\n}\n", "E1404 main.pyco:2 `T`\n  note `T` needs `hashable`\n"),
+        _one("an interpolation without printable", "show :: function[T](value T) string {\n    return \"{value}\"\n}\n\nmain :: function() int {\n    return 0\n}\n", "E1404 main.pyco:2 `value`\n  note `T` needs `printable`\n"),
+        _one("a method without an interface constraint", "area_of :: function[T](value T) int {\n    return value.area()\n}\n\nmain :: function() int {\n    return 0\n}\n", "E1404 main.pyco:2 `area`\n  note a type parameter has the methods of its interface constraints alone, and none of them has this one\n"),
+        _one("a conversion of a T", "widen :: function[T: numeric](value T) int64 {\n    return int64(value)\n}\n\nmain :: function() int {\n    return 0\n}\n", "E1404 main.pyco:2 `int64(value)`\n  note no constraint gives a type parameter a conversion: a value of another type can't be made a `T`, nor a `T` another type's, in this version\n"),
+        _one("a limit without numeric", "most :: function[T: ordered](value T) T {\n    return T.MAXIMUM\n}\n\nmain :: function() int {\n    return 0\n}\n", "E1404 main.pyco:2 `T.MAXIMUM`\n  note `T` needs `numeric`\n"),
+        _one("what each constraint gives",
+             "export shape :: interface {\n    area :: function() int,\n}\n\n"
+             "export all :: function[T: integer + hashable + defaulted + printable, S: shape](first T, second T, item S) int {\n"
+             "    seen := [T: int]{}\n    total := first + second * first / second % second\n    seen[total] = 1\n    text := \"{first}\"\n"
+             "    least := min(first, T.MINIMUM)\n    fresh := T{}\n    held := shape(item)\n"
+             "    return seen.length() + item.area() + held.area() + text.length() + (if least < fresh || first == second then 1 else 0)\n}\n\n"
+             "main :: function() int {\n    return 0\n}\n",
+             ""),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void a_constant_given_to_a_type_parameter_takes_every_type_it_admits(test::context_t *context)
+{
+    // R4: at the generic, an integer constant from 0 to 127 under `numeric` or `integer`, no float constant, a constant
+    // zero divisor E0306 and a constant shift of 8 or more E0307; under no numeric constraint, none (E1404).
+    const program_case_t PROGRAMS[] = {
+        _one("127 fits", "export step :: function[T: numeric](value T) T {\n    return value + 127\n}\n\nmain :: function() int {\n    return 0\n}\n", ""),
+        _one("128 does not", "step :: function[T: numeric](value T) T {\n    return value + 128\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0304 main.pyco:2 `128`\n  note a constant given to a type parameter fits every type it admits, `int8` and `uint8` among them: 0 to 127\n"),
+        _one("a negative constant does not", "step :: function[T: numeric](value T) T {\n    return value + T(0) - 1 + -1\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0304 main.pyco:2 `-1`\n  note a constant given to a type parameter fits every type it admits, `int8` and `uint8` among them: 0 to 127\n"),
+        _one("a float constant does not", "step :: function[T: numeric](value T) T {\n    return value * 1.5\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0305 main.pyco:2 `1.5`\n  note the type parameter admits integer types, so a float constant can't be given to it\n"),
+        _one("a constant zero divisor", "part :: function[T: numeric](value T) T {\n    return value / 0\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0306 main.pyco:2 `0`\n"),
+        _one("a shift of 8", "moved :: function[T: integer](value T) T {\n    return value << 8\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0307 main.pyco:2 `8`\n  note a count given to a type parameter's shift is below the narrowest width `integer` admits, 8\n"),
+        _one("a shift of 7", "export moved :: function[T: integer](value T) T {\n    return value << 7\n}\n\nmain :: function() int {\n    return 0\n}\n", ""),
+        _one("no numeric constraint", "step :: function[T: ordered](value T) bool {\n    return value == 3\n}\n\nmain :: function() int {\n    return 0\n}\n", "E1404 main.pyco:2 `3`\n  note `T` needs `numeric`\n"),
+        _one("T(7) is the giving", "seven :: function[T: numeric]() T {\n    return T(7)\n}\n\nmain :: function() int {\n    return seven[int]()\n}\n", ""),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void type_arguments_are_inferred_or_written(test::context_t *context)
+{
+    // R5: exactly from the arguments, an untyped constant by its kind's default; E1401 where nothing gives one, E1402
+    // where two give two, E1403 where an argument does not meet a constraint (R6), all or none written (E1405).
+    const char *LARGEST = "largest :: function[T: ordered](first T, second T) T {\n    return if first > second then first else second\n}\n\n";
+    char inferred[512];
+    char disagree[512];
+    char unmet[512];
+    char written[512];
+    char too_many[512];
+    snprintf(inferred, sizeof inferred, "%smain :: function() int {\n    small := int8(3)\n    return int(largest(small, 4)) + largest(1, 2)\n}\n", LARGEST);
+    snprintf(disagree, sizeof disagree, "%smain :: function() int {\n    count := 3\n    ratio := 2.5\n    return largest(count, ratio)\n}\n", LARGEST);
+    snprintf(unmet, sizeof unmet, "%spoint :: struct { x int }\n\nmain :: function() int {\n    return largest(point{}, point{}).x\n}\n", LARGEST);
+    snprintf(written, sizeof written, "%smain :: function() int {\n    return int(largest[int64](1, 2))\n}\n", LARGEST);
+    snprintf(too_many, sizeof too_many, "%smain :: function() int {\n    return largest[int, int](1, 2)\n}\n", LARGEST);
+    const program_case_t PROGRAMS[] = {
+        _one("inferred", inferred, ""),
+        _one("two types", disagree, "E1402 main.pyco:8 `ratio`\n  note inferred as `int` before, and as `float` here\n"),
+        _one("a constraint unmet", unmet, "E1403 main.pyco:8 `point{}`\n  note `point` is not `ordered`, which `T` asks for\n"),
+        _one("written", written, ""),
+        _one("too many written", too_many, "E1405 main.pyco:6 `largest[int, int]`\n"),
+        _one("too many written on a value", "largest :: function[T: ordered](first T, second T) T {\n    return if first > second then first else second\n}\n\nmain :: function() int {\n    pick := largest[int, int]\n    return 0\n}\n",
+             "E1405 main.pyco:6 `largest[int, int]`\n"),
+        _one("nothing gives it", "fresh :: function[T: defaulted]() T {\n    return T{}\n}\n\nmain :: function() int {\n    value := fresh()\n    return 0\n}\n", "E1401 main.pyco:6 `fresh()`\n  note no argument's type gives it, so the type arguments are written after the function's name\n"),
+        _one("an instance named as a value", "largest :: function[T: ordered](first T, second T) T {\n    return if first > second then first else second\n}\n\napply :: function(pick function(int, int) int) int {\n    return pick(1, 2)\n}\n\nmain :: function() int {\n    return apply(largest[int])\n}\n", ""),
+        _one("a bare generic as a value", "largest :: function[T: ordered](first T, second T) T {\n    return if first > second then first else second\n}\n\napply :: function(pick function(int, int) int) int {\n    return pick(1, 2)\n}\n\nmain :: function() int {\n    return apply(largest)\n}\n", "E1401 main.pyco:10 `largest`\n  note no argument's type gives it, so the type arguments are written after the function's name\n"),
+        _one("a value's written argument unmet", "largest :: function[T: ordered](first T, second T) T {\n    return if first > second then first else second\n}\n\npoint :: struct { x int }\n\nmain :: function() int {\n    pick := largest[point]\n    return 0\n}\n", "E1403 main.pyco:8 `point`\n  note `point` is not `ordered`, which `T` asks for\n"),
+        _one("a distinct type meets its base's constraints (U1)", "meters :: distinct int\n\nlargest :: function[T: ordered](first T, second T) T {\n    return if first > second then first else second\n}\n\nmain :: function() int {\n    return int(largest(meters(1), meters(2)))\n}\n", ""),
+        _one("an enum is not ordered (U1)", "color :: enum { red, green }\n\nlargest :: function[T: ordered](first T, second T) T {\n    return if first > second then first else second\n}\n\nmain :: function() int {\n    picked := largest(color.red, color.green)\n    return 0\n}\n", "E1403 main.pyco:8 `color.red`\n  note `color` is not `ordered`, which `T` asks for\n"),
+        _one("a function value is no type argument (R6)", "same :: function[T](value T) T {\n    return value\n}\n\none :: function() int {\n    return 1\n}\n\nmain :: function() int {\n    held := same(one)\n    return 0\n}\n", "E1103 main.pyco:10 `one`\n  note a type argument may be stored, and a span or a function value can't be\n"),
+        // AQ449: an inline function is written with its whole signature (12), so it binds as a named function does,
+        // before the argument it shares a parameter with and after it.
+        _one("an inline function binds", "apply :: function[T, U](value T, change function(T) U) U {\n    return change(value)\n}\n\nmain :: function() int {\n    return apply(7, function(value int) string {\n        return \"{value}{value}\"\n    }).length()\n}\n", ""),
+        _one("an inline function binds first", "apply :: function[T, U](change function(T) U, value T) U {\n    return change(value)\n}\n\nmain :: function() int {\n    return apply(function(value int) string {\n        return \"{value}\"\n    }, 7).length()\n}\n", ""),
+        _one("a span is no type argument", "first :: function[T](&items span[T]) int {\n    return items.length()\n}\n\nmain :: function() int {\n    return first([1, 2])\n}\n", ""),
+        _one("a generic calls a generic with its own T",
+             "smaller :: function[T: ordered](first T, second T) T {\n    return if first < second then first else second\n}\n\n"
+             "least :: function[T: numeric](first T, second T) T {\n    return smaller(first, second)\n}\n\nmain :: function() int {\n    return least(3, 4)\n}\n",
+             ""),
+        _one("a generic calls a generic its T does not meet",
+             "smaller :: function[T: ordered](first T, second T) T {\n    return if first < second then first else second\n}\n\n"
+             "least :: function[T: comparable](first T, second T) T {\n    return smaller(first, second)\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E1403 main.pyco:6 `first`\n  note the type parameter given here has no `ordered` constraint, which the call asks for\n"),
+        // AQ450: a type argument that mentions a parameter meets `printable` by the parameter's own `printable`, never
+        // its `comparable`.
+        _one("a []T meets printable by T's",
+             "show :: function[U: printable](value U) string {\n    return \"{value}\"\n}\n\nall :: function[T: printable](values []T) string {\n    return show(values)\n}\n\nmain :: function() int {\n    return all([1, 2]).length()\n}\n", ""),
+        _one("a []T does not meet printable by T's comparable",
+             "show :: function[U: printable](value U) string {\n    return \"{value}\"\n}\n\nall :: function[T: comparable](values []T) string {\n    return show(values)\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E1403 main.pyco:6 `values`\n  note `[]T` is not `printable`, which `U` asks for\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+    // R18: E1401's fix is `manual`, since the compiler cannot know the types it could not infer: its edit writes every
+    // type parameter's name in order after the function's, each a placeholder the author replaces.
+    const program_file_t files[] = {{"main.pyco", "make :: function[K: defaulted, V: defaulted]() int {\n    return 0\n}\n\nmain :: function() int {\n    return make()\n}\n"}};
+    compiled_program_t compiled = {};
+    compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+    core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+    bool right = compiled.checked && diagnostics::count(&compiled.diagnostics) == 1 && diagnostics::diagnostic(&compiled.diagnostics, 0).code == diagnostics::code_t::e1401 && fixed_text(&compiled, 0, &out) &&
+                 same_text(core::view(&out), "manual `write the type arguments`\nmake :: function[K: defaulted, V: defaulted]() int {\n    return 0\n}\n\nmain :: function() int {\n    return make[K, V]()\n}\n");
+    if (!right)
+    {
+        printf("E1401's fix is: %.*s\n", static_cast<int>(out.bytes.count), out.bytes.data);
+    }
+    PYCO_SCRIPT_CHECK(context, right);
+    core::destroy(&out);
+    destroy_program(&compiled);
+}
+
+void an_inline_function_names_its_generics_parameters(test::context_t *context)
+{
+    // AQ458: a type parameter is visible in the whole body (14, R2), an inline function's signature and body among it,
+    // whether the inline function is given to a built-in, to another generic, or returns a `T`; AQ457: a key's result
+    // that is a parameter is ordered under `ordered`, E1404 at `sort_by` else.
+    const program_case_t PROGRAMS[] = {
+        _one("given to a built-in",
+             "arranged :: function[T](values []T) []T {\n    copy := values\n    copy.sort_by(function(_item T) int {\n        return 0\n    })\n    return copy\n}\n\n"
+             "main :: function() int {\n    return arranged([1, 3, 2])[1] + arranged([\"a\"]).length()\n}\n",
+             ""),
+        _one("given to another generic",
+             "each :: function[T](values []T, visit function(T) int) int {\n    total := 0\n    for value in values {\n        total += visit(value)\n    }\n    return total\n}\n\n"
+             "doubled :: function[T: numeric](values []T, weight int) int {\n    return each(values, function(_item T) int {\n        return weight * 2\n    })\n}\n\n"
+             "main :: function() int {\n    return doubled([1.5, 2.5], 3) + doubled([1, 2], 1)\n}\n",
+             ""),
+        _one("returning a T",
+             "apply_first :: function[T](values []T, change function(T) T) T {\n    return change(values[0])\n}\n\n"
+             "shifted :: function[T: numeric](values []T, step T) T {\n    return apply_first(values, function(item T) T {\n        return item + step\n    })\n}\n\n"
+             "main :: function() int {\n    return shifted([1, 2], 5) + int(shifted([1.5], 1.0))\n}\n",
+             ""),
+        _one("a key of an ordered K",
+             "arranged :: function[T, K: ordered](values []T, key function(T) K) []T {\n    copy := values\n    copy.sort_by(key)\n    return copy\n}\n\n"
+             "main :: function() int {\n    return arranged([3, 1], function(value int) int {\n        return value\n    })[0]\n}\n",
+             ""),
+        _one("a key of an unconstrained K",
+             "arranged :: function[T, K](values []T, key function(T) K) []T {\n    copy := values\n    copy.sort_by(key)\n    return copy\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E1404 main.pyco:3 `sort_by`\n  note `K` needs `ordered`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void what_every_admitted_type_takes_by_hand(test::context_t *context)
+{
+    // R21: an operation is a `T`'s only where every type its constraint admits takes it in code written by hand, a
+    // distinct type over each admitted base (U1) and a float under `numeric` among them. A shift's count is a `T` or a
+    // constant from 0 to 7 (AQ459, 16: a distinct integer's count is its own type); a constant pattern needs
+    // `integer`, since a float takes none (R19, AQ454, 07); a specifier is no `T`'s, since a distinct value takes none
+    // (AQ455, 10).
+    const program_case_t PROGRAMS[] = {
+        _one("a shift by a count of its own type", "export moved :: function[T: integer](value T, count T) T {\n    return value << count\n}\n\nmain :: function() int {\n    return 0\n}\n", ""),
+        _one("a shift by a count of int", "moved :: function[T: integer](value T, count int) T {\n    return value << count\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E0301 main.pyco:2 `value << count`\n  label main.pyco:2 `value` this is `T`\n  label main.pyco:2 `count` this is `int`\n"
+             "  note a type parameter's shift takes a count of its own type or a constant from 0 to 7, since a distinct type `integer` admits takes no other (16)\n"),
+        _one("a T as an int's count", "moved :: function[T: integer](value int, count T) int {\n    return value << count\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E0301 main.pyco:2 `value << count`\n  label main.pyco:2 `value` this is `int`\n  label main.pyco:2 `count` this is `T`\n"
+             "  note a type parameter's shift takes a count of its own type or a constant from 0 to 7, since a distinct type `integer` admits takes no other (16)\n"),
+        _one("constant patterns under integer", "export picked :: function[T: integer](value T) int {\n    return match value {\n        0 => 10\n        1 ..= 5 => 20\n        _ => 30\n    }\n}\n\nmain :: function() int {\n    return 0\n}\n", ""),
+        _one("constant patterns without their _", "picked :: function[T: integer](value T) int {\n    return match value {\n        0 => 10\n        1 ..= 5 => 20\n    }\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E0704 main.pyco:2 `match`\n  note missing: `6 ..= 127`, every other value of the type parameter\n"),
+        _one("a constant pattern under numeric", "picked :: function[T: numeric](value T) int {\n    return match value {\n        0 => 10\n        _ => 30\n    }\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E1404 main.pyco:3 `0`\n  note `T` needs `integer`\n"),
+        _one("a constant pattern past 127", "picked :: function[T: integer](value T) int {\n    return match value {\n        200 => 10\n        _ => 30\n    }\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E0304 main.pyco:3 `200`\n  note a constant given to a type parameter fits every type it admits, `int8` and `uint8` among them: 0 to 127\n"),
+        _one("a bool pattern", "picked :: function[T: integer](value T) int {\n    return match value {\n        true => 10\n        _ => 30\n    }\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E0706 main.pyco:3 `true`\n"),
+        _one("a specifier on a T", "show :: function[T: numeric + printable](value T) string {\n    return \"{value:5}\"\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E1404 main.pyco:2 `5`\n  note a format specifier is an integer's or a float's, and a type parameter may be a distinct type, whose value takes none (10, 16)\n"),
+        _one("a specifier on a []T", "show :: function[T: integer + printable](values []T) string {\n    return \"{values:x}\"\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E1404 main.pyco:2 `x`\n  note a format specifier is an integer's or a float's, and a type parameter may be a distinct type, whose value takes none (10, 16)\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void what_an_instance_calls_is_used(test::context_t *context)
+{
+    // AQ448: an instance's call of the argument's method, through an interface constraint, is a use of that method
+    // where the instance is used, so the method is no W0203; one nothing reaches still is.
+    const char *TOTAL = "weighted :: interface {\n    weight :: function() int,\n}\n\ncrate :: struct { mass int }\n\ncrate.weight :: function() int {\n    return this.mass\n}\n\n"
+                        "total_weight :: function[T: weighted](&items []T) int {\n    sum := 0\n    for item in items {\n        sum += item.weight()\n    }\n    return sum\n}\n\n";
+    char used[1024];
+    char unused[1024];
+    snprintf(used, sizeof used, "%smain :: function() int {\n    crates := [crate{ .mass = 2 }]\n    return total_weight(crates)\n}\n", TOTAL);
+    snprintf(unused, sizeof unused, "%sweigh :: function() int {\n    crates := [crate{ .mass = 2 }]\n    return total_weight(crates)\n}\n\nmain :: function() int {\n    return 0\n}\n", TOTAL);
+    const program_case_t PROGRAMS[] = {
+        _one("a method called through a constraint", used, ""),
+        _one("a method called through a constraint from an unused function", unused, "W0203 main.pyco:5 `crate`\nW0203 main.pyco:7 `weight`\nW0203 main.pyco:11 `total_weight`\nW0203 main.pyco:19 `weigh`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void generic_entries_and_faces_are_checked(test::context_t *context)
+{
+    // 20's E2007 at a generic entry (R13); a private interface as an exported generic's constraint is E1709 (R9).
+    const program_case_t PROGRAMS[] = {
+        _one("a generic entry", "main :: function[T]() int {\n    return 1\n}\n", "E2007 main.pyco:1 `main`\n  note the host registered `main :: function()`, with any results, async or not\n"),
+        _one("a private constraint", "shape :: interface {\n    area :: function() int,\n}\n\nexport measure :: function[T: shape](item T) int {\n    return item.area()\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E1709 main.pyco:5 `shape`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+// A chain of `count` generics, each one's body asking for the next at its own `T`, the last asking for none: the
+// instance of `g<n>` is asked for `n + 1` deep.
+static void _chain(char *text, size_t size, uint32_t count)
+{
+    uint32_t at = 0;
+    for (uint32_t index = 0; index < count && at + 256 < size; index++)
+    {
+        if (index + 1 < count)
+        {
+            at += static_cast<uint32_t>(snprintf(text + at, size - at, "g%u :: function[T](values []T) int {\n    return g%u(values)\n}\n\n", index, index + 1));
+        }
+        else
+        {
+            at += static_cast<uint32_t>(snprintf(text + at, size - at, "g%u :: function[T](values []T) int {\n    return values.length()\n}\n\n", index));
+        }
+    }
+    snprintf(text + at, size - at, "main :: function() int {\n    return g0([1])\n}\n");
+}
+
+// A fan of `levels` generics, each one's body asking for the next at its `T` and at `[]T`, so level `n` has 2^n
+// instances; the last asks for none.
+static void _fan(char *text, size_t size, uint32_t levels)
+{
+    uint32_t at = 0;
+    for (uint32_t index = 0; index < levels && at + 256 < size; index++)
+    {
+        if (index + 1 < levels)
+        {
+            at += static_cast<uint32_t>(snprintf(text + at, size - at, "f%u :: function[T](values []T) int {\n    return f%u([values]) + f%u([values.last()])\n}\n\n", index, index + 1, index + 1));
+        }
+        else
+        {
+            at += static_cast<uint32_t>(snprintf(text + at, size - at, "f%u :: function[T](values []T) int {\n    return values.length()\n}\n\n", index));
+        }
+    }
+    snprintf(text + at, size - at, "main :: function() int {\n    return f0([1])\n}\n");
+}
+
+void instances_are_bounded(test::context_t *context)
+{
+    // R12: an instance asked for more than 64 deep is E9923 at the call that asked; a program's instances charged past
+    // 1,048,576 bytes and 256 for each byte of its source are E9924 there. Each at its edge.
+    static char deep_enough[16384];
+    static char too_deep[16384];
+    static char fan_small[4096];
+    static char fan_large[4096];
+    _chain(deep_enough, sizeof deep_enough, 64);
+    _chain(too_deep, sizeof too_deep, 65);
+    _fan(fan_small, sizeof fan_small, 10);
+    _fan(fan_large, sizeof fan_large, 18);
+    const program_case_t PROGRAMS[] = {
+        _one("64 deep", deep_enough, ""),
+        _one("65 deep", too_deep,
+             "E9923 main.pyco:254 `g64(values)`\n  label main.pyco:262 `g0([1])` the chain began at this use\n"
+             "  note `g64[int]` would be 65 deep: each instance asked for by an instance's own code is one deeper than it, and one asked for by code in no instance is at depth 1\n"),
+        _one("a fan within the bound", fan_small, ""),
+        _one("a fan past it", fan_large,
+             "E9924 main.pyco:54 `f14([values.last()])`\n  note the program's 16922 instances are charged their generics' source, and this one passes 1,048,576 bytes and 256 for each byte of the program's source; `f13` has the most, 8192\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+// A generic whose body folds `levels` doublings of a 1,024-byte constant, each fold charged to compile-time
+// evaluation's memory as written (18, R38), called at `instances` types, one or two.
+static void _folding(char *text, size_t size, uint32_t levels, uint32_t instances)
+{
+    uint32_t at = static_cast<uint32_t>(snprintf(text, size, "grow :: function[T](values []T) int {\n    A0 :: \""));
+    for (uint32_t index = 0; index < 1024; index++)
+    {
+        text[at++] = 'x';
+    }
+    at += static_cast<uint32_t>(snprintf(text + at, size - at, "\"\n"));
+    for (uint32_t level = 1; level <= levels; level++)
+    {
+        at += static_cast<uint32_t>(snprintf(text + at, size - at, "    A%u :: A%u + A%u\n", level, level - 1, level - 1));
+    }
+    at += static_cast<uint32_t>(snprintf(text + at, size - at, "    return A%u.length() + values.length()\n}\n\nmain :: function() int {\n    return grow([1])", levels));
+    const char *const OTHERS[] = {" + grow([true])"};
+    for (uint32_t index = 1; index < instances; index++)
+    {
+        at += static_cast<uint32_t>(snprintf(text + at, size - at, "%s", OTHERS[index - 1]));
+    }
+    snprintf(text + at, size - at, "\n}\n");
+}
+
+void a_limit_an_instance_passes_is_reported_at_its_call(test::context_t *context)
+{
+    // AQ453 (R4): a limit of the language that an instance's arguments alone pass is reported to the user at the call
+    // that asked for the instance, its note naming the instance and what passed, never left in the instance's hidden
+    // reports: E9918 and E9915 at a written `?T` and `[N]T`, and E9903 where the instance's folds, charged as its
+    // generic's are, pass compile-time evaluation's memory. Each beside its control under the limit.
+    const char *WRAP = "wrap :: function[T](value T) ?T {\n    return value\n}\n\n";
+    char deep_enough[1024];
+    char too_deep[1024];
+    char marks[64] = {};
+    for (uint32_t index = 0; index < 31; index++)
+    {
+        marks[index] = '?';
+    }
+    snprintf(deep_enough, sizeof deep_enough, "%smain :: function() int {\n    held := %sint{}\n    more := wrap(held)\n    return if more == none then 1 else 0\n}\n", WRAP, marks);
+    marks[31] = '?';
+    snprintf(too_deep, sizeof too_deep, "%smain :: function() int {\n    held := %sint{}\n    more := wrap(held)\n    return if more == none then 1 else 0\n}\n", WRAP, marks);
+#define PYCO_SCRIPT_MANY(count) "big :: struct { cells [1000000]int }\n\nmany :: function[T: defaulted](count int) int {\n    items := [" count "]T{}\n    return count + items.length()\n}\n\nmain :: function() int {\n    return many[big](0)\n}\n"
+    const char *small_enough = PYCO_SCRIPT_MANY("500");
+    const char *too_large = PYCO_SCRIPT_MANY("600");
+#undef PYCO_SCRIPT_MANY
+    static char folds_once[8192];
+    static char folds_twice[8192];
+    _folding(folds_once, sizeof folds_once, 12, 1);
+    _folding(folds_twice, sizeof folds_twice, 12, 2);
+    char deep_listing[512];
+    snprintf(deep_listing, sizeof deep_listing, "E9918 main.pyco:7 `wrap(held)`\n  note in its instance `wrap[%sint]`, `?%sint` nests more than 64 deep\n", marks, marks);
+    const program_case_t PROGRAMS[] = {
+        _one("?T 64 deep", deep_enough, ""),
+        _one("?T 66 deep", too_deep, deep_listing),
+        _one("[500]T under 2^31 bytes", small_enough, ""),
+        _one("[600]T at 2^31 bytes", too_large, "E9915 main.pyco:9 `many[big](0)`\n  note in its instance `many[big]`, `[600]big` reaches 2^31 bytes\n"),
+        _one("folds of the generic and one instance", folds_once, ""),
+        _one("folds of the generic and two instances", folds_twice, "E9903 main.pyco:19 `grow([true])`\n  note in its instance `grow[bool]`, a constant's computation passes compile-time evaluation's memory limit\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void an_instance_never_reports(test::context_t *context)
+{
+    // R3: a report while an instance is checked is never shown and ends the compile `faulted`; the plant makes the
+    // first instance's check report once.
+    static const program_file_t FILES[] = {{"main.pyco", "pick :: function[T](value T) T {\n    return value\n}\n\nmain :: function() int {\n    return pick(3)\n}\n"}};
+    compiled_program_t compiled = {};
+    compile_program(context->allocator, context->allocator, FILES, 1, "main", &compiled);
+    PYCO_SCRIPT_CHECK(context, compiled.checked && compiled.model.status == semantic::status_t::compiled);
+    destroy_program(&compiled);
+    compiled_program_t planted = {};
+    compile_planted(context->allocator, FILES, 1, "main", &planted);
+    PYCO_SCRIPT_CHECK(context, planted.checked && planted.model.status == semantic::status_t::faulted && diagnostics::count(&planted.diagnostics) == 0);
+    destroy_program(&planted);
+}

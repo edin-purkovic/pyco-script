@@ -105,41 +105,62 @@ namespace pyco_script
 
         // ---- the model ----------------------------------------------------------------------------------------------
 
+        // The table `file` names: a file's own, or past the files an instance's (plans/006-abstraction 03 R3), and the
+        // node's place in it; a node outside an instance's is its file's, at its own place.
+        static const file_model_t &_table(const model_t *model, uint32_t file, uint32_t node, uint32_t *place)
+        {
+            const file_model_t &table = file < model->files.count ? core::at(&model->files, file) : core::at(&model->instance_tables, file - model->files.count);
+            if (node >= table.first_node && node - table.first_node < table.symbols.count)
+            {
+                *place = node - table.first_node;
+                return table;
+            }
+            *place = node;
+            return core::at(&model->files, table.file);
+        }
+
         symbol_t symbol_of(const model_t *model, uint32_t file, uint32_t node)
         {
-            return core::at(&core::at(&model->files, file).symbols, node);
+            uint32_t place = 0;
+            return core::at(&_table(model, file, node, &place).symbols, place);
         }
 
         type_t type_of(const model_t *model, uint32_t file, uint32_t node)
         {
-            return core::at(&core::at(&model->files, file).types, node);
+            uint32_t place = 0;
+            return core::at(&_table(model, file, node, &place).types, place);
         }
 
         value_t value_of(const model_t *model, uint32_t file, uint32_t node)
         {
-            return core::at(&core::at(&model->files, file).values, node);
+            uint32_t place = 0;
+            return core::at(&_table(model, file, node, &place).values, place);
         }
 
         resolution_t resolution_of(const model_t *model, uint32_t file, uint32_t node)
         {
-            return core::at(&core::at(&model->files, file).resolutions, node);
+            uint32_t place = 0;
+            return core::at(&_table(model, file, node, &place).resolutions, place);
         }
 
         value_t prefix_of(const model_t *model, uint32_t file, uint32_t node)
         {
-            const value_t *found = core::find(&core::at(&model->files, file).prefixes, node);
+            uint32_t place = 0;
+            const value_t *found = core::find(&_table(model, file, node, &place).prefixes, node);
             return found ? *found : value_t{0};
         }
 
         type_t wrapped_of(const model_t *model, uint32_t file, uint32_t node)
         {
-            const type_t *found = core::find(&core::at(&model->files, file).wraps, node);
+            uint32_t place = 0;
+            const type_t *found = core::find(&_table(model, file, node, &place).wraps, node);
             return found ? *found : TYPE_NONE;
         }
 
         converted_t converted_of(const model_t *model, uint32_t file, uint32_t node)
         {
-            const converted_t *found = core::find(&core::at(&model->files, file).conversions, node);
+            uint32_t place = 0;
+            const converted_t *found = core::find(&_table(model, file, node, &place).conversions, node);
             return found ? *found : converted_t{.type = TYPE_NONE, .value = {0}, .interface = TYPE_NONE};
         }
 
@@ -195,10 +216,11 @@ namespace pyco_script
             core::destroy(&model->built_in_values);
             core::destroy(&model->conversions);
             core::destroy(&model->conversion_methods);
+            core::destroy(&model->constraint_interfaces);
             core::destroy(&model->string_bytes);
-            for (uint32_t file = 0; file < model->files.count; file++)
+            for (uint32_t table = 0; table < model->files.count + model->instance_tables.count; table++)
             {
-                file_model_t &side = core::at(&model->files, file);
+                file_model_t &side = table < model->files.count ? core::at(&model->files, table) : core::at(&model->instance_tables, table - model->files.count);
                 core::destroy(&side.symbols);
                 core::destroy(&side.types);
                 core::destroy(&side.values);
@@ -208,6 +230,8 @@ namespace pyco_script
                 core::destroy(&side.conversions);
             }
             core::destroy(&model->files);
+            core::destroy(&model->instance_tables);
+            core::destroy(&model->instance_names);
         }
     } // namespace semantic
 } // namespace pyco_script

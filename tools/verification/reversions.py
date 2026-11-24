@@ -1304,7 +1304,7 @@ def has_growth(name, preset="debug"):
     full = listed()
     return not full or len(full) != len(listed("--without-growth"))
 
-ROWS_FILE = os.path.join(HERE, "rows", "rows_006_02_2.py")
+ROWS_FILE = os.path.join(HERE, "rows", "rows_006_03_1.py")
 FUZZ_ITERATIONS = 50000
 
 # Some carried rows files read a tree file as they define their rows (07-1's IV, 09-1's sites): they read it by its
@@ -1802,7 +1802,10 @@ def main():
         return
     # The fuzz column (R23), on 3 workers; a stopped one resumed from its workers' entries (AQ222).
     fuzz_stopped, fuzz_left = _stopped_results("fuzz", "fuzz", _row_keys(fuzz_column_row)) if resume and not nofuzz else ([], None)
-    fuzz_whole = nofuzz or (resume and not fuzz_left)
+    # A column with no rows runs no base (006-02-2d's time account: the fuzz column waited 8 min 24 s for a slot, then
+    # built and ran its base 8 min, for none).
+    fuzz_empty = not nofuzz and not _row_keys(fuzz_column_row)
+    fuzz_whole = nofuzz or fuzz_empty or (resume and not fuzz_left)
     columns = []
     give_slot()
     for k in range(0 if fuzz_whole else WORKERS):
@@ -1816,12 +1819,13 @@ def main():
         raise
     column_records = fuzz_stopped + ([] if fuzz_whole else _read_results("fuzz", WORKERS, "the fuzz column"))
     column = {record["key"]: record["result"] for record in column_records}
-    say("the fuzz column carries: its spec binary is unchanged since its last run" if nofuzz else f"the fuzz column ended: {len(column)} rows, {sum(1 for result in column.values() if caught(result))} caught; {_waste(column_records)}")
+    say("the fuzz column carries: its spec binary is unchanged since its last run" if nofuzz else "the fuzz column has no rows, so it runs no base" if fuzz_empty else f"the fuzz column ended: {len(column)} rows, {sum(1 for result in column.values() if caught(result))} caught; {_waste(column_records)}")
     if not nofuzz:
         unrun("the fuzz column", _row_keys(fuzz_column_row), column)
     # The generator's column (10 R11), on 3 workers; a stopped one resumed from its workers' entries (AQ222).
     generator_stopped, generator_left = _stopped_results("generator", "generator", _row_keys(generator_column_row)) if resume and not nogenerator else ([], None)
-    generator_whole = nogenerator or (resume and not generator_left)
+    generator_empty = not nogenerator and not _row_keys(generator_column_row)
+    generator_whole = nogenerator or generator_empty or (resume and not generator_left)
     generators = []
     give_slot()
     for k in range(0 if generator_whole else WORKERS):
@@ -1835,7 +1839,7 @@ def main():
         raise
     generator_records = generator_stopped + ([] if generator_whole else _read_results("generator", WORKERS, "the generator's column"))
     generator_column = {record["key"]: record["result"] for record in generator_records}
-    say("the generator's column carries" if nogenerator else f"the generator's column ended: {len(generator_column)} rows, {sum(1 for result in generator_column.values() if caught(result))} caught; {_waste(generator_records)}")
+    say("the generator's column carries" if nogenerator else "the generator's column has no rows, so it runs no base" if generator_empty else f"the generator's column ended: {len(generator_column)} rows, {sum(1 for result in generator_column.values() if caught(result))} caught; {_waste(generator_records)}")
     if not nogenerator:
         unrun("the generator's column", _row_keys(generator_column_row), generator_column)
     # Pass 2, one row at a time: every cost row, and every row pass 1 ran and did not catch.

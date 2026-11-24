@@ -169,6 +169,18 @@ void interface_programs_compile_with_their_conversions(pyco_script::test::contex
 void satisfaction_is_checked_where_a_value_converts(pyco_script::test::context_t *context);
 void member_calls_are_checked_as_method_calls(pyco_script::test::context_t *context);
 void a_type_holding_an_interface_has_no_default(pyco_script::test::context_t *context);
+// generic_tests.cpp (14, plans/006-abstraction 03-1)
+void generic_definitions_are_collected(pyco_script::test::context_t *context);
+void a_generic_body_is_checked_against_its_constraints(pyco_script::test::context_t *context);
+void a_constant_given_to_a_type_parameter_takes_every_type_it_admits(pyco_script::test::context_t *context);
+void type_arguments_are_inferred_or_written(pyco_script::test::context_t *context);
+void an_inline_function_names_its_generics_parameters(pyco_script::test::context_t *context);
+void what_every_admitted_type_takes_by_hand(pyco_script::test::context_t *context);
+void what_an_instance_calls_is_used(pyco_script::test::context_t *context);
+void generic_entries_and_faces_are_checked(pyco_script::test::context_t *context);
+void instances_are_bounded(pyco_script::test::context_t *context);
+void a_limit_an_instance_passes_is_reported_at_its_call(pyco_script::test::context_t *context);
+void an_instance_never_reports(pyco_script::test::context_t *context);
 void a_value_holding_an_interface_has_no_equality_or_text(pyco_script::test::context_t *context);
 void distinct_interfaces_and_written_conversions_convert_by_their_rules(pyco_script::test::context_t *context);
 void an_interface_value_is_laid_out_as_two_words(pyco_script::test::context_t *context);
@@ -206,3 +218,5 @@ void an_interface_past_its_limits_is_e9922(pyco_script::test::context_t *context
 void match_arms_scale_linearly(pyco_script::test::context_t *context);
 void methods_scale_linearly(pyco_script::test::context_t *context);
 void interface_conversions_scale_linearly(pyco_script::test::context_t *context);
+void generic_instances_scale_linearly(pyco_script::test::context_t *context);
+void instance_chains_scale_linearly(pyco_script::test::context_t *context);

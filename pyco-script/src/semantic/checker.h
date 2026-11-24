@@ -258,6 +258,19 @@ namespace pyco_script
             source::range_t range;
         };
 
+        // An instance (plans/006-abstraction 03 R3, R12): its generic, its function, its arguments' run in
+        // `instance_arguments`, how deep it was asked for, and the use its chain began at, the code in no instance that
+        // asked for the chain's first (E9923's label).
+        struct _instance_t
+        {
+            symbol_t generic;
+            symbol_t function;
+            uint32_t first_argument;
+            uint32_t depth;
+            source::range_t asked; // the call or type that asked for it, where a limit it alone passes is reported (AQ453)
+            source::range_t origin;
+        };
+
         struct _checker_t
         {
             const program_t *program;
@@ -311,6 +324,29 @@ namespace pyco_script
             // Each conversion's pair's place in the model's `conversions`, by its held type and its interface (02 R3).
             core::hash_map_t<uint64_t, uint32_t> conversions;
             core::array_t<symbol_t> misplaced;     // functions defined in a body (E0212), whose bodies wait their turn
+            // While an instance is checked (plans/006-abstraction 03 R3): its generic, whose type parameters a type
+            // names as their arguments, `bound` by each parameter's place from the generic's first; 0 elsewhere.
+            symbol_t binding;
+            core::array_t<type_t> bound;
+            // The constraint a type parameter needs where R20's walk meets one (03 R2): its caller sets it.
+            uint32_t held_needs;
+            // The instances (03 R3), each once a program by its generic and arguments, checked in the order they are
+            // first asked for, from a queue, never inside the body that asked; `instance_table` and `instance_depth`
+            // the one being checked (null and 0 outside one), whose reports go to `instance_reports` in place of the
+            // user's list, `reported`, and end the compile `faulted` (`instance_failed`).
+            core::array_t<_instance_t> instances;
+            core::array_t<type_t> instance_arguments;
+            core::hash_map_t<uint64_t, uint32_t> instance_by_hash; // its hash to the last instance with it, plus 1
+            core::array_t<uint32_t> instance_same_hash;            // each instance's previous with its hash, plus 1
+            uint64_t instance_bytes;                               // E9924's charge so far
+            uint64_t instance_budget;                              // E9924's bound for this program
+            uint32_t instance_depth;
+            source::range_t instance_origin; // the use the one being checked's chain began at
+            uint32_t instance_index;         // the one being checked, in `instances`
+            bool instance_limited;           // it passed a limit of the language, reported at its call (AQ453)
+            file_model_t *instance_table;
+            diagnostics::list_t *reported;
+            bool instance_failed;
             type_t no_results;                     // a call that returns nothing, interned once it is needed
             symbol_t entry;                        // the required entry point's symbol, if the root module has one
             symbol_t owner;                        // the definition whose body or value is being checked, or 0
@@ -376,7 +412,19 @@ namespace pyco_script
             file_model_t *side;
             bool requires_constant;
             _body_t *body;
+            // The generic whose signature or body is being checked, whose type parameters a name finds after the body's
+            // names (14, plans/006-abstraction 03 R2); 0 elsewhere, so a context made for any other declaration sees
+            // none of them.
+            symbol_t generic;
         };
+
+        // A node's place in the table a context records into: its own index in a file's, less the first node of an
+        // instance's (plans/006-abstraction 03 R3), whose nodes are its generic's definition alone.
+        inline uint32_t _place(const _context_t &context, uint32_t node)
+        {
+            PYCO_SCRIPT_ASSERT(node >= context.side->first_node && node - context.side->first_node < context.side->symbols.count, "a node of the table's");
+            return node - context.side->first_node;
+        }
 
         // What checking an expression gives: its type where it stands, and its value when it is constant.
         struct _operand_t
@@ -573,6 +621,15 @@ namespace pyco_script
         [[nodiscard]] bool _append_built_in_method(_checker_t *checker, core::string_builder_t *out, type_t held, resolution_t resolution);
         // Whether a value of `type` has `==`, holding no interface value by any path R20 walks (expressions.cpp).
         bool _has_equality(_checker_t *checker, type_t type);
+        // Whether a value of `type` has a text form (10, plans/006-abstraction 03 R15): R20's walk, as `==`'s, a
+        // parameter it meets asked for `printable` (AQ450).
+        bool _has_text_form(_checker_t *checker, type_t type);
+        // Whether `given`'s visible methods satisfy the interface `target` (13), each member they do not meet a note of
+        // the one diagnostic `code` at `range`: E1301 where a value converts, E1403 where a type argument is given
+        // under an interface constraint (14, plans/006-abstraction 03 R6).
+        bool _satisfies(_checker_t *checker, const _context_t &context, source::range_t range, type_t given, type_t target, diagnostics::code_t code);
+        // Whether a type may be a map's key (09 R3), quietly: the routine E0904 and `hashable` share (03 R6).
+        bool _is_hashable(_checker_t *checker, type_t key);
         // A built-in type's name used: `unsupported` by its feature while the type is checked but not yet built below
         // the checker (the vectors until 005/08's rows, R13); nothing otherwise.
         void _built_in_type_used(_checker_t *checker, const _context_t &context, const symbol_row_t &row, source::range_t range);
@@ -756,6 +813,64 @@ namespace pyco_script
         // A type written in a type's place: a name of a scalar type, E0315 for one that is not, and `unsupported` for
         // the types beyond M3's subset.
         type_t _resolve_type(_checker_t *checker, const _context_t &context, uint32_t node);
+        // A type parameter's type where it is named: its argument while its generic's instance is checked, else its own
+        // parameter type (14, plans/006-abstraction 03 R3).
+        type_t _bound_type(const _checker_t *checker, symbol_t parameter);
+        // A function's or a method's `parameters` node, after its name (a method's after its type's too) and, for a
+        // generic, after its type parameters (14).
+        uint32_t _parameters_node(_checker_t *checker, const _context_t &context, uint32_t definition, bool method);
+
+        // ---- generics.cpp (14, plans/006-abstraction 03)
+        // ----------------------------------------------------------------
+
+        // E1408 for two interface constraints of one type parameter with a member of one name and different
+        // signatures (03 R6), checked where the generic's body is, once every member's signature is made.
+        void _constraints_agree(_checker_t *checker, symbol_t generic);
+        // E1401 at `range` for a generic's parameter `place`, its fix writing the type arguments after `callee_node`
+        // (14, plans/006-abstraction 03 R5, R17).
+        void _not_inferred(_checker_t *checker, const _context_t &context, symbol_t generic, uint32_t place, uint32_t callee_node, source::range_t range);
+        // A built-in constraint's name by its bit.
+        core::string_view_t constraint_name(uint32_t bit);
+        // Whether a type parameter's built-in constraints give every bit of `needed`.
+        bool _parameter_has(const _checker_t *checker, type_t parameter, uint32_t needed);
+        // E1404 at `range` for a parameter that lacks `needed` (one bit), its note the parameter and the constraint,
+        // its fix adding it (03 R2).
+        void _parameter_lacks(_checker_t *checker, type_t parameter, uint32_t needed, source::range_t range);
+        // The same for a constraint named as written, an interface's name.
+        void _parameter_lacks_named(_checker_t *checker, type_t parameter, core::string_view_t name, source::range_t range);
+        // Whether `interface` is one of a type parameter's interface constraints.
+        bool _parameter_has_interface(const _checker_t *checker, type_t parameter, type_t interface);
+        // True for any type but a parameter; for one, whether it has `needed`, reporting E1404 where it does not.
+        bool _parameter_allows(_checker_t *checker, type_t type, uint32_t needed, source::range_t range);
+        // A type with a generic's parameters replaced by what `bound` binds them to (TYPE_NONE leaves one as it is),
+        // interned (03 R3). False when the allocator refuses.
+        bool _substitute(_checker_t *checker, symbol_t generic, core::view_t<const type_t> bound, type_t type, type_t *out);
+        // How an argument's type met its parameter's (R5): nothing new, a parameter bound now, or one bound before to
+        // another type (E1402's), `*place` naming the parameter.
+        enum class _matched_t : uint8_t
+        {
+            matched,
+            bound,
+            disagrees,
+        };
+        // An argument's type matched against its parameter's, structurally and exactly (14, R5): a parameter binds,
+        // each operand of a shape its own, and nothing converts or wraps.
+        _matched_t _match(_checker_t *checker, symbol_t generic, type_t pattern, type_t actual, type_t *bound, uint32_t count, uint32_t *place);
+        // The instance of `generic` at `arguments` (03 R3, R12): the one the program has, or a new one, its function's
+        // row made and queued to be checked; `asked` the call that asked, through its arguments, or a value's name
+        // through its type arguments. Either way a use of it by the definition being checked, so what the instance
+        // calls is reached from where it is used (W0203, AQ448). False, with nothing made, past E9923's depth or
+        // E9924's bytes (reported to the user's list) or when the allocator refused.
+        bool _instance_of(_checker_t *checker, source::range_t asked, symbol_t generic, core::view_t<const type_t> arguments, symbol_t *instance);
+        // An instance's name as a diagnostic writes it: its generic's, then its arguments in brackets, `grow[[]int]`.
+        bool _append_instance_name(_checker_t *checker, core::string_builder_t *out, symbol_t generic, core::view_t<const type_t> arguments);
+        // A limit of the language passed (E9903, E9915, E9918): at `range`, `argument` the report's. While an instance
+        // is checked, where its arguments alone can pass one, it is reported to the user at the call or type that
+        // asked for the instance, its note naming the instance and `what` passed, once an instance, whose check then
+        // ends quietly, since no limit is a check its generic failed (R4, AQ453).
+        void _limit_passed(_checker_t *checker, diagnostics::code_t code, source::range_t range, core::string_view_t argument, core::string_view_t what);
+        // E1404 with no fix, for an operation no constraint gives; `why` its note.
+        void _no_constraint_allows(_checker_t *checker, source::range_t range, const char *why);
 
         // ---- text_forms.cpp -----------------------------------------------------------------------------------------
 
@@ -793,6 +908,9 @@ namespace pyco_script
             integer,
             string, // each distinct constant a point by its first arm's place, the space past them every other string
             other,
+            // A type parameter's value under `integer` (plans/006-abstraction 03 R19): the constants every admitted
+            // type holds, 0 to 127, each its own point, and 128 every other value, which only `_` covers.
+            parameter,
         };
 
         // What one arm's pattern covers of its subject's ordered space: a closed interval (patterns.cpp).

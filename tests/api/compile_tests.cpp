@@ -204,6 +204,42 @@ void a_methods_receiver_counts_toward_e9910(test::context_t *context)
     destroy(compiler);
 }
 
+// Structs doubling from `s0`, one int64, to `s27`, 2^30 bytes (AQ83's), then a generic holding two values of its `T`
+// live at once, its instance at `s26` and at `s27`, the call of the second on line 38.
+static void _write_instance_frames(char *out, size_t size)
+{
+    int at = snprintf(out, size, "s0 :: struct { a int64 }\n");
+    for (uint32_t index = 1; index < 28; index++)
+    {
+        at += snprintf(out + at, size - static_cast<size_t>(at), "s%u :: struct { a s%u, b s%u }\n", index, index - 1, index - 1);
+    }
+    snprintf(out + at, size - static_cast<size_t>(at),
+             "\nboth :: function[T: defaulted]() int {\n    x := T{}\n    y := T{}\n    return [x, y].length()\n}\n\nmain :: function() int {\n    small := both[s26]()\n    return small + both[s27]()\n}\n");
+}
+
+void a_limit_of_an_instances_function_is_at_its_call(test::context_t *context)
+{
+    // AQ453 (03 R4): a code generator's limit that an instance's function alone passes, E9916 here, two values of 2^30
+    // bytes live at once, is reported at the call that asked for the instance, never at its generic's name, its note
+    // naming the instance; the instance at half the size compiles.
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+    static char text[4096];
+    _write_instance_frames(text, sizeof(text));
+    compiled_t compiled = compiled_t::none;
+    program_t *program = compile_printed(compiler, text, {}, &compiled);
+    bool placed = false;
+    for (uint32_t index = 0; index < diagnostic_count(compiler); index++)
+    {
+        diagnostic_t shown = diagnostic(compiler, index);
+        placed = placed || (same_text(shown.code, "E9916") && shown.position.line == 38 && shown.position.column == 20);
+    }
+    PYCO_SCRIPT_CHECK(context, compiled == compiled_t::failed && program == nullptr && diagnostic_count(compiler) == 1 && placed);
+    PYCO_SCRIPT_CHECK(context, _contains(diagnostics_text(compiler), "in its instance `both[s27]`"));
+    destroy(program);
+    destroy(compiler);
+}
+
 void a_method_is_found_by_no_host(test::context_t *context)
 {
     // R1 and R7 (005/02): a method is never an entry and never a host's to call, by its own name or `type.name`.

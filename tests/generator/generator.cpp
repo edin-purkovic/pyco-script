@@ -5948,41 +5948,33 @@ namespace pyco_script
 
         static void _assert(_state_t *state)
         {
-            _write(state, "assert(");
             _variable_t variable = {};
             if (_has(state, FEATURE_TRAPS) && _chance(state, state->options.trap_per_thousand) && _pick_variable(state, ir::TYPE_INT32, false, &variable))
             {
                 // False whenever it runs, and never a constant: a variable's bits masked to zero are not one.
-                _write(state, "(v_");
+                _write(state, "assert((v_");
                 _write_unsigned(state, variable.number);
                 _write(state, " & 0) == 1");
                 state->program->planted[static_cast<uint32_t>(trap_t::assertion_failed)]++;
             }
             else
             {
-                // What holds for every value: an integer's bits exclusive-or'ed with themselves are zero.
+                // What holds for every value: an integer's bits exclusive-or'ed with themselves are zero. The value is
+                // a local's, written once, so an expression that changes what it reads (a `pop()`, a mutable method's
+                // call) is evaluated once: its text written twice read two values (l0620, seed 2751480363). The local
+                // is in no scope, so no later draw changes.
                 type_t type = _integer_type(state);
-                _write(state, "(");
-                uint32_t first = _here(state);
+                uint32_t number = state->next_name + 1;
+                state->next_name++;
+                _write_name(state, "v_", number);
+                _write(state, " := ");
                 _expression(state, type, 1);
-                uint32_t end = _here(state);
+                _write(state, "\n");
+                _write_indent(state);
+                _write(state, "assert((");
+                _write_name(state, "v_", number);
                 _write(state, " ^ ");
-                // The same text again, so the same value.
-                char copy[2048];
-                uint32_t length = end - first;
-                if (length >= sizeof(copy))
-                {
-                    // Too long to copy: the tautology is spelled outright.
-                    state->kept = state->kept && core::resize(&state->out.bytes, first);
-                    _write(state, "0 ^ 0");
-                    length = 0;
-                }
-                else
-                {
-                    memcpy(copy, state->out.bytes.data + first, length);
-                    copy[length] = '\0';
-                    _write(state, copy);
-                }
+                _write_name(state, "v_", number);
                 _write(state, ") == ");
                 _write(state, _type_name(state, type));
                 _write(state, "(0)");

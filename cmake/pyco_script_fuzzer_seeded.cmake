@@ -14,6 +14,9 @@
 # a branch on an address in the library shows, as the tracking allocator's probe loops did (AQ50): at 10-3-1b's
 # measure, with them instrumented, three processes were not all alike in 10 of 10 runs of each, blocks at 10,000
 # inputs and sources at 1,200 (its 938 seeds first), and alike in 10 of 10 with them not.
+#
+# Each run's wall time is printed in a line of its own, so a question of where the entry's time goes needs no run
+# (006-02-2d: the entry's growth from 466 s to 614 s, which its lines could not split).
 
 if(NOT BINARY OR NOT SPEC)
     message(FATAL_ERROR "pyco_script_fuzzer_seeded.cmake needs -DBINARY and -DSPEC")
@@ -27,7 +30,11 @@ foreach(target planted keyword)
         if(run GREATER 1)
             set(randomized RANDOMIZED)
         endif()
+        string(TIMESTAMP started "%s")
         pyco_script_lldb_run(seeded TIMEOUT 300 ${randomized} COMMAND "${BINARY}" "--calibrate-${target}=32")
+        string(TIMESTAMP ended "%s")
+        math(EXPR elapsed "${ended} - ${started}")
+        message(STATUS "pyco_script fuzzer seeded: the ${target} calibration's run ${run} took ${elapsed} s")
         set(output "${seeded_OUTPUT}")
         set(result "${seeded_RESULT}")
         # The calibration's own lines alone: the debugger adds its own (its carriage returns already removed).
@@ -61,7 +68,11 @@ foreach(target "blocks_fuzzed_by_coverage;10000" "sources_fuzzed_by_coverage;120
         if(run GREATER 1)
             set(randomized RANDOMIZED)
         endif()
+        string(TIMESTAMP started "%s")
         pyco_script_lldb_run(seeded TIMEOUT 600 ${randomized} COMMAND "${SPEC}" ${arguments})
+        string(TIMESTAMP ended "%s")
+        math(EXPR elapsed "${ended} - ${started}")
+        message(STATUS "pyco_script fuzzer seeded: ${case}'s run ${run} took ${elapsed} s")
         set(output "${seeded_OUTPUT}")
         set(result "${seeded_RESULT}")
         string(REGEX MATCH "pyco-script-fuzzer: [^\n]* ended after [^\n]*" line "${output}")

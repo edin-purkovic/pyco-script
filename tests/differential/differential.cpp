@@ -193,7 +193,8 @@ namespace pyco_script
         // its own arrays going to `elements` as they close, then the gathered leaves after them, its leaf their first
         // there above its length (post-order). An optional's (005/04 R5) its payload's leaves, then its presence. An
         // enum's (005/03 R9) its tag, then every case's payload, its tag's case from the union and every other zero.
-        // A fixed array's (005/06 R2) its elements' leaves in order.
+        // A fixed array's (005/06 R2) its elements' leaves in order. An interface slot's (006/02, AQ434) whether it
+        // holds a value, its table's index plus 1, both 0 for a zero slot, then its held value's leaves.
         //
         // One loop over a walk of its own (06 R46: a type that holds an array of itself nests as deep as its data, so
         // no walk over a value recurses). An entry is a record at its bytes and its next field, or an open array and
@@ -349,6 +350,33 @@ namespace pyco_script
                     {
                         kept = core::push(&walk, _leaf_entry_t{.array = nullptr, .record = 0, .field = 0, .at = nullptr, .start = scratch.count, .place = place, .map = header});
                         arrays += kept ? 1 : 0;
+                    }
+                    continue;
+                }
+                if (row.kind == bytecode::record_kind_t::interface)
+                {
+                    // An interface slot (006/02 R2, AQ434), as the evaluator and the IR's interpreter give it:
+                    // whether it holds a value, its table's index plus 1, 0 for a zero slot, then the held value's
+                    // leaves. The block's address is no leaf, nor the table's: its index is found by it.
+                    walk.count--;
+                    bytecode::interface_slot_t slot = {};
+                    if (base != nullptr)
+                    {
+                        memcpy(&slot, base, sizeof(slot));
+                    }
+                    const bytecode::interface_block_t *slot_block = slot.block;
+                    uint32_t table = 0;
+                    for (uint32_t index = 0; slot_block != nullptr && index < bytecode::method_table_count(block); index++)
+                    {
+                        table = bytecode::method_table(block, index).functions.data == slot.table ? index + 1 : table;
+                    }
+                    kept = core::push(into, slot_block == nullptr ? uint64_t{0} : uint64_t{1}) && core::push(into, uint64_t{table});
+                    if (kept && slot_block != nullptr)
+                    {
+                        const uint8_t *value = reinterpret_cast<const uint8_t *>(slot_block) + bytecode::INTERFACE_VALUE_OFFSET;
+                        kept = slot_block->held < bytecode::TYPE_COUNT
+                                   ? core::push(into, _scalar_bits(value, static_cast<bytecode::type_t>(slot_block->held)))
+                                   : core::push(&walk, _leaf_entry_t{.array = nullptr, .record = slot_block->held - bytecode::RECORD_BASE, .field = 0, .at = value, .start = 0, .place = 0, .map = nullptr});
                     }
                     continue;
                 }

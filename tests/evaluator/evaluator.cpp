@@ -53,6 +53,11 @@ namespace pyco_script
             uint64_t base;
             uint64_t offset;
             uint32_t record;
+            // Whether its path from its base passes an optional, and whether its base's own reference is mutable: an
+            // interface slot within an optional of a base the function may write is a `mutable` member's to write
+            // (plans/006-abstraction 02, ruled 2026-11-23 09:06), as the verifier's `_member_writes_within_optional`.
+            bool within;
+            bool base_mutable;
         };
 
         constexpr uint32_t _FIELD_SERIAL = UINT32_MAX; // no frame's: serials count up from 0
@@ -909,9 +914,10 @@ namespace pyco_script
             for (;;)
             {
                 // A string's word is no scalar's, read or written (005/05 R2); nor an array's, a map's or a span's,
-                // whose fields are types, no place in the slot (06 R1, 07 R1, R23; AQ262).
-                bytecode::record_kind_t held_kind = bytecode::record(machine->program, record).kind;
-                if (held_kind == bytecode::record_kind_t::string || held_kind == bytecode::record_kind_t::array || held_kind == bytecode::record_kind_t::map || held_kind == bytecode::record_kind_t::span)
+                // whose fields are types, no place in the slot (06 R1, 07 R1, R23; AQ262); nor a function value's or an
+                // interface value's pair, an interface's fields its members' words (AQ437). By the shape, every shape
+                // named (AQ295).
+                if (!bytecode::record_holds_fields(bytecode::record_shape(bytecode::record(machine->program, record).kind)))
                 {
                     return false;
                 }
@@ -1595,14 +1601,19 @@ namespace pyco_script
                 bytecode::record_t row = bytecode::record(machine->program, held);
                 if (row.kind == bytecode::record_kind_t::interface)
                 {
-                    // An interface slot's block word (006/02 R2, R7): no constant holds one, so none is translated;
-                    // retained, or released.
+                    // An interface slot's block word (006/02 R2, R7): a constant's is zero, an absent optional's
+                    // payload of one (AQ429), which the verifier holds and translation passes over; retained, or
+                    // released.
                     walk_count -= 2;
                     uint64_t word = 0;
                     memcpy(&word, bytes + base, sizeof(word));
-                    if (!_assumed(machine, assumption_t::memory, counting != _counting_t::translate))
+                    if (counting == _counting_t::translate)
                     {
-                        return false;
+                        if (!_assumed(machine, assumption_t::memory, word == 0))
+                        {
+                            return false;
+                        }
+                        continue;
                     }
                     _block_t *block = nullptr;
                     if (!_block_of(machine, word, &block))
@@ -2553,6 +2564,32 @@ namespace pyco_script
                     }
                     continue;
                 }
+                if (bytecode::record(machine->program, held).kind == bytecode::record_kind_t::interface)
+                {
+                    // An interface slot (006/02 R2, AQ434), as the IR's interpreter and the VM's walk give it:
+                    // whether it holds a value, its table's index plus 1, 0 for a zero slot, then the held value's
+                    // leaves. The block's word, an index here and an address in the VM, is no leaf.
+                    walk.count--;
+                    uint64_t words[2] = {};
+                    if (base != nullptr)
+                    {
+                        memcpy(words, base, sizeof(words));
+                    }
+                    _block_t *block = nullptr;
+                    if (!_block_of(machine, words[0], &block))
+                    {
+                        broken = true;
+                        break;
+                    }
+                    kept = core::push(into, block == nullptr ? uint64_t{0} : uint64_t{1}) && core::push(into, block == nullptr ? uint64_t{0} : words[1]);
+                    if (kept && block != nullptr)
+                    {
+                        kept = block->held < bytecode::TYPE_COUNT
+                                   ? core::push(into, _field_bits(block->bytes.data, block->held))
+                                   : core::push(&walk, _leaf_entry_t{.record = block->held - bytecode::RECORD_BASE, .field = 0, .at = block->bytes.data, .array = nullptr, .start = 0, .place = 0, .map = 0});
+                    }
+                    continue;
+                }
                 if (field == types.count && _is_optional(machine, held))
                 {
                     // An optional as the IR holds it: its payload's leaves, then its presence (005/04 R5).
@@ -2697,6 +2734,14 @@ namespace pyco_script
                     covered = base + sizeof(word);
                     machine->walk_count -= 2;
                     continue;
+                }
+                if (!bytecode::record_holds_fields(bytecode::record_shape(kind)))
+                {
+                    // A span's, a function value's or an interface value's slot walked: no constant holds one, the one
+                    // an absent optional's zero payload holds never walked (record_may_be_constant, AQ429, AQ437's
+                    // list), so it is no canonical constant.
+                    *canonical = false;
+                    return true;
                 }
                 if (_is_optional(machine, held) && field < 2)
                 {
@@ -3096,6 +3141,12 @@ namespace pyco_script
                 const uint8_t *base_right = top.right;
                 core::view_t<const uint32_t> types = bytecode::record(machine->program, held).fields;
                 bytecode::record_kind_t kind = bytecode::record(machine->program, held).kind;
+                // No equality reaches an interface value's pair or a function value's (006/02 R20, AQ435): the
+                // verifier's `equatable` keeps them out, so one met is a gap of it.
+                if (!_assumed(machine, assumption_t::memory, kind != bytecode::record_kind_t::interface && kind != bytecode::record_kind_t::function))
+                {
+                    break;
+                }
                 if (kind == bytecode::record_kind_t::map)
                 {
                     // By their lengths, then each key of the left looked up in the right (07 R9), never by their words:
@@ -4391,7 +4442,13 @@ namespace pyco_script
                 }
                 if (present)
                 {
-                    // Replaced in its place: the new value retained, the old released, then the bytes.
+                    // Replaced in its place: the new value retained, the old released, then the bytes. A copy
+                    // compacted, so its position is found again in the block it owns, as a removal's is and as the VM's
+                    // insert finds it (AQ443: the shared block's position, past a dead entry, wrote past the copy's).
+                    if (own != map && !_map_find(machine, own, places[0], &found))
+                    {
+                        return false;
+                    }
                     uint8_t *entry = _entry_of(machine, own, found);
                     if (!_count_part(machine, value, entry + key_size, _counting_t::release))
                     {
@@ -7234,7 +7291,11 @@ namespace pyco_script
                         bool writes_receiver = instruction.opcode == opcode_t::member_call_mutable;
                         uint8_t shadow = shadows[instruction.d];
                         bool constant = static_cast<uint32_t>(registers[instruction.d] >> 32) == _CONSTANT_SERIAL;
-                        bool slot_held = _is_reference(shadow) && !constant && (!writes_receiver || shadow == _MUTABLE) && _resolve(&machine, registers[instruction.d], &interface_slot) &&
+                        // A `mutable` member writes through a mutable reference, or one to an interface slot within an
+                        // optional of a base the function may write (ruled 2026-11-23 09:06).
+                        bool field = static_cast<uint32_t>(registers[instruction.d] >> 32) == _FIELD_SERIAL && static_cast<uint32_t>(registers[instruction.d]) < machine.fields.count;
+                        bool within_writable = field && machine.fields.data[static_cast<uint32_t>(registers[instruction.d])].within && machine.fields.data[static_cast<uint32_t>(registers[instruction.d])].base_mutable;
+                        bool slot_held = _is_reference(shadow) && !constant && (!writes_receiver || shadow == _MUTABLE || within_writable) && _resolve(&machine, registers[instruction.d], &interface_slot) &&
                                          *interface_slot.written != 0 && interface_slot.record < bytecode::record_count(program) &&
                                          bytecode::record(program, interface_slot.record).kind == bytecode::record_kind_t::interface;
                         core::view_t<const uint32_t> members = slot_held ? bytecode::record(program, interface_slot.record).fields : core::view_t<const uint32_t>{};
@@ -8214,12 +8275,17 @@ namespace pyco_script
                     }
                     uint64_t base = registers[instruction.b];
                     uint64_t from = 0;
+                    bool outer = false;
+                    bool base_mutable = shadows[instruction.b] == _MUTABLE;
                     if (static_cast<uint32_t>(base >> 32) == _FIELD_SERIAL)
                     {
-                        from = machine.fields.data[static_cast<uint32_t>(base)].offset;
-                        base = machine.fields.data[static_cast<uint32_t>(base)].base;
+                        const _field_t &held = machine.fields.data[static_cast<uint32_t>(base)];
+                        from = held.offset;
+                        outer = held.within;
+                        base_mutable = held.base_mutable;
+                        base = held.base;
                     }
-                    if (!core::push(&machine.fields, _field_t{.base = base, .offset = from + instruction.word, .record = found}))
+                    if (!core::push(&machine.fields, _field_t{.base = base, .offset = from + instruction.word, .record = found, .within = within || outer, .base_mutable = base_mutable}))
                     {
                         ran = ran_t::refused;
                         break;

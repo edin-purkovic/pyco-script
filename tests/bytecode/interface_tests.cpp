@@ -117,13 +117,18 @@ namespace
         bytecode::trap_t trap;
         uint32_t function = 0;                        // the function whose row `row` is, main's by default
         const instruction_t *function_code = nullptr; // that function's code, when it is not main's
+        core::view_t<const bytecode::slot_t> slots = {}; // main's slots, MAIN_SLOTS's when none are given
+        uint32_t memory_size = 40;                        // main's memory, and its counted run
+        uint32_t counted_first = 1;
+        uint32_t counted_count = 2;
     };
 
     bool _held(test::context_t *context, const _case_t &held)
     {
         const hand_function_t functions[] = {
             {.name = "main", .parameters = {}, .results = {ONE_INT, 1}, .write_back_count = 0, .frame_size = held.frame, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
-             .code = {held.code, held.count}, .name_range = {}, .modes = {}, .slots = {MAIN_SLOTS, 3}, .memory_size = 40, .counted_first = 1, .counted_count = 2},
+             .code = {held.code, held.count}, .name_range = {}, .modes = {}, .slots = held.slots.count > 0 ? held.slots : core::view_t<const bytecode::slot_t>{MAIN_SLOTS, 3},
+             .memory_size = held.memory_size, .counted_first = held.counted_first, .counted_count = held.counted_count},
             _callee("sum", {ONE_ADDRESS, 1}, {READ, 1}, {ONE_INT, 1}, 4, SUM, 4, {POINT_RECEIVER, 1}),
             _callee("grow", {ADDRESS_AND_INT, 2}, {MUTABLE_AND_VALUE, 2}, {}, 3, GROW, 4, {POINT_RECEIVER, 1}),
             _callee("sum_wrapped", {ONE_ADDRESS, 1}, {READ, 1}, {ONE_INT, 1}, 2, SUM_WRAPPED, 2, {WRAPPER_RECEIVER, 1}),
@@ -151,7 +156,8 @@ namespace
         const bytecode::verify_options_t audited = {.audit_pins = true};
         bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection, audited);
         // A table's or a record's rule is the block's, at no function.
-        bool whole = held.rule == bytecode::rule_t::method_table || held.rule == bytecode::rule_t::method_table_function || held.rule == bytecode::rule_t::record_member;
+        bool whole = held.rule == bytecode::rule_t::method_table || held.rule == bytecode::rule_t::method_table_function || held.rule == bytecode::rule_t::record_member ||
+                     held.rule == bytecode::rule_t::memory_constant;
         bool kept = held.accepted ? verified == bytecode::verified_t::accepted
                                   : verified == bytecode::verified_t::rejected && rejection.rule == held.rule && (whole || (rejection.function == held.function && rejection.offset == offset));
         if (!kept)
@@ -251,6 +257,87 @@ namespace
                                                 _row(opcode_t::call, 2, 1, 0, 0, 6),
                                                 _row(opcode_t::load_immediate, 3, INT32, 0, 0, 0),
                                                 _row(opcode_t::return_values, 3, 1, 0, 0, 0)};
+    // AQ435's records past the three: 3 a struct holding the interface, 4 an array of it, 5 a fixed array of two of it.
+    const uint32_t HOLDER_FIELDS[] = {bytecode::RECORD_BASE + 1};
+    const uint32_t ELEMENT_FIELDS[] = {bytecode::RECORD_BASE + 1};
+    const hand_record_t HOLDING_RECORDS[] = {{{POINT_FIELDS, 2}}, {{MEMBERS, 2}, bytecode::record_kind_t::interface, 0}, {{WRAPPER_FIELDS, 1}},
+                                             {{HOLDER_FIELDS, 1}}, {{ELEMENT_FIELDS, 1}, bytecode::record_kind_t::array, 0}, {{ELEMENT_FIELDS, 1}, bytecode::record_kind_t::fixed, 2}};
+    const hand_memory_t HOLDING = {.records = {HOLDING_RECORDS, 6}, .constants = {}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {}, .maps = {}, .signatures = {SIGNATURES, 2}, .method_tables = {TABLES, 2}};
+    // s1 made and copied into s2, then the two compared as `record`'s, an equality that would walk an interface's
+    // pair (AQ435): `record_index` at the comparison, row 10.
+#define COMPARED(opcode, record)                                                                                                              \
+    {POINT_MADE, _row(opcode_t::address_of, 2, 0, 0, 0, 8), _row(opcode_t::interface_make, 2, 0, 0, 0, 0), _row(opcode_t::address_of, 3, 0, 0, 0, 24), \
+     _row(opcode_t::copy, 3, 2, 0, 0, 1 << 8), _row(opcode, 4, 2, 3, 0, (record) << 8), _row(opcode_t::load_immediate, 4, INT32, 0, 0, 1), _row(opcode_t::return_values, 4, 1, 0, 0, 0)}
+    const instruction_t INTERFACES_EQUAL[] = COMPARED(opcode_t::equal_records, 1);
+    const instruction_t INTERFACES_UNEQUAL[] = COMPARED(opcode_t::not_equal_records, 1);
+    const instruction_t HOLDERS_EQUAL[] = COMPARED(opcode_t::equal_records, 3);
+    const instruction_t ARRAYS_EQUAL[] = COMPARED(opcode_t::equal_records, 4);
+#undef COMPARED
+    // main's slots for a fixed array of two interface values: s0 the point at 0, s1 the fixed array at 8, s2 an
+    // interface value at 40; then whether s1 holds s2, a `contains` of elements with no `==` (AQ435):
+    // `reference_record` at row 2.
+    const bytecode::slot_t FIXED_SLOTS[] = {{slot_kind_t::memory, 0, 0}, {slot_kind_t::memory, 5, 8}, {slot_kind_t::memory, 1, 40}};
+    const instruction_t FIXED_HOLDS[] = {_row(opcode_t::address_of, 2, 0, 0, 0, 8), _row(opcode_t::address_of, 3, 0, 0, 0, 40), _row(opcode_t::fixed_contains, 4, 2, 3, 0, 5 << 8),
+                                         _row(opcode_t::load_immediate, 4, INT32, 0, 0, 1), _row(opcode_t::return_values, 4, 1, 0, 0, 0)};
+
+    // AQ429: a struct constant of `?shape` (record 7, its payload record 6 a struct of the interface alone): absent,
+    // its 24 bytes zero, its slot a zero one, which no walk reads; present, its presence 1 and its slot still zero, a
+    // pair the constant's walk would reach, which no constant may hold (`memory_constant`).
+    const uint32_t PAYLOAD_FIELDS[] = {bytecode::RECORD_BASE + 1};
+    const uint32_t OPTIONAL_FIELDS[] = {bytecode::RECORD_BASE + 6};
+    const hand_record_t OPTIONAL_RECORDS[] = {{{POINT_FIELDS, 2}}, {{MEMBERS, 2}, bytecode::record_kind_t::interface, 0}, {{WRAPPER_FIELDS, 1}}, {{HOLDER_FIELDS, 1}},
+                                              {{ELEMENT_FIELDS, 1}, bytecode::record_kind_t::array, 0}, {{ELEMENT_FIELDS, 1}, bytecode::record_kind_t::fixed, 2},
+                                              {{PAYLOAD_FIELDS, 1}}, {{OPTIONAL_FIELDS, 1}, bytecode::record_kind_t::optional, 0}};
+    const uint8_t ABSENT_BYTES[24] = {};
+    const uint8_t PRESENT_BYTES[24] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    const hand_constant_t ABSENT_CONSTANTS[] = {{.record = 7, .bytes = {ABSENT_BYTES, 24}, .references = {}}};
+    const hand_constant_t PRESENT_CONSTANTS[] = {{.record = 7, .bytes = {PRESENT_BYTES, 24}, .references = {}}};
+    const hand_memory_t ABSENT_CONSTANT = {.records = {OPTIONAL_RECORDS, 8}, .constants = {ABSENT_CONSTANTS, 1}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {}, .maps = {},
+                                           .signatures = {SIGNATURES, 2}, .method_tables = {TABLES, 2}};
+    const hand_memory_t PRESENT_CONSTANT = {.records = {OPTIONAL_RECORDS, 8}, .constants = {PRESENT_CONSTANTS, 1}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {}, .maps = {},
+                                            .signatures = {SIGNATURES, 2}, .method_tables = {TABLES, 2}};
+
+    // AQ440: an array of interface values at s1 (record 4), its element 0 bound read-only and given to `grow`, a
+    // `mutable` member: the element's target is rooted past the frame's slots (as a constant's is), which the check for
+    // a write within an optional read as a slot's index. `call_member` at the call, row 4.
+    const bytecode::slot_t ARRAY_SLOTS[] = {{slot_kind_t::memory, 0, 0}, {slot_kind_t::memory, 4, 8}};
+    const instruction_t ELEMENT_GROWN[] = {_row(opcode_t::address_of, 2, 0, 0, 0, 8),        _row(opcode_t::load_immediate, 3, INT32, 0, 0, 0),
+                                           _row(opcode_t::array_element, 4, 2, 3, 0, 1 << 8),   _row(opcode_t::load_immediate, 6, INT32, 0, 0, 10),
+                                           _row(opcode_t::member_call_mutable, 5, 2, 0, 4, _member(1, 1)), _row(opcode_t::load_immediate, 7, INT32, 0, 0, 1),
+                                           _row(opcode_t::return_values, 7, 1, 0, 0, 0)};
+
+    // AQ437: an interface's fields are its members' words, all at offset 0, so a field search that took them for types
+    // read the last member's word as the type there. Its records: 0 the point, 1 an interface whose members' words are
+    // MEMBER_WORDS's, no table naming it.
+    const uint32_t MEMBER_WORDS[][2] = {{1, 0}, {1, 4}, {0, 11}, {0, 1 | bytecode::MEMBER_MUTABLE}};
+#define WORDS_MEMORY(k)                                                                                                                                  \
+    const hand_record_t WORD_RECORDS_##k[] = {{{POINT_FIELDS, 2}}, {{MEMBER_WORDS[k], 2}, bytecode::record_kind_t::interface, 0}, {{WRAPPER_FIELDS, 1}}}; \
+    const hand_memory_t WORDS_##k = {.records = {WORD_RECORDS_##k, 3}, .constants = {}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {}, .maps = {}, .signatures = {SIGNATURES_PAST_11, 12}, .method_tables = {}};
+    // Twelve signatures, the block's one each, so a member word up to 11 names one: the first two SIGNATURES's, then
+    // `function(int32, ...)` of 2 to 11 int32 parameters.
+    const type_t INTS[11] = {type_t::int32, type_t::int32, type_t::int32, type_t::int32, type_t::int32, type_t::int32, type_t::int32, type_t::int32, type_t::int32, type_t::int32, type_t::int32};
+    const bytecode::parameter_mode_t VALUES[11] = {};
+#define TAKING(n) {.parameters = {INTS, n}, .modes = {VALUES, n}, .results = {}, .write_back_count = 0, .slots = {}}
+    const bytecode::signature_t SIGNATURES_PAST_11[] = {SIGNATURES[0], SIGNATURES[1], TAKING(2), TAKING(3), TAKING(4), TAKING(5), TAKING(6), TAKING(7), TAKING(8), TAKING(9), TAKING(10), TAKING(11)};
+#undef TAKING
+    WORDS_MEMORY(0)
+    WORDS_MEMORY(1)
+    WORDS_MEMORY(2)
+    WORDS_MEMORY(3)
+#undef WORDS_MEMORY
+    const hand_memory_t *const WORDS[] = {&WORDS_0, &WORDS_1, &WORDS_2, &WORDS_3};
+    // Each a row of a scalar into or out of s1's words, through its reference (rows 0 and 1) or by the frame's offset,
+    // and a field reference into it: each `reference_record` (or `frame_record`, `address_field`'s) at its row.
+    constexpr uint8_t BOOLEAN = static_cast<uint8_t>(type_t::boolean);
+    constexpr uint8_t INT64 = static_cast<uint8_t>(type_t::int64);
+    const instruction_t BOOL_STORED[] = {_row(opcode_t::address_of, 2, 0, 0, 0, 8), _row(opcode_t::load_immediate, 3, BOOLEAN, 0, 0, 1), _row(opcode_t::store_through, 3, 2, BOOLEAN, 0, 0),
+                                         _row(opcode_t::load_immediate, 4, INT32, 0, 0, 1), _row(opcode_t::return_values, 4, 1, 0, 0, 0)};
+    const instruction_t WORD_LOADED[] = {_row(opcode_t::address_of, 2, 0, 0, 0, 8), _row(opcode_t::load_through, 3, 2, INT64, 0, 8), _row(opcode_t::load_immediate, 4, INT32, 0, 0, 1),
+                                         _row(opcode_t::return_values, 4, 1, 0, 0, 0)};
+    const instruction_t FRAME_STORED[] = {_row(opcode_t::load_immediate, 3, BOOLEAN, 0, 0, 1), _row(opcode_t::store_frame, 3, BOOLEAN, 0, 0, 8), _row(opcode_t::load_immediate, 4, INT32, 0, 0, 1),
+                                          _row(opcode_t::return_values, 4, 1, 0, 0, 0)};
+    const instruction_t FRAME_LOADED[] = {_row(opcode_t::load_frame, 3, INT64, 0, 0, 16), _row(opcode_t::load_immediate, 4, INT32, 0, 0, 1), _row(opcode_t::return_values, 4, 1, 0, 0, 0)};
+
     // (9) main returning 1 alone, for the cases refused by a record or a table, the block's own rules.
     const instruction_t ONE_RETURNED[] = {_row(opcode_t::load_immediate, 3, INT32, 0, 0, 1), _row(opcode_t::return_values, 3, 1, 0, 0, 0)};
 } // namespace
@@ -289,5 +376,56 @@ void interface_rules_refuse_their_programs(test::context_t *context)
     for (const _case_t &one : CASES)
     {
         PYCO_SCRIPT_CHECK(context, _held(context, one));
+    }
+}
+
+void interface_slots_are_no_scalars_and_no_equalities(test::context_t *context)
+{
+    // AQ440: a `mutable` member through a read-only reference to an array's element, rooted past the frame's slots, is
+    // `call_member`, never a read past the slots.
+    // AQ435: an equality never walks an interface's pair: `equal_records` and `not_equal_records` of an interface's
+    // record, of a struct holding one and of an array of them are `record_index`; a fixed array's `contains` of
+    // interface elements `reference_record`. AQ437: no scalar row reads or writes an interface slot's words, whatever
+    // its members' words are (0, 4, 11, a `mutable` one's): a store and a load through a reference to it, at offset 0
+    // and 8, and a frame's at its place.
+    const _case_t CASES[] = {
+        {"interface values compared by `==`", INTERFACES_EQUAL, PYCO_SCRIPT_COUNT_OF(INTERFACES_EQUAL), 5, &HOLDING, false, bytecode::rule_t::record_index, 10, 0, bytecode::trap_t::none},
+        {"interface values compared by `!=`", INTERFACES_UNEQUAL, PYCO_SCRIPT_COUNT_OF(INTERFACES_UNEQUAL), 5, &HOLDING, false, bytecode::rule_t::record_index, 10, 0, bytecode::trap_t::none},
+        {"structs holding one compared", HOLDERS_EQUAL, PYCO_SCRIPT_COUNT_OF(HOLDERS_EQUAL), 5, &HOLDING, false, bytecode::rule_t::record_index, 10, 0, bytecode::trap_t::none},
+        {"arrays of them compared", ARRAYS_EQUAL, PYCO_SCRIPT_COUNT_OF(ARRAYS_EQUAL), 5, &HOLDING, false, bytecode::rule_t::record_index, 10, 0, bytecode::trap_t::none},
+        {"a fixed array of them asked `contains`", FIXED_HOLDS, PYCO_SCRIPT_COUNT_OF(FIXED_HOLDS), 5, &HOLDING, false, bytecode::rule_t::reference_record, 2, 0, bytecode::trap_t::none, 0, nullptr,
+         {FIXED_SLOTS, 3}, 56, 1, 2},
+        {"a constant of an absent `?shape` (AQ429)", ONE_RETURNED, PYCO_SCRIPT_COUNT_OF(ONE_RETURNED), 4, &ABSENT_CONSTANT, true, bytecode::rule_t::block_size, 0, 1, bytecode::trap_t::none},
+        {"a constant of a present `?shape` (AQ429)", ONE_RETURNED, PYCO_SCRIPT_COUNT_OF(ONE_RETURNED), 4, &PRESENT_CONSTANT, false, bytecode::rule_t::memory_constant, 0, 0, bytecode::trap_t::none},
+        {"a `mutable` member through a read-only element (AQ440)", ELEMENT_GROWN, PYCO_SCRIPT_COUNT_OF(ELEMENT_GROWN), 8, &HOLDING, false, bytecode::rule_t::call_member, 4, 0, bytecode::trap_t::none, 0,
+         nullptr, {ARRAY_SLOTS, 2}, 16, 1, 1},
+    };
+    for (const _case_t &one : CASES)
+    {
+        PYCO_SCRIPT_CHECK(context, _held(context, one));
+    }
+    struct scalar_t
+    {
+        const char *name;
+        const instruction_t *code;
+        uint32_t count;
+        bytecode::rule_t rule;
+        uint32_t row;
+    };
+    const scalar_t SCALARS[] = {
+        {"a bool stored at its word 0", BOOL_STORED, PYCO_SCRIPT_COUNT_OF(BOOL_STORED), bytecode::rule_t::reference_record, 2},
+        {"an int64 loaded from its word 1", WORD_LOADED, PYCO_SCRIPT_COUNT_OF(WORD_LOADED), bytecode::rule_t::reference_record, 1},
+        {"a bool stored at its place by the frame", FRAME_STORED, PYCO_SCRIPT_COUNT_OF(FRAME_STORED), bytecode::rule_t::memory_access, 1},
+        {"an int64 loaded from its word 1 by the frame", FRAME_LOADED, PYCO_SCRIPT_COUNT_OF(FRAME_LOADED), bytecode::rule_t::memory_access, 0},
+    };
+    for (uint32_t words = 0; words < PYCO_SCRIPT_COUNT_OF(WORDS); words++)
+    {
+        for (const scalar_t &one : SCALARS)
+        {
+            char name[128];
+            snprintf(name, sizeof name, "%s, members' words %u and %u", one.name, MEMBER_WORDS[words][0], MEMBER_WORDS[words][1]);
+            const _case_t held = {name, one.code, one.count, 5, WORDS[words], false, one.rule, one.row, 0, bytecode::trap_t::none};
+            PYCO_SCRIPT_CHECK(context, _held(context, held));
+        }
     }
 }

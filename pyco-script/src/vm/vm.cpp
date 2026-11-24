@@ -1134,11 +1134,12 @@ namespace pyco_script
 
         // An interface slot's block word at `at`, the slot's first, counted as `counting` says (R2, R7): a zero slot's
         // never; a block released to 0 whose held value is counted is returned, its value still to release, then it to
-        // free; any other is freed here. Null otherwise. No constant holds an interface value, so none is translated.
+        // free; any other is freed here. Null otherwise. A constant's interface slot is zero, as an absent optional's
+        // payload of one is (AQ429), which verify holds, so translation passes over it.
         static bytecode::interface_block_t *_count_interface(const context_t *context, uint8_t *at, _counting_t counting)
         {
-            PYCO_SCRIPT_ASSERT(counting != _counting_t::translate, "no constant holds an interface value (verify's rule)");
             uint64_t word = _word_at(at);
+            PYCO_SCRIPT_ASSERT(counting != _counting_t::translate || word == 0, "a constant's interface slot is zero (verify's rule)");
             if (word == 0 || counting == _counting_t::translate)
             {
                 return nullptr;
@@ -3233,7 +3234,9 @@ namespace pyco_script
                     top = {.left = top.left + offset, .right = top.right + offset, .type = fields.data[tags[0]] - bytecode::RECORD_BASE, .next = 0};
                     continue;
                 }
-                // The rest are the fields shape's, named by record_shape (AQ295), never a kind fallen through.
+                // The rest are the fields shape's, named by record_shape (AQ295), never a kind fallen through: the
+                // verifier's `equatable` keeps an interface's pair and a function value's out of every equality
+                // (AQ435).
                 PYCO_SCRIPT_ASSERT(bytecode::record_shape(row.kind) == bytecode::record_shape_t::fields, "a struct's, a vector's, a quat's or a matrix's fields");
                 uint32_t field = top.next++;
                 uint32_t type = fields.data[field];

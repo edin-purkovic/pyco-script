@@ -26,6 +26,7 @@ enum class oracle_check_t : uint32_t
     twins,       // a folded twin's side program: what the checker folded is not what the runs computed (R15)
     bounds,      // a function's frame or code, or the block, past codegen's bound of it (005/05 AQ136)
     refused,     // an allocator refused, which skips the program
+    holds,       // the program's own check failed: an assertion trapped where no assertion trap was planted (AQ442)
 };
 
 // How a twin's side programs ended (R15), for the census: its folded copies alike with its run, or an error of the

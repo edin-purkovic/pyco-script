@@ -568,7 +568,12 @@ namespace pyco_script
             }
             if (!same(operand.type, TYPE_ERROR) && operand.value._value == 0)
             {
-                diagnostics::report(checker->diagnostics, code_t::e0209, _range(context, right));
+                // An interface value, or one held in the value, has no constant form (18, AQ436): E1803, its note
+                // naming the place; any other value that is not constant E0209.
+                if (!_interface_held(checker, operand.type, code_t::e1803, _range(context, right), core::text("constant form")))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0209, _range(context, right));
+                }
                 return ERROR_OPERAND;
             }
             return operand;
@@ -660,6 +665,12 @@ namespace pyco_script
             if (is_map(types, type))
             {
                 return _map_value(checker, type, {}); // the empty map (005/07 R1)
+            }
+            if (is_interface(types, type))
+            {
+                // A zero slot, no value (plans/006-abstraction 02 R2): what an absent `?shape` holds, never read as a
+                // value, as a `quat`'s zero is not its default.
+                return _structure_value(checker, type, {});
             }
             if (is_fixed(types, type))
             {
@@ -781,6 +792,186 @@ namespace pyco_script
             value_t value = kept ? _structure_value(checker, result, {.data = members.data, .count = members.count}) : value_t{0};
             core::destroy(&members);
             return value;
+        }
+
+        static bool _lacking_default(_checker_t *checker, type_t type, core::array_t<uint32_t> *met, core::string_builder_t *path, type_t *found);
+
+        // One step of `_lacking_default`'s walk: the path cut back to `mark`, `first` and `second` written after it,
+        // then `inner` walked.
+        static bool _lacking_step(_checker_t *checker, uint32_t mark, core::string_view_t first, core::string_view_t second, type_t inner, core::array_t<uint32_t> *met, core::string_builder_t *path,
+                                  type_t *found)
+        {
+            path->bytes.count = mark;
+            if (!core::append(path, first) || !core::append(path, second))
+            {
+                _refused(checker);
+                return false;
+            }
+            return _lacking_default(checker, inner, met, path, found);
+        }
+
+        // Whether a value of `type` has no default (plans/006-abstraction 02 R10, AQ428): an interface value, or a type
+        // that holds one by value, through a struct's field without a default of its own, a fixed array's element (of
+        // a length past 0), an enum's first case's payload, a result's success values and a distinct type's base. An
+        // optional, an array and a map keep theirs, `none` and empty. The first such place's path is written to
+        // `path`, `.field` for a field, `.case.field` for a payload's and `[_]` for an element, and its interface to
+        // `*found`.
+        static bool _lacking_default(_checker_t *checker, type_t type, core::array_t<uint32_t> *met, core::string_builder_t *path, type_t *found)
+        {
+            const type_table_t *types = &checker->model->types;
+            if (same(type, TYPE_ERROR) || type._value < BUILT_IN_TYPE_COUNT || checker->refused)
+            {
+                return false;
+            }
+            if (is_interface(types, type))
+            {
+                *found = type;
+                return true;
+            }
+            for (uint32_t index = 0; index < met->count; index++)
+            {
+                if (met->data[index] == type._value)
+                {
+                    return false;
+                }
+            }
+            if (!core::push(met, type._value))
+            {
+                _refused(checker);
+                return false;
+            }
+            uint32_t mark = path->bytes.count;
+            switch (kind_of(types, type))
+            {
+            case type_kind_t::distinct:
+                return _lacking_step(checker, mark, {}, {}, distinct_base(types, type), met, path, found);
+            case type_kind_t::fixed:
+                return fixed_length(types, type) > 0 && _lacking_step(checker, mark, core::text("[_]"), {}, fixed_element(types, type), met, path, found);
+            case type_kind_t::result:
+            {
+                type_t success = result_success(types, type);
+                bool several = kind_of(types, success) == type_kind_t::results;
+                uint32_t count = several ? result_count(types, success) : 1;
+                for (uint32_t index = 0; index < count; index++)
+                {
+                    if (_lacking_step(checker, mark, {}, {}, several ? result_at(types, success, index) : success, met, path, found))
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            case type_kind_t::structure:
+            {
+                symbol_t structure = _structure_of(checker, type);
+                uint32_t fields = _row(checker, structure).field_count;
+                for (uint32_t index = 0; index < fields; index++)
+                {
+                    symbol_t field = {structure._value + 1 + index};
+                    const symbol_row_t &row = _row(checker, field);
+                    if (_default_node(checker, field) == 0 && _lacking_step(checker, mark, core::text("."), core::text_of(checker->interner, row.name), row.type, met, path, found))
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            case type_kind_t::enumeration:
+            {
+                symbol_t enumeration = {enumeration_symbol(types, type)};
+                if (_row(checker, enumeration).field_count == 0)
+                {
+                    return false;
+                }
+                const symbol_row_t &first = _row(checker, {enumeration._value + 1});
+                if (!core::append(path, core::text(".")) || !core::append(path, core::text_of(checker->interner, first.name)))
+                {
+                    _refused(checker);
+                    return false;
+                }
+                uint32_t named = path->bytes.count;
+                for (uint32_t field = first.first_field; field < first.first_field + first.field_count; field++)
+                {
+                    const symbol_row_t &payload = _row(checker, {field});
+                    if (_lacking_step(checker, named, core::text("."), core::text_of(checker->interner, payload.name), payload.type, met, path, found))
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            default:
+                return false;
+            }
+        }
+
+        bool _lacks_default(_checker_t *checker, type_t type)
+        {
+            core::array_t<uint32_t> met = {.allocator = checker->allocator};
+            core::string_builder_t path = {.bytes = {.allocator = checker->allocator}};
+            type_t found = TYPE_NONE;
+            bool lacking = _lacking_default(checker, type, &met, &path, &found);
+            core::destroy(&met);
+            core::destroy(&path);
+            return lacking;
+        }
+
+        bool _no_default(_checker_t *checker, type_t type, source::range_t range, core::view_t<const symbol_t> fields)
+        {
+            const type_table_t *types = &checker->model->types;
+            core::array_t<uint32_t> met = {.allocator = checker->allocator};
+            core::string_builder_t path = {.bytes = {.allocator = checker->allocator}};
+            core::string_builder_t name = {.bytes = {.allocator = checker->allocator}};
+            bool reported = false;
+            // The type's own place, or each field a literal leaves out that has no default, a note each.
+            uint32_t count = fields.count == 0 ? 1 : fields.count;
+            for (uint32_t index = 0; index < count && !checker->refused; index++)
+            {
+                type_t found = TYPE_NONE;
+                core::clear(&met);
+                path.bytes.count = 0;
+                bool lacking = false;
+                if (fields.count == 0)
+                {
+                    lacking = _lacking_default(checker, type, &met, &path, &found);
+                }
+                else
+                {
+                    const symbol_row_t &row = _row(checker, fields.data[index]);
+                    lacking = core::append(&path, core::text(".")) && core::append(&path, core::text_of(checker->interner, row.name)) && _lacking_default(checker, row.type, &met, &path, &found);
+                }
+                if (!lacking)
+                {
+                    continue;
+                }
+                if (!reported)
+                {
+                    name.bytes.count = 0;
+                    if (!append_type_name(&name, types, type))
+                    {
+                        _refused(checker);
+                        break;
+                    }
+                    diagnostics::report(checker->diagnostics, code_t::e0615, range, core::view(&name));
+                    diagnostics::label(checker->diagnostics, range, core::text("a default value is needed here"));
+                    reported = true;
+                }
+                core::string_builder_t *note = _scratch(checker);
+                bool written = path.bytes.count == 0
+                                   ? core::append(note, core::text("`")) && append_type_name(note, types, found) && core::append(note, core::text("` is an interface, which has no default value: a value converts to it"))
+                                   : core::append(note, core::text("`")) && core::append(note, core::view(&name)) && core::append(note, core::view(&path)) && core::append(note, core::text("` is `")) &&
+                                         append_type_name(note, types, found) && core::append(note, core::text("`, an interface, which has no default value"));
+                if (!written)
+                {
+                    _refused(checker);
+                    break;
+                }
+                diagnostics::note(checker->diagnostics, core::view(note));
+            }
+            core::destroy(&met);
+            core::destroy(&path);
+            core::destroy(&name);
+            return reported;
         }
 
         value_t _default_value(_checker_t *checker, type_t type)
@@ -930,7 +1121,11 @@ namespace pyco_script
                 }
                 else if (adapted == _adapted_t::adapted && operand.value._value == 0)
                 {
-                    diagnostics::report(checker->diagnostics, code_t::e0209, _range(context, node));
+                    // A default holding an interface value has no constant form (06, 18, AQ436): E1803.
+                    if (!_interface_held(checker, operand.type, code_t::e1803, _range(context, node), core::text("constant form")))
+                    {
+                        diagnostics::report(checker->diagnostics, code_t::e0209, _range(context, node));
+                    }
                 }
                 else if (adapted == _adapted_t::adapted)
                 {
@@ -939,7 +1134,10 @@ namespace pyco_script
             }
             symbol_row_t &resolved = _row(checker, field);
             resolved.value = value;
-            resolved.flags |= value._value == 0 ? SYMBOL_ERRONEOUS : 0u;
+            // A field whose type has no default (R10, AQ428) has none and is no error: a literal gives it, and `T{}`
+            // and a literal leaving it out are E0615.
+            bool lacking = node == 0 && value._value == 0 && _lacks_default(checker, row.type);
+            _row(checker, field).flags |= value._value == 0 && !lacking ? SYMBOL_ERRONEOUS : 0u;
         }
 
         // A case's value (07): its position from 0, or the constant integer after its `=`, of its enum's underlying

@@ -308,6 +308,8 @@ namespace pyco_script
             core::array_t<_body_t *> inline_bodies;
             // Each built-in value's place in the model's `built_in_values`, by its symbol and form (R22).
             core::hash_map_t<uint64_t, uint32_t> built_in_values;
+            // Each conversion's pair's place in the model's `conversions`, by its held type and its interface (02 R3).
+            core::hash_map_t<uint64_t, uint32_t> conversions;
             core::array_t<symbol_t> misplaced;     // functions defined in a body (E0212), whose bodies wait their turn
             type_t no_results;                     // a call that returns nothing, interned once it is needed
             symbol_t entry;                        // the required entry point's symbol, if the root module has one
@@ -527,6 +529,50 @@ namespace pyco_script
         void _unsupported(_checker_t *checker, feature_t feature, uint32_t file, source::range_t range);
         // A construct checked whole but not yet built below the checker (`unbuilt`, above), the earliest kept.
         void _unbuilt(_checker_t *checker, feature_t feature, uint32_t file, source::range_t range);
+        // A node's value converted to an interface (02 R19), `held` its own type, and the pair's methods kept once.
+        void _record_conversion(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t held, type_t interface);
+        // What a value where an interface is expected became (13, plans/006-abstraction 02 R19).
+        enum class _converted_t : uint32_t
+        {
+            none,      // no conversion: the target no interface, or the value of it or in error
+            converted, // the value is the interface's, its conversion recorded at the node
+            failed,    // E1301, or a conversion not yet built: the value in error
+        };
+        // A value where an interface is expected, of another type (13): judged for satisfaction by a script's or a
+        // built-in type's methods (E1301, R16), a span's and a function value's store E1103, then converted and
+        // recorded at `node` (expressions.cpp).
+        _converted_t _converted(_checker_t *checker, const _context_t &context, uint32_t node, source::range_t range, _operand_t *operand, type_t target);
+        // `code` at `range` when a value of `type` holds an interface value by value (plans/006-abstraction 02 R20):
+        // through a struct's fields, an enum's payloads, an array's, a fixed array's and a map's elements and keys, an
+        // optional's value, a result's values and a distinct type's base, the first such place in that order. Its note
+        // names the place and says an interface value has no `lacking` (`` `==` ``, "text form"). True when reported
+        // (expressions.cpp).
+        bool _interface_held(_checker_t *checker, type_t type, diagnostics::code_t code, source::range_t range, core::string_view_t lacking);
+        // E1301 at `node`, a value written as `target`'s conversion that converts to nothing, an optional, a result or
+        // an untyped constant (AQ433): labelled with its type, an untyped constant's the one it takes with none
+        // expected, its notes the members it lacks (expressions.cpp).
+        void _converts_to_nothing(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t operand, type_t target);
+        // How a built-in type's method meets an interface's member (plans/006-abstraction 02 R16, U1).
+        enum class _built_in_met_t : uint32_t
+        {
+            meets,     // its signature the member's, by the form the member's types choose, and its needs met
+            differs,   // another signature, or `mutable` where the member is not, or the other way
+            unordered, // `sort` of elements no order holds, or `sort_by` of a key no order holds
+            unequal,   // `contains` or `index_of` of elements that have no `==` (R20)
+        };
+        // The built-in method of `held`'s type named `name` (09, 10; R16): a string's, a distinct string's, an array's,
+        // a fixed array's or a map's, by the table semantic_calls.cpp holds, which their calls are checked by too.
+        // resolution_t::none for any other type, a distinct array's and a span's included, or another name.
+        resolution_t _built_in_method_of(const _checker_t *checker, type_t held, core::name_t name);
+        // Whether built-in method `resolution` of `held` meets `member`: each parameter's type by the method's part, an
+        // index or a count of any integer type, `sort_by`'s key of `function(T) K` or `function(&T) K`; its result;
+        // `mutable` exactly where the method writes its receiver; then what it needs of its elements. A `sort_by` that
+        // meets has its keys' array `[]K` interned, which its made function builds.
+        _built_in_met_t _built_in_meets(_checker_t *checker, type_t held, resolution_t resolution, symbol_t member);
+        // The method's signature as written, its types `held`'s: `mutable function(int, T)`, for E1301's notes.
+        [[nodiscard]] bool _append_built_in_method(_checker_t *checker, core::string_builder_t *out, type_t held, resolution_t resolution);
+        // Whether a value of `type` has `==`, holding no interface value by any path R20 walks (expressions.cpp).
+        bool _has_equality(_checker_t *checker, type_t type);
         // A built-in type's name used: `unsupported` by its feature while the type is checked but not yet built below
         // the checker (the vectors until 005/08's rows, R13); nothing otherwise.
         void _built_in_type_used(_checker_t *checker, const _context_t &context, const symbol_row_t &row, source::range_t range);
@@ -632,6 +678,14 @@ namespace pyco_script
         void _check_case_values(_checker_t *checker, symbol_t enumeration);
         // `T{}`'s value (06 "Default values"): a scalar's zero, and a struct's every field at its default, each field
         // resolved already; 0 for a type in error, or one of whose fields is.
+        // Whether a value of `type` has no default (plans/006-abstraction 02 R10): an interface value, or a type that
+        // holds one by value, through a field without a default of its own, a fixed array's element, an enum's first
+        // case's payload, a result's success values or a distinct type's base (constants.cpp).
+        bool _lacks_default(_checker_t *checker, type_t type);
+        // E0615 at `range`, where a default of `type` is needed and it has none, labelled so, its note naming the
+        // place that holds the interface; with `fields`, a literal's left out, a note for each that has none. True
+        // when reported.
+        bool _no_default(_checker_t *checker, type_t type, source::range_t range, core::view_t<const symbol_t> fields);
         value_t _default_value(_checker_t *checker, type_t type);
         // `none` of an optional type (08), its value all zero, then its presence false (005/04 R5, R8); 0 for an
         // optional around a type in error.

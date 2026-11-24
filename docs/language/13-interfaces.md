@@ -21,11 +21,20 @@ A member can't be async in this version (E2312, [23](23-coroutines.md#not-in-thi
 
 ## Satisfying an interface
 
-A type satisfies an interface when it has, for every member, a method with the same name and an identical signature:
-the same parameter types and modes, the same results, and `mutable` exactly where the member has it. Nothing declares
-it. It is checked where a value converts to the interface (an assignment, an argument, an element of a container of
-the interface type, a returned value), and a type that does not satisfy it is an error there (E1301), naming the
-member that is missing or different.
+A type satisfies an interface when it has, for every member, a method with the same name and an identical signature: the
+same parameter types and modes, the same results, and `mutable` exactly where the member has it. Nothing declares it. It
+is checked where a value converts to the interface (an assignment, an argument, an element of a container of the
+interface type, a returned value), and a type that does not satisfy it is an error there (E1301), naming the member that
+is missing or different. *Pending user review (plans/006-abstraction 02 R16):* a built-in type's methods are methods
+too, so a `string` and a `[]int` satisfy `sized :: interface { length :: function() int }`; their signatures are
+[09](09-arrays-and-maps.md#operations)'s and [10](10-strings.md)'s, an index or a count of any integer type meeting
+whichever one the member writes, and `contains`, `index_of`, `sort` and `sort_by` satisfying only where their elements
+or keys have what they need. *Pending user review (plans/006-abstraction 02 R19):* a value converts to an interface
+wherever a `T` converts to a `?T` ([08](08-optionals-and-results.md)), and nowhere else: a definition with a written
+type, an assignment, an argument, a returned value, a literal's field and element, a map's value, `push` and `insert`, a
+default, the right side of `??`, and an `if` or a `match` expression's arms where the expected type reaches them. A
+`square` given for a `?shape` or a `shape or E` converts and then wraps. A `[]square` is not a `[]shape` (E0506): its
+elements convert one by one.
 
 ## Interface values
 
@@ -38,7 +47,16 @@ A value of an interface type holds one value of a type that satisfies it, togeth
 - **Converting a value to an interface allocates** that storage. Interfaces suit collections of mixed types and code
   that must not know the type; in hot paths, generics resolve the same calls at compile time with no allocation and no
   dispatch ([14](14-generics.md)).
-- Interface values have no `==` (E0302) and no text form.
+- Interface values have no `==` (E0302) and no text form (E1004), and neither has a value that holds one, which the
+  note names; an optional of one still asks `maybe == none`. *Pending user review (plans/006-abstraction 02 R20):* the
+  rule reaches through what a value holds.
+- *Pending user review (plans/006-abstraction 02 R10):* an interface has no default value, and no constant holds an
+  interface value (E1803), a field's default included, so a struct with a field of an interface type has no default
+  ([06](06-structs-and-methods.md#default-values), E0615): a literal gives that field.
+- *Pending user review (plans/006-abstraction 02 R21):* a distinct type of an interface, `handle :: distinct shape`,
+  converts to its base by its conversion alone, `shape(held)`, at no cost; its own methods never satisfy the interface
+  it is defined over, so a `handle` given where a `shape` is expected is E1301, its note that conversion. Toward any
+  other interface its own methods satisfy, it converts as any type does ([16](16-type-definitions.md)).
 - The old engine's scripting language's mixed collections are `[]shape`, holding values of different types.
 - Recovering the concrete type of an interface value, an interface that every type satisfies, and interfaces built
   from other interfaces are not in this version.

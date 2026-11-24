@@ -12,8 +12,8 @@
 
 using namespace pyco_script;
 
-static const char *const _CHECK_NAMES[] = {"none", "diagnostic", "unsupported", "verifier", "passes", "interpreter", "optimized", "bytecode", "ladder", "twins", "bounds", "refused"};
-static_assert(PYCO_SCRIPT_COUNT_OF(_CHECK_NAMES) == static_cast<uint32_t>(oracle_check_t::refused) + 1, "a name for each check");
+static const char *const _CHECK_NAMES[] = {"none", "diagnostic", "unsupported", "verifier", "passes", "interpreter", "optimized", "bytecode", "ladder", "twins", "bounds", "refused", "holds"};
+static_assert(PYCO_SCRIPT_COUNT_OF(_CHECK_NAMES) == static_cast<uint32_t>(oracle_check_t::holds) + 1, "a name for each check");
 
 static const char *const _TWIN_OUTCOME_NAMES[] = {"alike", "E0308 integer_overflow", "E0304 conversion_out_of_range", "E0306 division_by_zero", "E0307 shift_out_of_range", "E0309 an infinity or NaN", "E0309 inside"};
 static_assert(PYCO_SCRIPT_COUNT_OF(_TWIN_OUTCOME_NAMES) == TWIN_OUTCOMES, "a name for each twin outcome");
@@ -378,6 +378,12 @@ void judge(const allocator_t *allocator, const generator::program_t *program, or
         if (!copied)
         {
             _fail(report, oracle_check_t::refused, core::text("the O0 run's results"));
+        }
+        if (built_run.trap == ir::trap_t::assertion_failed && program->planted[static_cast<uint32_t>(ir::trap_t::assertion_failed)] == 0)
+        {
+            // An assertion the generator writes holds unless it planted its trap: one that fails is the program's own
+            // answer wrong at every level alike, which no comparison of the levels sees (AQ442's kind).
+            _fail(report, oracle_check_t::holds, core::text("an assertion trapped, and the program planted no assertion trap"));
         }
         core::string_builder_t difference = {.bytes = {.allocator = allocator}};
         if (!optimize_program(&built))

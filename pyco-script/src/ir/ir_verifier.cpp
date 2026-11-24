@@ -1152,6 +1152,19 @@ namespace pyco_script
         // the five a fixed array has; its accesses, operands and result by its method and its element, a scalar's value
         // an operand and a record's a slot of the element's type; and no access it writes inside an optional or an
         // enum.
+        // Whether an equality may compare a value of `type` (006/02 R20, AQ435): a scalar's, or a struct's that is no
+        // interface value's or function value's and holds none, by the program's marks, made once at its declaration
+        // and held by `verify_program` (AQ447).
+        static bool _equatable(_verifier_t *verifier, type_t type)
+        {
+            if (!is_structure(type))
+            {
+                return true;
+            }
+            uint32_t index = type._value - TYPE_COUNT;
+            return index < verifier->program->equatable.count && verifier->program->equatable.data[index];
+        }
+
         static bool _check_array_call(_verifier_t *verifier, uint32_t instruction)
         {
             const function_t *function = verifier->function;
@@ -1207,7 +1220,7 @@ namespace pyco_script
                 accesses = record ? 2 : 1;
                 operand_count = record ? 0 : 1;
                 results = 1;
-                held = (record ? row.access_count != 2 || same(_access_type(verifier, row, 1), element) : row.operand_count != 1 || same(function->values.data[operands[0]._value].type, element)) &&
+                held = _equatable(verifier, element) && (record ? row.access_count != 2 || same(_access_type(verifier, row, 1), element) : row.operand_count != 1 || same(function->values.data[operands[0]._value].type, element)) &&
                        (row.result_count != 1 || same(function->values.data[row.first_result].type, TYPE_BOOL));
                 break;
             case opcode_t::array_index_of:
@@ -1215,7 +1228,7 @@ namespace pyco_script
                 accesses = record ? 3 : 2;
                 operand_count = record ? 0 : 1;
                 type_t optional = _access_type(verifier, row, 0);
-                held = is_optional(program, optional) && same(optional_value(program, optional), TYPE_INT32) &&
+                held = _equatable(verifier, element) && is_optional(program, optional) && same(optional_value(program, optional), TYPE_INT32) &&
                        (record ? row.access_count != 3 || same(_access_type(verifier, row, 2), element) : row.operand_count != 1 || same(function->values.data[operands[0]._value].type, element));
                 break;
             }
@@ -1769,8 +1782,11 @@ namespace pyco_script
             case form_t::member_call:
             {
                 // An interface value's slot, of an interface with the member, `mutable` exactly where the row makes
-                // its block its own, and never in an optional where it does, which only whole writes write; then the
-                // member's signature's call (006/02 R6, R12).
+                // its block its own; then the member's signature's call (006/02 R6, R12). The `mutable` row may reach
+                // into an optional's payload, the one write there that is no whole one (ruled 2026-11-23 09:06): it
+                // writes the slot's block word alone, by a copy's when the block is shared, so the slot holds a whole
+                // value before and after and the presence is untouched; the callee is given the held value, never the
+                // slot, and an absent optional's zero slot traps before anything is written.
                 type_t value = _access_type(verifier, row, 0);
                 if (!is_interface(verifier->program, value) || row.immediate >= structure(verifier->program, value).member_count)
                 {
@@ -1778,9 +1794,9 @@ namespace pyco_script
                 }
                 const interface_member_t &member = interface_member(verifier->program, value, row.immediate);
                 bool mutable_row = row.opcode == opcode_t::member_call_mutable;
-                if (member.is_mutable != mutable_row || member.signature >= verifier->program->signatures.count || (mutable_row && _enters_optional(verifier, row, 0)))
+                if (member.is_mutable != mutable_row || member.signature >= verifier->program->signatures.count)
                 {
-                    return _fail(verifier, block, instruction, "a member call's row is not its member's, `mutable` or not, or it makes a block its own in an optional");
+                    return _fail(verifier, block, instruction, "a member call's row is not its member's, `mutable` or not");
                 }
                 return _check_call(verifier, instruction, verifier->program->signatures.data[member.signature], 1);
             }
@@ -2002,10 +2018,10 @@ namespace pyco_script
                     return _fail(verifier, block, instruction, "a function value is copied, moved or compared, which only its make writes and a call reads");
                 }
                 // An interface value has no `==` (006/02 R9): it is copied and moved, its block counted, and never
-                // compared.
-                if (info.form == form_t::compare && is_interface(verifier->program, _access_type(verifier, row, 0)))
+                // compared, nor any struct that holds one by a path an equality walks (R20, AQ435).
+                if (info.form == form_t::compare && !_equatable(verifier, _access_type(verifier, row, 0)))
                 {
-                    return _fail(verifier, block, instruction, "an interface value is compared, which has no `==`");
+                    return _fail(verifier, block, instruction, "an interface value, or a value that holds one, is compared, which has no `==`");
                 }
                 // A move leaves its source zero, a write of it too.
                 bool tag = false;
@@ -3359,6 +3375,25 @@ namespace pyco_script
             {
                 return verified_t::violated;
             }
+            // The equality marks every function's check reads, made once at the declaration (AQ447): each struct's as
+            // `equality_marks` makes it now.
+            core::array_t<bool> marks = {.allocator = program->allocator};
+            if (!equality_marks(program, &marks))
+            {
+                core::destroy(&marks);
+                return verified_t::refused;
+            }
+            bool alike = marks.count == program->equatable.count;
+            for (uint32_t index = 0; index < marks.count && alike; index++)
+            {
+                alike = marks.data[index] == program->equatable.data[index];
+            }
+            core::destroy(&marks);
+            if (!alike)
+            {
+                PYCO_SCRIPT_UNUSED(core::append(message, core::text("the program's equality marks are not each struct's as its fields give it")));
+                return verified_t::violated;
+            }
             for (uint32_t constant = 0; constant < program->constants.count; constant++)
             {
                 if (!_node_holds(program, constant))
@@ -3481,6 +3516,12 @@ namespace pyco_script
             if (!checked->built)
             {
                 PYCO_SCRIPT_UNUSED(_fail(&verifier, NO_BLOCK, UINT32_MAX, "it was not built"));
+                return verified_t::violated;
+            }
+            // The program's equality marks, one a struct, which `declare` makes and `verify_program` holds (AQ447).
+            if (program->equatable.count != program->structures.count)
+            {
+                PYCO_SCRIPT_UNUSED(_fail(&verifier, NO_BLOCK, UINT32_MAX, "the program's equality marks are not one a struct"));
                 return verified_t::violated;
             }
             bool kept = _check_values(&verifier) && _check_blocks(&verifier) && _check_slots(&verifier);

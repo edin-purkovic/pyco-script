@@ -111,6 +111,7 @@ void verifying_returned_structs_scales_linearly(pyco_script::test::context_t *co
 void optimizing_an_else_if_chain_scales_linearly(pyco_script::test::context_t *context);
 void optimizing_a_loop_of_breaks_scales_linearly(pyco_script::test::context_t *context);
 void optimizing_deciding_ifs_scales_linearly(pyco_script::test::context_t *context);
+void building_and_verifying_compared_structs_scales_linearly(pyco_script::test::context_t *context);
 
 // ir/limit_tests.cpp: E9908, the builder's stack, and a function built alone.
 void functions_past_e9908_are_not_built(pyco_script::test::context_t *context);

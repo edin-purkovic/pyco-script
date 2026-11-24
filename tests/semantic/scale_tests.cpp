@@ -950,6 +950,106 @@ void an_enum_past_its_limit_is_e9919(test::context_t *context)
     _destroy(&written);
 }
 
+// `interfaces` interfaces of `members` members each, member `m` of interface `i` taking a `[i * members + m + 1]int`,
+// so every member's signature is distinct (plans/006-abstraction 02 R15), and a `main`.
+static void _write_interfaces(_written_t *written, uint32_t interfaces, uint32_t members)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    for (uint32_t interface = 0; interface < interfaces; interface++)
+    {
+        _put(written, "shape");
+        _put_number(written, interface);
+        _put(written, " :: interface {\n");
+        for (uint32_t member = 0; member < members; member++)
+        {
+            _put(written, "    m");
+            _put_number(written, member);
+            _put(written, " :: function(a [");
+            _put_number(written, interface * members + member + 1);
+            _put(written, "]int),\n");
+        }
+        _put(written, "}\n\n");
+    }
+    _put(written, "main :: function() int {\n    return 1\n}\n");
+    _end_part(written);
+}
+
+// The program `_write_interfaces` writes checked: compiled at the limits, and E9922 alone past them at the interface's
+// name, `shape<named>`.
+static bool _interfaces_end_right(test::context_t *context, uint32_t interfaces, uint32_t members, bool past, uint32_t named)
+{
+    _written_t written = _written(context->allocator);
+    _write_interfaces(&written, interfaces, members);
+    bool right = _files(&written);
+    compiled_program_t compiled = {};
+    if (right)
+    {
+        compile_program(context->allocator, context->allocator, written.files.data, written.files.count, "main", &compiled);
+        right = compiled.checked;
+    }
+    if (right && !past)
+    {
+        right = compiled.model.status == semantic::status_t::compiled;
+    }
+    else if (right)
+    {
+        char name[32];
+        snprintf(name, sizeof(name), "shape%u", named);
+        right = compiled.model.status == semantic::status_t::failed && diagnostics::count(&compiled.diagnostics) == 1 && diagnostics::diagnostic(&compiled.diagnostics, 0).code == code_t::e9922 &&
+                same_text(source::text(&compiled.registry, diagnostics::diagnostic(&compiled.diagnostics, 0).range), name);
+    }
+    if (!right)
+    {
+        printf("    %u interfaces of %u members: %u diagnostics, the status %u\n", interfaces, members, diagnostics::count(&compiled.diagnostics), static_cast<uint32_t>(compiled.model.status));
+    }
+    destroy_program(&compiled);
+    _destroy(&written);
+    return right;
+}
+
+void an_interface_past_its_limits_is_e9922(test::context_t *context)
+{
+    // R15: a member call names its member in a byte and its signature in 16 bits (bytecode.h), so an interface holds
+    // at most 256 members, and the program's interfaces 65,536 distinct member signatures between them: at each limit
+    // it compiles, one past it is E9922 at the interface's name, once, the signatures' at the first interface past it.
+    PYCO_SCRIPT_CHECK(context, _interfaces_end_right(context, 1, bytecode::MEMBERS_MAXIMUM, false, 0));
+    PYCO_SCRIPT_CHECK(context, _interfaces_end_right(context, 1, bytecode::MEMBERS_MAXIMUM + 1, true, 0));
+    PYCO_SCRIPT_CHECK(context, _interfaces_end_right(context, bytecode::MEMBER_SIGNATURES_MAXIMUM / bytecode::MEMBERS_MAXIMUM, bytecode::MEMBERS_MAXIMUM, false, 0));
+    PYCO_SCRIPT_CHECK(context, _interfaces_end_right(context, bytecode::MEMBER_SIGNATURES_MAXIMUM / bytecode::MEMBERS_MAXIMUM + 1, bytecode::MEMBERS_MAXIMUM, true, bytecode::MEMBER_SIGNATURES_MAXIMUM / bytecode::MEMBERS_MAXIMUM));
+    // A member's signature is its table's function's with the receiver counted (E9910): 254 parameters compile, 255
+    // are E9910 at the member's name.
+    for (uint32_t parameters = 254; parameters <= 255; parameters++)
+    {
+        _written_t written = _written(context->allocator);
+        _put(&written, "main.pyco");
+        _end_part(&written);
+        _put(&written, "shape :: interface {\n    wide :: function(");
+        for (uint32_t index = 0; index < parameters; index++)
+        {
+            _put(&written, index == 0 ? "a" : ", a");
+            _put_number(&written, index);
+            _put(&written, " int");
+        }
+        _put(&written, "),\n}\n\nmain :: function() int {\n    return 1\n}\n");
+        _end_part(&written);
+        PYCO_SCRIPT_REQUIRE(context, _files(&written));
+        compiled_program_t compiled = {};
+        compile_program(context->allocator, context->allocator, written.files.data, written.files.count, "main", &compiled);
+        bool past = parameters == 255;
+        bool right = past ? compiled.model.status == semantic::status_t::failed && diagnostics::count(&compiled.diagnostics) == 1 && diagnostics::diagnostic(&compiled.diagnostics, 0).code == code_t::e9910 &&
+                                same_text(source::text(&compiled.registry, diagnostics::diagnostic(&compiled.diagnostics, 0).range), "wide")
+                          : compiled.model.status == semantic::status_t::compiled;
+        if (!right)
+        {
+            printf("    a member of %u parameters: %u diagnostics, the status %u\n", parameters, diagnostics::count(&compiled.diagnostics), static_cast<uint32_t>(compiled.model.status));
+        }
+        PYCO_SCRIPT_CHECK(context, right);
+        destroy_program(&compiled);
+        _destroy(&written);
+    }
+}
+
 // A match of an `int` with `count` arms, each a range of ten values one time in two and a value otherwise, then `_`:
 // the cover's intervals sorted once and each segment taken once, never a scan of the earlier arms per arm.
 static void _write_match_arms(_written_t *written, uint32_t count)
@@ -1130,4 +1230,75 @@ void map_literal_keys_scale_linearly(test::context_t *context)
     // read again.
     _scales_linearly(context, "map keys of one hash", _phase_t::check, _write_one_hash, _one_hash_ends_right, 8000);
     _scales_linearly(context, "map keys naming one long string", _phase_t::check, _write_one_long_name, _compiles_clean, 8000);
+}
+
+// ---- interface conversions (plans/006-abstraction 02 R8)
+// -------------------------------------------------------------
+
+// K types each converted to K interfaces of three members, K the root of `count` (at least 1), so `count` pairs: each
+// type has its interfaces' members, `area`, `grow` and its own `tag_j` for each interface j, and `main` converts each
+// type to each interface and calls the interface's own member.
+static void _write_conversions(_written_t *written, uint32_t count)
+{
+    uint32_t k = 1;
+    while ((k + 1) * (k + 1) <= count)
+    {
+        k++;
+    }
+    _put(written, "main.pyco");
+    _end_part(written);
+    for (uint32_t j = 0; j < k; j++)
+    {
+        _put(written, "s");
+        _put_number(written, j);
+        _put(written, " :: interface {\n    area :: function() int,\n    grow :: mutable function(step int),\n    tag");
+        _put_number(written, j);
+        _put(written, " :: function() int,\n}\n");
+    }
+    for (uint32_t i = 0; i < k; i++)
+    {
+        _put(written, "t");
+        _put_number(written, i);
+        _put(written, " :: struct { side int }\n");
+        _put(written, "t");
+        _put_number(written, i);
+        _put(written, ".area :: function() int {\n    return this.side\n}\n");
+        _put(written, "t");
+        _put_number(written, i);
+        _put(written, ".grow :: mutable function(step int) {\n    this.side += step\n}\n");
+        for (uint32_t j = 0; j < k; j++)
+        {
+            _put(written, "t");
+            _put_number(written, i);
+            _put(written, ".tag");
+            _put_number(written, j);
+            _put(written, " :: function() int {\n    return ");
+            _put_number(written, j);
+            _put(written, "\n}\n");
+        }
+    }
+    _put(written, "\nmain :: function() int {\n    total := 0\n");
+    for (uint32_t i = 0; i < k; i++)
+    {
+        for (uint32_t j = 0; j < k; j++)
+        {
+            _put(written, "    total += s");
+            _put_number(written, j);
+            _put(written, "(t");
+            _put_number(written, i);
+            _put(written, " { .side = 1 }).tag");
+            _put_number(written, j);
+            _put(written, "()\n");
+        }
+    }
+    _put(written, "    return total\n}\n");
+    _end_part(written);
+}
+
+void interface_conversions_scale_linearly(test::context_t *context)
+{
+    // R8: satisfaction is decided once a pair of a held type and an interface, and its cost is the pair's members, so
+    // K types converted to K interfaces, K^2 pairs, check in time linear in the pairs: up to 128 types and 128
+    // interfaces, 16,384 pairs, each type with 130 methods.
+    _scales_linearly(context, "interface conversions", _phase_t::check, _write_conversions, _compiled_clean, 16384);
 }

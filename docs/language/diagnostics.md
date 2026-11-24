@@ -72,7 +72,7 @@ what the fix does, and which kind it is.
 | E0202 | A name that is not declared | manual: `:=` in place of `=`, for an assignment | [Assignment](02-declarations-and-scopes.md#assignment) |
 | E0203 | A name used before its declaration, the label pointing at the declaration | | [Blocks and scopes](02-declarations-and-scopes.md#blocks-and-scopes) |
 | E0204 | An assignment to a constant | | [Assignment](02-declarations-and-scopes.md#assignment) |
-| E0205 | A local declared with a written type, `x: int = 5` or `x: int` | machine: `x := T{}` for `x: T`; for `x: T = value`, `x := T(value)` when `T` is scalar and the value an untyped constant, `x := value` when it already is a `T`; manual otherwise | [Local declarations](02-declarations-and-scopes.md#local-declarations) |
+| E0205 | A local declared with a written type, `x: int = 5` or `x: int` | machine: `x := T{}` for `x: T`; for `x: T = value`, `x := T(value)` when `T` is scalar and the value an untyped constant, `x := value` when it already is a `T`; manual otherwise; none for `x: T` of a type with no default (E0615's), whose note says so | [Local declarations](02-declarations-and-scopes.md#local-declarations) |
 | E0206 | A constant whose name is not in UPPER_SNAKE case (with an optional leading `_`) | machine (manual on a collision): rename | [Names](02-declarations-and-scopes.md#names) |
 | E0207 | A name, other than a constant's, that is not in snake_case | machine (manual on a collision): rename; none for a module path's, since renaming a path renames a file | [Names](02-declarations-and-scopes.md#names) |
 | E0208 | A name containing `__` | manual: rename | [Names](02-declarations-and-scopes.md#names) |
@@ -90,7 +90,7 @@ what the fix does, and which kind it is.
 | Code | Meaning | Fix | Defined in |
 |---|---|---|---|
 | E0301 | The operands of a binary operator (or a range's bounds) have different types, the labels naming each type | manual: a conversion | [Operand types](03-scalars-and-operators.md#operand-types) |
-| E0302 | An operator applied to a type it is not defined for; the note names the likely intent, and for `==` on a type holding an interface or function value, the field that blocks it | manual: `x == 0` for `!` on an integer | [Operand types](03-scalars-and-operators.md#operand-types) |
+| E0302 | An operator applied to a type it is not defined for; the note names the likely intent, and for `==`, `!=`, an array's `contains` or `index_of` on a type that is or holds an interface value, the place that blocks it; `maybe == none` asks presence alone and is never refused | manual: `x == 0` for `!` on an integer | [Operand types](03-scalars-and-operators.md#operand-types) |
 | E0303 | Unary `-` on an unsigned type | manual: `0 - x` or `wrapping_neg(x)` | [Integers](03-scalars-and-operators.md#integers) |
 | E0304 | A constant that does not fit the type it takes, an integer constant not exactly representable in the float type it takes, or a conversion of a constant that would trap | | [Untyped constants](03-scalars-and-operators.md#untyped-constants) |
 | E0305 | A float constant where an integer type is required | | [Untyped constants](03-scalars-and-operators.md#untyped-constants) |
@@ -182,6 +182,7 @@ what the fix does, and which kind it is.
 | E0612 | A struct literal in the header of an `if`, `while`, `for` or `match` without parentheses | machine: add them | [Struct literals](06-structs-and-methods.md#struct-literals) |
 | E0613 | `this` outside a method | | [Methods](06-structs-and-methods.md#methods) |
 | E0614 | A `:=` declaration in a method of a name that is a member of `this`'s type | machine: `this.name = ...` | [Methods](06-structs-and-methods.md#methods) |
+| E0615 | A default value of a type that has none, an interface or a type that holds one by value: `T{}`, a struct literal leaving out a field of such a type, `[N]T{}`; labelled at the place that needs it, the note naming the field whose type has none | | [Default values](06-structs-and-methods.md#default-values) |
 
 ## 07 Enums and match
 
@@ -245,7 +246,7 @@ what the fix does, and which kind it is.
 | E1001 | Indexing a string; the note names `byte(i)` and the `for` loop | | [Strings](10-strings.md#strings) |
 | E1002 | An unknown format specifier | machine for `.2f` and kin: `.2` | [Format specifiers](10-strings.md#format-specifiers) |
 | E1003 | A format specifier that does not suit the value's type | | [Format specifiers](10-strings.md#format-specifiers) |
-| E1004 | An interface or function value interpolated, which has no text form | | [The text form of a value](10-strings.md#the-text-form-of-a-value) |
+| E1004 | An interface or function value interpolated, or a value that holds an interface value, which has no text form; the note names the place that holds one | | [The text form of a value](10-strings.md#the-text-form-of-a-value) |
 | E1005 | `split` with a constant empty separator | | [Strings](10-strings.md#strings) |
 | E1006 | `for &` or `for &mutable` over a string's characters, which have no reference form | machine: drop the `&` | [Strings](10-strings.md#strings) |
 
@@ -269,7 +270,7 @@ what the fix does, and which kind it is.
 
 | Code | Meaning | Fix | Defined in |
 |---|---|---|---|
-| E1301 | A value whose type does not satisfy the interface it converts to; the member missing or different is named | | [Satisfying an interface](13-interfaces.md#satisfying-an-interface) |
+| E1301 | A value whose type does not satisfy the interface it converts to; the member missing or different is named. Also an interface value converted to another interface, a distinct type of an interface given where that interface is expected (its note the conversion to the base), and an optional, a result or an untyped constant written as a conversion | | [Satisfying an interface](13-interfaces.md#satisfying-an-interface) |
 | E1302 | Two members of one interface with the same name | | [Interface definitions](13-interfaces.md#interface-definitions) |
 | E1303 | A member of an interface that is not a method | | [Interface definitions](13-interfaces.md#interface-definitions) |
 
@@ -329,7 +330,7 @@ what the fix does, and which kind it is.
 |---|---|---|---|
 | E1801 | A constant expression that reaches a host function, `emit` or a coroutine; labels on each call of the stack | | [Calls at compile time](18-compile-time-evaluation.md#calls-at-compile-time) |
 | E1802 | A compile-time call or slice that traps, naming the trap; labels on the calls of the stack | | [Traps and limits](18-compile-time-evaluation.md#traps-and-limits) |
-| E1803 | A constant whose value is an interface value | | [What a constant can hold](18-compile-time-evaluation.md#what-a-constant-can-hold) |
+| E1803 | A constant or a field's default whose value is or holds an interface value; the note names the place | | [What a constant can hold](18-compile-time-evaluation.md#what-a-constant-can-hold) |
 
 ## 19 Annotations
 
@@ -399,6 +400,7 @@ what the fix does, and which kind it is.
 | E9919 | An enum with more than 65,535 cases. Reported at the enum's name. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 | E9920 | Retired in 005/06-2c: a constant string of 2^31 bytes or more. Compile-time evaluation's memory limit (E9903, 2^24 bytes over a compile) stops every fold long before it, and E9904 keeps every literal below it | [Strings](10-strings.md#strings) |
 | E9921 | A format specifier whose width or precision is more than 65,535. Reported at that part of the specifier: the width with its leading `0`, or the `.` and the precision. A specifier with both over is two errors | [Format specifiers](10-strings.md#format-specifiers) |
+| E9922 | An interface with more than 256 members, or a program whose interfaces' members have more than 65,536 distinct signatures between them, counted in the order the interfaces are defined. Reported at the interface's name, for the signatures at the first interface that passes it. Shown by the library's tests, not by an example | [Implementation limits](#99-implementation-limits) |
 
 E9904 and E9905 keep a compilation's memory bounded whatever its input: every location of a compilation is below
 2^31, and a hostile file can't make the list of diagnostics grow without end. No example can hold 2^31 bytes of source
@@ -439,6 +441,11 @@ a case is named by its place in 16 bits, as a field is.
 E9921 bounds what one interpolation writes ([10](10-strings.md#format-specifiers)): with a width and a precision of at
 most 65,535, each piece is at most that many bytes past its own text, so a specifier alone can't ask for gigabytes
 before a string's length is checked. 65,535 holds every digit a `float64` has, 1,074 after the point.
+
+E9922 bounds what a member call names ([13](13-interfaces.md#interface-values)): its member by its place among its
+interface's members, in 8 bits, and the member's signature by its place among the signatures of the program's
+interfaces' members, in 16. A member's signature is a function's too, with the receiver its table's function takes
+counted among its parameters, so E9910 holds it, at the member's name.
 
 E9916 and E9917 are a function's limits on its structs: its frame's memory is addressed by 31 bits, as a struct's
 size is, and the compiled program names each struct value a function holds, and each it reaches by reference, in 16

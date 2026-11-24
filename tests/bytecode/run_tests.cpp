@@ -59,6 +59,7 @@ static const test::case_t CASES[] = {
     {"function_values_hold_their_pins_and_records", function_values_hold_their_pins_and_records},
     {"interface_values_are_made_and_called", interface_values_are_made_and_called},
     {"interface_rules_refuse_their_programs", interface_rules_refuse_their_programs},
+    {"interface_slots_are_no_scalars_and_no_equalities", interface_slots_are_no_scalars_and_no_equalities},
     {"a_reference_inside_a_maps_value_pins_its_map", a_reference_inside_a_maps_value_pins_its_map},
     {"array_records_name_any_record_but_a_cycle_of_arrays_alone", array_records_name_any_record_but_a_cycle_of_arrays_alone},
     {"a_record_pushed_from_its_arrays_holder_is_refused", a_record_pushed_from_its_arrays_holder_is_refused},

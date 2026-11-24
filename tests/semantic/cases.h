@@ -165,9 +165,15 @@ void a_capture_reads_its_variable_where_it_is_made(pyco_script::test::context_t 
 void built_ins_take_their_form_from_the_type(pyco_script::test::context_t *context);
 // interface_tests.cpp: 13's interfaces in the checker (plans/006-abstraction 02).
 void interface_definitions_are_checked(pyco_script::test::context_t *context);
-void unbuilt_interfaces_end_unsupported_only_without_an_error(pyco_script::test::context_t *context);
+void interface_programs_compile_with_their_conversions(pyco_script::test::context_t *context);
 void satisfaction_is_checked_where_a_value_converts(pyco_script::test::context_t *context);
 void member_calls_are_checked_as_method_calls(pyco_script::test::context_t *context);
+void a_type_holding_an_interface_has_no_default(pyco_script::test::context_t *context);
+void a_value_holding_an_interface_has_no_equality_or_text(pyco_script::test::context_t *context);
+void distinct_interfaces_and_written_conversions_convert_by_their_rules(pyco_script::test::context_t *context);
+void an_interface_value_is_laid_out_as_two_words(pyco_script::test::context_t *context);
+void built_in_methods_are_judged_as_members(pyco_script::test::context_t *context);
+void an_interface_reference_parameter_takes_its_value_by_its_mode(pyco_script::test::context_t *context);
 // conversion_tests.cpp: every conversion by its target's kind and its operand's (AQ176).
 void conversions_cover_every_pair(pyco_script::test::context_t *context);
 // scale_tests.cpp: long inputs, each a cost paid once per item of a program (003-05-2's AL1-AL2 and their sweep).
@@ -196,5 +202,7 @@ void optional_cycles_scale_linearly(pyco_script::test::context_t *context);
 void struct_cycles_scale_linearly(pyco_script::test::context_t *context);
 void enum_cases_scale_linearly(pyco_script::test::context_t *context);
 void an_enum_past_its_limit_is_e9919(pyco_script::test::context_t *context);
+void an_interface_past_its_limits_is_e9922(pyco_script::test::context_t *context);
 void match_arms_scale_linearly(pyco_script::test::context_t *context);
 void methods_scale_linearly(pyco_script::test::context_t *context);
+void interface_conversions_scale_linearly(pyco_script::test::context_t *context);

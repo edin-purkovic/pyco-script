@@ -93,7 +93,8 @@ namespace pyco_script
         // 005/07-3, the spans' E1102, E1103, E1405 and E1406 (R11); from 005/08-1, 15's E1501 to E1504 (R3, R5); from
         // 006/01-2, 12's E1201 and E1202 and 10's E1004 (plans/006-abstraction 01 R9, R11); from 006/01-2b, 12's E1203
         // (R25); from 006/02, 13's E1301 to E1303 and 23's E2312 (02 R8, R9), E1301 at a conversion of a type whose
-        // methods are a script's until the built-in types' methods are built (R16).
+        // methods are a script's until the built-in types' methods are built (R16); from 006/02-2, the limit E9922
+        // (R15).
         static bool _checker_reports(code_t code)
         {
             if (_within(code, code_t::e0201, code_t::e0213) || _within(code, code_t::e0301, code_t::e0310) || _within(code, code_t::e0315, code_t::e0318) || _within(code, code_t::e0401, code_t::e0409) ||
@@ -136,6 +137,7 @@ namespace pyco_script
             case code_t::e0611:
             case code_t::e0613:
             case code_t::e0614:
+            case code_t::e0615:
             case code_t::e1601:
             case code_t::e1602:
             case code_t::e1708:
@@ -170,6 +172,7 @@ namespace pyco_script
             case code_t::e1001:
             case code_t::e1006:
             case code_t::e1802:
+            case code_t::e1803:
             case code_t::e1002:
             case code_t::e1003:
             case code_t::e9921:
@@ -207,6 +210,7 @@ namespace pyco_script
             case code_t::e1302:
             case code_t::e1303:
             case code_t::e2312:
+            case code_t::e9922:
                 return true;
             default:
                 return false;

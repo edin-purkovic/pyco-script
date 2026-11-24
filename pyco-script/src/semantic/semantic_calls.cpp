@@ -70,12 +70,14 @@ namespace pyco_script
         }
 
         // Whether a distinct type's root is a record below the checker, which no scalar conversion makes: an optional,
-        // a result, a string, an array, a struct or an enum with payloads (AQ163: an untyped constant converted to a
-        // distinct `?float` was folded as a scalar of no width).
+        // a result, a string, an array, a struct, an enum with payloads or an interface (AQ163: an untyped constant
+        // converted to a distinct `?float` was folded as a scalar of no width; 006/02 R9: `handle(item)`'s type is
+        // recorded at its arguments as a struct's is).
         static bool _record_rooted(const type_table_t *types, type_t type)
         {
             type_t root = _distinct_root(types, type);
-            return is_optional(types, root) || is_result(types, root) || is_string(types, root) || is_array(types, root) || is_fixed(types, root) || is_structure(types, root) || (is_enumeration(types, root) && has_payloads(types, root));
+            return is_optional(types, root) || is_result(types, root) || is_string(types, root) || is_array(types, root) || is_fixed(types, root) || is_structure(types, root) ||
+                   (is_enumeration(types, root) && has_payloads(types, root)) || is_interface(types, root);
         }
 
         bool _constant_to_distinct(_checker_t *checker, const _context_t &context, uint32_t node, type_t target, _operand_t *operand)
@@ -2854,82 +2856,242 @@ namespace pyco_script
             return same(target, TYPE_ERROR) ? ERROR_OPERAND : _built_in_function_value(checker, context, node, function, target, expected);
         }
 
-        PYCO_SCRIPT_NOINLINE static _operand_t _function_postfix(_checker_t *checker, const _context_t &context, uint32_t node, symbol_t function, built_in_t built_in, uint32_t callee, uint32_t callee_node, uint32_t *next,
-                                                                 type_t expected)
+        // ---- a postfix's callee (AQ427) -------------------------------------------------------------------------
+        //
+        // Every level of a call's nesting passes through `_postfix_checked`, so its frame is on the nesting limit's
+        // stack once a level, and so was each function its branch called on the way to the arguments. Without
+        // optimization each call site keeps its own arguments' and result's slots, so those branches, a call each, grew
+        // the frames with every callee's form added (848 bytes on debug at 006-02-1, and 416 more in the function's
+        // branches). The callee is found and classified first, out of line and before any part is checked
+        // (`_callee_of`), and its form is then checked through a table of one signature: one call site, whatever the
+        // forms' number. Each handler stands on the stack only for its own form.
+
+        // What a postfix's callee is, in the order its tests are made.
+        enum class _callee_form_t : uint32_t
         {
+            finished,             // the whole postfix's value found with the callee: a module, `math.sqrt` as a value
+            enumerated,           // an enum by its name, an alias's or a distinct enum's (005/03 R1, R8)
+            defined_type,         // an alias or a distinct type: its conversion or limit (16, 005/02 R4, R5)
+            built_in_type,        // a built-in type's conversion or limit
+            script_call,          // a script function called
+            script_value,         // a script function as a value, a suffix after it (12)
+            script_unsupported,   // a script function's call in a constant expression (18), or its type arguments (14)
+            strings_function,     // one of 22's `strings` functions
+            conversion_value,     // `checked_convert[int8]` named as a value (R18)
+            conversion_untyped,   // a deliberate conversion without its type argument (14's E1401)
+            deliberate,           // a deliberate conversion called
+            built_in_value,       // a built-in function as a value, a suffix after it (R18)
+            constant_assertion,   // `assert` in a constant expression (E0209)
+            assertion,            // `assert` called
+            must,                 // `must` called
+            constant_math,        // a `math` call in a constant expression (18, V15)
+            built_in_call,        // any other built-in function called
+            qualified,            // a module's export as a value, its suffixes after it
+            type_function,        // `counter.zero()`: E0607
+            interface_conversion, // `shape(value)` (plans/006-abstraction 02 R9)
+            structure_conversion, // a struct's one conversion, from a distinct struct over it (16)
+            value,                // any other operand
+            count,
+        };
+
+        struct _callee_t
+        {
+            symbol_t symbol;
+            symbol_t found; // what the name found, an import when it differs from `symbol`
+            uint32_t operand_node;
+            uint32_t callee;      // the first suffix after the callee
+            uint32_t callee_node; // the callee's name, a qualified name's second part
+            _callee_form_t form;
+        };
+
+        // A handler sets `next` to the first suffix it left, or to _NO_SUFFIXES when the postfix ends with it.
+        using _callee_handler_t = _operand_t (*)(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t expected, uint32_t *next);
+
+        constexpr uint32_t _NO_SUFFIXES = UINT32_MAX;
+
+        // A callee named by its symbol: the import's use when it found the symbol through one, and its own.
+        PYCO_SCRIPT_NOINLINE static void _callee_used(_checker_t *checker, const _context_t &context, const _callee_t &callee, uint32_t recorded)
+        {
+            if (callee.found._value != 0 && callee.found._value != callee.symbol._value)
+            {
+                _use(checker, callee.found); // the import's own use
+            }
+            _use(checker, callee.symbol);
+            _record_symbol(context, recorded, callee.symbol);
+        }
+
+        // A built-in type, a built-in function or a script function as a callee: the name is what the suffix after it
+        // means, never a value of its own.
+        PYCO_SCRIPT_NOINLINE static void _function_named(_checker_t *checker, const _context_t &context, const _callee_t &callee)
+        {
+            _callee_used(checker, context, callee, callee.callee_node);
+            _built_in_type_used(checker, context, _row(checker, callee.symbol), _range(context, callee.callee_node));
+        }
+
+        // A function's form by its kind, its built-in and the suffixes after it, in the order of 02's rules: nothing
+        // is checked or reported here.
+        static _callee_form_t _function_form(_checker_t *checker, const _context_t &context, uint32_t node, symbol_t function, uint32_t callee)
+        {
+            const symbol_row_t &row = _row(checker, function);
+            built_in_t built_in = row.built_in;
             uint32_t count = syntax::child_count(context.tree, node);
             uint32_t first_suffix = syntax::child(context.tree, node, callee);
             syntax::node_kind_t suffix_kind = _kind(context, first_suffix);
-            if (_row(checker, function).kind == symbol_kind_t::function)
+            if (row.kind == symbol_kind_t::built_in_type)
+            {
+                return _callee_form_t::built_in_type;
+            }
+            if (row.kind == symbol_kind_t::function)
             {
                 if (suffix_kind == syntax::node_kind_t::arguments && !context.requires_constant)
                 {
-                    *next = callee + 1;
-                    return _script_call(checker, context, function, first_suffix, _through(context, node, callee));
+                    return _callee_form_t::script_call;
                 }
                 // A call in a constant expression runs at compile time (18, V15): M3's evaluator has none. A bracket
                 // is a generic function's type arguments (14). Any other suffix follows the function as a value (12),
                 // which has no member and no element.
                 if (suffix_kind != syntax::node_kind_t::arguments && suffix_kind != syntax::node_kind_t::bracket)
                 {
-                    *next = callee;
-                    return _symbol_operand(checker, context, callee_node, function);
+                    return _callee_form_t::script_value;
                 }
-                _unsupported(checker, suffix_kind == syntax::node_kind_t::arguments ? feature_t::compile_time_calls : feature_t::generics, context.file, _through(context, node, callee));
-                return ERROR_OPERAND;
+                return _callee_form_t::script_unsupported;
             }
             if (is_strings_function(built_in))
             {
-                return _strings_postfix(checker, context, node, function, built_in, callee, next, expected);
+                return _callee_form_t::strings_function;
             }
             if (built_in == built_in_t::checked_convert || built_in == built_in_t::saturating_convert || built_in == built_in_t::wrapping_convert || built_in == built_in_t::bit_cast)
             {
                 if (suffix_kind == syntax::node_kind_t::bracket && (count < callee + 2 || _kind(context, syntax::child(context.tree, node, callee + 1)) != syntax::node_kind_t::arguments) &&
                     syntax::child_count(context.tree, first_suffix) == 1)
                 {
-                    *next = callee + 1;
-                    return _conversion_value(checker, context, node, function, first_suffix, expected);
+                    return _callee_form_t::conversion_value;
                 }
                 if (suffix_kind != syntax::node_kind_t::bracket || count < callee + 2 || _kind(context, syntax::child(context.tree, node, callee + 1)) != syntax::node_kind_t::arguments)
                 {
-                    // Without its type argument, which can't be inferred (14's E1401).
-                    _unsupported(checker, feature_t::generics, context.file, _through(context, node, callee));
-                    return ERROR_OPERAND;
+                    return _callee_form_t::conversion_untyped;
                 }
-                *next = callee + 2;
-                return _deliberate(checker, context, built_in, first_suffix, syntax::child(context.tree, node, callee + 1), _through(context, node, callee + 1));
+                return _callee_form_t::deliberate;
             }
             if (suffix_kind != syntax::node_kind_t::arguments)
             {
-                // Named as a value, a suffix after it (R18): a function value has no member and no element.
-                *next = callee;
-                return _built_in_function_value(checker, context, callee_node, function, TYPE_NONE, TYPE_NONE);
+                return _callee_form_t::built_in_value;
             }
             if (built_in == built_in_t::assertion)
             {
-                // A check, which gives no value: no constant expression holds one (02).
-                if (context.requires_constant)
-                {
-                    diagnostics::report(checker->diagnostics, code_t::e0209, _through(context, node, callee));
-                    return ERROR_OPERAND;
-                }
-                *next = callee + 1;
-                return _assertion(checker, context, first_suffix, _through(context, node, callee));
+                return context.requires_constant ? _callee_form_t::constant_assertion : _callee_form_t::assertion;
             }
             if (built_in == built_in_t::must)
             {
-                *next = callee + 1;
-                return _must(checker, context, first_suffix, _through(context, node, callee));
+                return _callee_form_t::must;
             }
             if (is_math_function(built_in) && context.requires_constant)
             {
-                // A `math` call in a constant expression runs at compile time (18), as a script function's does: M4b's
-                // (V15).
-                _unsupported(checker, feature_t::compile_time_calls, context.file, _through(context, node, callee));
-                return ERROR_OPERAND;
+                return _callee_form_t::constant_math;
             }
-            *next = callee + 1;
-            return _built_in_call(checker, context, built_in, first_suffix, _through(context, node, callee));
+            return _callee_form_t::built_in_call;
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _built_in_type_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *next)
+        {
+            _function_named(checker, context, callee);
+            return _type_postfix(checker, context, node, _row(checker, callee.symbol).type, callee.callee, callee.callee_node, next);
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _script_call_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *next)
+        {
+            _function_named(checker, context, callee);
+            *next = callee.callee + 1;
+            return _script_call(checker, context, callee.symbol, syntax::child(context.tree, node, callee.callee), _through(context, node, callee.callee));
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _script_value_callee(_checker_t *checker, const _context_t &context, uint32_t, const _callee_t &callee, type_t, uint32_t *next)
+        {
+            _function_named(checker, context, callee);
+            *next = callee.callee;
+            return _symbol_operand(checker, context, callee.callee_node, callee.symbol);
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _script_unsupported_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *)
+        {
+            _function_named(checker, context, callee);
+            syntax::node_kind_t suffix_kind = _kind(context, syntax::child(context.tree, node, callee.callee));
+            _unsupported(checker, suffix_kind == syntax::node_kind_t::arguments ? feature_t::compile_time_calls : feature_t::generics, context.file, _through(context, node, callee.callee));
+            return ERROR_OPERAND;
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _strings_function_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t expected, uint32_t *next)
+        {
+            _function_named(checker, context, callee);
+            return _strings_postfix(checker, context, node, callee.symbol, _row(checker, callee.symbol).built_in, callee.callee, next, expected);
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _conversion_value_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t expected, uint32_t *next)
+        {
+            _function_named(checker, context, callee);
+            *next = callee.callee + 1;
+            return _conversion_value(checker, context, node, callee.symbol, syntax::child(context.tree, node, callee.callee), expected);
+        }
+
+        // Without its type argument, which can't be inferred (14's E1401).
+        PYCO_SCRIPT_NOINLINE static _operand_t _conversion_untyped_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *)
+        {
+            _function_named(checker, context, callee);
+            _unsupported(checker, feature_t::generics, context.file, _through(context, node, callee.callee));
+            return ERROR_OPERAND;
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _deliberate_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *next)
+        {
+            _function_named(checker, context, callee);
+            *next = callee.callee + 2;
+            return _deliberate(checker, context, _row(checker, callee.symbol).built_in, syntax::child(context.tree, node, callee.callee), syntax::child(context.tree, node, callee.callee + 1),
+                               _through(context, node, callee.callee + 1));
+        }
+
+        // Named as a value, a suffix after it (R18): a function value has no member and no element.
+        PYCO_SCRIPT_NOINLINE static _operand_t _built_in_value_callee(_checker_t *checker, const _context_t &context, uint32_t, const _callee_t &callee, type_t, uint32_t *next)
+        {
+            _function_named(checker, context, callee);
+            *next = callee.callee;
+            return _built_in_function_value(checker, context, callee.callee_node, callee.symbol, TYPE_NONE, TYPE_NONE);
+        }
+
+        // A check, which gives no value: no constant expression holds one (02).
+        PYCO_SCRIPT_NOINLINE static _operand_t _constant_assertion_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *)
+        {
+            _function_named(checker, context, callee);
+            diagnostics::report(checker->diagnostics, code_t::e0209, _through(context, node, callee.callee));
+            return ERROR_OPERAND;
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _assertion_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *next)
+        {
+            _function_named(checker, context, callee);
+            *next = callee.callee + 1;
+            return _assertion(checker, context, syntax::child(context.tree, node, callee.callee), _through(context, node, callee.callee));
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _must_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *next)
+        {
+            _function_named(checker, context, callee);
+            *next = callee.callee + 1;
+            return _must(checker, context, syntax::child(context.tree, node, callee.callee), _through(context, node, callee.callee));
+        }
+
+        // A `math` call in a constant expression runs at compile time (18), as a script function's does: M4b's (V15).
+        PYCO_SCRIPT_NOINLINE static _operand_t _constant_math_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *)
+        {
+            _function_named(checker, context, callee);
+            _unsupported(checker, feature_t::compile_time_calls, context.file, _through(context, node, callee.callee));
+            return ERROR_OPERAND;
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _built_in_call_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *next)
+        {
+            _function_named(checker, context, callee);
+            *next = callee.callee + 1;
+            return _built_in_call(checker, context, _row(checker, callee.symbol).built_in, syntax::child(context.tree, node, callee.callee), _through(context, node, callee.callee));
         }
 
         // The arguments, indices and slice bounds of the suffixes from `first` on, after one beyond the subset: each
@@ -3139,9 +3301,9 @@ namespace pyco_script
 
         // A member of an interface value (13, plans/006-abstraction 02 R6, R8): E0604 for a name it does not have,
         // with the nearest member; a call's arguments checked against the member's signature, a `mutable` member on an
-        // assignable value alone (E0609, E1201 on a capture), as a method's are. A member's value without a call is no
-        // part of this version (12's function values are of functions), and a member call is built below the checker
-        // from 02-2 on: until then each is unbuilt, its value in error with nothing reported.
+        // assignable value alone (E0609, E1201 on a capture), as a method's are, its selector recording the member and
+        // its arguments `method_call`, which the builder tells from a method's by the symbol's kind. A member named and
+        // not called is E1202, as a method is: 12's function values are of functions.
         PYCO_SCRIPT_NOINLINE static _operand_t _member_call(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t index, bool called, core::name_t name, _operand_t value)
         {
             const type_table_t *types = &checker->model->types;
@@ -3154,20 +3316,13 @@ namespace pyco_script
                 _suffix_parts(checker, context, node, index + 1);
                 return ERROR_OPERAND;
             }
-            _unbuilt(checker, feature_t::interfaces, context.file, _through(context, node, index));
             if (!called)
             {
                 _record_symbol(context, suffix, member);
                 _use(checker, member);
-                _suffix_parts(checker, context, node, index + 1);
-                return ERROR_OPERAND;
+                return _method_value(checker, context, node, index);
             }
-            // The suffixes after the call are checked as parts, since its result is in error until it is built.
-            if (!same(_method_call(checker, context, node, index, member).type, TYPE_ERROR))
-            {
-                _suffix_parts(checker, context, node, index + 2);
-            }
-            return ERROR_OPERAND;
+            return _method_call(checker, context, node, index, member);
         }
 
         // A plain `.` on an optional (08): `.unwrap()` is E0805, its machine fix `must(...)` around what it unwraps;
@@ -3221,16 +3376,24 @@ namespace pyco_script
             bool present = known && constant(checker->model, member(checker->model, value.value, 1)).bits != 0;
             _operand_t inner = {.type = optional_value(types, value.type), .value = present ? member(checker->model, value.value, 0) : value_t{0}};
             core::name_t name = {core::at(&context.tree->tokens.tokens, _node(context, suffix).last_token).payload};
+            symbol_t found = is_string(types, inner.type) || is_interface(types, inner.type) ? symbol_t{0} : _type_member(checker, inner.type, name);
+            _operand_t result = ERROR_OPERAND;
             if (is_interface(types, inner.type))
             {
-                // A member call through `?.` is unbuilt below the checker (_member_call); its own checks are a member
-                // call's, and its result is not wrapped, since nothing below builds it.
-                PYCO_SCRIPT_UNUSED(_member_call(checker, context, node, index, called, name, inner));
-                return ERROR_OPERAND;
+                // A member's call through `?.` (plans/006-abstraction 02, ruled 2026-11-23 09:06): its checks a member
+                // call's, the call made in place on the payload, its result wrapped as a method's is; its errors end
+                // the postfix there.
+                if (called && index >= 2 && _kind(context, syntax::child(context.tree, node, index - 1)) == syntax::node_kind_t::arguments)
+                {
+                    _record(context, syntax::child(context.tree, node, index - 1), value.type, value.value);
+                }
+                result = _member_call(checker, context, node, index, called, name, inner);
+                if (same(result.type, TYPE_ERROR))
+                {
+                    return ERROR_OPERAND;
+                }
             }
-            symbol_t found = is_string(types, inner.type) ? symbol_t{0} : _type_member(checker, inner.type, name);
-            _operand_t result = ERROR_OPERAND;
-            if (is_string(types, inner.type))
+            else if (is_string(types, inner.type))
             {
                 // A string's own methods, on the value when it is there (AQ142): `maybe?.find("b")` is a `?int`. Its
                 // errors end the postfix there, as the method's own do on a string.
@@ -3446,6 +3609,356 @@ namespace pyco_script
             return is_integer(types, ordered) || is_float(types, ordered) || is_string(types, ordered);
         }
 
+        // ---- built-in methods as members (plans/006-abstraction 02 R16, U1)
+        // ------------------------------------------
+
+        // A part of a built-in method's signature, by its receiver's types: `T` an array's or a fixed array's element,
+        // `K` and `V` a map's key and value.
+        enum class _part_t : uint8_t
+        {
+            none,             // no result
+            int32,            // `int`
+            integer,          // an index or a count of any integer type, the member's choosing (R16)
+            uint8,            // `uint8`
+            boolean,          // `bool`
+            string,           // `string`
+            element,          // `T`
+            key,              // `K`
+            key_function,     // `sort_by`'s key, `function(T) K` or `function(&T) K`, `K` ordered (01 R13)
+            optional_int,     // `?int`
+            string_array,     // `[]string`
+            optional_element, // `?T`
+            own,              // the receiver's own type, `reversed`'s
+            key_array,        // `[]K`
+            value_array,      // `[]V`
+            optional_value,   // `?V`
+        };
+
+        enum class _owner_t : uint8_t
+        {
+            string,
+            array,
+            fixed,
+            map,
+        };
+
+        enum class _need_t : uint8_t
+        {
+            none,
+            equality, // its elements' `==` (R20)
+            order,    // its elements ordered, as `sort` orders them (11)
+        };
+
+        // A built-in method of 09 and 10 as a member sees it (the reading's U1 table): its receiver, its name, its
+        // resolution, whether it writes its receiver (`mutable`), its parameters and result, and what it needs.
+        struct _built_in_method_t
+        {
+            _owner_t owner;
+            const char *name;
+            resolution_t resolution;
+            bool writes;
+            uint8_t parameter_count;
+            _part_t parameters[2];
+            _part_t result;
+            _need_t need;
+        };
+
+        static const _built_in_method_t _BUILT_IN_METHODS[] = {
+            {_owner_t::string, "length", resolution_t::string_length, false, 0, {}, _part_t::int32, _need_t::none},
+            {_owner_t::string, "byte", resolution_t::string_byte, false, 1, {_part_t::int32}, _part_t::uint8, _need_t::none},
+            {_owner_t::string, "find", resolution_t::string_find, false, 1, {_part_t::string}, _part_t::optional_int, _need_t::none},
+            {_owner_t::string, "contains", resolution_t::string_contains, false, 1, {_part_t::string}, _part_t::boolean, _need_t::none},
+            {_owner_t::string, "starts_with", resolution_t::string_starts_with, false, 1, {_part_t::string}, _part_t::boolean, _need_t::none},
+            {_owner_t::string, "ends_with", resolution_t::string_ends_with, false, 1, {_part_t::string}, _part_t::boolean, _need_t::none},
+            {_owner_t::string, "trim", resolution_t::string_trim, false, 0, {}, _part_t::string, _need_t::none},
+            {_owner_t::string, "split", resolution_t::string_split, false, 1, {_part_t::string}, _part_t::string_array, _need_t::none},
+            {_owner_t::array, "length", resolution_t::array_length, false, 0, {}, _part_t::int32, _need_t::none},
+            {_owner_t::array, "push", resolution_t::array_push, true, 1, {_part_t::element}, _part_t::none, _need_t::none},
+            {_owner_t::array, "pop", resolution_t::array_pop, true, 0, {}, _part_t::element, _need_t::none},
+            {_owner_t::array, "last", resolution_t::array_last, false, 0, {}, _part_t::optional_element, _need_t::none},
+            {_owner_t::array, "insert", resolution_t::array_insert, true, 2, {_part_t::integer, _part_t::element}, _part_t::none, _need_t::none},
+            {_owner_t::array, "remove", resolution_t::array_remove, true, 1, {_part_t::integer}, _part_t::element, _need_t::none},
+            {_owner_t::array, "clear", resolution_t::array_clear, true, 0, {}, _part_t::none, _need_t::none},
+            {_owner_t::array, "reserve", resolution_t::array_reserve, true, 1, {_part_t::integer}, _part_t::none, _need_t::none},
+            {_owner_t::array, "contains", resolution_t::array_contains, false, 1, {_part_t::element}, _part_t::boolean, _need_t::equality},
+            {_owner_t::array, "index_of", resolution_t::array_index_of, false, 1, {_part_t::element}, _part_t::optional_int, _need_t::equality},
+            {_owner_t::array, "sort", resolution_t::array_sort, true, 0, {}, _part_t::none, _need_t::order},
+            {_owner_t::array, "sort_by", resolution_t::array_sort_by, true, 1, {_part_t::key_function}, _part_t::none, _need_t::none},
+            {_owner_t::array, "reversed", resolution_t::array_reversed, false, 0, {}, _part_t::own, _need_t::none},
+            {_owner_t::array, "swap", resolution_t::array_swap, true, 2, {_part_t::integer, _part_t::integer}, _part_t::none, _need_t::none},
+            // A fixed array's, those that change no length (09, 005/06 R2).
+            {_owner_t::fixed, "length", resolution_t::array_length, false, 0, {}, _part_t::int32, _need_t::none},
+            {_owner_t::fixed, "contains", resolution_t::array_contains, false, 1, {_part_t::element}, _part_t::boolean, _need_t::equality},
+            {_owner_t::fixed, "index_of", resolution_t::array_index_of, false, 1, {_part_t::element}, _part_t::optional_int, _need_t::equality},
+            {_owner_t::fixed, "sort", resolution_t::array_sort, true, 0, {}, _part_t::none, _need_t::order},
+            {_owner_t::fixed, "sort_by", resolution_t::array_sort_by, true, 1, {_part_t::key_function}, _part_t::none, _need_t::none},
+            {_owner_t::fixed, "reversed", resolution_t::array_reversed, false, 0, {}, _part_t::own, _need_t::none},
+            {_owner_t::fixed, "swap", resolution_t::array_swap, true, 2, {_part_t::integer, _part_t::integer}, _part_t::none, _need_t::none},
+            {_owner_t::map, "length", resolution_t::map_length, false, 0, {}, _part_t::int32, _need_t::none},
+            {_owner_t::map, "contains", resolution_t::map_contains, false, 1, {_part_t::key}, _part_t::boolean, _need_t::none},
+            {_owner_t::map, "remove", resolution_t::map_remove, true, 1, {_part_t::key}, _part_t::optional_value, _need_t::none},
+            {_owner_t::map, "clear", resolution_t::map_clear, true, 0, {}, _part_t::none, _need_t::none},
+            {_owner_t::map, "keys", resolution_t::map_keys, false, 0, {}, _part_t::key_array, _need_t::none},
+            {_owner_t::map, "values", resolution_t::map_values, false, 0, {}, _part_t::value_array, _need_t::none},
+        };
+
+        // The owner a held type's built-in methods are of: a string's and a distinct string's (16 keeps its base's
+        // methods), an array's, a fixed array's, a map's. A distinct array, fixed array or map keeps none (16), and a
+        // span converts to no interface (E1103), so neither is any.
+        static bool _owner_of(const type_table_t *types, type_t held, _owner_t *owner)
+        {
+            if (is_string(types, held))
+            {
+                *owner = _owner_t::string;
+                return true;
+            }
+            switch (kind_of(types, held))
+            {
+            case type_kind_t::array:
+                *owner = _owner_t::array;
+                return true;
+            case type_kind_t::fixed:
+                *owner = _owner_t::fixed;
+                return true;
+            case type_kind_t::map:
+                *owner = _owner_t::map;
+                return true;
+            default:
+                return false;
+            }
+        }
+
+        static const _built_in_method_t *_built_in_row(const type_table_t *types, type_t held, resolution_t resolution, core::string_view_t name)
+        {
+            _owner_t owner = _owner_t::string;
+            if (!_owner_of(types, held, &owner))
+            {
+                return nullptr;
+            }
+            for (const _built_in_method_t &row : _BUILT_IN_METHODS)
+            {
+                if (row.owner == owner && (resolution != resolution_t::none ? row.resolution == resolution : core::equal(name, core::text(row.name))))
+                {
+                    return &row;
+                }
+            }
+            return nullptr;
+        }
+
+        core::string_view_t built_in_method_name(resolution_t resolution)
+        {
+            for (const _built_in_method_t &row : _BUILT_IN_METHODS)
+            {
+                if (row.resolution == resolution)
+                {
+                    return core::text(row.name);
+                }
+            }
+            return {};
+        }
+
+        resolution_t _built_in_method_of(const _checker_t *checker, type_t held, core::name_t name)
+        {
+            const _built_in_method_t *row = _built_in_row(&checker->model->types, held, resolution_t::none, core::text_of(checker->interner, name));
+            return row != nullptr ? row->resolution : resolution_t::none;
+        }
+
+        // The receiver's element, key and value types, as its parts name them.
+        struct _parts_of_t
+        {
+            type_t element;
+            type_t key;
+            type_t value;
+        };
+
+        static _parts_of_t _parts_of(const type_table_t *types, type_t held, _owner_t owner)
+        {
+            switch (owner)
+            {
+            case _owner_t::array:
+                return {.element = array_element(types, held), .key = TYPE_NONE, .value = TYPE_NONE};
+            case _owner_t::fixed:
+                return {.element = fixed_element(types, held), .key = TYPE_NONE, .value = TYPE_NONE};
+            case _owner_t::map:
+                return {.element = TYPE_NONE, .key = map_key(types, held), .value = map_value(types, held)};
+            case _owner_t::string:
+                break;
+            }
+            return {.element = TYPE_NONE, .key = TYPE_NONE, .value = TYPE_NONE};
+        }
+
+        // Whether a member's result `type` is the method's `part`.
+        static bool _result_is(const type_table_t *types, type_t type, _part_t part, type_t held, const _parts_of_t &parts)
+        {
+            switch (part)
+            {
+            case _part_t::none:
+                return kind_of(types, type) == type_kind_t::results && result_count(types, type) == 0;
+            case _part_t::int32:
+                return same(type, TYPE_INT32);
+            case _part_t::uint8:
+                return same(type, TYPE_UINT8);
+            case _part_t::boolean:
+                return same(type, TYPE_BOOL);
+            case _part_t::string:
+                return same(type, TYPE_STRING);
+            case _part_t::element:
+                return same(type, parts.element);
+            case _part_t::optional_int:
+                return is_optional(types, type) && same(optional_value(types, type), TYPE_INT32);
+            case _part_t::string_array:
+                return is_array(types, type) && same(array_element(types, type), TYPE_STRING);
+            case _part_t::optional_element:
+                return is_optional(types, type) && same(optional_value(types, type), parts.element);
+            case _part_t::own:
+                return same(type, held);
+            case _part_t::key_array:
+                return is_array(types, type) && same(array_element(types, type), parts.key);
+            case _part_t::value_array:
+                return is_array(types, type) && same(array_element(types, type), parts.value);
+            case _part_t::optional_value:
+                return is_optional(types, type) && same(optional_value(types, type), parts.value);
+            case _part_t::integer:
+            case _part_t::key:
+            case _part_t::key_function:
+                return false; // no result's part
+            }
+            return false;
+        }
+
+        _built_in_met_t _built_in_meets(_checker_t *checker, type_t held, resolution_t resolution, symbol_t member)
+        {
+            type_table_t *types = &checker->model->types;
+            const _built_in_method_t *row = _built_in_row(types, held, resolution, {});
+            const symbol_row_t &wanted = _row(checker, member);
+            if (row == nullptr || ((wanted.flags & SYMBOL_MUTABLE) != 0) != row->writes || parameter_count(types, wanted.type) != row->parameter_count)
+            {
+                return _built_in_met_t::differs;
+            }
+            _parts_of_t parts = _parts_of(types, held, row->owner);
+            type_t key_result = TYPE_NONE;
+            for (uint32_t index = 0; index < row->parameter_count; index++)
+            {
+                type_t given = parameter_type(types, wanted.type, index);
+                bool fits = parameter_mode(types, wanted.type, index) == parameter_mode_t::value;
+                switch (row->parameters[index])
+                {
+                case _part_t::int32:
+                    fits = fits && same(given, TYPE_INT32);
+                    break;
+                case _part_t::integer:
+                    fits = fits && is_integer(types, operand_representation(types, given));
+                    break;
+                case _part_t::string:
+                    fits = fits && is_string(types, given);
+                    break;
+                case _part_t::element:
+                    fits = fits && same(given, parts.element);
+                    break;
+                case _part_t::key:
+                    fits = fits && same(given, parts.key);
+                    break;
+                case _part_t::key_function:
+                    // `function(T) K` or `function(&T) K` (01 R13), its form the member's types' alone (01 R21).
+                    fits = fits && is_signature(types, given) && parameter_count(types, given) == 1 && same(parameter_type(types, given, 0), parts.element) &&
+                           parameter_mode(types, given, 0) != parameter_mode_t::mutable_reference && kind_of(types, result_type(types, given)) != type_kind_t::results;
+                    key_result = fits ? result_type(types, given) : TYPE_NONE;
+                    break;
+                default:
+                    fits = false;
+                    break;
+                }
+                if (!fits)
+                {
+                    return _built_in_met_t::differs;
+                }
+            }
+            if (!_result_is(types, result_type(types, wanted.type), row->result, held, parts))
+            {
+                return _built_in_met_t::differs;
+            }
+            if (row->need == _need_t::order && !_ordered(types, parts.element))
+            {
+                return _built_in_met_t::unordered;
+            }
+            if (row->need == _need_t::equality && !_has_equality(checker, parts.element))
+            {
+                return _built_in_met_t::unequal;
+            }
+            if (row->resolution == resolution_t::array_sort_by)
+            {
+                if (!_ordered(types, key_result))
+                {
+                    return _built_in_met_t::unordered;
+                }
+                // The keys' array its made function builds (01 R13), interned here, as a call's key interns it.
+                type_t keys = TYPE_ERROR;
+                if (!intern_array(types, key_result, &keys))
+                {
+                    _refused(checker);
+                }
+            }
+            return _built_in_met_t::meets;
+        }
+
+        static bool _append_part(_checker_t *checker, core::string_builder_t *out, _part_t part, type_t held, const _parts_of_t &parts)
+        {
+            const type_table_t *types = &checker->model->types;
+            switch (part)
+            {
+            case _part_t::none:
+                return true;
+            case _part_t::int32:
+            case _part_t::integer:
+                return core::append(out, core::text("int"));
+            case _part_t::uint8:
+                return core::append(out, core::text("uint8"));
+            case _part_t::boolean:
+                return core::append(out, core::text("bool"));
+            case _part_t::string:
+                return core::append(out, core::text("string"));
+            case _part_t::element:
+                return append_type_name(out, types, parts.element);
+            case _part_t::key:
+                return append_type_name(out, types, parts.key);
+            case _part_t::key_function:
+                return core::append(out, core::text("function(")) && append_type_name(out, types, parts.element) && core::append(out, core::text(") K"));
+            case _part_t::optional_int:
+                return core::append(out, core::text("?int"));
+            case _part_t::string_array:
+                return core::append(out, core::text("[]string"));
+            case _part_t::optional_element:
+                return core::append(out, core::text("?")) && append_type_name(out, types, parts.element);
+            case _part_t::own:
+                return append_type_name(out, types, held);
+            case _part_t::key_array:
+                return core::append(out, core::text("[]")) && append_type_name(out, types, parts.key);
+            case _part_t::value_array:
+                return core::append(out, core::text("[]")) && append_type_name(out, types, parts.value);
+            case _part_t::optional_value:
+                return core::append(out, core::text("?")) && append_type_name(out, types, parts.value);
+            }
+            return true;
+        }
+
+        bool _append_built_in_method(_checker_t *checker, core::string_builder_t *out, type_t held, resolution_t resolution)
+        {
+            const type_table_t *types = &checker->model->types;
+            const _built_in_method_t *row = _built_in_row(types, held, resolution, {});
+            if (row == nullptr)
+            {
+                return true;
+            }
+            _parts_of_t parts = _parts_of(types, held, row->owner);
+            bool written = (!row->writes || core::append(out, core::text("mutable "))) && core::append(out, core::text("function("));
+            for (uint32_t index = 0; index < row->parameter_count && written; index++)
+            {
+                written = (index == 0 || core::append(out, core::text(", "))) && _append_part(checker, out, row->parameters[index], held, parts);
+            }
+            written = written && core::append(out, core::text(")"));
+            return written && (row->result == _part_t::none || (core::append(out, core::text(" ")) && _append_part(checker, out, row->result, held, parts)));
+        }
+
         // `sort_by`'s key (09, plans/006-abstraction 01 R13, U4): a function value of `function(T) K` or
         // `function(&T) K`, `T` the array's element and `K` any type `sort` orders, which the key gives itself: an
         // inline function's written signature, a function's type or a function parameter's. Anything else is E0506 at
@@ -3622,6 +4135,14 @@ namespace pyco_script
                     _suffix_parts(checker, context, node, index + 2);
                     return ERROR_OPERAND;
                 }
+            }
+            // `contains` and `index_of` compare elements by `==`, which an element holding an interface value has not
+            // (plans/006-abstraction 02 R20, AQ431): E0302 at the method's name, its note naming the place.
+            if ((resolution == resolution_t::array_contains || resolution == resolution_t::array_index_of) &&
+                _interface_held(checker, element, code_t::e0302, _token_range(context, token), core::text("`==`")))
+            {
+                _suffix_parts(checker, context, node, index + 2);
+                return ERROR_OPERAND;
             }
             // A writing method changes its receiver: a `&mutable` argument, assignable and written; `push` does not
             // use it, as `op=` does not (02's W0202), while the others read it.
@@ -4348,12 +4869,273 @@ namespace pyco_script
             }
         }
 
+        // `shape(value)`, the conversion written out (plans/006-abstraction 02 R9): a callee that is an interface's
+        // name, with one argument.
+        static bool _is_interface_conversion(_checker_t *checker, const _context_t &context, uint32_t node, uint32_t callee, symbol_t symbol)
+        {
+            return symbol._value != 0 && _row(checker, symbol).kind == symbol_kind_t::interface_type && !(_row(checker, symbol).flags & SYMBOL_ERRONEOUS) &&
+                   callee < syntax::child_count(context.tree, node) && _kind(context, syntax::child(context.tree, node, callee)) == syntax::node_kind_t::arguments &&
+                   syntax::child_count(context.tree, syntax::child(context.tree, node, callee)) == 1;
+        }
+
         // The callee a postfix names, by a name or a qualified name, `shapes.area`, whose selector then stands for it,
-        // then what its suffixes make. Its frame, live across the arguments' checking, keeps the callee alone (K3).
-        static _operand_t _postfix_checked(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected);
+        // and its form; the whole postfix's value in `value` when the form is `finished`. Nothing of the suffixes is
+        // checked here, so this frame is gone before any part's checking begins.
+        PYCO_SCRIPT_NOINLINE static void _callee_of(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected, _callee_t *out, _operand_t *value)
+        {
+            uint32_t operand_node = syntax::child(context.tree, node, 0);
+            _callee_t callee = {.symbol = {0}, .found = {0}, .operand_node = operand_node, .callee = 1, .callee_node = operand_node, .form = _callee_form_t::finished};
+            symbol_t module = {0};
+            *value = ERROR_OPERAND;
+            if (_is_qualified(checker, context, node, &module))
+            {
+                _use(checker, module);
+                _record_symbol(context, operand_node, module);
+                callee.symbol = _export(checker, context, node, module, true);
+                if (callee.symbol._value == 0)
+                {
+                    *out = callee;
+                    return;
+                }
+                callee.callee = 2;
+                callee.callee_node = syntax::child(context.tree, node, 1);
+                _record_resolution(context, callee.callee_node, resolution_t::export_name);
+                if (syntax::child_count(context.tree, node) == 2)
+                {
+                    // `math.sqrt` as a value, the whole postfix's (R18).
+                    *value = _row(checker, callee.symbol).kind == symbol_kind_t::built_in_function ? _built_in_function_value(checker, context, node, callee.symbol, TYPE_NONE, expected)
+                                                                                                   : _symbol_operand(checker, context, callee.callee_node, callee.symbol);
+                    *out = callee;
+                    return;
+                }
+            }
+            else if (_kind(context, operand_node) == syntax::node_kind_t::name)
+            {
+                callee.found = _lookup(checker, context, _name(context, operand_node));
+                callee.symbol = _meaning(checker, callee.found);
+                if (callee.symbol._value != 0 && _row(checker, callee.symbol).kind == symbol_kind_t::module_name)
+                {
+                    _module_called(checker, context, operand_node, callee.symbol);
+                    *out = callee;
+                    return;
+                }
+            }
+            symbol_t symbol = callee.symbol;
+            uint32_t at = callee.callee;
+            symbol_kind_t kind = symbol._value != 0 ? _row(checker, symbol).kind : symbol_kind_t::none;
+            // An alias or a distinct type named as a callee (16, 005/02 R4, R5): an alias of a struct is the struct,
+            // converting a distinct struct over it and otherwise a type where a value goes; any other is its type's
+            // conversion or limit, the type's own.
+            bool defined_type = (kind == symbol_kind_t::alias || kind == symbol_kind_t::distinct_type) && !(_row(checker, symbol).flags & SYMBOL_ERRONEOUS);
+            // An enum by its name, an alias's or a distinct enum's (005/03 R1, R8): its cases, conversion and methods.
+            bool enumerated = ((kind == symbol_kind_t::enumeration && !(_row(checker, symbol).flags & SYMBOL_ERRONEOUS)) || defined_type) &&
+                              is_enumeration(&checker->model->types, representation(&checker->model->types, _row(checker, symbol).type)) && at < syntax::child_count(context.tree, node);
+            bool type_call = at + 1 < syntax::child_count(context.tree, node) && _kind(context, syntax::child(context.tree, node, at)) == syntax::node_kind_t::selector &&
+                             _kind(context, syntax::child(context.tree, node, at + 1)) == syntax::node_kind_t::arguments;
+            // A struct by its name or an alias's, which is its target's handle, its conversion too (R5; AQ99).
+            bool structure = kind == symbol_kind_t::structure || (defined_type && kind == symbol_kind_t::alias && is_structure(&checker->model->types, _row(checker, symbol).type));
+            if (enumerated)
+            {
+                callee.form = _callee_form_t::enumerated;
+            }
+            else if (defined_type && !type_call && !structure)
+            {
+                callee.form = _callee_form_t::defined_type;
+            }
+            else if (kind == symbol_kind_t::built_in_type || kind == symbol_kind_t::built_in_function || kind == symbol_kind_t::function)
+            {
+                callee.form = _function_form(checker, context, node, symbol, at);
+            }
+            else if (at == 2)
+            {
+                callee.form = _callee_form_t::qualified;
+            }
+            else if ((kind == symbol_kind_t::structure || defined_type) && type_call)
+            {
+                callee.form = _callee_form_t::type_function;
+            }
+            else if (_is_interface_conversion(checker, context, node, at, symbol))
+            {
+                callee.form = _callee_form_t::interface_conversion;
+            }
+            else if (structure && at < syntax::child_count(context.tree, node) && _kind(context, syntax::child(context.tree, node, at)) == syntax::node_kind_t::arguments &&
+                     syntax::child_count(context.tree, syntax::child(context.tree, node, at)) == 1)
+            {
+                callee.form = _callee_form_t::structure_conversion;
+            }
+            else
+            {
+                callee.form = _callee_form_t::value;
+            }
+            *out = callee;
+        }
+
+        static _operand_t _finished_callee(_checker_t *, const _context_t &, uint32_t, const _callee_t &, type_t, uint32_t *next)
+        {
+            *next = _NO_SUFFIXES;
+            return ERROR_OPERAND; // never reached: `_postfix_checked` returns a finished callee's value itself
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _enumerated_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *next)
+        {
+            _callee_used(checker, context, callee, callee.callee_node);
+            return _enum_postfix(checker, context, node, _row(checker, callee.symbol).type, callee.callee, callee.callee_node, next);
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _defined_type_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *next)
+        {
+            _callee_used(checker, context, callee, callee.callee_node);
+            return _type_postfix(checker, context, node, _row(checker, callee.symbol).type, callee.callee, callee.callee_node, next);
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _qualified_callee(_checker_t *checker, const _context_t &context, uint32_t, const _callee_t &callee, type_t, uint32_t *)
+        {
+            return _symbol_operand(checker, context, callee.callee_node, callee.symbol);
+        }
+
+        // `counter.zero()`: a function of a type, which this version has not (06, 02 R1). E0607, without its fix:
+        // `counter{}.zero()` would call a method on a default value, which the source did not ask.
+        PYCO_SCRIPT_NOINLINE static _operand_t _type_function_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *next)
+        {
+            _use(checker, callee.symbol);
+            _record_symbol(context, callee.operand_node, callee.symbol);
+            diagnostics::report(checker->diagnostics, code_t::e0607, _range(context, callee.operand_node));
+            diagnostics::note(checker->diagnostics, core::text("a type has no functions of its own in this version: a plain function does that"));
+            _suffix_parts(checker, context, node, 1);
+            *next = _NO_SUFFIXES;
+            return ERROR_OPERAND;
+        }
+
+        // `shape(value)`: its value converted as an argument of the interface's type is, judged for satisfaction and
+        // its conversion (`_converted`), never E0607 (AQ426).
+        PYCO_SCRIPT_NOINLINE static _operand_t _interface_conversion_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *next)
+        {
+            _callee_used(checker, context, callee, callee.operand_node);
+            uint32_t arguments = syntax::child(context.tree, node, callee.callee);
+            uint32_t argument = syntax::child(context.tree, arguments, 0);
+            type_t target = _row(checker, callee.symbol).type;
+            _operand_t value = _argument(checker, context, argument, target);
+            const type_table_t *types = &checker->model->types;
+            if (is_distinct(types, value.type) && same(representation(types, value.type), target))
+            {
+                // A distinct type over the interface, or over one its chain of distinct types reaches, converts to it
+                // by 16's conversion alone, the value unchanged and nothing wrapped; its own methods never satisfy it
+                // (R9, R21, AQ430).
+                value.type = target;
+            }
+            if (!same(value.type, TYPE_ERROR) && !same(value.type, target))
+            {
+                _operand_t given = value;
+                _converted_t converted = _converted(checker, context, argument, _range(context, argument), &value, target);
+                if (converted == _converted_t::none)
+                {
+                    // An optional, a result or an untyped constant converts to nothing, and the conversion written
+                    // out is its one place: E1301 (AQ433).
+                    _converts_to_nothing(checker, context, argument, given, target);
+                }
+                value = converted == _converted_t::converted ? value : ERROR_OPERAND;
+            }
+            if (same(value.type, target))
+            {
+                // The argument converted, or an interface value written as its own conversion: the value, as a
+                // distinct struct's is.
+                _record_resolution(context, arguments, resolution_t::conversion);
+                _record(context, arguments, value.type, value.value);
+            }
+            *next = callee.callee + 1;
+            return value;
+        }
+
+        // A struct's one conversion is from a distinct struct over it (16, 005/02 R4); with any other argument,
+        // checked first, its name is a type where a value goes (06's E0607).
+        PYCO_SCRIPT_NOINLINE static _operand_t _structure_conversion_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *next)
+        {
+            uint32_t arguments = syntax::child(context.tree, node, callee.callee);
+            _operand_t operand = _argument(checker, context, syntax::child(context.tree, arguments, 0), TYPE_NONE);
+            const type_table_t *types = &checker->model->types;
+            if (is_distinct(types, operand.type) && same(distinct_base(types, operand.type), _row(checker, callee.symbol).type))
+            {
+                _callee_used(checker, context, callee, callee.operand_node);
+                _record_resolution(context, arguments, resolution_t::conversion);
+                _operand_t value = {.type = _row(checker, callee.symbol).type, .value = operand.value};
+                _record(context, arguments, value.type, value.value);
+                *next = callee.callee + 1;
+                return value;
+            }
+            if (same(operand.type, TYPE_ERROR))
+            {
+                _use(checker, callee.symbol); // its argument's error is reported; the name is quiet
+                return ERROR_OPERAND;
+            }
+            return _expression(checker, context, callee.operand_node, TYPE_NONE);
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _value_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t expected, uint32_t *)
+        {
+            bool implicit = _kind(context, callee.operand_node) == syntax::node_kind_t::implicit_case;
+            _operand_t value = _expression(checker, context, callee.operand_node, implicit ? expected : TYPE_NONE);
+            if (implicit)
+            {
+                _suffix_parts(checker, context, node, 1); // its payload's values, checked in their own right
+            }
+            return value;
+        }
+
+        struct _callee_handlers_t
+        {
+            _callee_handler_t handlers[static_cast<uint32_t>(_callee_form_t::count)];
+        };
+
+        // Each form's handler, set by its form, so the table holds them in any order; every form has one.
+        static constexpr _callee_handlers_t _callee_handlers()
+        {
+            _callee_handlers_t table = {};
+            table.handlers[static_cast<uint32_t>(_callee_form_t::finished)] = _finished_callee;
+            table.handlers[static_cast<uint32_t>(_callee_form_t::enumerated)] = _enumerated_callee;
+            table.handlers[static_cast<uint32_t>(_callee_form_t::defined_type)] = _defined_type_callee;
+            table.handlers[static_cast<uint32_t>(_callee_form_t::built_in_type)] = _built_in_type_callee;
+            table.handlers[static_cast<uint32_t>(_callee_form_t::script_call)] = _script_call_callee;
+            table.handlers[static_cast<uint32_t>(_callee_form_t::script_value)] = _script_value_callee;
+            table.handlers[static_cast<uint32_t>(_callee_form_t::script_unsupported)] = _script_unsupported_callee;
+            table.handlers[static_cast<uint32_t>(_callee_form_t::strings_function)] = _strings_function_callee;
+            table.handlers[static_cast<uint32_t>(_callee_form_t::conversion_value)] = _conversion_value_callee;
+            table.handlers[static_cast<uint32_t>(_callee_form_t::conversion_untyped)] = _conversion_untyped_callee;
+            table.handlers[static_cast<uint32_t>(_callee_form_t::deliberate)] = _deliberate_callee;
+            table.handlers[static_cast<uint32_t>(_callee_form_t::built_in_value)] = _built_in_value_callee;
+            table.handlers[static_cast<uint32_t>(_callee_form_t::constant_assertion)] = _constant_assertion_callee;
+            table.handlers[static_cast<uint32_t>(_callee_form_t::assertion)] = _assertion_callee;
+            table.handlers[static_cast<uint32_t>(_callee_form_t::must)] = _must_callee;
+            table.handlers[static_cast<uint32_t>(_callee_form_t::constant_math)] = _constant_math_callee;
+            table.handlers[static_cast<uint32_t>(_callee_form_t::built_in_call)] = _built_in_call_callee;
+            table.handlers[static_cast<uint32_t>(_callee_form_t::qualified)] = _qualified_callee;
+            table.handlers[static_cast<uint32_t>(_callee_form_t::type_function)] = _type_function_callee;
+            table.handlers[static_cast<uint32_t>(_callee_form_t::interface_conversion)] = _interface_conversion_callee;
+            table.handlers[static_cast<uint32_t>(_callee_form_t::structure_conversion)] = _structure_conversion_callee;
+            table.handlers[static_cast<uint32_t>(_callee_form_t::value)] = _value_callee;
+            return table;
+        }
+
+        static constexpr _callee_handlers_t _CALLEE_HANDLERS = _callee_handlers();
+
+        static constexpr bool _every_callee_handled()
+        {
+            for (uint32_t form = 0; form < static_cast<uint32_t>(_callee_form_t::count); form++)
+            {
+                if (_CALLEE_HANDLERS.handlers[form] == nullptr)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        static_assert(_every_callee_handled(), "every callee form has its handler");
+
 
         // A postfix, then its path's use (E1101), its base's own check left to it, since only the whole path says what
         // it overlaps: `pair.right` inside a loop over `pair.left` overlaps nothing.
+        static _operand_t _postfix_checked(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected);
+
         _operand_t _postfix(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
         {
             uint32_t saved = checker->current->path_checked;
@@ -4364,147 +5146,22 @@ namespace pyco_script
             return result;
         }
 
+        // The callee's form found, then checked through its handler, then the suffixes it left. A postfix's value has
+        // its own type, a conversion's, a limit's or a function's: `expected` is given only to a case without its
+        // enum's name, `.circle(2.0)`, for E0702's fix (005/03 R1), and to a function's form (R18). Its frame, live
+        // across the arguments' checking, keeps the callee alone (K3, AQ427).
         static _operand_t _postfix_checked(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
         {
-            // A postfix's value has its own type, a conversion's, a limit's or a function's: `expected` is given only
-            // to a case without its enum's name, `.circle(2.0)`, for E0702's fix (005/03 R1).
-            uint32_t operand_node = syntax::child(context.tree, node, 0);
-            uint32_t callee = 1; // the first suffix after the callee
-            uint32_t callee_node = operand_node;
-            symbol_t symbol = {0};
-            symbol_t found = {0};
-            symbol_t module = {0};
-            if (_is_qualified(checker, context, node, &module))
+            _callee_t callee;
+            _operand_t value;
+            _callee_of(checker, context, node, expected, &callee, &value);
+            if (callee.form == _callee_form_t::finished)
             {
-                _use(checker, module);
-                _record_symbol(context, operand_node, module);
-                symbol = _export(checker, context, node, module, true);
-                if (symbol._value == 0)
-                {
-                    return ERROR_OPERAND;
-                }
-                callee = 2;
-                callee_node = syntax::child(context.tree, node, 1);
-                _record_resolution(context, callee_node, resolution_t::export_name);
-                if (syntax::child_count(context.tree, node) == 2)
-                {
-                    // `math.sqrt` as a value, the whole postfix's (R18).
-                    return _row(checker, symbol).kind == symbol_kind_t::built_in_function ? _built_in_function_value(checker, context, node, symbol, TYPE_NONE, expected)
-                                                                                         : _symbol_operand(checker, context, callee_node, symbol);
-                }
+                return value;
             }
-            else if (_kind(context, operand_node) == syntax::node_kind_t::name)
-            {
-                found = _lookup(checker, context, _name(context, operand_node));
-                symbol = _meaning(checker, found);
-                if (symbol._value != 0 && _row(checker, symbol).kind == symbol_kind_t::module_name)
-                {
-                    _module_called(checker, context, operand_node, symbol);
-                    return ERROR_OPERAND;
-                }
-            }
-            _operand_t value = ERROR_OPERAND;
-            uint32_t next = callee;
-            symbol_kind_t kind = symbol._value != 0 ? _row(checker, symbol).kind : symbol_kind_t::none;
-            // An alias or a distinct type named as a callee (16, 005/02 R4, R5): an alias of a struct is the struct,
-            // converting a distinct struct over it and otherwise a type where a value goes; any other is its type's
-            // conversion or limit, the type's own.
-            bool defined_type = (kind == symbol_kind_t::alias || kind == symbol_kind_t::distinct_type) && !(_row(checker, symbol).flags & SYMBOL_ERRONEOUS);
-            // An enum by its name, an alias's or a distinct enum's (005/03 R1, R8): its cases, conversion and methods.
-            bool enumerated = ((kind == symbol_kind_t::enumeration && !(_row(checker, symbol).flags & SYMBOL_ERRONEOUS)) || defined_type) &&
-                              is_enumeration(&checker->model->types, representation(&checker->model->types, _row(checker, symbol).type)) && callee < syntax::child_count(context.tree, node);
-            bool type_call = callee + 1 < syntax::child_count(context.tree, node) && _kind(context, syntax::child(context.tree, node, callee)) == syntax::node_kind_t::selector &&
-                             _kind(context, syntax::child(context.tree, node, callee + 1)) == syntax::node_kind_t::arguments;
-            // A struct by its name or an alias's, which is its target's handle, its conversion too (R5; AQ99).
-            bool structure = kind == symbol_kind_t::structure || (defined_type && kind == symbol_kind_t::alias && is_structure(&checker->model->types, _row(checker, symbol).type));
-            if (enumerated)
-            {
-                if (found._value != 0 && found._value != symbol._value)
-                {
-                    _use(checker, found); // the import's own use
-                }
-                _use(checker, symbol);
-                _record_symbol(context, callee_node, symbol);
-                value = _enum_postfix(checker, context, node, _row(checker, symbol).type, callee, callee_node, &next);
-            }
-            else if (defined_type && !type_call && !structure)
-            {
-                if (found._value != 0 && found._value != symbol._value)
-                {
-                    _use(checker, found); // the import's own use
-                }
-                _use(checker, symbol);
-                _record_symbol(context, callee_node, symbol);
-                value = _type_postfix(checker, context, node, _row(checker, symbol).type, callee, callee_node, &next);
-            }
-            else if (kind == symbol_kind_t::built_in_type || kind == symbol_kind_t::built_in_function || kind == symbol_kind_t::function)
-            {
-                // The name is what the suffix after it means, never a value of its own.
-                if (found._value != 0 && found._value != symbol._value)
-                {
-                    _use(checker, found); // the import's own use
-                }
-                _use(checker, symbol);
-                _record_symbol(context, callee_node, symbol);
-                _built_in_type_used(checker, context, _row(checker, symbol), _range(context, callee_node));
-                value = kind == symbol_kind_t::built_in_type ? _type_postfix(checker, context, node, _row(checker, symbol).type, callee, callee_node, &next)
-                                                             : _function_postfix(checker, context, node, symbol, _row(checker, symbol).built_in, callee, callee_node, &next, expected);
-            }
-            else if (callee == 2)
-            {
-                value = _symbol_operand(checker, context, callee_node, symbol);
-            }
-            else if ((kind == symbol_kind_t::structure || defined_type) && type_call)
-            {
-                // `counter.zero()`: a function of a type, which this version has not (06, 02 R1). E0607, without its
-                // fix: `counter{}.zero()` would call a method on a default value, which the source did not ask.
-                _use(checker, symbol);
-                _record_symbol(context, operand_node, symbol);
-                diagnostics::report(checker->diagnostics, code_t::e0607, _range(context, operand_node));
-                diagnostics::note(checker->diagnostics, core::text("a type has no functions of its own in this version: a plain function does that"));
-                _suffix_parts(checker, context, node, 1);
-                return ERROR_OPERAND;
-            }
-            else if (structure && callee < syntax::child_count(context.tree, node) && _kind(context, syntax::child(context.tree, node, callee)) == syntax::node_kind_t::arguments &&
-                     syntax::child_count(context.tree, syntax::child(context.tree, node, callee)) == 1)
-            {
-                // A struct's one conversion is from a distinct struct over it (16, 005/02 R4); with any other argument,
-                // checked first, its name is a type where a value goes (06's E0607).
-                uint32_t arguments = syntax::child(context.tree, node, callee);
-                _operand_t operand = _argument(checker, context, syntax::child(context.tree, arguments, 0), TYPE_NONE);
-                const type_table_t *types = &checker->model->types;
-                if (is_distinct(types, operand.type) && same(distinct_base(types, operand.type), _row(checker, symbol).type))
-                {
-                    if (found._value != 0 && found._value != symbol._value)
-                    {
-                        _use(checker, found); // the import's own use
-                    }
-                    _use(checker, symbol);
-                    _record_symbol(context, operand_node, symbol);
-                    _record_resolution(context, arguments, resolution_t::conversion);
-                    value = {.type = _row(checker, symbol).type, .value = operand.value};
-                    _record(context, arguments, value.type, value.value);
-                    next = callee + 1;
-                }
-                else
-                {
-                    value = same(operand.type, TYPE_ERROR) ? ERROR_OPERAND : _expression(checker, context, operand_node, TYPE_NONE);
-                    if (same(operand.type, TYPE_ERROR))
-                    {
-                        _use(checker, symbol); // its argument's error is reported; the name is quiet
-                    }
-                }
-            }
-            else
-            {
-                bool implicit = _kind(context, operand_node) == syntax::node_kind_t::implicit_case;
-                value = _expression(checker, context, operand_node, implicit ? expected : TYPE_NONE);
-                if (implicit)
-                {
-                    _suffix_parts(checker, context, node, 1); // its payload's values, checked in their own right
-                }
-            }
-            return _value_suffixes(checker, context, node, next, value);
+            uint32_t next = callee.callee;
+            value = _CALLEE_HANDLERS.handlers[static_cast<uint32_t>(callee.form)](checker, context, node, callee, expected, &next);
+            return next == _NO_SUFFIXES ? value : _value_suffixes(checker, context, node, next, value);
         }
     } // namespace semantic
 } // namespace pyco_script

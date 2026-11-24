@@ -171,7 +171,8 @@ namespace pyco_script
                                                        "enum constants", "method chains", "this calls", "float branches", "integer narrowings",
                                                        "calls through values", "inline captures", "sort keys", "built-in values",
                                                        "counted captures", "struct captures", "nested inline functions", "write-backs through values",
-                                                       "string sort keys", "fixed sort keys"};
+                                                       "string sort keys", "fixed sort keys", "interface conversions", "member calls", "mutable member calls",
+                                                       "member calls through ?.", "held scalars", "interface captures", "two held types of one lowered type"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -3713,6 +3714,7 @@ namespace pyco_script
         constexpr uint32_t _REACH_NARROW = 1u << 5;
         constexpr uint32_t _REACH_TEXT = 1u << 6;
         constexpr uint32_t _REACH_FUNCTIONS = 1u << 7;
+        constexpr uint32_t _REACH_INTERFACES = 1u << 8;
         // The function values' parts beyond `r_N_through`'s own (006/01 Q11, AQ400), each drawn on its own where its
         // features are, so the family's shapes vary: captures of a string parameter, an array local and, with maps, a
         // map local; a struct local captured and `this` in a method; an inline function inside an inline function,
@@ -3748,6 +3750,7 @@ namespace pyco_script
             parts |= _has(state, FEATURE_OPTIONALS) && _has(state, FEATURE_ARRAYS) ? _REACH_NARROW : 0;
             parts |= _has(state, FEATURE_STRINGS) ? _REACH_TEXT : 0;
             parts |= _has(state, FEATURE_FUNCTION_VALUES) ? _REACH_FUNCTIONS : 0;
+            parts |= _has(state, FEATURE_INTERFACES) ? _REACH_INTERFACES : 0;
             if (parts == 0)
             {
                 return;
@@ -4041,6 +4044,110 @@ namespace pyco_script
                         _write(state, CALLS[at].call);
                         _write(state, "\n");
                     }
+                }
+                _write(state, "    return total\n}\n\n");
+            }
+            if ((parts & _REACH_INTERFACES) != 0)
+            {
+                // Interface values (plans/006-abstraction 02): `r_N_shape` held by two structs and by `r_N_level`, a
+                // distinct scalar through its made functions (R5); `r_N_pick`, `r_N_choose` and `r_N_maybe` convert at
+                // a return, an `if`'s and a `match`'s arms and into a `?r_N_shape`; `r_N_shapes` holds them in an
+                // array, calls each one's member, a `mutable` one on an element and on a copy that shares its block,
+                // and both through `?.`, each constant drawn.
+                uint32_t keys[3] = {_below(state, 256), _below(state, 256), _below(state, 16)};
+                char drawn[3][16] = {};
+                for (uint32_t at = 0; at < 3; at++)
+                {
+                    snprintf(drawn[at], sizeof(drawn[at]), "%u", keys[at]);
+                }
+                _write_name(state, "r_", r);
+                _write(state, "_shape :: interface {\n    area :: function() int,\n    grow :: mutable function(step int) int,\n}\n\n");
+                _write_name(state, "r_", r);
+                _write(state, "_square :: struct { side int, mark int }\n\n");
+                _write_name(state, "r_", r);
+                _write(state, "_square.area :: function() int {\n    return (this.side * this.side) ^ this.mark\n}\n\n");
+                _write_name(state, "r_", r);
+                _write(state, "_square.grow :: mutable function(step int) int {\n    this.side = (this.side ^ step) & 1023\n    return this.side\n}\n\n");
+                _write_name(state, "r_", r);
+                _write(state, "_line :: struct { length int }\n\n");
+                _write_name(state, "r_", r);
+                _write(state, "_line.area :: function() int {\n    return this.length ^ ");
+                _write(state, drawn[0]);
+                _write(state, "\n}\n\n");
+                _write_name(state, "r_", r);
+                _write(state, "_line.grow :: mutable function(step int) int {\n    this.length = (this.length + step) & 1023\n    return this.length\n}\n\n");
+                _write_name(state, "r_", r);
+                _write(state, "_level :: distinct int\n\n");
+                _write_name(state, "r_", r);
+                _write(state, "_level.area :: function() int {\n    return int(this) * 3\n}\n\n");
+                _write_name(state, "r_", r);
+                _write_name(state, "_level.grow :: mutable function(step int) int {\n    this = (this ^ r_", r);
+                _write(state, "_level(step)) & r_");
+                _write_name(state, "", r);
+                _write(state, "_level(1023)\n    return int(this)\n}\n\n");
+                // `r_N_rank`, a second distinct type of `int` with methods of its own, so two held types of one
+                // lowered type are converted to one interface, each asserted below by a value only its own method
+                // gives (AQ442: they shared one table, every level wrong alike, which no comparison of levels sees).
+                _write_name(state, "r_", r);
+                _write(state, "_rank :: distinct int\n\n");
+                _write_name(state, "r_", r);
+                _write(state, "_rank.area :: function() int {\n    return int(this) * 7 + 3\n}\n\n");
+                _write_name(state, "r_", r);
+                _write_name(state, "_rank.grow :: mutable function(step int) int {\n    this = this + r_", r);
+                _write(state, "_rank(step & 7)\n    return int(this)\n}\n\n");
+                _write_name(state, "r_", r);
+                _write_name(state, "_pick :: function(s int) r_", r);
+                _write_name(state, "_shape {\n    return if (s & 2) == 0 then r_", r);
+                _write(state, "_square { .side = s & 15, .mark = ");
+                _write(state, drawn[1]);
+                _write_name(state, " } else r_", r);
+                _write(state, "_line { .length = s & 63 }\n}\n\n");
+                _write_name(state, "r_", r);
+                _write_name(state, "_choose :: function(s int) r_", r);
+                _write(state, "_shape {\n    return match s & 3 {\n");
+                _write_name(state, "        0 => r_", r);
+                _write(state, "_line { .length = s & 31 }\n");
+                _write_name(state, "        1 => r_", r);
+                _write(state, "_level(s & 7)\n");
+                _write_name(state, "        _ => r_", r);
+                _write(state, "_square { .side = 3, .mark = s & 15 }\n    }\n}\n\n");
+                _write_name(state, "r_", r);
+                _write_name(state, "_maybe :: function(s int) ?r_", r);
+                _write_name(state, "_shape {\n    if (s & 4) == 0 {\n        return r_", r);
+                _write(state, "_square { .side = s & 7, .mark = 1 }\n    }\n    return none\n}\n\n");
+                bool captured = (parts & _REACH_FUNCTIONS) != 0;
+                if (captured)
+                {
+                    // An interface value passed through a function value's call.
+                    _write_name(state, "r_", r);
+                    _write_name(state, "_measure :: function(item r_", r);
+                    _write_name(state, "_shape, read function(r_", r);
+                    _write(state, "_shape) int) int {\n    return read(item)\n}\n\n");
+                }
+                _write_name(state, "r_", r);
+                _write_name(state, "_shapes :: function(s int) int {\n    items := [r_", r);
+                _write_name(state, "_pick(s), r_", r);
+                _write_name(state, "_choose(s), r_", r);
+                _write_name(state, "_shape(r_", r);
+                _write(state, "_level(s & 31))]\n    total := 0\n    for item in items {\n        total = total ^ item.area()\n    }\n");
+                _write(state, "    kept := items[0]\n    total = total ^ items[0].grow(s & 7) ^ kept.area() ^ items[2].grow(");
+                _write(state, drawn[2]);
+                _write_name(state, ")\n    found := r_", r);
+                _write(state, "_maybe(s)\n    total = total ^ (found?.grow(3) ?? 11) ^ (found?.area() ?? 13)\n");
+                // The two held types of one lowered type, each held to its own method's value.
+                _write_name(state, "    ranked := r_", r);
+                _write_name(state, "_shape(r_", r);
+                _write_name(state, "_rank(s & 15))\n    levelled := r_", r);
+                _write_name(state, "_shape(r_", r);
+                _write(state, "_level(s & 15))\n    assert(ranked.area() == (s & 15) * 7 + 3)\n    assert(levelled.area() == (s & 15) * 3)\n");
+                _write(state, "    total = total ^ ranked.area() ^ levelled.area()\n");
+                if (captured)
+                {
+                    _write_name(state, "    total = total ^ r_", r);
+                    _write(state, "_apply(s, function(value int) int { return value ^ kept.area() })\n");
+                    _write_name(state, "    total = total ^ r_", r);
+                    _write_name(state, "_measure(items[1], function(item r_", r);
+                    _write(state, "_shape) int { return item.area() })\n");
                 }
                 _write(state, "    return total\n}\n\n");
             }
@@ -7034,7 +7141,7 @@ namespace pyco_script
             }
             uint64_t before = state->out.bytes.count;
             uint32_t parts = state->reach_parts;
-            static const char *const NAMES[8] = {"_maps(", "_floats(", "_fixed(", "_values(", "_math(", "_narrow(", "_text(", "_through("};
+            static const char *const NAMES[9] = {"_maps(", "_floats(", "_fixed(", "_values(", "_math(", "_narrow(", "_text(", "_through(", "_shapes("};
             _write(state, "{\n");
             state->indent++;
             // A store through a bound index where the root's result functions are (AQ245; 005/11 R3: 3 to 4 a seed).
@@ -7055,7 +7162,7 @@ namespace pyco_script
                 _write_name(state, " ^ v_", bounds);
                 _write(state, "[1]\n");
             }
-            for (uint32_t part = 0; part < 8; part++)
+            for (uint32_t part = 0; part < 9; part++)
             {
                 if ((parts & (1u << part)) == 0)
                 {
@@ -7120,6 +7227,19 @@ namespace pyco_script
                     {
                         _count(state, COUNTED[at].construct);
                     }
+                }
+            }
+            if ((parts & _REACH_INTERFACES) != 0)
+            {
+                _count(state, construct_t::interface_conversion);
+                _count(state, construct_t::interface_member);
+                _count(state, construct_t::interface_mutable);
+                _count(state, construct_t::interface_optional);
+                _count(state, construct_t::interface_scalar);
+                _count(state, construct_t::interface_same_lowered);
+                if ((parts & _REACH_FUNCTIONS) != 0)
+                {
+                    _count(state, construct_t::interface_captured);
                 }
             }
             if ((parts & _REACH_FIXED) != 0)

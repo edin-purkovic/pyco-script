@@ -460,6 +460,13 @@ namespace pyco_script
             uint32_t own_name_first;
             uint32_t own_name_length;
             semantic::type_t made_form; // a made built-in's form, the checker's signature its value had (R22); else 0
+            // A method table's made function for a held scalar (006/02 R5): the struct of the scalar alone it takes,
+            // which it loads, calls its method, `symbol`, by value and stores the write-back into; for a built-in
+            // type's method (R16) the held record it takes; else TYPE_NONE.
+            type_t adapted;
+            // A method table's made function for a built-in type's method (006/02 R16): the method's resolution, its
+            // operation lowered as its call's is, on the receiver's place and the member's parameters; else none.
+            semantic::resolution_t built_in_method;
             signature_t signature;
             bool built;                        // false until built, and for a function E9908 stopped
             core::array_t<value_row_t> values; // [0] is none
@@ -686,6 +693,9 @@ namespace pyco_script
             const allocator_t *allocator; // 0 = the heap
             core::array_t<function_t> functions;
             core::array_t<structure_t> structures;              // TYPE_COUNT + index is its type
+            // Each struct's `equality_marks`, by its index: made once at the declaration, after which no build adds a
+            // struct, read by the builder and every function's check, and held by `verify_program` (AQ447).
+            core::array_t<bool> equatable;
             core::array_t<type_t> fields;                       // the structs' fields' types
             core::array_t<uint32_t> field_leaves;               // the scalars before each field in its struct
             core::array_t<structure_constant_t> constants;      // the struct constants the functions copy
@@ -729,6 +739,13 @@ namespace pyco_script
             core::hash_map_t<uint32_t, uint32_t> _by_symbol;    // a function symbol's id to its index
             core::hash_map_t<uint32_t, uint32_t> _by_captures;  // an inline function's symbol to its captures' type (006/01 R6)
             core::hash_map_t<uint64_t, uint32_t> _by_made;      // a built-in's made function by its symbol and form (R22)
+            // A held scalar's struct of it alone, which a method table's function takes (006/02 R5): the scalar's type
+            // here to the struct's.
+            core::hash_map_t<uint32_t, uint32_t> _by_wrap;
+            core::hash_map_t<uint64_t, uint32_t> _by_table; // a method table by the checker's interface type and held type, the pair's
+            // A built-in method's made function (006/02 R16), by the checker's held type, the method and the member's
+            // signature: held << 32 | resolution << 24 | signature.
+            core::hash_map_t<uint64_t, uint32_t> _by_built_in;
             int32_t entry;                                      // the model's entry's index, or -1
             uint64_t map_seed;                                  // every map built into it, as `declare` was given (V13)
         };
@@ -804,6 +821,11 @@ namespace pyco_script
         bool same_signature(const program_t *program, const signature_t &first, const signature_t &second);
         // A function's captures slot (006/01 R6), or 0 when it takes none.
         uint32_t captures_slot(const function_t *function);
+        // Each struct's mark in `marks`, by its index: whether an equality may compare a value of it, false for an
+        // interface value's and a function value's and for every struct that holds one by any path an equality's walk
+        // takes, an array's element and a map's key and value included (006/02 R20, AQ435). A worklist over the
+        // fields' reverse edges, linear in the structs and their fields. False when refused.
+        [[nodiscard]] bool equality_marks(const program_t *program, core::array_t<bool> *marks);
         // An interface value's (006/02 R1, R3): its structure's kind, and its member at `member`, below its count.
         bool is_interface(const program_t *program, type_t type);
         const interface_member_t &interface_member(const program_t *program, type_t type, uint32_t member);
@@ -915,7 +937,9 @@ namespace pyco_script
         // Whether a built function keeps the IR's invariants (R6): its structure, SSA dominance, reachability, types,
         // positions, regions and counts. It is the compiler's check on itself, run after the builder and after every
         // pass in every build. On a violation it appends the first one's text to `message`, naming the function, the
-        // block, the instruction and the rule. It needs no recursion. Refused when its scratch can't grow.
+        // block, the instruction and the rule. It needs no recursion. Refused when its scratch can't grow. It presumes
+        // the program's own tables, which `verify_program` holds once before any function's check: the method tables,
+        // the struct constants and the equality marks (AQ447).
         [[nodiscard]] verified_t verify(const program_t *program, uint32_t function, core::string_builder_t *message);
         // Whether `row`'s access `index` writes its slot whole (005/01 R18, the verifier's rule): a copy's, a
         // zeroing's, a move's and an operation's destination, its first access, or a call's struct result, never a

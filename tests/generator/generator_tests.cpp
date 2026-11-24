@@ -828,6 +828,28 @@ static uint32_t _unwritten(const _census_t *census, bool say, uint8_t *unwritten
     return count;
 }
 
+// Whether `program` writes a production or a construct that no program of `census` wrote, by `_unwritten`'s rule.
+static bool _writes_unwritten(const _census_t *census, const generator::program_t *program)
+{
+    core::view_t<const generator::production_t> productions = generator::productions();
+    for (uint32_t index = 0; index < productions.count; index++)
+    {
+        uint32_t opcode = static_cast<uint32_t>(productions.data[index].opcode);
+        if (census->operations[opcode] == 0 && program->operations[opcode] > 0)
+        {
+            return true;
+        }
+    }
+    for (uint32_t construct = 0; construct < generator::CONSTRUCT_COUNT; construct++)
+    {
+        if (census->constructs[construct] == 0 && program->constructs[construct] > 0 && construct != static_cast<uint32_t>(generator::construct_t::pressure))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 // A production's or a construct's name, by `_unwritten`'s index.
 static core::string_view_t _written_name(uint32_t index)
 {
@@ -1009,8 +1031,11 @@ static _production_t _take_production(_census_t *census, _passed_over_t *passed,
 // programs, for the census's shares, and then until every production and construct has been written, to
 // PRODUCTIONS_BOUND (AQ292): a rare one written late is a figure on the end line, not a failure. At a fixed 400, seed
 // 13207895163034105976 wrote no bound index. A program whose run a cap ended is passed over and counts for nothing
-// (AQ358, `_production_judged`).
-static void _every_production(test::context_t *context, uint64_t seed, uint32_t count)
+// (AQ358, `_production_judged`). With `new_alone`, a program is judged only when it writes a production or a construct
+// no compared program has (`_writes_unwritten`), and the rest are drawn and counted unjudged: every production and
+// construct is still written by a program that compiles and runs alike, which is all the drawn seeds' case holds
+// (AQ417: judging all 705 programs of its seed was 99.5% of its time); the shares are every_production_compiles'.
+static void _every_production(test::context_t *context, uint64_t seed, uint32_t count, bool new_alone)
 {
     test::random_t random = {.state = seed};
     generator::options_t options = generator::DEFAULT_OPTIONS;
@@ -1020,10 +1045,17 @@ static void _every_production(test::context_t *context, uint64_t seed, uint32_t 
     bool sound = true;
     uint32_t needed = 0;
     uint32_t input = 0;
+    uint32_t judged = 0;
     for (; input < PRODUCTIONS_BOUND && sound && (input < count || needed == 0); input++)
     {
         generator::program_t program = {.allocator = context->allocator};
         PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, options, &program));
+        if (new_alone && !_writes_unwritten(&census, &program))
+        {
+            generator::destroy(&program);
+            continue;
+        }
+        judged++;
         oracle_report_t report = {};
         judge(context->allocator, &program, &report);
         if (_take_production(&census, &passed, &program, &report, seed, input) == _production_t::faulted)
@@ -1046,7 +1078,8 @@ static void _every_production(test::context_t *context, uint64_t seed, uint32_t 
     printf("\n");
     if (sound)
     {
-        printf("pyco-script-generator-tests: every production and construct written by program %u of %u drawn (at least %u, the bound %u)\n", needed, input, count, PRODUCTIONS_BOUND);
+        printf("pyco-script-generator-tests: every production and construct written by program %u of %u drawn, %u of them judged (at least %u, the bound %u)\n", needed, input, judged, count,
+               PRODUCTIONS_BOUND);
         if (_unwritten(&census, true, nullptr) > 0)
         {
             test::fail_at(context, __FILE__, __LINE__, "every production and construct written within the bound");
@@ -1060,10 +1093,11 @@ static void _every_production(test::context_t *context, uint64_t seed, uint32_t 
 // that seed and not after the rest (AQ417: under FVG1's edit it ran on to its time limit); the needs of the seeds that
 // need most and least held exact by a census of their own (every production and construct written at it, not at one
 // fewer), which the extremes bound for the rest; the most and its seed printed; then the most-needing seed's programs
-// compiled and judged as every_production_compiles does. No seed is held to a figure: the generator's draws move with
-// each production added (09-1's and 09-3's math moved the earlier witness from 452 to 229), so the case finds its own.
-// PN1, the fixed 400 back in that loop, is caught while the most is over 400 (628 at 09-3). (AQ417: the exact census of
-// every seed made it 248 s of the fuzz preset's 300.)
+// drawn as every_production_compiles draws them, each judged that writes what no compared program has (AQ417: judging
+// every one of 705 was 99.5% of the case's time, past half the limit on debug, sanitize and fuzz). No seed is held to a
+// figure: the generator's draws move with each production added (09-1's and 09-3's math moved the earlier witness from
+// 452 to 229), so the case finds its own. PN1, the fixed 400 back in that loop, is caught while the most is over 400
+// (705 at 006-02-1).
 void the_drawn_seeds_write_every_production(test::context_t *context)
 {
     generator::options_t options = generator::DEFAULT_OPTIONS;
@@ -1119,7 +1153,7 @@ void the_drawn_seeds_write_every_production(test::context_t *context)
            static_cast<unsigned long long>(least_seed));
     core::destroy(&before);
     core::destroy(&after);
-    _every_production(context, most_seed, 400);
+    _every_production(context, most_seed, 400, true);
 }
 
 // 005/11 R3 (AQ321): every construct of the census written over CENSUS_SEEDS seeds drawn from the run's seed, each
@@ -1253,7 +1287,7 @@ void every_production_compiles(test::context_t *context)
         _measure_production_needs(context, options);
         return;
     }
-    _every_production(context, test::seed(context), test::iterations(context, 400));
+    _every_production(context, test::seed(context), test::iterations(context, 400), false);
 }
 
 void a_pressure_function_meets_e9909_or_compiles(test::context_t *context)

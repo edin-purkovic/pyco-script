@@ -135,7 +135,7 @@ main :: function() int {
 
 ## Default values
 
-**`T{}` is the default value of every type `T`**, a struct or not:
+**`T{}` is the default value of every type `T`**, a struct or not, but an interface and a type that holds one:
 
 | Type | `T{}` |
 |---|---|
@@ -149,9 +149,38 @@ main :: function() int {
 | An enum | Its first case, each payload field at its type's default ([07](07-enums-and-match.md)) |
 | `vec2`, `vec3`, `vec4` and the integer vectors | Every component zero |
 | `quat`, `mat3`, `mat4` | The identity ([15](15-vectors-and-matrices.md)) |
+| An interface, or a type that holds one by value | None (E0615) |
 
 The default value is always a valid value of its type, which is why a quaternion's is the identity, not zero. Generic
-code relies on it ([14](14-generics.md)): `total := T{}` works for every `T`.
+code relies on it ([14](14-generics.md)): `total := T{}` works for every `T` that has one.
+
+*Pending user review (plans/006-abstraction 02 R10):* **an interface has no default value** ([13](13-interfaces.md)):
+no value of it exists until one converts to it. Nor has a type that holds one by value: a struct with a field of it and
+no default of its own, which a field of an interface type can't have, since no constant holds an interface value
+(E1803); a fixed array of it; an enum whose first case's payload holds one; a result whose success value does; and a
+distinct type of any of these. `T{}` of such a type, a struct literal that leaves such a field out, and `[N]T{}` are
+E0615, its note naming the field that has none. `[]T`, `[K: T]` and `?T` keep their defaults, empty and `none`, so a
+value of an interface type can always wait in one of those.
+
+```pyco
+sized :: interface {
+    size :: function() int,
+}
+
+line :: struct { length int }
+
+line.size :: function() int {
+    return this.length
+}
+
+holder :: struct { item sized, tag int }
+
+main :: function() int {
+    given := holder { .item = line { .length = 3 }, .tag = 1 }
+    blank := holder { .tag = 2 }   # expect error E0615 at "holder { .tag = 2 }"
+    return given.item.size() + blank.tag
+}
+```
 
 ```pyco
 main :: function() (int, float, bool, string, ?int, int) {

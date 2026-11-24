@@ -45,6 +45,7 @@ void nested_optionals_compile_to_their_limit(pyco_script::test::context_t *conte
 void a_method_is_found_by_no_host(pyco_script::test::context_t *context);
 void a_distinct_scalar_is_called_as_its_base(pyco_script::test::context_t *context);
 void a_function_with_an_enum_is_found_by_no_host(pyco_script::test::context_t *context);
+void a_function_with_an_interface_is_found_by_no_host(pyco_script::test::context_t *context);
 void compiling_runs_in_pycos_float_environment(pyco_script::test::context_t *context);
 void a_compilation_and_its_run_never_default_to_the_heap(pyco_script::test::context_t *context);
 void every_limit_is_decided_alike_at_both_levels(pyco_script::test::context_t *context);

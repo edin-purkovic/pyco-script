@@ -258,8 +258,10 @@ static const test::case_t CASES[] = {
     {"struct_cycles_scale_linearly", struct_cycles_scale_linearly, true},
     {"enum_cases_scale_linearly", enum_cases_scale_linearly, true},
     {"an_enum_past_its_limit_is_e9919", an_enum_past_its_limit_is_e9919},
+    {"an_interface_past_its_limits_is_e9922", an_interface_past_its_limits_is_e9922},
     {"match_arms_scale_linearly", match_arms_scale_linearly, true},
     {"methods_scale_linearly", methods_scale_linearly, true},
+    {"interface_conversions_scale_linearly", interface_conversions_scale_linearly, true},
     {"renames_reach_other_modules", renames_reach_other_modules},
     {"long_import_chains_resolve_on_their_own_stack", long_import_chains_resolve_on_their_own_stack},
     {"resolver_refusal_is_reported", resolver_refusal_is_reported},
@@ -362,9 +364,15 @@ static const test::case_t CASES[] = {
     {"is_tests_one_pattern", is_tests_one_pattern},
     {"payloads_are_checked", payloads_are_checked},
     {"interface_definitions_are_checked", interface_definitions_are_checked},
-    {"unbuilt_interfaces_end_unsupported_only_without_an_error", unbuilt_interfaces_end_unsupported_only_without_an_error},
+    {"interface_programs_compile_with_their_conversions", interface_programs_compile_with_their_conversions},
     {"satisfaction_is_checked_where_a_value_converts", satisfaction_is_checked_where_a_value_converts},
     {"member_calls_are_checked_as_method_calls", member_calls_are_checked_as_method_calls},
+    {"a_type_holding_an_interface_has_no_default", a_type_holding_an_interface_has_no_default},
+    {"a_value_holding_an_interface_has_no_equality_or_text", a_value_holding_an_interface_has_no_equality_or_text},
+    {"distinct_interfaces_and_written_conversions_convert_by_their_rules", distinct_interfaces_and_written_conversions_convert_by_their_rules},
+    {"an_interface_value_is_laid_out_as_two_words", an_interface_value_is_laid_out_as_two_words},
+    {"built_in_methods_are_judged_as_members", built_in_methods_are_judged_as_members},
+    {"an_interface_reference_parameter_takes_its_value_by_its_mode", an_interface_reference_parameter_takes_its_value_by_its_mode},
 };
 
 int main(int argument_count, char **arguments)

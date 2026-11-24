@@ -172,7 +172,9 @@ main :: function() int {
 
 A constant's value is a scalar, a vector, a quaternion or a matrix; a string, an enum or an optional; or a struct, a
 fixed array, an array or a map of these. An interface value can't be a constant (E1803): it would hold a value of a
-type the constant does not name, and calls through it would have nothing to check against. Spans, references and
+type the constant does not name, and calls through it would have nothing to check against. Nor can a value that holds
+one, a field's default included, the note naming where; an optional of one that is `none` holds none, and may be in a
+constant (*pending user review, plans/006-abstraction 02 R10*). Spans, references and
 function values can't even be returned ([11](11-values-and-references.md#value-semantics)).
 
 **What a constant costs.** A constant of an array, map or string type is stored once in the program and never changes.

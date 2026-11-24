@@ -312,6 +312,9 @@ namespace pyco_script
             core::destroy(&program->names);
             core::destroy(&program->_by_captures);
             core::destroy(&program->_by_made);
+            core::destroy(&program->_by_wrap);
+            core::destroy(&program->_by_table);
+            core::destroy(&program->_by_built_in);
             for (uint32_t index = 0; index < program->functions.count; index++)
             {
                 _destroy_body(&program->functions.data[index]);
@@ -322,6 +325,7 @@ namespace pyco_script
             core::destroy(&program->module_paths);
             core::destroy(&program->_by_symbol);
             core::destroy(&program->structures);
+            core::destroy(&program->equatable);
             core::destroy(&program->fields);
             core::destroy(&program->field_leaves);
             core::destroy(&program->constants);
@@ -460,6 +464,87 @@ namespace pyco_script
                 }
             }
             return true;
+        }
+
+        bool equality_marks(const program_t *program, core::array_t<bool> *marks)
+        {
+            uint32_t count = program->structures.count;
+            core::array_t<uint32_t> first = {.allocator = marks->allocator};
+            core::array_t<uint32_t> dependents = {.allocator = marks->allocator};
+            core::array_t<uint32_t> queue = {.allocator = marks->allocator};
+            bool kept = core::resize(marks, count) && core::resize(&first, count + 1) && core::reserve(&queue, count);
+            for (uint32_t index = 0; index <= count && kept; index++)
+            {
+                first.data[index] = 0;
+            }
+            // Each struct's dependents, the structs whose fields name it, in CSR form: counted, then placed.
+            for (uint32_t pass = 0; pass < 2 && kept; pass++)
+            {
+                for (uint32_t index = 0; index < count; index++)
+                {
+                    const structure_t &row = program->structures.data[index];
+                    for (uint32_t field = 0; field < row.field_count && row.first_field + field < program->fields.count; field++)
+                    {
+                        type_t type = program->fields.data[row.first_field + field];
+                        if (!is_structure(type) || type._value - TYPE_COUNT >= count)
+                        {
+                            continue;
+                        }
+                        uint32_t named = type._value - TYPE_COUNT;
+                        if (pass == 0)
+                        {
+                            first.data[named + 1]++;
+                        }
+                        else
+                        {
+                            dependents.data[first.data[named]++] = index;
+                        }
+                    }
+                }
+                if (pass == 0)
+                {
+                    for (uint32_t index = 0; index < count; index++)
+                    {
+                        first.data[index + 1] += first.data[index];
+                    }
+                    kept = core::resize(&dependents, first.data[count]);
+                }
+                else
+                {
+                    for (uint32_t index = count; index > 0; index--)
+                    {
+                        first.data[index] = first.data[index - 1];
+                    }
+                    first.data[0] = 0;
+                }
+            }
+            for (uint32_t index = 0; index < count && kept; index++)
+            {
+                structure_kind_t kind = program->structures.data[index].kind;
+                bool own = kind != structure_kind_t::interface && kind != structure_kind_t::function;
+                marks->data[index] = own;
+                if (!own)
+                {
+                    queue.data[queue.count++] = index;
+                }
+            }
+            for (uint32_t at = 0; at < queue.count && kept; at++)
+            {
+                uint32_t named = queue.data[at];
+                for (uint32_t dependent = first.data[named]; dependent < first.data[named + 1]; dependent++)
+                {
+                    uint32_t index = dependents.data[dependent];
+                    if (marks->data[index])
+                    {
+                        marks->data[index] = false;
+                        queue.data[queue.count++] = index;
+                    }
+                }
+            }
+            core::destroy(&first);
+            core::destroy(&dependents);
+            core::destroy(&queue);
+            return kept;
         }
 
         bool is_interface(const program_t *program, type_t type)

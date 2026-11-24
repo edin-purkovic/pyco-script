@@ -2266,12 +2266,18 @@ static size_t _stack_used(test::context_t *context, const char *source, uint32_t
     return run.parsed ? used : 0;
 }
 
+// The nesting limit's stack bound, a secondary thread's default on macOS (512 KiB), and the most a case allows of it
+// (AQ427): past 90% it fails, so a pass that grows towards the bound is seen before it is at the edge.
+constexpr size_t _STACK_BOUND = 512u << 10;
+constexpr size_t _STACK_MOST = _STACK_BOUND / 10 * 9;
+
 void parser_stack_at_the_nesting_limit(test::context_t *context)
 {
     // The parser's deepest inputs, each at the limit: brackets, calls, prefixes, types, statements, and the worst a
     // level can take, every tier of 03's order before the next bracket. The most any of them used is printed, for the
-    // stage to record (R4), and bounded by 512 KiB, a secondary thread's default stack on macOS, in every build,
-    // sanitizers included: a parse must fit the stack a host gives a thread without asking for more.
+    // stage to record (R4), with what a level of its deepest shape costs, measured between a quarter and a half of its
+    // count, and bounded by 90% of 512 KiB, a secondary thread's default stack on macOS, in every build, sanitizers
+    // included (AQ427): a parse must fit the stack a host gives a thread without asking for more.
     static char text[16384];
     struct shape_t
     {
@@ -2303,7 +2309,7 @@ void parser_stack_at_the_nesting_limit(test::context_t *context)
         {"match a { _ => ", "1", " }", 300, false},
     };
     size_t most = 0;
-    const char *deepest = "";
+    const shape_t *deepest = &shapes[0];
     for (const shape_t &shape : shapes)
     {
         PYCO_SCRIPT_REQUIRE(context, shape.body ? _nested_body(text, sizeof(text), shape.prefix, shape.count, shape.middle, shape.suffix) : _nested(text, sizeof(text), shape.prefix, shape.count, shape.middle, shape.suffix));
@@ -2313,11 +2319,25 @@ void parser_stack_at_the_nesting_limit(test::context_t *context)
         if (used > most)
         {
             most = used;
-            deepest = shape.prefix;
+            deepest = &shape;
         }
     }
-    printf("pyco-script-syntax-tests: the parser's stack at the nesting limit is at most %zu bytes, for `%s`\n", most, deepest);
-    PYCO_SCRIPT_CHECK(context, most < (512u << 10));
+    // A level's cost between a half and a quarter of the shape's count, both within the limit whatever the count.
+    uint32_t half = deepest->count / 2;
+    uint32_t quarter = deepest->count / 4;
+    size_t at[2] = {};
+    const uint32_t counts[2] = {half, quarter};
+    for (uint32_t which = 0; which < 2; which++)
+    {
+        PYCO_SCRIPT_REQUIRE(context, deepest->body ? _nested_body(text, sizeof(text), deepest->prefix, counts[which], deepest->middle, deepest->suffix)
+                                                   : _nested(text, sizeof(text), deepest->prefix, counts[which], deepest->middle, deepest->suffix));
+        uint32_t reported = 0;
+        at[which] = _stack_used(context, text, &reported);
+    }
+    size_t level = at[1] > 0 && at[0] > at[1] ? (at[0] - at[1]) / (half - quarter) : 0;
+    printf("pyco-script-syntax-tests: the parser's stack at the nesting limit is at most %zu bytes, %.1f%% of %zu, for `%s`, %zu bytes a level (between %u and %u levels)\n", most,
+           100.0 * static_cast<double>(most) / _STACK_BOUND, _STACK_BOUND, deepest->prefix, level, quarter, half);
+    PYCO_SCRIPT_CHECK(context, most <= _STACK_MOST);
 }
 
 // ---- refusal ------------------------------------------------------------------------------------------------------

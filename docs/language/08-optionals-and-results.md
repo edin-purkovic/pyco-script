@@ -18,7 +18,8 @@ Optionals may nest (`??int`), as generic code produces them.
 - **A `T` converts to `?T` wherever a `?T` is expected**: `return index` in a function that returns `?int`,
   `maybe = 5`, an argument for a `?T` parameter. This and its twin for results ([below](#results)) are Pyco Script's
   only implicit conversions: each wraps a value, loses nothing and can't be read two ways, and writing the wrapping at
-  every such place would be noise.
+  every such place would be noise. *Pending user review (plans/006-abstraction 02 R19):* a value's conversion to an
+  interface it satisfies ([13](13-interfaces.md#satisfying-an-interface)) is a third, made at the same places.
 - **A `?T` is not a `T`.** Using an optional where its value is needed (`find(key) + 1`) is an error (E0802) whose
   fixes unwrap it, with `??` or `if`.
 - `==` and `!=` compare optionals: equal when both are empty, or both hold equal values; `maybe == none` asks whether

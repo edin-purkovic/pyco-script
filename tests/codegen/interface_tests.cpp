@@ -31,7 +31,8 @@ static bool _built(test::context_t *context, const char *text, built_program_t *
             core::string_view_t code = diagnostics::code_text(diagnostics::diagnostic(&built->diagnostics, index).code);
             printf(" %.*s", static_cast<int>(code.length), code.data);
         }
-        printf("; %.*s\n", static_cast<int>(built->violation.bytes.count), built->violation.bytes.data);
+        core::string_view_t feature = built->model.status == semantic::status_t::unsupported ? semantic::feature_name(built->model.feature) : core::text("");
+        printf("; %.*s%s%.*s\n", static_cast<int>(built->violation.bytes.count), built->violation.bytes.data, feature.length > 0 ? " unsupported " : "", static_cast<int>(feature.length), feature.data);
     }
     return built->built;
 }
@@ -214,7 +215,9 @@ static bool _interface(built_program_t *built, ir::type_t type, ir::type_t held)
     {
         kept = core::push(&program->method_table_functions, functions[index]);
     }
-    return kept;
+    // A struct made an interface after the build changes the program's equality marks, made again as `declare` makes
+    // them, which `verify_program` holds (AQ447).
+    return kept && ir::equality_marks(program, &program->equatable);
 }
 
 // SHAPES_TEXT's IR made a program of interface values by hand: `shape` the interface, `v` made of `sq` by table 0, `w`
@@ -400,7 +403,7 @@ void the_ir_verifier_holds_interface_values(test::context_t *context)
         {"a plain row for a mutable member", "a member call's row is not its member's", false},
         {"a member past the interface's", "names no member of its interface", false},
         {"a make of another held type", "holds no value of its table's held type", false},
-        {"an interface value compared", "an interface value is compared", false},
+        {"an interface value compared", "an interface value, or a value that holds one, is compared", false},
         {"an entry by the other mode", "its functions are no run where the previous one's end, each its member's", true},
         {"a table's functions out of their run", "its functions are no run where the previous one's end, each its member's", true},
     };
@@ -469,4 +472,309 @@ void the_ir_verifier_holds_interface_values(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, broken && _refused(&built, CASES[which].program ? UINT32_MAX : main, CASES[which].expected, CASES[which].name));
         destroy(&built);
     }
+}
+
+void the_ir_verifier_holds_the_equality_marks(test::context_t *context)
+{
+    // AQ447: the program's equality marks, made once at its declaration, left stale by a struct changed after it:
+    // `pair`, compared in main, its first field made the interface `shape`, so it holds one, which no equality may
+    // walk. `verify_program` refuses the marks; a function's `verify` presumes the program's tables, which
+    // `verify_program` holds once before any function's check (the compiler's order, api/compiler.cpp), so it holds
+    // main, reading the marks as given.
+    static const char TEXT[] = "shape :: interface {\n    area :: function() int,\n}\n\nsquare :: struct { side int }\n\n"
+                               "square.area :: function() int {\n    return this.side\n}\n\npair :: struct { n int, m bool }\n\n"
+                               "main :: function() int {\n    a := pair {}\n    b := pair {}\n    held := shape(square { .side = 2 })\n"
+                               "    return (if a == b then 1 else 0) + held.area()\n}\n";
+    built_program_t built = {};
+    PYCO_SCRIPT_REQUIRE(context, _built(context, TEXT, &built));
+    ir::program_t *program = &built.ir;
+    uint32_t pair = UINT32_MAX;
+    uint32_t shape = UINT32_MAX;
+    for (uint32_t index = 0; index < program->structures.count; index++)
+    {
+        const ir::structure_t &row = program->structures.data[index];
+        pair = row.kind == ir::structure_kind_t::structure && row.field_count == 2 ? index : pair;
+        shape = row.kind == ir::structure_kind_t::interface ? index : shape;
+    }
+    PYCO_SCRIPT_REQUIRE(context, pair != UINT32_MAX && shape != UINT32_MAX && program->equatable.data[pair]);
+    program->fields.data[program->structures.data[pair].first_field] = {ir::TYPE_COUNT + shape};
+    PYCO_SCRIPT_CHECK(context, _refused(&built, UINT32_MAX, "the program's equality marks are not each struct's as its fields give it", "stale equality marks"));
+    core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+    bool held = ir::verify(program, _function_named(&built, "main"), &message) == ir::verified_t::held;
+    if (!held)
+    {
+        printf("stale equality marks, main alone: %.*s\n", static_cast<int>(message.bytes.count), message.bytes.data);
+    }
+    PYCO_SCRIPT_CHECK(context, held);
+    core::destroy(&message.bytes);
+    destroy(&built);
+}
+
+void interface_values_from_source_run_alike(test::context_t *context)
+{
+    // plans/006-abstraction 02-2: the IR builder's interface values from source, each run on the IR and as bytecode at
+    // O0 and optimized: a struct converted where an interface is expected and its members called, read and `mutable`;
+    // a held scalar, a plain enum's, called through its made function (R5); conversions at an argument, a definition, a
+    // return, an array literal's element, an `if` and a `match` expression's arms, the conversion written out and a
+    // `?shape`; a copy sharing its block before a `mutable` member makes it its own (R6); an element's member; and
+    // members called through `?.` in place, a `mutable` one on a value shared with a copy, and on an absent one.
+    static const char *const SHAPES = "shape :: interface {\n    area :: function() int,\n    grow :: mutable function(step int) int,\n}\n\n"
+                                      "square :: struct { side int, label string }\n\nsquare.area :: function() int {\n    return this.side * this.side\n}\n\n"
+                                      "square.grow :: mutable function(step int) int {\n    this.side += step\n    return this.side\n}\n\n"
+                                      "line :: struct { length int }\n\nline.area :: function() int {\n    return 0\n}\n\n"
+                                      "line.grow :: mutable function(step int) int {\n    this.length += step * 2\n    return this.length\n}\n\n";
+    static const char *const MAINS[] = {
+        "total :: function(item shape) int {\n    return item.area()\n}\n\nmain :: function() int {\n    held := square { .side = 3, .label = \"a\" }\n    return total(held)\n}\n",
+        "main :: function() int {\n    item := shape(square { .side = 2, .label = \"b\" })\n    kept := item\n    grown := item.grow(5)\n    return grown * 100 + kept.area() * 10 + item.area()\n}\n",
+        "pick :: function(wide bool) shape {\n    return if wide then square { .side = 4, .label = \"c\" } else line { .length = 1 }\n}\n\n"
+        "choose :: function(k int) shape {\n    return match k {\n        0 => square { .side = 5, .label = \"d\" }\n        _ => line { .length = 2 }\n    }\n}\n\n"
+        "main :: function() int {\n    items := [pick(true), pick(false), choose(0), choose(1)]\n    sum := 0\n    for item in items {\n        sum += item.area()\n    }\n"
+        "    a := items[1].grow(3)\n    b := items[0].grow(1)\n    return sum * 1000 + items[0].area() + items[1].grow(0) + a * 10 + b\n}\n",
+        "maybe :: function(given bool) ?shape {\n    if given {\n        return square { .side = 6, .label = \"e\" }\n    }\n    return none\n}\n\n"
+        "main :: function() int {\n    held := maybe(true)\n    kept := held\n    absent := maybe(false)\n    a := held?.area() ?? 0\n    b := held?.grow(2) ?? 0\n"
+        "    c := held?.area() ?? 0\n    d := absent?.grow(1) ?? 7\n    e := kept?.area() ?? 0\n    return a * 10000 + b * 1000 + c * 100 + d * 10 + e\n}\n",
+        "maybe :: function(given bool) ?shape {\n    if given {\n        return square { .side = 6, .label = \"e\" }\n    }\n    return none\n}\n\nmain :: function() int {\n    found := maybe(true) ?? line { .length = 9 }\n    other := maybe(false) ?? line { .length = 9 }\n    return found.area() * 10 + other.grow(1)\n}\n",
+    };
+    char text[4096];
+    static const char *const SCALAR = "sized :: interface {\n    size :: function() int,\n    bump :: mutable function(step int) int,\n}\n\n"
+                                      "priority :: enum uint8 { low, high = 7 }\n\npriority.size :: function() int {\n    return int(this) + 1\n}\n\n"
+                                      "priority.bump :: mutable function(step int) int {\n    this = priority.high\n    return step\n}\n\n"
+                                      "main :: function() int {\n    item := sized(priority.low)\n    before := item.size()\n    got := item.bump(7)\n    return before * 100 + got * 10 + item.size()\n}\n";
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(MAINS); index++)
+    {
+        snprintf(text, sizeof(text), "%s%s", SHAPES, MAINS[index]);
+        char name[64];
+        snprintf(name, sizeof(name), "interface values from source, program %u", index);
+        built_program_t built = {};
+        bool made = _built(context, text, &built); // what stopped it, said
+        destroy(&built);
+        PYCO_SCRIPT_CHECK(context, made && runs_alike(context, text, name));
+    }
+    built_program_t built = {};
+    bool made = _built(context, SCALAR, &built);
+    destroy(&built);
+    PYCO_SCRIPT_CHECK(context, made && runs_alike(context, SCALAR, "a held scalar's interface value (R5)"));
+    // A distinct scalar's, its `mutable` member's write-back stored into the block, read again after it.
+    static const char *const DISTINCT = "sized :: interface {\n    size :: function() int,\n    bump :: mutable function(step int) int,\n}\n\n"
+                                        "tile :: distinct int\n\ntile.size :: function() int {\n    return int(this) * 3\n}\n\n"
+                                        "tile.bump :: mutable function(step int) int {\n    this = this + tile(step)\n    return int(this)\n}\n\n"
+                                        "main :: function() int {\n    items := [sized(tile(2)), sized(tile(5))]\n    got := items[1].bump(4)\n    return items[0].size() * 1000 + items[1].size() * 10 + got\n}\n";
+    built = {};
+    made = _built(context, DISTINCT, &built);
+    destroy(&built);
+    PYCO_SCRIPT_CHECK(context, made && runs_alike(context, DISTINCT, "a distinct scalar's interface value (R5)"));
+}
+
+void interface_holders_run_alike(test::context_t *context)
+{
+    // plans/006-abstraction 02 R10, R21 and the findings on 006-02-2b-reading, each run on the IR and as bytecode at
+    // O0 and optimized: a struct holding an interface value made by a literal that gives it, its member called through
+    // the field, `mutable` too, and a copy that shares its block (AQ428); an optional of it asked `== none`, its
+    // presence alone (R20); a constant holding an absent `?shape`, translated with its zero slot (AQ429); a distinct
+    // type of an interface made from one, converted back by its conversion and called by its own methods, `mutable`
+    // too, and converted to another interface its own methods satisfy, held in a struct of it alone (AQ430, AQ432,
+    // R21).
+    static const char *const COUNTER = "counter :: interface {\n    bump :: mutable function(amount int),\n    value :: function() int,\n}\n\n"
+                                       "tally :: struct { count int }\n\ntally.bump :: mutable function(amount int) {\n    this.count += amount\n}\n\n"
+                                       "tally.value :: function() int {\n    return this.count\n}\n\n"
+                                       "holder :: struct { item counter, tag int }\n\n";
+    static const char *const MAINS[] = {
+        "main :: function() int {\n    first := holder{ .item = tally{ .count = 3 }, .tag = 1 }\n    second := first\n    first.item.bump(4)\n"
+        "    return first.item.value() * 100 + second.item.value() * 10 + first.tag\n}\n",
+        "make :: function(given bool) ?holder {\n    if given {\n        return holder{ .item = tally{ .count = 2 }, .tag = 5 }\n    }\n    return none\n}\n\n"
+        "main :: function() int {\n    one := make(true)\n    two := make(false)\n    a := if one == none then 1 else 0\n    b := if two == none then 1 else 0\n    c := if one != none then 1 else 0\n"
+        "    return a * 100 + b * 10 + c + (one?.tag ?? 0) * 1000\n}\n",
+        "slots :: struct { spare ?counter, tag int }\n\nSPARE :: slots{ .tag = 4 }\n\n"
+        "main :: function() int {\n    held := SPARE\n    return held.tag * 10 + (if held.spare == none then 1 else 0)\n}\n",
+        "handle :: distinct counter\n\nhandle.value :: function() int {\n    return 70\n}\n\n"
+        "handle.bump :: mutable function(amount int) {\n    inner := counter(this)\n    inner.bump(amount)\n    this = handle(inner)\n}\n\n"
+        "sized :: interface {\n    value :: function() int,\n    bump :: mutable function(amount int),\n}\n\n"
+        "main :: function() int {\n    held := handle(counter(tally{ .count = 3 }))\n    back := counter(held)\n    own := held.value()\n"
+        "    other := sized(held)\n    kept := other\n    other.bump(5)\n    return back.value() * 1000 + own + kept.value() / 70 + counter(held).value() * 10 + handle(counter(tally{ .count = 1 })).value()\n}\n",
+        // `?.` on an array's elements, a `mutable` member in place in an element's payload, present and absent.
+        "maybe :: function(given bool) ?counter {\n    if given {\n        return tally{ .count = 2 }\n    }\n    return none\n}\n\n"
+        "main :: function() int {\n    items := [maybe(true), maybe(false)]\n    items[0]?.bump(3)\n    items[1]?.bump(4)\n"
+        "    return (items[0]?.value() ?? 0) * 10 + (items[1]?.value() ?? 7)\n}\n",
+        // The entry's struct results an interface value and a struct holding one, compared by their held types and
+        // values, never their blocks' addresses (AQ434).
+        "main :: function() (counter, holder) {\n    item := counter(tally{ .count = 4 })\n    return item, holder{ .item = tally{ .count = 6 }, .tag = 2 }\n}\n",
+    };
+    char text[4096];
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(MAINS); index++)
+    {
+        snprintf(text, sizeof(text), "%s%s", COUNTER, MAINS[index]);
+        char name[64];
+        snprintf(name, sizeof(name), "interface holders, program %u", index);
+        built_program_t built = {};
+        bool made = _built(context, text, &built); // what stopped it, said
+        destroy(&built);
+        PYCO_SCRIPT_CHECK(context, made && runs_alike(context, text, name));
+    }
+}
+
+void the_ir_verifier_compares_no_value_holding_an_interface(test::context_t *context)
+{
+    // AQ435: the IR's `compare` refuses a struct that holds an interface value and an array of them, by
+    // `equality_marks`, as it refuses an interface value itself: each copy of the program made a comparison of its two
+    // places, refused at it.
+    static const char *const TEXT = "counter :: interface {\n    value :: function() int,\n}\n\ntally :: struct { count int }\n\ntally.value :: function() int {\n    return this.count\n}\n\n"
+                                    "holder :: struct { item counter, tag int }\n\n"
+                                    "main :: function() int {\n    first := holder{ .item = tally{ .count = 3 }, .tag = 1 }\n    second := first\n    items := [counter(tally{ .count = 1 })]\n    other := items\n"
+                                    "    return second.tag + other.length() + first.tag + items.length()\n}\n";
+    uint32_t forged = 0;
+    for (uint32_t which = 0; which < 2; which++)
+    {
+        built_program_t built = {};
+        PYCO_SCRIPT_REQUIRE(context, _built(context, TEXT, &built));
+        ir::program_t *program = &built.ir;
+        uint32_t main = _function_named(&built, "main");
+        PYCO_SCRIPT_REQUIRE(context, main < program->functions.count);
+        ir::function_t *entry = &program->functions.data[main];
+        uint32_t seen = 0;
+        bool broken = false;
+        for (uint32_t index = 0; index < entry->instructions.count && !broken; index++)
+        {
+            ir::instruction_t &row = entry->instructions.data[index];
+            ir::type_t type = row.opcode == ir::opcode_t::copy ? entry->slots.data[_slot_of(entry, index, 0)].type : ir::TYPE_NONE;
+            bool held = ir::is_structure(type) && !ir::is_interface(program, type) && (ir::is_array(program, type) || ir::structure(program, type).kind == ir::structure_kind_t::structure);
+            if (held && seen++ == which)
+            {
+                row.opcode = ir::opcode_t::equal_structures;
+                row.first_result = entry->values.count;
+                row.result_count = 1;
+                broken = core::push(&entry->values, ir::value_row_t{.kind = ir::value_kind_t::result, .type = ir::TYPE_BOOL, .owner = index, .index = 0, .bits = 0});
+            }
+        }
+        forged += broken ? 1 : 0;
+        PYCO_SCRIPT_CHECK(context, broken && _refused(&built, main, "an interface value, or a value that holds one, is compared", which == 0 ? "a struct holding one compared" : "an array of them compared"));
+        destroy(&built);
+    }
+    PYCO_SCRIPT_CHECK_EQUAL(context, forged, 2u);
+}
+
+// `text`'s main run on the IR to the one int result `expected`, and alike on bytecode at O0 and optimized; said when
+// not.
+static bool _returns(test::context_t *context, const char *text, int32_t expected, const char *name)
+{
+    built_program_t built = {};
+    bool held = _built(context, text, &built);
+    interpreter::outcome_t outcome = {.allocator = context->allocator};
+    const interpreter::limits_t limits = {.recursion_limit = 64, .step_budget = 100000};
+    held = held && interpreter::run(&built.ir, static_cast<uint32_t>(built.ir.entry), {.data = nullptr, .count = 0}, limits, &outcome) == interpreter::ran_t::ran && outcome.trap == ir::trap_t::none &&
+           outcome.results.count == 1 && static_cast<int32_t>(outcome.results.data[0]) == expected;
+    if (!held)
+    {
+        printf("%s: trap %u, %u results, the first %lld, expected %d\n", name, static_cast<uint32_t>(outcome.trap), outcome.results.count, outcome.results.count > 0 ? static_cast<long long>(static_cast<int32_t>(outcome.results.data[0])) : 0LL,
+               expected);
+    }
+    interpreter::destroy(&outcome);
+    destroy(&built);
+    return held && runs_alike(context, text, name);
+}
+
+void interface_values_give_their_held_types_methods(test::context_t *context)
+{
+    // Each conversion's table is its pair's, by the checker's types: two distinct types over one scalar, each with its
+    // own method, converted to one interface, each called by its own (a table kept by the lowered held type would give
+    // the second the first's).
+    static const char *const TWO_SCALARS = "sized :: interface {\n    size :: function() int,\n}\n\n"
+                                           "tile :: distinct int\n\ntile.size :: function() int {\n    return int(this) * 3\n}\n\n"
+                                           "meters :: distinct int\n\nmeters.size :: function() int {\n    return int(this) + 100\n}\n\n"
+                                           "main :: function() int {\n    a := sized(tile(2))\n    b := sized(meters(2))\n    return a.size() * 1000 + b.size()\n}\n";
+    PYCO_SCRIPT_CHECK(context, _returns(context, TWO_SCALARS, 6102, "two distinct scalars' tables"));
+    // AQ442's other forms, as the auditor's probes write them (audit/probes/p0602/triage-022c-1.md): the two in one
+    // array in both orders; a struct and a distinct type of it; a plain enum and its distinct type beside two distinct
+    // types of one enum with payloads; two distinct types of one interface toward another (R21's struct of it alone);
+    // and a `mutable` member of each of two distinct scalars, in copies.
+    struct program_t
+    {
+        const char *text;
+        int32_t expected;
+    };
+    static const program_t FORMS[] = {
+        {"sized :: interface {\n    size :: function() int,\n}\n\ntile :: distinct int\nmeters :: distinct int\n\ntile.size :: function() int {\n    return int(this) * 3\n}\n\nmeters.size :: function() int {\n    return int(this) + 100\n}\n\nmain :: function() int {\n    first := sized(tile(2))\n    second := sized(meters(2))\n    return first.size() * 1000 + second.size()\n}\n",
+         6102},
+        {"sized :: interface {\n    size :: function() int,\n}\n\ntile :: distinct int\nmeters :: distinct int\n\ntile.size :: function() int {\n    return int(this) * 3\n}\n\nmeters.size :: function() int {\n    return int(this) + 100\n}\n\nmain :: function() int {\n    items := []sized{}\n    items.push(meters(1))\n    items.push(tile(1))\n    items.push(meters(2))\n    items.push(tile(2))\n    total := 0\n    for item in items {\n        total = total * 7 + item.size()\n    }\n    return total\n}\n",
+         35510},
+        {"sized :: interface {\n    size :: function() int,\n}\n\npoint :: struct { x int, y int }\nspot :: distinct point\n\npoint.size :: function() int {\n    return this.x + this.y\n}\n\nspot.size :: function() int {\n    return point(this).x * point(this).y\n}\n\nmain :: function() int {\n    plain := sized(point{ .x = 3, .y = 4 })\n    marked := sized(spot(point{ .x = 3, .y = 4 }))\n    return plain.size() * 100 + marked.size()\n}\n",
+         712},
+        {"sized :: interface {\n    size :: function() int,\n}\n\nlevel :: enum { low, high }\ngrade :: distinct level\n\nlevel.size :: function() int {\n    return if this == level.high then 2 else 1\n}\n\ngrade.size :: function() int {\n    return if level(this) == level.high then 20 else 10\n}\n\ntoken :: enum { number(value int), blank }\nfirst_kind :: distinct token\nsecond_kind :: distinct token\n\nfirst_kind.size :: function() int {\n    return 300\n}\n\nsecond_kind.size :: function() int {\n    return 4000\n}\n\nmain :: function() int {\n    items := []sized{}\n    items.push(level.high)\n    items.push(grade(level.high))\n    items.push(first_kind(token.number(1)))\n    items.push(second_kind(token.blank))\n    total := 0\n    for item in items {\n        total += item.size()\n    }\n    return total\n}\n",
+         4322},
+        {"measured :: interface {\n    size :: function() int,\n}\n\nnamed :: interface {\n    code :: function() int,\n}\n\nline :: struct { length int }\n\nline.size :: function() int {\n    return this.length\n}\n\nhandle :: distinct measured\nticket :: distinct measured\n\nhandle.code :: function() int {\n    return measured(this).size() + 10\n}\n\nticket.code :: function() int {\n    return measured(this).size() + 200\n}\n\nmain :: function() int {\n    first := named(handle(measured(line{ .length = 1 })))\n    second := named(ticket(measured(line{ .length = 2 })))\n    return first.code() * 1000 + second.code()\n}\n",
+         11202},
+        {"stepped :: interface {\n    step :: mutable function(),\n    value :: function() int,\n}\n\nup :: distinct int\ndown :: distinct int\n\nup.step :: mutable function() {\n    this += 1\n}\n\nup.value :: function() int {\n    return int(this)\n}\n\ndown.step :: mutable function() {\n    this -= 1\n}\n\ndown.value :: function() int {\n    return int(this)\n}\n\nmain :: function() int {\n    first := stepped(up(5))\n    second := stepped(down(5))\n    third := second\n    first.step()\n    second.step()\n    second.step()\n    return first.value() * 100 + second.value() * 10 + third.value()\n}\n",
+         635},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(FORMS); index++)
+    {
+        char name[64];
+        snprintf(name, sizeof(name), "AQ442's form %u", index);
+        PYCO_SCRIPT_CHECK(context, _returns(context, FORMS[index].text, FORMS[index].expected, name));
+    }
+}
+
+void built_in_types_satisfy_by_their_methods(test::context_t *context)
+{
+    // plans/006-abstraction 02 R16 (U1): a string's, an array's, a fixed array's and a map's own methods satisfy an
+    // interface's members, each table entry a made function lowered as the method's call is. Every method of 09 and 10
+    // called through an interface value, `mutable` ones writing the value the block holds, an index of any integer
+    // type, `sort_by`'s key a function value; a copy made before a `mutable` member keeps the value it shares; a
+    // distinct string with its base's methods and one of its own. Each program's value worked by hand.
+    struct program_t
+    {
+        const char *name;
+        const char *text;
+        int32_t expected;
+    };
+    static const program_t PROGRAMS[] = {
+        {"a string's methods",
+         "texty :: interface {\n    length :: function() int,\n    byte :: function(index int) uint8,\n    find :: function(text string) ?int,\n    contains :: function(text string) bool,\n"
+         "    starts_with :: function(text string) bool,\n    ends_with :: function(text string) bool,\n    trim :: function() string,\n    split :: function(separator string) []string,\n}\n\n"
+         "main :: function() int {\n    text := \"  ab,cd \"\n    item := texty(text)\n    total := item.length()\n    total = total * 10 + int(item.byte(2))\n    total = total * 10 + (item.find(\"cd\") ?? 99)\n"
+         "    total = total * 2 + (if item.contains(\",\") then 1 else 0)\n    total = total * 2 + (if item.starts_with(\"  a\") then 1 else 0)\n    total = total * 2 + (if item.ends_with(\"x\") then 1 else 0)\n"
+         "    total = total * 10 + item.trim().length()\n    total = total * 10 + item.split(\",\").length()\n    return total\n}\n",
+         1420652},
+        {"an array's methods",
+         "stack :: interface {\n    length :: function() int,\n    push :: mutable function(value int),\n    pop :: mutable function() int,\n    last :: function() ?int,\n"
+         "    insert :: mutable function(index int64, value int),\n    remove :: mutable function(index uint8) int,\n    clear :: mutable function(),\n    reserve :: mutable function(count int),\n"
+         "    contains :: function(value int) bool,\n    index_of :: function(value int) ?int,\n    sort :: mutable function(),\n    reversed :: function() []int,\n    swap :: mutable function(i int, j int16),\n}\n\n"
+         "main :: function() int {\n    items := [5, 3, 9]\n    held := stack(items)\n    held.push(1)\n    a := held.pop()\n    held.insert(0, 7)\n    b := held.remove(2)\n    held.sort()\n    held.swap(0, 2)\n"
+         "    c := held.last() ?? 0\n    d := held.index_of(7) ?? 9\n    e := if held.contains(9) then 1 else 0\n    f := held.reversed()[0]\n    held.reserve(10)\n    g := held.length()\n"
+         "    kept := held\n    held.clear()\n    h := held.length()\n    i := kept.length()\n    j := items.length()\n"
+         "    return ((((((((a * 10 + b) * 10 + c) * 10 + d) * 10 + e) * 10 + f) * 10 + g) * 10 + h) * 10 + i) * 10 + j\n}\n",
+         1351153033},
+        {"an array's sort_by, a fixed array's and a map's methods",
+         "ranked :: interface {\n    sort_by :: mutable function(key function(int) int),\n    last :: function() ?int,\n}\n\n"
+         "trio :: interface {\n    length :: function() int,\n    contains :: function(value int) bool,\n    reversed :: function() [3]int,\n    swap :: mutable function(i int, j int),\n    sort :: mutable function(),\n}\n\n"
+         "mapped :: interface {\n    length :: function() int,\n    contains :: function(key string) bool,\n    remove :: mutable function(key string) ?int,\n    keys :: function() []string,\n"
+         "    values :: function() []int,\n    clear :: mutable function(),\n}\n\n"
+         "made :: function() [3]int {\n    return [4, 6, 5]\n}\n\n"
+         "main :: function() int {\n    items := [3, 1, 2]\n    held := ranked(items)\n    held.sort_by(function(value int) int { return -value })\n    a := held.last() ?? 0\n"
+         "    fixed := trio(made())\n    fixed.sort()\n    fixed.swap(0, 2)\n    flipped := fixed.reversed()\n    b := flipped[0]\n    c := if fixed.contains(5) then fixed.length() else 0\n"
+         "    scores := [\"a\": 1, \"b\": 2]\n    map := mapped(scores)\n    d := map.remove(\"a\") ?? 0\n    e := map.length()\n    f := if map.contains(\"b\") then 1 else 0\n"
+         "    g := map.keys().length() * 10 + map.values()[0]\n    map.clear()\n    h := map.length()\n"
+         "    return ((((((a * 10 + b) * 10 + c) * 10 + d) * 10 + e) * 10 + f) * 100 + g) * 10 + h\n}\n",
+         143111120},
+        {"a distinct string's methods, its base's and its own",
+         "named :: interface {\n    length :: function() int,\n    loud :: function() int,\n}\n\n"
+         "word :: distinct string\n\nword.loud :: function() int {\n    return string(this).length() * 100\n}\n\n"
+         "main :: function() int {\n    item := named(word(\"abc\"))\n    return item.length() + item.loud()\n}\n",
+         303},
+    };
+    for (const program_t &one : PROGRAMS)
+    {
+        PYCO_SCRIPT_CHECK(context, _returns(context, one.text, one.expected, one.name));
+    }
+    // An array of structs: its elements by their places, pushed, inserted, sought, removed and popped.
+    static const char *const RECORDS = "point :: struct { x int, y int }\n\n"
+                                       "points :: interface {\n    push :: mutable function(value point),\n    insert :: mutable function(index int, value point),\n"
+                                       "    contains :: function(value point) bool,\n    index_of :: function(value point) ?int,\n    remove :: mutable function(index int) point,\n"
+                                       "    pop :: mutable function() point,\n    length :: function() int,\n}\n\n"
+                                       "main :: function() int {\n    held := points([]point{})\n    held.push(point{ .x = 1, .y = 2 })\n    held.insert(0, point{ .x = 3, .y = 4 })\n"
+                                       "    a := if held.contains(point{ .x = 1, .y = 2 }) then 1 else 0\n    b := held.index_of(point{ .x = 1, .y = 2 }) ?? 9\n    c := held.remove(0).x\n"
+                                       "    d := held.pop().y\n    return ((a * 10 + b) * 10 + c) * 10 + d + held.length() * 10000\n}\n";
+    PYCO_SCRIPT_CHECK(context, _returns(context, RECORDS, 1132, "an array of structs' methods"));
+    // A trap inside a made function, `pop` of an empty array through an interface value: alike at every level.
+    static const char *const EMPTY = "stack :: interface {\n    pop :: mutable function() int,\n}\n\nmain :: function() int {\n    held := stack([]int{})\n    return held.pop()\n}\n";
+    PYCO_SCRIPT_CHECK(context, runs_alike(context, EMPTY, "an empty array's pop through an interface"));
 }

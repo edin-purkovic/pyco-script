@@ -20,6 +20,7 @@ static const test::case_t CASES[] = {
     {"a_method_is_found_by_no_host", a_method_is_found_by_no_host},
     {"a_distinct_scalar_is_called_as_its_base", a_distinct_scalar_is_called_as_its_base},
     {"a_function_with_an_enum_is_found_by_no_host", a_function_with_an_enum_is_found_by_no_host},
+    {"a_function_with_an_interface_is_found_by_no_host", a_function_with_an_interface_is_found_by_no_host},
     {"compiling_runs_in_pycos_float_environment", compiling_runs_in_pycos_float_environment},
     {"a_compilation_and_its_run_never_default_to_the_heap", a_compilation_and_its_run_never_default_to_the_heap},
     {"every_limit_is_decided_alike_at_both_levels", every_limit_is_decided_alike_at_both_levels},

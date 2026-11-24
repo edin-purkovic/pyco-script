@@ -121,3 +121,9 @@ void a_value_in_parentheses_is_the_value_it_holds(pyco_script::test::context_t *
 void interface_values_lower_from_the_ir_as_they_run_there(pyco_script::test::context_t *context);
 void an_empty_interface_value_traps_at_its_call(pyco_script::test::context_t *context);
 void the_ir_verifier_holds_interface_values(pyco_script::test::context_t *context);
+void the_ir_verifier_holds_the_equality_marks(pyco_script::test::context_t *context);
+void interface_values_from_source_run_alike(pyco_script::test::context_t *context);
+void interface_holders_run_alike(pyco_script::test::context_t *context);
+void interface_values_give_their_held_types_methods(pyco_script::test::context_t *context);
+void built_in_types_satisfy_by_their_methods(pyco_script::test::context_t *context);
+void the_ir_verifier_compares_no_value_holding_an_interface(pyco_script::test::context_t *context);

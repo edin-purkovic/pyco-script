@@ -113,23 +113,47 @@ static size_t _stack_used(test::context_t *context, const char *text)
     return used;
 }
 
+// The nesting limit's stack bound, a secondary thread's default on macOS (512 KiB), and the most a case allows of it
+// (AQ427): past 90% it fails, so a pass that grows towards the bound is seen before it is at the edge.
+constexpr size_t _STACK_BOUND = 512u << 10;
+constexpr size_t _STACK_MOST = _STACK_BOUND / 10 * 9;
+
+// A nesting shape of the builder's case: a function holding `head`, then `count` levels of `open` around `middle`,
+// closed by as many `close`s, then `tail`.
+struct _nesting_shape_t
+{
+    const char *head; // the statement an expression stands in
+    const char *open;
+    const char *middle;
+    const char *close;
+    const char *tail;
+    uint32_t count;
+};
+
+static void _write_nesting(char *text, size_t size, const _nesting_shape_t &shape, uint32_t count)
+{
+    uint32_t at = static_cast<uint32_t>(snprintf(text, size, "f :: function(y int, c bool) {\n%s", shape.head));
+    for (uint32_t level = 0; level < count && at + 64 < size; level++)
+    {
+        at += static_cast<uint32_t>(snprintf(text + at, size - at, "%s", shape.open));
+    }
+    at += static_cast<uint32_t>(snprintf(text + at, size - at, "%s", shape.middle));
+    for (uint32_t level = 0; level < count && at + 64 < size; level++)
+    {
+        at += static_cast<uint32_t>(snprintf(text + at, size - at, "%s", shape.close));
+    }
+    snprintf(text + at, size - at, "%s}\n", shape.tail);
+}
+
 void builder_stack_at_the_nesting_limit(test::context_t *context)
 {
     // R11: the builder recurses over the tree's nesting alone, so its deepest bodies are those the parser's limit
     // allows: each statement that holds a block nested, and each expression form that builds recursively, on values no
-    // constant folds away. The most a build used is printed for the stage to record (K3), beside the checker's, and
-    // bounded by 512 KiB, a secondary thread's default stack on macOS, in every build, sanitizers included.
+    // constant folds away. The most a build used is printed for the stage to record (K3), beside the checker's, with
+    // what a level of its deepest shape costs, measured between a quarter and a half of its count, and bounded by 90%
+    // of 512 KiB, a secondary thread's default stack on macOS, in every build, sanitizers included (AQ427).
     static char text[32768];
-    struct shape_t
-    {
-        const char *head; // the statement an expression stands in
-        const char *open;
-        const char *middle;
-        const char *close;
-        const char *tail;
-        uint32_t count;
-    };
-    const shape_t shapes[] = {
+    const _nesting_shape_t shapes[] = {
         {"", "if c {\n", "x := y\n", "}\n", "", 254},
         {"", "while c {\n", "break\n", "}\n", "", 254},
         {"", "for _ in 0 ..< y {\n", "x := y\n", "}\n", "", 254},
@@ -144,20 +168,10 @@ void builder_stack_at_the_nesting_limit(test::context_t *context)
         {"b := ", "c && (", "c", ")", "\n", 250},
     };
     size_t most = 0;
-    const char *deepest = "";
-    for (const shape_t &shape : shapes)
+    const _nesting_shape_t *deepest = &shapes[0];
+    for (const _nesting_shape_t &shape : shapes)
     {
-        uint32_t at = static_cast<uint32_t>(snprintf(text, sizeof(text), "f :: function(y int, c bool) {\n%s", shape.head));
-        for (uint32_t level = 0; level < shape.count && at + 64 < sizeof(text); level++)
-        {
-            at += static_cast<uint32_t>(snprintf(text + at, sizeof(text) - at, "%s", shape.open));
-        }
-        at += static_cast<uint32_t>(snprintf(text + at, sizeof(text) - at, "%s", shape.middle));
-        for (uint32_t level = 0; level < shape.count && at + 64 < sizeof(text); level++)
-        {
-            at += static_cast<uint32_t>(snprintf(text + at, sizeof(text) - at, "%s", shape.close));
-        }
-        snprintf(text + at, sizeof(text) - at, "%s}\n", shape.tail);
+        _write_nesting(text, sizeof(text), shape, shape.count);
         size_t used = _stack_used(context, text);
         if (used == 0)
         {
@@ -167,11 +181,20 @@ void builder_stack_at_the_nesting_limit(test::context_t *context)
         if (used > most)
         {
             most = used;
-            deepest = shape.open;
+            deepest = &shape;
         }
     }
-    printf("pyco-script-ir-tests: the builder's deepest stack at the nesting limit: %zu bytes (`%.*s`)\n", most, static_cast<int>(strcspn(deepest, "\n")), deepest);
-    PYCO_SCRIPT_CHECK(context, most > 0 && most <= (512u << 10));
+    // A level's cost between a half and a quarter of the shape's count, both within the limit whatever the count.
+    uint32_t half = deepest->count / 2;
+    uint32_t quarter = deepest->count / 4;
+    _write_nesting(text, sizeof(text), *deepest, half);
+    size_t at_half = _stack_used(context, text);
+    _write_nesting(text, sizeof(text), *deepest, quarter);
+    size_t at_quarter = _stack_used(context, text);
+    size_t level = at_quarter > 0 && at_half > at_quarter ? (at_half - at_quarter) / (half - quarter) : 0;
+    printf("pyco-script-ir-tests: the builder's deepest stack at the nesting limit: %zu bytes, %.1f%% of %zu (`%.*s`), %zu bytes a level (between %u and %u levels)\n", most,
+           100.0 * static_cast<double>(most) / _STACK_BOUND, _STACK_BOUND, static_cast<int>(strcspn(deepest->open, "\n")), deepest->open, level, quarter, half);
+    PYCO_SCRIPT_CHECK(context, most > 0 && most <= _STACK_MOST);
 }
 
 void a_function_builds_alone(test::context_t *context)

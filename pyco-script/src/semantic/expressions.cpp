@@ -172,13 +172,159 @@ namespace pyco_script
             return true;
         }
 
-        // Whether satisfaction is judged for a type yet: a struct's, an enum's and a distinct type's over one, whose
-        // methods are all a script's. A built-in type's methods are R16's table, built later in 02-2; until then its
-        // conversion is unbuilt, so no E1301 is a false one.
-        static bool _judged(const type_table_t *types, type_t given)
+        static bool _held_interface(_checker_t *checker, type_t type, core::array_t<uint32_t> *met, core::string_builder_t *path, type_t *found);
+
+        // One step of `_held_interface`'s walk: the path cut back to `mark`, `first` and `second` written after it,
+        // then `inner` walked.
+        static bool _held_step(_checker_t *checker, uint32_t mark, core::string_view_t first, core::string_view_t second, type_t inner, core::array_t<uint32_t> *met, core::string_builder_t *path,
+                               type_t *found)
         {
-            type_t base = is_distinct(types, given) ? representation(types, given) : given;
-            return is_structure(types, base) || is_enumeration(types, base);
+            path->bytes.count = mark;
+            if (!core::append(path, first) || !core::append(path, second))
+            {
+                _refused(checker);
+                return false;
+            }
+            return _held_interface(checker, inner, met, path, found);
+        }
+
+        // The first place a value of `type` holds an interface value by value (plans/006-abstraction 02 R20), through
+        // every kind in order: a struct's fields, an enum's payload fields in case order, an array's, a fixed array's
+        // and a map's elements, a map's key, an optional's value, a result's success values and its error, a distinct
+        // type's base. Its path is written to `path`, `.field` for a field, `.case.field` for a payload's, `[_]` for an
+        // element or a map's value and `{key}` for a map's key, and the interface to `*found`. A type met before on the
+        // way, as a struct holding an array of itself is, holds nothing more there.
+        static bool _held_interface(_checker_t *checker, type_t type, core::array_t<uint32_t> *met, core::string_builder_t *path, type_t *found)
+        {
+            const type_table_t *types = &checker->model->types;
+            if (same(type, TYPE_ERROR) || type._value < BUILT_IN_TYPE_COUNT || checker->refused)
+            {
+                return false;
+            }
+            if (is_interface(types, type))
+            {
+                *found = type;
+                return true;
+            }
+            for (uint32_t index = 0; index < met->count; index++)
+            {
+                if (met->data[index] == type._value)
+                {
+                    return false;
+                }
+            }
+            if (!core::push(met, type._value))
+            {
+                _refused(checker);
+                return false;
+            }
+            uint32_t mark = path->bytes.count;
+            switch (kind_of(types, type))
+            {
+            case type_kind_t::distinct:
+                return _held_step(checker, mark, {}, {}, distinct_base(types, type), met, path, found);
+            case type_kind_t::optional:
+                return _held_step(checker, mark, {}, {}, optional_value(types, type), met, path, found);
+            case type_kind_t::array:
+                return _held_step(checker, mark, core::text("[_]"), {}, array_element(types, type), met, path, found);
+            case type_kind_t::fixed:
+                return _held_step(checker, mark, core::text("[_]"), {}, fixed_element(types, type), met, path, found);
+            case type_kind_t::map:
+                return _held_step(checker, mark, core::text("{key}"), {}, map_key(types, type), met, path, found) ||
+                       _held_step(checker, mark, core::text("[_]"), {}, map_value(types, type), met, path, found);
+            case type_kind_t::result:
+            {
+                type_t success = result_success(types, type);
+                uint32_t count = kind_of(types, success) == type_kind_t::results ? result_count(types, success) : 1;
+                for (uint32_t index = 0; index < count; index++)
+                {
+                    type_t one = count == 1 && kind_of(types, success) != type_kind_t::results ? success : result_at(types, success, index);
+                    if (_held_step(checker, mark, {}, {}, one, met, path, found))
+                    {
+                        return true;
+                    }
+                }
+                return _held_step(checker, mark, {}, {}, result_error(types, type), met, path, found);
+            }
+            case type_kind_t::structure:
+            {
+                uint32_t definition = structure_symbol(types, type);
+                uint32_t fields = _row(checker, {definition}).field_count;
+                for (uint32_t field = definition + 1; field <= definition + fields; field++)
+                {
+                    const symbol_row_t &row = _row(checker, {field});
+                    if (_held_step(checker, mark, core::text("."), core::text_of(checker->interner, row.name), row.type, met, path, found))
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            case type_kind_t::enumeration:
+            {
+                uint32_t definition = enumeration_symbol(types, type);
+                uint32_t cases = _row(checker, {definition}).field_count;
+                for (uint32_t one = definition + 1; one <= definition + cases; one++)
+                {
+                    const symbol_row_t &row = _row(checker, {one});
+                    path->bytes.count = mark;
+                    if (!core::append(path, core::text(".")) || !core::append(path, core::text_of(checker->interner, row.name)))
+                    {
+                        _refused(checker);
+                        return false;
+                    }
+                    uint32_t named = path->bytes.count;
+                    for (uint32_t field = row.first_field; field < row.first_field + row.field_count; field++)
+                    {
+                        const symbol_row_t &payload = _row(checker, {field});
+                        if (_held_step(checker, named, core::text("."), core::text_of(checker->interner, payload.name), payload.type, met, path, found))
+                        {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+            default:
+                return false;
+            }
+        }
+
+        bool _has_equality(_checker_t *checker, type_t type)
+        {
+            core::array_t<uint32_t> met = {.allocator = checker->allocator};
+            core::string_builder_t path = {.bytes = {.allocator = checker->allocator}};
+            type_t found = TYPE_NONE;
+            bool held = _held_interface(checker, type, &met, &path, &found);
+            core::destroy(&met);
+            core::destroy(&path);
+            return !held;
+        }
+
+        bool _interface_held(_checker_t *checker, type_t type, code_t code, source::range_t range, core::string_view_t lacking)
+        {
+            const type_table_t *types = &checker->model->types;
+            core::array_t<uint32_t> met = {.allocator = checker->allocator};
+            core::string_builder_t path = {.bytes = {.allocator = checker->allocator}};
+            type_t found = TYPE_NONE;
+            bool held = _held_interface(checker, type, &met, &path, &found);
+            if (held)
+            {
+                diagnostics::report(checker->diagnostics, code, range);
+                core::string_builder_t *note = _scratch(checker);
+                bool written = core::append(note, core::text("`")) && append_type_name(note, types, type);
+                written = written && (path.bytes.count == 0 ? core::append(note, core::text("` is an interface value, which has no "))
+                                                            : core::append(note, core::text("` holds `")) && append_type_name(note, types, found) && core::append(note, core::text("` at `")) &&
+                                                                  core::append(note, core::view(&path)) && core::append(note, core::text("`, and an interface value has no ")));
+                if (!written || !core::append(note, lacking))
+                {
+                    _refused(checker);
+                }
+                diagnostics::note(checker->diagnostics, core::view(note));
+            }
+            core::destroy(&met);
+            core::destroy(&path);
+            return held;
         }
 
         // Each member of `target` the type's visible methods do not meet (13, 17 "Modules together"), one E1301 at the
@@ -196,6 +342,14 @@ namespace pyco_script
                 symbol_t method = _type_member(checker, given, wanted.name);
                 method = method._value != 0 && _row(checker, method).kind == symbol_kind_t::method ? method : symbol_t{0};
                 if ((wanted.flags & SYMBOL_ERRONEOUS) || (method._value != 0 && (_row(checker, method).flags & SYMBOL_ERRONEOUS)))
+                {
+                    continue;
+                }
+                // A built-in type's own method, where a script's is none (R16, U1): a string's, a distinct string's,
+                // an array's, a fixed array's, a map's, by the one table their calls are checked by.
+                resolution_t built_in = method._value == 0 ? _built_in_method_of(checker, given, wanted.name) : resolution_t::none;
+                _built_in_met_t met = built_in != resolution_t::none ? _built_in_meets(checker, given, built_in, {member}) : _built_in_met_t::differs;
+                if (met == _built_in_met_t::meets)
                 {
                     continue;
                 }
@@ -219,7 +373,16 @@ namespace pyco_script
                 core::string_builder_t *note = _scratch(checker);
                 core::string_view_t name = core::text_of(checker->interner, wanted.name);
                 bool written = core::append(note, core::text("`"));
-                if (method._value == 0)
+                if (built_in != resolution_t::none)
+                {
+                    written = written && append_type_name(note, types, given) && core::append(note, core::text(".")) && core::append(note, name) && core::append(note, core::text("` is `")) &&
+                              _append_built_in_method(checker, note, given, built_in) &&
+                              core::append(note, met == _built_in_met_t::unordered ? core::text("`, which needs its elements or its keys ordered")
+                                                 : met == _built_in_met_t::unequal ? core::text("`, which needs its elements' `==`")
+                                                                                   : core::text("`, and the member is `")) &&
+                              (met != _built_in_met_t::differs || (_append_member(checker, note, {member}) && core::append(note, core::text("`"))));
+                }
+                else if (method._value == 0)
                 {
                     written = written && append_type_name(note, types, given) && core::append(note, core::text("` has no method `")) && core::append(note, name) &&
                               core::append(note, core::text("`, which is `")) && _append_member(checker, note, {member}) && core::append(note, core::text("`"));
@@ -242,24 +405,81 @@ namespace pyco_script
             return !reported;
         }
 
-        // A value where an interface is expected, of another type: the conversion (13). Satisfaction is judged where
-        // the type's methods are a script's (E1301, `failed`); the conversion itself is built from 02-2 on, so until
-        // then it is unbuilt, and the value is in error with nothing reported, so no code a valid program does not
-        // have follows from it (plans/006-abstraction 02). True when it was either.
-        static bool _unbuilt_conversion(_checker_t *checker, const _context_t &context, source::range_t range, _operand_t *operand, type_t target)
+        void _converts_to_nothing(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t operand, type_t target)
+        {
+            _operand_t typed = _defaulted(checker, context, node, operand);
+            if (!same(typed.type, TYPE_ERROR))
+            {
+                PYCO_SCRIPT_UNUSED(_satisfies(checker, context, _range(context, node), typed.type, target));
+            }
+        }
+
+        // A value where an interface is expected, of another type: the conversion (13). Satisfaction is judged by the
+        // type's methods, a script's or a built-in type's (E1301, `failed`; R16), and a satisfied value is converted:
+        // its own type kept at the node for the builder, the pair's methods kept once for its table, and each script
+        // method used, since the table calls it (no W0203). An interface value of another interface is E1301 with 13's
+        // note (U2); a span or a function value is E1103, since the conversion would store it. A node of none is
+        // unbuilt: the value in error with nothing reported, so no code a valid program does not have follows from it.
+        PYCO_SCRIPT_NOINLINE _converted_t _converted(_checker_t *checker, const _context_t &context, uint32_t node, source::range_t range, _operand_t *operand, type_t target)
         {
             const type_table_t *types = &checker->model->types;
-            if (!is_interface(types, target) || same(operand->type, TYPE_ERROR) || same(operand->type, target))
+            // An optional, a result and an untyped constant convert to nothing: each is the place's own mismatch
+            // (E0802, E0316), never E1301's, since none has methods that could satisfy.
+            if (!is_interface(types, target) || same(operand->type, TYPE_ERROR) || same(operand->type, target) || is_optional(types, operand->type) || is_result(types, operand->type) ||
+                is_untyped(types, operand->type))
             {
-                return false;
+                return _converted_t::none;
             }
-            if (_judged(types, operand->type) && !_satisfies(checker, context, range, operand->type, target))
+            if (is_interface(types, operand->type))
+            {
+                // U2: the table of the value's own type for the other interface is not known where it converts.
+                diagnostics::report(checker->diagnostics, code_t::e1301, range);
+                core::string_builder_t *label = _scratch(checker);
+                if (!core::append(label, core::text("this is `")) || !append_type_name(label, types, operand->type) || !core::append(label, core::text("`, which does not satisfy `")) ||
+                    !append_type_name(label, types, target) || !core::append(label, core::text("`")))
+                {
+                    _refused(checker);
+                }
+                diagnostics::label(checker->diagnostics, range, core::view(label));
+                diagnostics::note(checker->diagnostics, core::text("an interface value converts to no other interface in this version"));
+                *operand = ERROR_OPERAND;
+                return _converted_t::failed;
+            }
+            if (is_distinct(types, operand->type) && same(representation(types, operand->type), target))
+            {
+                // A distinct type over this interface converts to it by its written conversion alone, its own methods
+                // satisfying no interface it is defined over (R21): E1301, its note the conversion.
+                diagnostics::report(checker->diagnostics, code_t::e1301, range);
+                core::string_builder_t *label = _scratch(checker);
+                if (!core::append(label, core::text("this is `")) || !append_type_name(label, types, operand->type) || !core::append(label, core::text("`, which does not satisfy `")) ||
+                    !append_type_name(label, types, target) || !core::append(label, core::text("`")))
+                {
+                    _refused(checker);
+                }
+                diagnostics::label(checker->diagnostics, range, core::view(label));
+                core::string_builder_t *note = _scratch(checker);
+                if (!core::append(note, core::text("`")) || !append_type_name(note, types, operand->type) || !core::append(note, core::text("` is defined over `")) ||
+                    !append_type_name(note, types, target) || !core::append(note, core::text("` and becomes one by its conversion, `")) || !append_type_name(note, types, target) ||
+                    !core::append(note, core::text("(value)`")))
+                {
+                    _refused(checker);
+                }
+                diagnostics::note(checker->diagnostics, core::view(note));
+                *operand = ERROR_OPERAND;
+                return _converted_t::failed;
+            }
+            // A span converts to no interface: its value would be stored (R16, 11's E1103).
+            if (node != 0 && _escapes(checker, context, node, operand, "converted to an interface"))
             {
                 *operand = ERROR_OPERAND;
-                return true;
+                return _converted_t::failed;
             }
-            _unbuilt(checker, feature_t::interfaces, context.file, range);
-            // The methods a member is satisfied by are used by the conversion, as its table will call them, so none is
+            if (!_satisfies(checker, context, range, operand->type, target))
+            {
+                *operand = ERROR_OPERAND;
+                return _converted_t::failed;
+            }
+            // The methods a member is satisfied by are used by the conversion, as its table calls them, so none is
             // W0203's.
             uint32_t definition = interface_symbol(types, target);
             uint32_t members = _row(checker, {definition}).field_count;
@@ -271,8 +491,19 @@ namespace pyco_script
                     _use(checker, method);
                 }
             }
-            *operand = ERROR_OPERAND;
-            return true;
+            if (node == 0)
+            {
+                _unbuilt(checker, feature_t::interfaces, context.file, range);
+                *operand = ERROR_OPERAND;
+                return _converted_t::failed;
+            }
+            _record_conversion(checker, context, node, *operand, target);
+            *operand = {.type = target, .value = {0}};
+            // The node's value is the interface value's, never a constant (E1803): the held value's constant, which the
+            // node's own check recorded, is the conversion's alone, and `_record` keeps a value it is not given.
+            _record(context, node, target, {0});
+            core::at(&context.side->values, node) = {0};
+            return _converted_t::converted;
         }
 
         // A `T` where a `?T` is expected (08, 005/04 R2): wrapped once, never twice, an untyped constant taking `T`
@@ -282,7 +513,7 @@ namespace pyco_script
         {
             const type_table_t *types = &checker->model->types;
             type_t value = optional_value(types, target);
-            if (!is_optional(types, operand->type) && _unbuilt_conversion(checker, context, range, operand, value))
+            if (!is_optional(types, operand->type) && _converted(checker, context, node, range, operand, value) == _converted_t::failed)
             {
                 return _adapted_t::failed;
             }
@@ -323,7 +554,7 @@ namespace pyco_script
             {
                 return _adapted_t::mismatch;
             }
-            if (!is_optional(types, operand->type) && !is_result(types, operand->type) && _unbuilt_conversion(checker, context, range, operand, success))
+            if (!is_optional(types, operand->type) && !is_result(types, operand->type) && _converted(checker, context, node, range, operand, success) == _converted_t::failed)
             {
                 return _adapted_t::failed;
             }
@@ -354,9 +585,10 @@ namespace pyco_script
 
         _adapted_t _adapt(_checker_t *checker, const _context_t &context, uint32_t node, source::range_t range, _operand_t *operand, type_t target)
         {
-            if (_unbuilt_conversion(checker, context, range, operand, target))
+            _converted_t converted = _converted(checker, context, node, range, operand, target);
+            if (converted != _converted_t::none)
             {
-                return _adapted_t::failed;
+                return converted == _converted_t::converted ? _adapted_t::adapted : _adapted_t::failed;
             }
             if (is_optional(&checker->model->types, target) && !same(operand->type, TYPE_ERROR) && !same(operand->type, target))
             {
@@ -1691,6 +1923,14 @@ namespace pyco_script
                 }
             }
             bool equality = operation == _operator_t::equal || operation == _operator_t::not_equal;
+            // A type that holds an interface value has no `==` (11, plans/006-abstraction 02 R20, AQ431): E0302, its
+            // note naming the place it holds one. An optional compared with `none` asks whether it is empty (08),
+            // which any optional answers.
+            bool against_none = _kind(context, first) == syntax::node_kind_t::none || _kind(context, second) == syntax::node_kind_t::none;
+            if (equality && !against_none && _interface_held(checker, left.operand.type, code_t::e0302, range, core::text("`==`")))
+            {
+                return ERROR_OPERAND;
+            }
             if (is_optional(&checker->model->types, left.operand.type) || is_result(&checker->model->types, left.operand.type))
             {
                 // By `==` and `!=` alone (08): an optional's order is its value's, which E0802 asks to take out first,
@@ -1889,6 +2129,12 @@ namespace pyco_script
         PYCO_SCRIPT_NOINLINE static _operand_t _ternary_value(_checker_t *checker, const _context_t &context, uint32_t node, core::array_t<_operand_t> *parts, type_t type, bool any_float, bool constant, bool failed, type_t expected)
         {
             uint32_t count = parts->count;
+            // An interface expected reaches the arms (plans/006-abstraction 02 R19): each converts to it as an argument
+            // does, so arms of two satisfying types are one interface's, never E0418 (AQ426).
+            if (is_interface(&checker->model->types, expected) && !failed)
+            {
+                type = expected;
+            }
             if (same(type, TYPE_NONE) && !constant && !failed)
             {
                 type = is_numeric(&checker->model->types, operand_representation(&checker->model->types, expected)) ? expected : (any_float ? TYPE_FLOAT32 : TYPE_INT32);
@@ -2750,8 +2996,22 @@ namespace pyco_script
             return {.type = type, .value = constant ? _structure_value(checker, vector, {.data = members, .count = components}) : value_t{0}};
         }
 
+        // `T{}` where its type's default is its value (06): the default, or E0615 where the type has none (plans/006-
+        // abstraction 02 R10, AQ428); any other error is reported where it is.
+        static _operand_t _default_of(_checker_t *checker, const _context_t &context, uint32_t node, type_t type)
+        {
+            value_t value = _default_value(checker, type);
+            if (value._value != 0)
+            {
+                return {.type = type, .value = value};
+            }
+            _no_default(checker, type, _range(context, node), {});
+            return ERROR_OPERAND;
+        }
+
         // `point { .x = 1 }` and `point{}` (06): each value its field's, every field it leaves out at its default, and
-        // constant when every value is. A literal of a struct in error, or with a value in error, is the error.
+        // constant when every value is; a field left out whose type has no default is E0615 (R10). A literal of a
+        // struct in error, or with a value in error, is the error.
         PYCO_SCRIPT_NOINLINE static _operand_t _struct_literal(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             uint32_t type_node = syntax::child(context.tree, node, 0);
@@ -2763,14 +3023,12 @@ namespace pyco_script
             {
                 // `?T{}` is `none` (08), and a result's `T{}` its `.ok(T{})` (005/04 R2); with values it is a type with
                 // no fields, below.
-                value_t value = _default_value(checker, type);
-                return value._value != 0 ? _operand_t{.type = type, .value = value} : ERROR_OPERAND;
+                return _default_of(checker, context, node, type);
             }
             if (is_enumeration(&checker->model->types, base) && count == 1)
             {
                 // An enum's default is its first case (07), resolved already: a constant's `T{}` depends on it.
-                value_t value = _default_value(checker, type);
-                return value._value != 0 ? _operand_t{.type = type, .value = value} : ERROR_OPERAND;
+                return _default_of(checker, context, node, type);
             }
             if (is_string(&checker->model->types, base) && count == 1)
             {
@@ -2781,12 +3039,17 @@ namespace pyco_script
             {
                 // An array's or a fixed array's `T{}` named by an alias or a distinct type, `row{}` as `[4]int{}` (09,
                 // AQ186: it reached no arm, an error unreported); with values it is a type with no fields, below.
-                value_t value = _default_value(checker, type);
-                return value._value != 0 ? _operand_t{.type = type, .value = value} : ERROR_OPERAND;
+                return _default_of(checker, context, node, type);
             }
             if (is_math_type(&checker->model->types, base))
             {
                 return _vector_literal(checker, context, node, type);
+            }
+            if (is_interface(&checker->model->types, base) && count == 1)
+            {
+                // `shape{}`: an interface has no default value (R10), E0615.
+                _no_default(checker, type, _range(context, node), {});
+                return ERROR_OPERAND;
             }
             if (!is_structure(&checker->model->types, base))
             {
@@ -2831,17 +3094,37 @@ namespace pyco_script
                 }
                 core::at(&values, field._value - structure._value - 1) = folded;
             }
-            // Every field left out takes its default, which the constants' walk resolved; one in error is quiet.
-            bool constant = !failed;
-            for (uint32_t index = 0; index < fields && !failed; index++)
+            // Every field left out takes its default, which the constants' walk resolved; one in error is quiet, and
+            // one whose type has none is E0615, a note for each such field (R10, AQ428).
+            core::array_t<symbol_t> lacking = {.allocator = checker->allocator};
+            for (uint32_t index = 0; index < fields && !checker->refused; index++)
             {
-                const symbol_row_t &field = _row(checker, {structure._value + 1 + index});
+                symbol_t field = {structure._value + 1 + index};
+                const symbol_row_t &row = _row(checker, field);
                 if (!core::at(&given, index))
                 {
-                    failed = (field.flags & SYMBOL_ERRONEOUS) || field.value._value == 0;
-                    core::at(&values, index) = field.value;
+                    bool none = !(row.flags & SYMBOL_ERRONEOUS) && row.value._value == 0;
+                    if (none && !core::push(&lacking, field))
+                    {
+                        _refused(checker);
+                    }
+                    failed = failed || (row.flags & SYMBOL_ERRONEOUS) || row.value._value == 0;
+                    core::at(&values, index) = row.value;
                 }
-                constant = constant && core::at(&values, index)._value != 0;
+            }
+            if (lacking.count > 0)
+            {
+                _no_default(checker, type, _range(context, node), {.data = lacking.data, .count = lacking.count});
+            }
+            core::destroy(&lacking);
+            // A refusal on either loop's way leaves fields unvisited, so the literal fails, and it is a constant only
+            // when every field's value is one, counted after both (AQ446: a refusal left members of no value in a
+            // constant, which `==` then folded).
+            failed = failed || checker->refused;
+            bool constant = !failed;
+            for (uint32_t index = 0; index < fields && constant; index++)
+            {
+                constant = core::at(&values, index)._value != 0;
             }
             _operand_t result = failed ? ERROR_OPERAND : _operand_t{.type = type, .value = constant ? _structure_value(checker, base, {.data = values.data, .count = values.count}) : value_t{0}};
             core::destroy(&given);
@@ -2862,9 +3145,9 @@ namespace pyco_script
             {
                 return ERROR_OPERAND;
             }
-            // `[]T{}` the empty array; `[N]T{}` N of its element's default, the repeated form (005/06 R35).
-            value_t value = _default_value(checker, type);
-            return value._value != 0 ? _operand_t{.type = type, .value = value} : ERROR_OPERAND;
+            // `[]T{}` the empty array; `[N]T{}` N of its element's default, the repeated form (005/06 R35), or E0615
+            // where its element has none (R10).
+            return _default_of(checker, context, node, type);
         }
 
         // A literal's elements' type where the context gives none (09, R23): the first typed element's that every
@@ -3604,75 +3887,114 @@ namespace pyco_script
             return result;
         }
 
-        // The dispatch, which every level of an expression passes through, so it holds the forms that recurse alone and
-        // keeps nothing else in its frame (K3).
+        // ---- the forms' table (AQ427) ----------------------------------------------------------------------------
+        //
+        // Every level of an expression passes through `_expression`, so its frame is on the nesting limit's stack once
+        // a level. Without optimization each call site keeps its own arguments' and result's slots, so a switch with a
+        // call per form grew that frame with every form added (384 bytes on debug at 006-02-1, with one local). The
+        // forms are reached through a table of one signature instead: one call site, whatever their number. A form
+        // whose own function takes other arguments has an adapter here, which stands on the stack only for its own
+        // form.
+
+        using _form_t = _operand_t (*)(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected);
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _parenthesized_form(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
+        {
+            return _expression(checker, context, syntax::child(context.tree, node, 0), expected);
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _comparison_form(_checker_t *checker, const _context_t &context, uint32_t node, type_t)
+        {
+            return _comparison(checker, context, node);
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _postfix_form(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
+        {
+            return _one_value(checker, context, node, _postfix(checker, context, node, expected));
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _implicit_case_form(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
+        {
+            _implicit_case(checker, context, node, expected);
+            return ERROR_OPERAND;
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _is_test_form(_checker_t *checker, const _context_t &context, uint32_t node, type_t)
+        {
+            return _is_test(checker, context, node);
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _fallback_form(_checker_t *checker, const _context_t &context, uint32_t node, type_t)
+        {
+            return _fallback(checker, context, node);
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _try_form(_checker_t *checker, const _context_t &context, uint32_t node, type_t)
+        {
+            return _one_value(checker, context, node, _try(checker, context, node));
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _inline_function_form(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
+        {
+            return _inline_function(checker, context, node, is_signature(&checker->model->types, expected));
+        }
+
+        // A built-in's name takes its form from a function type expected there (R18).
+        PYCO_SCRIPT_NOINLINE static _operand_t _name_form(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
+        {
+            return _name_expression(checker, context, node, expected);
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _other_form(_checker_t *checker, const _context_t &context, uint32_t node, type_t)
+        {
+            return _other_expression(checker, context, node);
+        }
+
+        struct _forms_t
+        {
+            _form_t forms[syntax::NODE_KIND_COUNT];
+        };
+
+        static constexpr _forms_t _expression_forms()
+        {
+            _forms_t table = {};
+            for (uint32_t kind = 0; kind < syntax::NODE_KIND_COUNT; kind++)
+            {
+                table.forms[kind] = _other_form;
+            }
+            table.forms[static_cast<uint32_t>(syntax::node_kind_t::parenthesized)] = _parenthesized_form;
+            table.forms[static_cast<uint32_t>(syntax::node_kind_t::array_literal)] = _array_literal;
+            table.forms[static_cast<uint32_t>(syntax::node_kind_t::map_literal)] = _map_literal;
+            table.forms[static_cast<uint32_t>(syntax::node_kind_t::unary)] = _unary;
+            table.forms[static_cast<uint32_t>(syntax::node_kind_t::sum)] = _chain;
+            table.forms[static_cast<uint32_t>(syntax::node_kind_t::product)] = _chain;
+            table.forms[static_cast<uint32_t>(syntax::node_kind_t::bit_and)] = _chain;
+            table.forms[static_cast<uint32_t>(syntax::node_kind_t::bit_or)] = _chain;
+            table.forms[static_cast<uint32_t>(syntax::node_kind_t::bit_xor)] = _chain;
+            table.forms[static_cast<uint32_t>(syntax::node_kind_t::logic_and)] = _chain;
+            table.forms[static_cast<uint32_t>(syntax::node_kind_t::logic_or)] = _chain;
+            table.forms[static_cast<uint32_t>(syntax::node_kind_t::shift)] = _shift;
+            table.forms[static_cast<uint32_t>(syntax::node_kind_t::comparison)] = _comparison_form;
+            table.forms[static_cast<uint32_t>(syntax::node_kind_t::ternary)] = _ternary;
+            table.forms[static_cast<uint32_t>(syntax::node_kind_t::postfix)] = _postfix_form;
+            table.forms[static_cast<uint32_t>(syntax::node_kind_t::implicit_case)] = _implicit_case_form;
+            table.forms[static_cast<uint32_t>(syntax::node_kind_t::match)] = _match_expression;
+            table.forms[static_cast<uint32_t>(syntax::node_kind_t::is_test)] = _is_test_form;
+            table.forms[static_cast<uint32_t>(syntax::node_kind_t::none)] = _none;
+            table.forms[static_cast<uint32_t>(syntax::node_kind_t::fallback)] = _fallback_form;
+            table.forms[static_cast<uint32_t>(syntax::node_kind_t::try_expression)] = _try_form;
+            table.forms[static_cast<uint32_t>(syntax::node_kind_t::inline_function)] = _inline_function_form;
+            table.forms[static_cast<uint32_t>(syntax::node_kind_t::name)] = _name_form;
+            return table;
+        }
+
+        static constexpr _forms_t _EXPRESSION_FORMS = _expression_forms();
+
+        // The dispatch, which every level of an expression passes through: one call, through the forms' table, and
+        // nothing else in its frame (K3, AQ427).
         _operand_t _expression(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
         {
-            _operand_t result = ERROR_OPERAND;
-            switch (_kind(context, node))
-            {
-            case syntax::node_kind_t::parenthesized:
-                result = _expression(checker, context, syntax::child(context.tree, node, 0), expected);
-                break;
-            case syntax::node_kind_t::array_literal:
-                result = _array_literal(checker, context, node, expected);
-                break;
-            case syntax::node_kind_t::map_literal:
-                result = _map_literal(checker, context, node, expected);
-                break;
-            case syntax::node_kind_t::unary:
-                result = _unary(checker, context, node, expected);
-                break;
-            case syntax::node_kind_t::sum:
-            case syntax::node_kind_t::product:
-            case syntax::node_kind_t::bit_and:
-            case syntax::node_kind_t::bit_or:
-            case syntax::node_kind_t::bit_xor:
-            case syntax::node_kind_t::logic_and:
-            case syntax::node_kind_t::logic_or:
-                result = _chain(checker, context, node, expected);
-                break;
-            case syntax::node_kind_t::shift:
-                result = _shift(checker, context, node, expected);
-                break;
-            case syntax::node_kind_t::comparison:
-                result = _comparison(checker, context, node);
-                break;
-            case syntax::node_kind_t::ternary:
-                result = _ternary(checker, context, node, expected);
-                break;
-            case syntax::node_kind_t::postfix:
-                result = _one_value(checker, context, node, _postfix(checker, context, node, expected));
-                break;
-            case syntax::node_kind_t::implicit_case:
-                _implicit_case(checker, context, node, expected);
-                break;
-            case syntax::node_kind_t::match:
-                result = _match_expression(checker, context, node, expected);
-                break;
-            case syntax::node_kind_t::is_test:
-                result = _is_test(checker, context, node);
-                break;
-            case syntax::node_kind_t::none:
-                result = _none(checker, context, node, expected);
-                break;
-            case syntax::node_kind_t::fallback:
-                result = _fallback(checker, context, node);
-                break;
-            case syntax::node_kind_t::try_expression:
-                result = _one_value(checker, context, node, _try(checker, context, node));
-                break;
-            case syntax::node_kind_t::inline_function:
-                result = _inline_function(checker, context, node, is_signature(&checker->model->types, expected));
-                break;
-            case syntax::node_kind_t::name:
-                // A built-in's name takes its form from a function type expected there (R18).
-                result = _name_expression(checker, context, node, expected);
-                break;
-            default:
-                result = _other_expression(checker, context, node);
-                break;
-            }
+            _operand_t result = _EXPRESSION_FORMS.forms[static_cast<uint32_t>(_kind(context, node))](checker, context, node, expected);
             _record(context, node, result.type, result.value);
             return result;
         }

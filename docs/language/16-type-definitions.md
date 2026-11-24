@@ -74,6 +74,10 @@ seconds added to frames, a local position passed where a world position belongs.
   names a type or a family, a distinct value takes a conversion: a condition's `bool` (E0401, fixed by `bool(flag)`), a
   range's integers (E0409), a shift's or a rotation's count beside a built-in integer (E0301), a library function's
   parameter (E0506). A distinct type is a type of its own, never one of its base's family.
+- *Pending user review (plans/006-abstraction 02 R21):* **a distinct type of an interface** converts to and from it
+  alone, `handle(item)` and `shape(held)`, at no cost, the held value unchanged. Its own methods satisfy any other
+  interface, never the one it is defined over, which it reaches only by that conversion (E1301 otherwise,
+  [13](13-interfaces.md#interface-values)).
 - **Methods** may be defined on a distinct type, as on any type a script declares. A distinct struct has the base's
   fields but none of its methods.
 - **A distinct array or fixed array** keeps its base's operators, `==` and `!=`, but none of its elements or methods:

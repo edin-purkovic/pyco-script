@@ -685,7 +685,12 @@ void a_refusal_anywhere_in_the_api_ends_clean(test::context_t *context)
         compiled_t compiled = compiled_t::none;
         if (compiler)
         {
-            const api_file_t file = {"main.pyco", "add :: function(a int, b int) int {\n    return a + b\n}\n"};
+            // With an interface (plans/006-abstraction 02): a member's parameters, a conversion and its table, a
+            // built-in type's satisfaction (R16) and a member call, so a refusal reaches each, AQ444's included.
+            const api_file_t file = {"main.pyco", "shape :: interface {\n    area :: function(scale int, &mutable seen int) int,\n}\n\nsized :: interface {\n    length :: function() int,\n}\n\n"
+                                                  "square :: struct { side int }\n\nsquare.area :: function(scale int, &mutable seen int) int {\n    seen += 1\n    return this.side * scale\n}\n\n"
+                                                  "add :: function(a int, b int) int {\n    item := shape(square { .side = a })\n    seen := 0\n    text := sized(\"ab\")\n"
+                                                  "    return item.area(1, &mutable seen) + b + text.length() - seen - 1\n}\n"};
             const api_files_t files = {&file, 1};
             compiled = compile(compiler, {.root = text_of("main.pyco"), .files = source_files(&files), .required_entry = {}, .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &program);
         }

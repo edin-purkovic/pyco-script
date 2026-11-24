@@ -3640,9 +3640,15 @@ namespace pyco_script
                 walk.data[walk.count - 1].next += counted ? 1 : 0;
                 if (counted && kind == _COUNTED_INTERFACE)
                 {
-                    // An interface value as whether it holds one, then its table's leaf, never an address (006/02).
+                    // An interface value as whether it holds one, then its table's leaf, its table's index plus 1 or 0,
+                    // then the held value's leaves, never an address (006/02, AQ434): the form the evaluator and the
+                    // VM give it too.
                     kept = core::push(into, uint64_t{bits != 0 ? 1u : 0u}) && core::push(into, top.leaves[leaf + 1]);
                     walk.data[walk.count - 1].leaf++;
+                    if (kept && bits != 0)
+                    {
+                        kept = core::push(&walk, _value_entry(machine, _block(bits)->held, _held_leaves(_block(bits))));
+                    }
                     continue;
                 }
                 if (string)

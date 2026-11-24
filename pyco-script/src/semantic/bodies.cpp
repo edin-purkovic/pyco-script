@@ -394,6 +394,19 @@ namespace pyco_script
             core::string_view_t written_type = _text(checker, _range(context, type_node));
             core::string_view_t written_value = valued ? _text(checker, _range(context, syntax::child(context.tree, node, 2))) : core::string_view_t{};
             bool already = valued && !untyped && same(value.type, type) && !same(type, TYPE_ERROR);
+            if (!valued && _lacks_default(checker, type))
+            {
+                // A type with no default (plans/006-abstraction 02 R10): no `T{}` to offer, so no fix, and a note.
+                core::string_builder_t *note = _scratch(checker);
+                if (!core::append(note, core::text("`")) || !append_type_name(note, &checker->model->types, type) ||
+                    !core::append(note, core::text("` has no default value, so the local is declared with one: `")) || !core::append(note, written_name) ||
+                    !core::append(note, core::text(" := value`")))
+                {
+                    _refused(checker);
+                }
+                diagnostics::note(checker->diagnostics, core::view(note));
+                return;
+            }
             bool certain = !valued || already || (is_scalar(&checker->model->types, operand_representation(&checker->model->types, type)) && untyped);
             core::string_builder_t *replacement = _scratch(checker);
             bool built = core::append(replacement, written_name) && core::append(replacement, core::text(" := "));

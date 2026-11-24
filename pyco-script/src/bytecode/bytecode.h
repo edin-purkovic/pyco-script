@@ -1829,7 +1829,6 @@ namespace pyco_script
             // `method_table_functions`; one for each pair of a held type and an interface, in first-use order.
             core::array_t<uint32_t> method_tables;
             core::array_t<uint32_t> method_table_functions;
-            core::hash_map_t<uint64_t, uint32_t> _method_table_pool; // a pair's table, by held type << 32 | interface
             core::hash_map_t<uint64_t, uint32_t> _pool;        // the open function's constants, by bits, to their index
             core::hash_map_t<uint64_t, uint32_t> _memory_pool; // the struct constants, by their bytes' and record's hash
             core::hash_map_t<uint64_t, uint32_t> _string_pool; // the strings, by their bytes' hash
@@ -1887,8 +1886,9 @@ namespace pyco_script
         // shape`), its words zero until each is set.
         void set_interface_member(builder_t *builder, uint32_t record, uint32_t member, uint32_t word);
         // The method table of `held` (a scalar or RECORD_BASE plus a record) seen as the interface `record` (R3): a
-        // function's index for each of its members, in order, each taking the held value's address first. One for each
-        // pair, made at its first asking; `functions` is read only then. Limited past RECORDS_MAXIMUM tables.
+        // function's index for each of its members, in order, each taking the held value's address first. A new table
+        // at each asking, its caller asking once a pair of the checker's types, since two pairs may lower to one record
+        // and one held type (AQ442). Limited past RECORDS_MAXIMUM tables.
         [[nodiscard]] built_t add_method_table(builder_t *builder, uint32_t record, uint32_t held, core::view_t<const uint32_t> functions, uint32_t *index);
         // Sets an array record's element (06 R25): a scalar type or RECORD_BASE plus any record's index, a later one
         // included, so a type that holds an array of itself names its record through an array record made before it.

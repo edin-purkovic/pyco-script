@@ -507,6 +507,15 @@ namespace pyco_script
             map_values,
         };
 
+        // A converted node's value before its conversion (plans/006-abstraction 02 R19): its type, and its constant
+        // value, 0 when it has none.
+        struct converted_t
+        {
+            type_t type;
+            value_t value;
+            type_t interface; // the interface it converts to, whose pair with `type` names the conversion's table
+        };
+
         // What the checker learns of one file, indexed by node (02 R2). A node it never reached keeps zeros.
         struct file_model_t
         {
@@ -521,6 +530,11 @@ namespace pyco_script
             // A node whose `T` is wrapped into the `?T` its type records, where a `?T` is expected (08, 005/04 R2): the
             // value's own type, `T`, by the node. A constant one records the wrapped constant as its value too.
             core::hash_map_t<uint32_t, type_t> wraps;
+            // A node whose value converts to an interface where one is expected (13, plans/006-abstraction 02 R19):
+            // the value's own type and, when it is constant, its value, by the node; the node's own value is the
+            // interface value's, which no constant is (E1803). The interface is the node's type, or the optional's or
+            // the result's value when the node is wrapped too, the conversion first.
+            core::hash_map_t<uint32_t, converted_t> conversions;
         };
 
         // How a compilation ended. **Unsupported is not a catalogue code** (02 R1): the compiler stopped short of a
@@ -649,6 +663,23 @@ namespace pyco_script
             type_t form;
         };
 
+        // A member's method in a conversion's table: a script's method's symbol, or for a built-in type's method (R16,
+        // U1) none and the method's resolution, the made function behind the entry lowering it as its call does.
+        struct conversion_method_t
+        {
+            symbol_t method;
+            resolution_t built_in;
+        };
+
+        // A type whose values convert to an interface (13, plans/006-abstraction 02 R3): the pair once, and each
+        // member's method in the interface's order, a run of the model's `conversion_methods` from `first_method`.
+        struct conversion_t
+        {
+            type_t held;
+            type_t interface;
+            uint32_t first_method;
+        };
+
         struct model_t
         {
             const allocator_t *allocator; // 0 = the heap
@@ -660,6 +691,10 @@ namespace pyco_script
             core::array_t<symbol_t> captures;    // each inline function's capture symbols, a run for each (006/01 R6)
             // Each built-in and form made a function value, once, in the order the checker first meets them (R22).
             core::array_t<built_in_value_t> built_in_values;
+            // Each pair of a held type and an interface converted, once, in the order the checker first meets them, and
+            // the methods that satisfy each member (02 R3, R8).
+            core::array_t<conversion_t> conversions;
+            core::array_t<conversion_method_t> conversion_methods;
             core::array_t<uint8_t> string_bytes; // the string constants' bytes, a run for each (005/05 R1)
             core::array_t<file_model_t> files;   // the program's files, in its order
             status_t status;
@@ -696,6 +731,12 @@ namespace pyco_script
         // The type a wrapped node's value has before its wrapping into the optional `type_of` gives; TYPE_NONE for a
         // node that is not wrapped.
         type_t wrapped_of(const model_t *model, uint32_t file, uint32_t node);
+        // A converted node's value before its conversion to an interface (02 R19): its type, TYPE_NONE for a node that
+        // is not converted, and its constant value or 0.
+        converted_t converted_of(const model_t *model, uint32_t file, uint32_t node);
+        // A built-in type's method's name as 09 and 10 write it, `push`, `length`, by its resolution
+        // (plans/006-abstraction 02 R16); "" for a resolution no method has.
+        core::string_view_t built_in_method_name(resolution_t resolution);
         const symbol_row_t &symbol(const model_t *model, symbol_t symbol);
         const constant_t &constant(const model_t *model, value_t value);
         // A string constant's bytes (005/05 R1): its bits are the run's first byte in the model's `string_bytes`, in

@@ -47,9 +47,11 @@ static _ended_t _through(built_program_t *built, ir::program_t *ir, interpreter:
         return _ended_t::refused;
     }
     const interpreter::limits_t limits = {.recursion_limit = 64, .step_budget = 100000};
-    if (ir::verify_program(ir, why) != ir::verified_t::held)
+    // The program's tables, its equality marks made again among them, which an allocator may refuse (AQ447).
+    ir::verified_t tables = ir::verify_program(ir, why);
+    if (tables != ir::verified_t::held)
     {
-        return _ended_t::faulted;
+        return tables == ir::verified_t::refused ? _ended_t::refused : _ended_t::faulted;
     }
     for (uint32_t step = 0; step < 2; step++)
     {

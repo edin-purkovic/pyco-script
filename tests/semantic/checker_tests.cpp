@@ -683,7 +683,6 @@ struct _unsupported_t
 // Each construct beyond M3's subset at the module level, ended with its feature at its place (R5).
 static const _unsupported_t UNSUPPORTED[] = {
     {"pair[T] :: struct { first T }", "generics", "pair[T] :: struct { first T }"},
-    {"export shape :: interface { area :: function() int }", "interfaces", "export shape :: interface { area :: function() int }"},
     {"point :: struct { x int }\n\npoint.wait :: async function() {\n}", "coroutines", "point.wait :: async function() {\n}"},
     {"pair :: struct { x int }\n\npair[T].swap :: function() {\n}", "generics", "[T]"},
     {"identity :: function[T](value T) T {\n    return value\n}", "generics", "[T]"},
@@ -1041,6 +1040,10 @@ static bool _refusal_sweep(test::context_t *context, const char *text, const sem
             break;
         }
     }
+    if (clean)
+    {
+        printf("the checker's refusal sweep: %llu allocations refused in turn\n", static_cast<unsigned long long>(fail_at - 1));
+    }
     if (!clean || fail_at <= 10 || fail_at >= 4000)
     {
         printf("the refusal sweep: the reference %s, stopped at allocation %llu of the sweep, %s\n", reference.checked ? "checked" : "not checked", static_cast<unsigned long long>(fail_at), clean ? "clean" : "not clean");
@@ -1074,5 +1077,23 @@ void checker_refusal_is_reported(test::context_t *context)
                                               "holder :: struct { cells [N]int, size int = 4 }\nN :: other{}.size\nother :: struct { size int = M }\nM :: 3\n"
                                               "first :: second\nsecond :: grid\ngrid :: [N]int\n"
                                               "main :: function() int {\n    h := holder{}\n    g := first{}\n    return h.cells.length() + g.length()\n}\n",
+                                              {.required_entry = core::text("main")}));
+    // Interfaces (plans/006-abstraction 02): a member's parameters, whose types and modes a refused push can leave of
+    // two lengths (R15's E9910 judged none of them then; the spec suite's mutated examples crashed there), a
+    // conversion's satisfaction and record, a built-in type's (R16), and member calls.
+    PYCO_SCRIPT_CHECK(context, _refusal_sweep(context,
+                                              "shape :: interface {\n    area :: function(scale int, &mutable seen int) int,\n    grow :: mutable function(step int, by float),\n}\n"
+                                              "sized :: interface {\n    length :: function() int,\n}\n"
+                                              "square :: struct { side int }\nsquare.area :: function(scale int, &mutable seen int) int {\n    seen += 1\n    return this.side * scale\n}\n"
+                                              "square.grow :: mutable function(step int, by float) {\n    this.side += step\n}\n"
+                                              "main :: function() int {\n    item := shape(square { .side = 2 })\n    seen := 0\n    item.grow(1, 2.0)\n    text := sized(\"abc\")\n"
+                                              "    return item.area(3, &mutable seen) + text.length() + seen\n}\n",
+                                              {.required_entry = core::text("main")}));
+    // Struct literals that leave a field out, folded by `!=` and `==` (AQ446): a refusal on the way through a
+    // literal's fields failed nothing, so a constant was made with the fields it had not reached of no value, and the
+    // fold read one (the spec suite's IR fuzz on sanitize, its refusal compile).
+    PYCO_SCRIPT_CHECK(context, _refusal_sweep(context,
+                                              "s :: struct { a bool, b int64 = int64(14) }\n"
+                                              "main :: function() int {\n    return (if s { .b = int64(11) } != s { .a = false, .b = int64(14) } then 1 else 0) + (if s{} == s{} then 2 else 0)\n}\n",
                                               {.required_entry = core::text("main")}));
 }

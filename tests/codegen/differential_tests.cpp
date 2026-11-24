@@ -1298,6 +1298,12 @@ void maps_run_alike_on_bytecode(test::context_t *context)
         {"the empty map", "main :: function() ([string: int], int) {\n    scores := [string: int]{}\n    return scores, scores.length()\n}\n"},
         {"an insert keeps its order, a replace its place",
          "main :: function() [string: int] {\n    scores := [\"ana\": 3]\n    scores[\"cy\"] = 1\n    scores[\"bo\"] = 5\n    scores[\"ana\"] = 4\n    return scores\n}\n"},
+        // AQ443: a replace in a shared map with a dead entry before its key, which the copy that makes it its own
+        // compacts: the value at the key's position in the copy (the evaluator wrote it at the shared block's, past the
+        // copy's end).
+        {"a replace in a shared map past a dead entry",
+         "main :: function() ([string: int], [string: int], int) {\n    scores := [\"a\": 1, \"b\": 2, \"c\": 3]\n    _ = scores.remove(\"a\")\n    other := scores\n    scores[\"c\"] = 30\n"
+         "    return scores, other, (scores[\"c\"] ?? 0) + (other[\"c\"] ?? 0)\n}\n"},
         {"remove gives the value and a reinsert goes last",
          "main :: function() (?int, ?int, [string: int]) {\n    scores := [\"ana\": 3, \"bo\": 5, \"cy\": 1]\n    taken := scores.remove(\"ana\")\n    missing := scores.remove(\"zed\")\n    scores[\"ana\"] = 7\n"
          "    return taken, missing, scores\n}\n"},

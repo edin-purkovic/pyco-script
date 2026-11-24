@@ -573,6 +573,12 @@ namespace pyco_script
                     diagnostics::report(checker->diagnostics, code_t::e1004, _range(context, expression));
                     operand = ERROR_OPERAND;
                 }
+                else if (!same(operand.type, TYPE_ERROR) && _interface_held(checker, operand.type, code_t::e1004, _range(context, expression), core::text("text form")))
+                {
+                    // An interface value, or a value that holds one, has no text form (10, plans/006-abstraction 02
+                    // R20, AQ431), its note naming the place.
+                    operand = ERROR_OPERAND;
+                }
                 failed = failed || same(operand.type, TYPE_ERROR);
                 constant = constant && operand.value._value != 0;
                 if ((_node(context, part).flags & syntax::NODE_FORMATTED) != 0 && !_check_specifier(checker, context, _node(context, part).last_token, operand.type))

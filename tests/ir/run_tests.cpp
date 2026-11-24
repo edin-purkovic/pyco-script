@@ -88,6 +88,7 @@ static const test::case_t CASES[] = {
     {"optimizing_an_else_if_chain_scales_linearly", optimizing_an_else_if_chain_scales_linearly, true},
     {"optimizing_a_loop_of_breaks_scales_linearly", optimizing_a_loop_of_breaks_scales_linearly, true},
     {"optimizing_deciding_ifs_scales_linearly", optimizing_deciding_ifs_scales_linearly, true},
+    {"building_and_verifying_compared_structs_scales_linearly", building_and_verifying_compared_structs_scales_linearly, true},
     {"functions_past_e9908_are_not_built", functions_past_e9908_are_not_built},
     {"builder_stack_at_the_nesting_limit", builder_stack_at_the_nesting_limit},
     {"a_function_builds_alone", a_function_builds_alone},

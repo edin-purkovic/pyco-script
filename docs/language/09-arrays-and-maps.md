@@ -311,6 +311,30 @@ changes length.
 | `clear()` | Removes every key |
 | `keys()`, `values()` | The keys, or the values, as an array in iteration order |
 
+*Pending user review (plans/006-abstraction 02 R16):* **each of these is a method**, which an interface's member
+([13](13-interfaces.md#satisfying-an-interface)) is met by when its signature is the member's, `T` the element, `K` and
+`V` a map's key and value, `I` an index or a count of whichever integer type the member writes:
+
+| Array | Signature | Fixed array | Map | Signature |
+|---|---|---|---|---|
+| `length` | `function() int` | yes | `length` | `function() int` |
+| `push` | `mutable function(value T)` | | `contains` | `function(key K) bool` |
+| `pop` | `mutable function() T` | | `remove` | `mutable function(key K) ?V` |
+| `last` | `function() ?T` | | `clear` | `mutable function()` |
+| `insert` | `mutable function(index I, value T)` | | `keys` | `function() []K` |
+| `remove` | `mutable function(index I) T` | | `values` | `function() []V` |
+| `clear` | `mutable function()` | | | |
+| `reserve` | `mutable function(count I)` | | | |
+| `contains` | `function(value T) bool`, `T` comparable | yes | | |
+| `index_of` | `function(value T) ?int`, `T` comparable | yes | | |
+| `sort` | `mutable function()`, `T` ordered | yes | | |
+| `sort_by` | `mutable function(key function(T) K)` or `function(&T) K`, `K` ordered | yes | | |
+| `reversed` | `function() []T`, a fixed array's its own type | yes | | |
+| `swap` | `mutable function(i I, j I)` | yes | | |
+
+A distinct array, fixed array or map keeps none of them ([16](16-type-definitions.md#distinct-types)), a span has
+`length()` alone and satisfies no interface, since converting it would store it (E1103), and `race()` is 23's.
+
 **Map order is insertion order.** Iteration, `keys()` and `values()` give the keys in the order they were first
 inserted. Removing a key keeps the others in order, and assigning to a key that is present keeps its place. A
 program's result never depends on hashing.

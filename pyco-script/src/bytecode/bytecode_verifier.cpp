@@ -179,6 +179,9 @@ namespace pyco_script
             // Each record's: whether it is a string or holds one (plans/005-data 05 R4).
             core::array_t<bool> counted;
             core::array_t<bool> hashable; // a record a map's key may be (plans/005-data 07 R3)
+            // A record an equality's walk may compare: none that is or holds an interface value or a function value by
+            // any path the walk takes, an array's element and a map's key and value included (006/02 R20, AQ435).
+            core::array_t<bool> equatable;
             // Each array record's mark on the walk of the chains of array records (06 R25): 0 not reached, 1 on the
             // chain being followed, 2 followed to its end.
             core::array_t<uint8_t> chain_marks;
@@ -477,12 +480,13 @@ namespace pyco_script
             return verifier->record_words[_RECORD_WORDS * record + 2] == static_cast<uint32_t>(record_kind_t::vector);
         }
 
-        // Whether a record's slot is a word no struct's field lies in (AQ262): an array's (06 R1, R4), a map's (07 R1)
-        // or a span's (07 R23), each listing its element's or its key's and value's types as fields at 0 for its
-        // layout alone, no place in the slot.
-        static bool _is_word_record(const _verifier_t *verifier, uint32_t record)
+        // Whether a record's bytes hold its fields, each at its offset, so a search by offset may descend into it: a
+        // struct's, a vector's, an enum's, an optional's, a fixed array's, by its shape with every shape named
+        // (AQ295). A word's, a span's, a function value's and an interface value's fields are types or member words,
+        // no place in the slot (AQ262, AQ437).
+        static bool _holds_fields(const _verifier_t *verifier, uint32_t record)
         {
-            return _is_array(verifier, record) || _is_map(verifier, record) || _is_span(verifier, record);
+            return record_holds_fields(record_shape(static_cast<record_kind_t>(verifier->record_words[_RECORD_WORDS * record + 2])));
         }
 
         // Whether a row is a span's (07 R23, R28): its make, its slice, its element's reference or its length.
@@ -534,8 +538,10 @@ namespace pyco_script
                 // A string's word is no scalar's: read as one, an owned address would be a register's bits (plans/
                 // 005-data 05 R2), and written as one, a count unkept; nor an array's, a map's or a span's, whose
                 // fields are types, no place in the slot (06 R1, R4; AQ262: a map's int32 key was read and written
-                // at 0 through a reference to the map's own slot).
-                if (_is_string(verifier, record) || _is_word_record(verifier, record))
+                // at 0 through a reference to the map's own slot); nor a function value's or an interface value's
+                // pair, an interface's fields its members' words (AQ437: the last member's word was read as the type
+                // at 0, so a scalar store into the block's word was admitted). By the shape, every shape named.
+                if (!_holds_fields(verifier, record))
                 {
                     return false;
                 }
@@ -1271,6 +1277,106 @@ namespace pyco_script
         // laid out below 2^31 bytes and nested at most RECORD_DEPTH_MAXIMUM deep (R21), each record's depth its
         // fields' and one, an array's one whatever its element; then the struct constants, each of a record, its size,
         // at the next multiple of 8 with zeros between, its fields canonical and its padding zero (AQ67).
+        // Each record's `equatable` (006/02 R20, AQ435): false for an interface's and a function value's record, then
+        // for every record whose fields, an array's element, a fixed array's, a map's key and value, an optional's and
+        // an enum's payloads included, name a record that is false, by a worklist over the fields' reverse edges, so
+        // a chain through later records (an array's element may be one) costs its length once. An interface's fields
+        // are its members' words, no types, so it names none. False when refused.
+        static bool _mark_equatable(_verifier_t *verifier)
+        {
+            const allocator_t *allocator = verifier->hashable.allocator;
+            core::array_t<uint32_t> first = {.allocator = allocator}; // each record's first dependent in `dependents`
+            core::array_t<uint32_t> dependents = {.allocator = allocator};
+            core::array_t<uint32_t> queue = {.allocator = allocator};
+            bool kept = core::resize(&verifier->equatable, verifier->record_count) && core::resize(&first, verifier->record_count + 1) && core::reserve(&queue, verifier->record_count);
+            for (uint32_t record = 0; record <= verifier->record_count && kept; record++)
+            {
+                first.data[record] = 0;
+            }
+            // Counted by the record named, then placed: `first` the run's start of each named record's dependents.
+            for (uint32_t pass = 0; pass < 2 && kept; pass++)
+            {
+                for (uint32_t record = 0; record < verifier->record_count; record++)
+                {
+                    if (_is_interface(verifier, record))
+                    {
+                        continue;
+                    }
+                    core::view_t<const uint32_t> fields = _fields_of(verifier, record);
+                    for (uint32_t field = 0; field < fields.count; field++)
+                    {
+                        uint32_t type = fields.data[field];
+                        if (type < RECORD_BASE || type - RECORD_BASE >= verifier->record_count)
+                        {
+                            continue;
+                        }
+                        uint32_t named = type - RECORD_BASE;
+                        if (pass == 0)
+                        {
+                            first.data[named + 1]++;
+                        }
+                        else
+                        {
+                            dependents.data[first.data[named]++] = record;
+                        }
+                    }
+                }
+                if (pass == 0)
+                {
+                    for (uint32_t record = 0; record < verifier->record_count; record++)
+                    {
+                        first.data[record + 1] += first.data[record];
+                    }
+                    kept = core::resize(&dependents, first.data[verifier->record_count]);
+                }
+                else
+                {
+                    // Each run's start moved to its end by the placing: shifted back by one record.
+                    for (uint32_t record = verifier->record_count; record > 0; record--)
+                    {
+                        first.data[record] = first.data[record - 1];
+                    }
+                    first.data[0] = 0;
+                }
+            }
+            for (uint32_t record = 0; record < verifier->record_count && kept; record++)
+            {
+                bool own = !_is_interface(verifier, record) && !_is_function_value(verifier, record);
+                verifier->equatable.data[record] = own;
+                if (!own)
+                {
+                    queue.data[queue.count++] = record;
+                }
+            }
+            for (uint32_t at = 0; at < queue.count && kept; at++)
+            {
+                uint32_t named = queue.data[at];
+                for (uint32_t dependent = first.data[named]; dependent < first.data[named + 1]; dependent++)
+                {
+                    uint32_t record = dependents.data[dependent];
+                    if (verifier->equatable.data[record])
+                    {
+                        verifier->equatable.data[record] = false;
+                        queue.data[queue.count++] = record;
+                    }
+                }
+            }
+            core::destroy(&first);
+            core::destroy(&dependents);
+            core::destroy(&queue);
+            if (!kept)
+            {
+                verifier->refused = true;
+            }
+            return kept;
+        }
+
+        // Whether an equality may compare a value of `type`: a scalar's, or an equatable record's (AQ435).
+        static bool _equatable(const _verifier_t *verifier, uint32_t type)
+        {
+            return type < TYPE_COUNT || (type >= RECORD_BASE && type - RECORD_BASE < verifier->record_count && verifier->equatable.data[type - RECORD_BASE]);
+        }
+
         static bool _check_memory_records(_verifier_t *verifier)
         {
             if (!core::resize(&verifier->payload_enumerations, verifier->record_count) || !core::resize(&verifier->counted, verifier->record_count) || !core::resize(&verifier->hashable, verifier->record_count) ||
@@ -1443,6 +1549,10 @@ namespace pyco_script
                 {
                     verifier->chain_marks.data[at] = 2; // an array or a map record holding a record, by the mark's rule
                 }
+            }
+            if (!_mark_equatable(verifier))
+            {
+                return false;
             }
             // Scratch sized exactly (R19): a layout a record, an offset a field, and two words a nesting level, which
             // record_depth bounds.
@@ -2462,10 +2572,11 @@ namespace pyco_script
             {
                 // A span's record named by a comparison alone (07 R23: a span is never copied, moved or zeroed); a
                 // span's make names its source's, an array's, a fixed array's or a span's (R28). A function value's by
-                // none (006/01 R1): it is made by its own rows and read by `call_function` alone.
+                // none (006/01 R1): it is made by its own rows and read by `call_function` alone. A comparison's record
+                // one an equality's walk may compare, none that is or holds an interface value (AQ435).
                 uint32_t named = record_of(instruction);
                 bool make = instruction.opcode == opcode_t::span_make || instruction.opcode == opcode_t::span_make_mutable;
-                if (named >= verifier->record_count || _is_function_value(verifier, named) ||
+                if (named >= verifier->record_count || _is_function_value(verifier, named) || (info.format == format_t::memory_compare && !verifier->equatable.data[named]) ||
                     (make ? !(_is_array(verifier, named) || _is_fixed(verifier, named) || _is_span(verifier, named)) : info.format != format_t::memory_compare && _is_span(verifier, named)))
                 {
                     return _rejected(verifier, rule_t::record_index, index, at);
@@ -3365,8 +3476,8 @@ namespace pyco_script
             for (uint32_t level = 0; level <= RECORD_DEPTH_MAXIMUM; level++)
             {
                 // No field reference into an enum, nor into an array, a map or a span, whose word is no struct's
-                // (plans/005-data 06 R4, AQ262).
-                if (_is_enumeration(verifier, record) || _is_word_record(verifier, record))
+                // (plans/005-data 06 R4, AQ262), nor into a function value's or an interface value's pair (AQ437).
+                if (_is_enumeration(verifier, record) || !_holds_fields(verifier, record))
                 {
                     return UINT32_MAX;
                 }
@@ -3600,6 +3711,58 @@ namespace pyco_script
             bool result = verifier->slots[record.slots_first + slot].kind == slot_kind_t::result;
             bool writable = result || verifier->modes[record.modes_first + parameter] == static_cast<uint8_t>(parameter_mode_t::mutable_reference);
             return _reference(slot, writable);
+        }
+
+        // Whether a `mutable` member's call may write the interface slot `held` names though the reference is read-only
+        // (plans/006-abstraction 02, ruled 2026-11-23 09:06): a field target within an optional, which only a whole
+        // write writes, an interface slot's, rooted in a slot the function may write, a memory slot, a result's or a
+        // `&mutable` parameter's. The row writes the slot's block word alone, by a copy's when the block is shared, so
+        // the optional is whole before and after; an absent one's zero slot traps before anything is written. No
+        // other row writes through such a reference.
+        static bool _member_writes_within_optional(const _verifier_t *verifier, uint32_t index, _state_t held)
+        {
+            const _function_record_t &record = verifier->records[index];
+            uint32_t target = _target_of(held);
+            if (target < record.slots_count || !_is_interface(verifier, _target_record(verifier, record, held)))
+            {
+                return false;
+            }
+            const uint32_t *words = verifier->field_targets.data + _FIELD_WORDS * (target - record.slots_count);
+            uint32_t root = words[0];
+            // A field of a program constant is rooted in no slot (`_CONSTANT_SLOT`), and a constant is written by no
+            // row (the bytecode fuzz's corpus at 006-02-2b's fixes: the root read as a slot's index past the slots).
+            if (root >= record.slots_count)
+            {
+                return false;
+            }
+            bool within = false;
+            if (_field_record(verifier, verifier->slots[record.slots_first + root].record, words[2], &within) == UINT32_MAX || !within)
+            {
+                return false;
+            }
+            slot_kind_t kind = verifier->slots[record.slots_first + root].kind;
+            if (kind == slot_kind_t::memory || kind == slot_kind_t::result)
+            {
+                return true;
+            }
+            if (kind != slot_kind_t::parameter)
+            {
+                return false; // a captures' slot, read through `&`
+            }
+            // The parameter whose address slot it is: the address parameters' slots follow the memory slots in order.
+            uint32_t ordinal = root - _memory_slot_count(verifier, record);
+            for (uint32_t parameter = 0; parameter < record.parameter_count; parameter++)
+            {
+                if (static_cast<type_t>(verifier->types[record.types_first + parameter]) != type_t::address)
+                {
+                    continue;
+                }
+                if (ordinal-- == 0)
+                {
+                    return verifier->modes[record.modes_first + parameter] == static_cast<uint8_t>(parameter_mode_t::mutable_reference);
+                }
+            }
+            return false;
         }
 
         // An address_of's state: a mutable reference to the memory slot at its offset, which the operand rules found.
@@ -4946,12 +5109,15 @@ namespace pyco_script
                         fits = reference == 0 ? held == array_method_record(instruction) && _is_optional_of(verifier, held, element) : collection;
                         break;
                     case array_method_t::index_of:
-                        fits = reference == 0 ? _is_int32_optional(verifier, held) : (reference == 1 ? collection : element_slot);
+                        // Elements an equality may compare (AQ435), as `contains`'s.
+                        fits = _equatable(verifier, element) && (reference == 0 ? _is_int32_optional(verifier, held) : (reference == 1 ? collection : element_slot));
                         break;
                     case array_method_t::reversed:
                         fits = reference == 0 ? element != UINT32_MAX && held == _target_record(verifier, record, frame[instruction.b]) : collection;
                         break;
                     case array_method_t::contains:
+                        fits = _equatable(verifier, element) && (reference == 0 ? collection : element_slot);
+                        break;
                     case array_method_t::remove_record:
                         fits = reference == 0 ? collection : element_slot;
                         break;
@@ -5424,9 +5590,11 @@ namespace pyco_script
             if (info.format == format_t::call || info.format == format_t::call_function || info.format == format_t::member_call)
             {
                 // A member call reads `d`, a reference to an interface slot, a frame's, a parameter's or a field's or
-                // an element's of one, written for a `mutable` member (02 R6): its record an interface's, whose member
-                // the row names has exactly the row's signature, its `mutable` bit the row's. Its arguments follow the
-                // receiver's register a, which the row writes, and are checked by the member's signature.
+                // an element's of one, written for a `mutable` member (02 R6), one in an optional's payload too where
+                // the function may write the optional (`_member_writes_within_optional`): its record an interface's,
+                // whose member the row names has exactly the row's signature, its `mutable` bit the row's. Its
+                // arguments follow the receiver's register a, which the row writes, and are checked by the member's
+                // signature.
                 bool member = info.format == format_t::member_call;
                 bool writes_receiver = instruction.opcode == opcode_t::member_call_mutable;
                 if (member)
@@ -5441,7 +5609,7 @@ namespace pyco_script
                     core::view_t<const uint32_t> members = interface_slot ? _fields_of(verifier, named) : core::view_t<const uint32_t>{};
                     uint32_t which = member_of(instruction);
                     bool meets = which < members.count && (members.data[which] & ~MEMBER_MUTABLE) == member_signature_of(instruction) && ((members.data[which] & MEMBER_MUTABLE) != 0) == writes_receiver;
-                    if (!meets || (writes_receiver && !_is_mutable(held)))
+                    if (!meets || (writes_receiver && !_is_mutable(held) && !_member_writes_within_optional(verifier, index, held)))
                     {
                         return _rejected(verifier, rule_t::call_member, index, at);
                     }
@@ -6453,10 +6621,11 @@ namespace pyco_script
         // The field of `holder` holding `size` bytes from `offset` in it, one level down, when it is a record: its
         // offset in `holder` and its record, by a binary search over a struct's fields or a division over a fixed
         // array's elements. False at a leaf: a scalar's bytes, an array's word, an enum's union, or bytes no one field
-        // holds.
+        // holds; and at every record whose bytes hold no fields by its shape, a word's, a view's, a function value's or
+        // an interface value's pair, whose fields are no places (AQ437, AQ441: the third search by offset).
         static bool _holding_field(const _verifier_t *verifier, uint32_t holder, uint64_t offset, uint64_t size, uint64_t *at, uint32_t *inner)
         {
-            if (_is_enumeration(verifier, holder) || _is_word_record(verifier, holder))
+            if (_is_enumeration(verifier, holder) || !_holds_fields(verifier, holder))
             {
                 return false;
             }
@@ -7433,6 +7602,7 @@ namespace pyco_script
                 .layouts = {.allocator = allocator},
                 .counted = {.allocator = allocator},
                 .hashable = {.allocator = allocator},
+                .equatable = {.allocator = allocator},
                 .chain_marks = {.allocator = allocator},
                 .payload_enumerations = {.allocator = allocator},
                 .offsets = {.allocator = allocator},
@@ -7487,6 +7657,7 @@ namespace pyco_script
             core::destroy(&verifier.layouts);
             core::destroy(&verifier.counted);
             core::destroy(&verifier.hashable);
+            core::destroy(&verifier.equatable);
             core::destroy(&verifier.chain_marks);
             core::destroy(&verifier.payload_enumerations);
             core::destroy(&verifier.offsets);

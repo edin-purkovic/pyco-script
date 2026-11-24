@@ -105,6 +105,13 @@ namespace pyco_script
 #undef PYCO_SCRIPT_NODE
         };
 
+        // The node kinds' count, for a table indexed by kind (the checker's forms, AQ427).
+        constexpr uint32_t NODE_KIND_COUNT = 0
+#define PYCO_SCRIPT_NODE(name, dump_name, layout) +1
+#include "nodes.inc"
+#undef PYCO_SCRIPT_NODE
+            ;
+
         // Where a node keeps its children.
         enum class node_layout_t : uint32_t
         {

@@ -175,3 +175,58 @@ void optimizing_deciding_ifs_scales_linearly(test::context_t *context)
     _measured_t measured = {.write = _write_deciding_ifs, .passes = true};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, ir::PASS_COUNT, _measure, &measured, 80000));
 }
+
+// `count` structs, each compared, and its optional with `none`, in a function of its own: the build asks each struct's
+// equality mark at each `== none`, and every function's check at each `==` (AQ447).
+static bool _write_compared_structs(core::string_builder_t *out, uint32_t count)
+{
+    bool written = true;
+    for (uint32_t index = 0; index < count && written; index++)
+    {
+        written = core::append(out, core::text("s")) && core::append_unsigned(out, index) && core::append(out, core::text(" :: struct { x int }\n\nf")) && core::append_unsigned(out, index) &&
+                  core::append(out, core::text(" :: function(a s")) && core::append_unsigned(out, index) && core::append(out, core::text(", b s")) && core::append_unsigned(out, index) &&
+                  core::append(out, core::text(", c ?s")) && core::append_unsigned(out, index) && core::append(out, core::text(") bool {\n    return a == b || c == none\n}\n\n"));
+    }
+    return written && core::append_byte(out, '\0');
+}
+
+// The program of `count` structs checked, untimed; then built, timed, and verified, its tables and every function,
+// timed: false when it did not build or the verifier failed.
+static bool _measure_program(test::context_t *context, void *user_data, uint32_t count, double *seconds)
+{
+    write_t write = reinterpret_cast<write_t>(user_data);
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    bool kept = write(&text, count);
+    built_program_t built = {};
+    const ir_file_t file = {"main.pyco", text.bytes.data};
+    core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+    if (kept)
+    {
+        compile_program(context->allocator, context->allocator, &file, 1, false, &built);
+        clock_t started = clock();
+        kept = built.compiled && build_ir(&built) && built.ir.functions.count == count;
+        seconds[0] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
+        started = clock();
+        kept = kept && ir::verify_program(&built.ir, &message) == ir::verified_t::held;
+        for (uint32_t function = 0; function < built.ir.functions.count && kept; function++)
+        {
+            kept = ir::verify(&built.ir, function, &message) == ir::verified_t::held;
+        }
+        seconds[1] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
+    }
+    if (message.bytes.count > 0)
+    {
+        printf("the verifier: %.*s\n", static_cast<int>(message.bytes.count), message.bytes.data);
+    }
+    core::destroy(&message.bytes);
+    destroy(&built);
+    core::destroy(&text.bytes);
+    return kept;
+}
+
+void building_and_verifying_compared_structs_scales_linearly(test::context_t *context)
+{
+    // AQ447: each struct's equality mark made once a program, never once a function's check or a comparison's build.
+    const char *const names[2] = {"building structs compared", "verifying every function of structs compared"};
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 2, _measure_program, reinterpret_cast<void *>(_write_compared_structs), 16000));
+}

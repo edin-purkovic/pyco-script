@@ -14,6 +14,17 @@ WHAT=$2
 GROUP=$3
 LIMIT=$4
 shift 4
+# A build of a preset's directory is refused while its cache differs from the preset (AQ417, preset_held.py).
+previous=""
+for argument in "$@"; do
+    if [ "$previous" = "--build" ]; then
+        if ! differences=$(python3 -I "$(dirname "$0")/preset_held.py" "$argument"); then
+            echo "$(date '+%F %T') NOT STARTED: $WHAT: the cache differs from its preset (cmake --preset sets it again): $differences" >> "$LOG"
+            exit 1
+        fi
+    fi
+    previous=$argument
+done
 # The installed gate (AQ338), else this tree's.
 GATE=$(python3 -I "$(dirname "$0")/installed_gate.py")
 claim=$(python3 -I "$GATE" acquire "$WHAT" "$GROUP" "$LIMIT" $$ "$LOG") || { echo "$(date '+%F %T') NOT STARTED: $WHAT: the gate failed" >> "$LOG"; exit 1; }

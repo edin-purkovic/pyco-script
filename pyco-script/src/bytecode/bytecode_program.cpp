@@ -805,12 +805,9 @@ namespace pyco_script
         built_t add_method_table(builder_t *builder, uint32_t record, uint32_t held, core::view_t<const uint32_t> functions, uint32_t *index)
         {
             PYCO_SCRIPT_ASSERT(record < builder->records.count / _RECORD_WORDS, "an interface's record of the program's");
-            uint64_t key = uint64_t{held} << 32 | record;
-            if (const uint32_t *found = core::find(&builder->_method_table_pool, key))
-            {
-                *index = *found;
-                return built_t::kept;
-            }
+            // No pool by the interface and the held type: two pairs of one record and one held type, two distinct
+            // scalars of one base each with its own methods, are two tables (AQ442: the second took the first's). Its
+            // caller adds a table once a pair.
             uint32_t count = builder->method_tables.count / _METHOD_TABLE_WORDS;
             if (count >= RECORDS_MAXIMUM)
             {
@@ -822,7 +819,6 @@ namespace pyco_script
             {
                 kept = core::push(&builder->method_table_functions, functions.data[at]);
             }
-            kept = kept && core::insert(&builder->_method_table_pool, key, count);
             if (!kept)
             {
                 builder->method_tables.count = _METHOD_TABLE_WORDS * count;
@@ -951,7 +947,6 @@ namespace pyco_script
                     ._function_records = {.allocator = allocator, .seed = map_seed},
                     .method_tables = {.allocator = allocator},
                     .method_table_functions = {.allocator = allocator},
-                    ._method_table_pool = {.allocator = allocator, .seed = map_seed},
                     ._pool = {.allocator = allocator, .seed = map_seed},
                     ._memory_pool = {.allocator = allocator, .seed = map_seed},
                     ._string_pool = {.allocator = allocator, .seed = map_seed},
@@ -1493,7 +1488,6 @@ namespace pyco_script
             core::destroy(&builder->_function_records);
             core::destroy(&builder->method_tables);
             core::destroy(&builder->method_table_functions);
-            core::destroy(&builder->_method_table_pool);
             core::destroy(&builder->_string_pool);
             core::destroy(&builder->array_directory);
             core::destroy(&builder->array_bytes);

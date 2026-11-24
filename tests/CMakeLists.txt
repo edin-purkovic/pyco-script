@@ -351,6 +351,8 @@ endif()
 if(PYCO_SCRIPT_FUZZ)
     add_test(NAME pyco-script-fuzzer-runs-are-the-seeds
         COMMAND "${CMAKE_COMMAND}" "-DBINARY=$<TARGET_FILE:pyco-script-fuzzer-tests>" "-DSPEC=$<TARGET_FILE:pyco-script-spec-tests>" "-DDEBUGGER=${PYCO_SCRIPT_LLDB}" -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_fuzzer_seeded.cmake")
+    # Twice its time alone, 614 s on 006-02-2c's bytes, a hang guard past the preset's 600 (2026-11-15's rule).
+    set_tests_properties(pyco-script-fuzzer-runs-are-the-seeds PROPERTIES TIMEOUT 1230)
 endif()
 # The reducer keeps a failure's own signature: the planted two-way target's input, which fails as A, reduced to the 20
 # bytes that still fail as A, not to the one that fails as B (cmake/pyco_script_fuzzer_reduction.cmake).

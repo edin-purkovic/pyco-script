@@ -137,6 +137,12 @@ namespace pyco_script
             return found ? *found : TYPE_NONE;
         }
 
+        converted_t converted_of(const model_t *model, uint32_t file, uint32_t node)
+        {
+            const converted_t *found = core::find(&core::at(&model->files, file).conversions, node);
+            return found ? *found : converted_t{.type = TYPE_NONE, .value = {0}, .interface = TYPE_NONE};
+        }
+
         const symbol_row_t &symbol(const model_t *model, symbol_t symbol)
         {
             return core::at(&model->symbols, symbol._value);
@@ -187,6 +193,8 @@ namespace pyco_script
             core::destroy(&model->members);
             core::destroy(&model->captures);
             core::destroy(&model->built_in_values);
+            core::destroy(&model->conversions);
+            core::destroy(&model->conversion_methods);
             core::destroy(&model->string_bytes);
             for (uint32_t file = 0; file < model->files.count; file++)
             {
@@ -197,6 +205,7 @@ namespace pyco_script
                 core::destroy(&side.resolutions);
                 core::destroy(&side.prefixes);
                 core::destroy(&side.wraps);
+                core::destroy(&side.conversions);
             }
             core::destroy(&model->files);
         }

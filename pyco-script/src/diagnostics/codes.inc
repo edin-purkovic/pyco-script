@@ -136,6 +136,7 @@ PYCO_SCRIPT_CODE(e0611, "a method can't be defined on this")
 PYCO_SCRIPT_CODE(e0612, "a struct literal in a header needs parentheses")
 PYCO_SCRIPT_CODE(e0613, "`this` outside a method")
 PYCO_SCRIPT_CODE(e0614, "`{0}` is a member of `this`'s type")
+PYCO_SCRIPT_CODE(e0615, "`{0}` has no default value")
 
 // 07 Enums and match
 PYCO_SCRIPT_CODE(e0701, "the case `{0}` is declared twice")
@@ -304,3 +305,4 @@ PYCO_SCRIPT_CODE(e9917, "the function has more than 32763 struct values live at 
 PYCO_SCRIPT_CODE(e9918, "the type nests more than 64 deep")
 PYCO_SCRIPT_CODE(e9919, "the enum has more than 65535 cases")
 PYCO_SCRIPT_CODE(e9921, "the format specifier's width or precision is more than 65535")
+PYCO_SCRIPT_CODE(e9922, "the interface has more than 256 members, or the program's interfaces more than 65536 distinct member signatures")

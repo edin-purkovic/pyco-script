@@ -987,6 +987,12 @@ namespace pyco_script
                 optional = same(optional, TYPE_NONE) && is_optional(&checker->model->types, operand.type) ? operand.type : optional;
             }
             type = same(optional, TYPE_NONE) ? type : optional;
+            // An interface expected reaches the arms (plans/006-abstraction 02 R19), as an `if` expression's do: each
+            // converts to it, so arms of two satisfying types are one interface's, never E0708 (AQ426).
+            if (is_interface(&checker->model->types, expected) && !failed)
+            {
+                type = expected;
+            }
             for (uint32_t index = 1; index < count && deferred; index++)
             {
                 uint32_t arm = syntax::child(context.tree, node, index);

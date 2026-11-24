@@ -293,6 +293,44 @@ void a_function_with_an_enum_is_found_by_no_host(test::context_t *context)
     destroy(compiler);
 }
 
+void a_function_with_an_interface_is_found_by_no_host(test::context_t *context)
+{
+    // plans/006-abstraction 02, AQ438: no function whose signature holds an interface value, a distinct one's included,
+    // is a host's to call until M5, a parameter's, a result's or one of several results': its block is the run's, which
+    // outlives no call, and 20 gives a host one only through M5's API. A struct that holds one is as a struct that
+    // holds an array is today; a function of integers beside them is the host's, so the refusal is the interface's
+    // alone.
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+    const char *text = "measured :: interface {\n    size :: function() int,\n}\n\nline :: struct { length int }\n\nline.size :: function() int {\n    return this.length\n}\n\n"
+                       "handle :: distinct measured\n\n"
+                       "take :: function(item measured) int {\n    return item.size()\n}\n\ngive :: function(n int) measured {\n    return line{ .length = n }\n}\n\n"
+                       "both :: function(n int) (int, measured) {\n    return n, line{ .length = n }\n}\n\nheld :: function(item handle) int {\n    return measured(item).size()\n}\n\n"
+                       "plain :: function(n int) int {\n    return n\n}\n\n"
+                       "main :: function() int {\n    a, b := both(2)\n    return take(give(1)) + a + b.size() + held(handle(give(3))) + plain(0)\n}\n";
+    compiled_t compiled = compiled_t::none;
+    program_t *program = compile_printed(compiler, text, {}, &compiled);
+    PYCO_SCRIPT_REQUIRE(context, compiled == compiled_t::compiled && program != nullptr);
+    const bytecode::program_t *block = bytecode::program(&program->verified);
+    struct expected_t
+    {
+        const char *name;
+        bool callable;
+    };
+    const expected_t EXPECTED[] = {{"take", false}, {"give", false}, {"both", false}, {"held", false}, {"plain", true}, {"main", true}};
+    for (const expected_t &one : EXPECTED)
+    {
+        // The block names the functions a host may call alone, so one that is not is not found by its name.
+        uint32_t found = 0;
+        bool callable = bytecode::find(block, core::text(one.name), &found) && found < program->function_count && program->callable[found] != 0;
+        PYCO_SCRIPT_CHECK(context, callable == one.callable);
+    }
+    const parameter_t TAKES[] = {{.type = value_type_t::int32, .mode = parameter_mode_t::value}};
+    PYCO_SCRIPT_CHECK(context, find(program, text_of("plain"), {.parameters = TAKES, .parameter_count = 1, .results = INT32, .result_count = 1})._program == program);
+    destroy(program);
+    destroy(compiler);
+}
+
 // One text with a warning in it, an unused local, so the diagnostics both ways are compared too.
 static const char WARNED[] = "add :: function(a int, b int) int {\n    unused := 1\n    return a + b\n}\n\nmain :: function() int {\n    return add(2, 3)\n}\n";
 

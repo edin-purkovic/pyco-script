@@ -32,6 +32,11 @@ expectations use.
   trailing spaces, tabs and line endings. Case conversion, parsing numbers and the rest are in the `strings` module
   ([22](22-strings.md)). On a `?string`, `?.` calls them on the value when there is one
   ([08](08-optionals-and-results.md)), so `name?.find("b")` is a `?int`.
+- *Pending user review (plans/006-abstraction 02 R16):* **each is a method** an interface's member
+  ([13](13-interfaces.md#satisfying-an-interface)) is met by when its signature is the member's: `length`
+  `function() int`, `byte` `function(index int) uint8`, `find` `function(text string) ?int`, `contains`,
+  `starts_with` and `ends_with` `function(text string) bool`, `trim` `function() string`, `split`
+  `function(separator string) []string`. A distinct string keeps them, beside its own.
 - **At the edges.** The empty string occurs in every string: `find("")` is `0`, and `contains("")`,
   `starts_with("")` and `ends_with("")` are `true`. `split` cuts at every separator, so consecutive separators give
   empty pieces and a separator at either end an empty first or last piece, and `"".split(",")` is `[""]`.

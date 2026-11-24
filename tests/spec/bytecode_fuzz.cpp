@@ -164,7 +164,7 @@ struct _change_t
     uint32_t span_kind;     // a span's mutation's: which of the nine, from 1 (005/07 R23, R27, R28)
     uint32_t vector_kind;   // a vector's mutation's: which of the four, from 1 (005/08 R11, R12, AQ276)
     uint32_t function_kind; // a function value's mutation's: which of the nine, from 1 (006/01 Q11)
-    uint32_t interface_kind; // an interface value's mutation's: which of the ten, from 1 (006/02 R13)
+    uint32_t interface_kind; // an interface value's mutation's: which of the twelve, from 1 (006/02 R13)
     // An aimed mutation whose rule must fall at its own row (AQ262), its function and the row's word: a hole there
     // could let the verifier refuse the mutant later by the same rule.
     bool expects_here;
@@ -181,7 +181,7 @@ constexpr uint32_t _ELEMENT_KINDS = 20;
 constexpr uint32_t _MAP_KINDS = 10;
 constexpr uint32_t _SPAN_KINDS = 9;
 constexpr uint32_t _FUNCTION_KINDS = 9;
-constexpr uint32_t _INTERFACE_KINDS = 10;
+constexpr uint32_t _INTERFACE_KINDS = 12;
 constexpr uint32_t _VECTOR_KINDS = 10;
 
 // The block's 32-bit word at byte `offset`, read and written through memcpy, as the block's alignment may not hold.
@@ -1829,8 +1829,11 @@ static bool _has_interface(const bytecode::program_t *program)
 // member's `mutable` bit flipped; 6. a make's table made one past the tables (`make_table`, at its row); 7. a member
 // call's signature made one past the signatures (`call_signature`, at its row); 8. a member call made the other row,
 // `mutable` or not, which its member's bit no longer meets (`call_member`, at its row); 9. a member call's `d` made
-// another register. The verifier decides the kinds aimed at no rule, and an accepted mutant runs alike. False when the
-// block has nothing of the kind drawn.
+// another register; 10. a copy of an interface slot made a comparison of it, `==` or `!=`, an equality no record that
+// is or holds an interface value has (AQ435, refused); 11. an interface slot's address made a scalar's load from its
+// place by the frame, at its first word or its second, of a scalar type drawn, so the slot's words are read as a
+// scalar (AQ437, refused). The verifier decides the kinds aimed at no rule, and an accepted mutant runs alike. False
+// when the block has nothing of the kind drawn.
 static bool _mutate_interface(const bytecode::program_t *program, uint8_t *block, test::random_t *random, _change_t *change)
 {
     uint32_t kind = change->interface_kind > 0 ? change->interface_kind - 1 : test::below(random, _INTERFACE_KINDS); // aimed, or drawn here
@@ -1921,7 +1924,7 @@ static bool _mutate_interface(const bytecode::program_t *program, uint8_t *block
         change->expected = bytecode::rule_t::record_member;
         return true;
     }
-    // A make's or a member call's row.
+    // A make's or a member call's row; a copy of an interface slot (10); an interface slot's address (11).
     uint32_t chosen_function = UINT32_MAX;
     uint32_t chosen_at = 0;
     instruction_t chosen_row = {};
@@ -1932,8 +1935,18 @@ static bool _mutate_interface(const bytecode::program_t *program, uint8_t *block
         uint32_t words = 0;
         for (uint32_t at = 0; at < shown.code.count && bytecode::decode(shown.code.data, shown.code.count, at, &row, &words); at += words)
         {
-            bool matches = kind == 6 ? row.opcode == bytecode::opcode_t::interface_make || row.opcode == bytecode::opcode_t::interface_make_scalar
-                                     : row.opcode == bytecode::opcode_t::member_call || row.opcode == bytecode::opcode_t::member_call_mutable;
+            bool interface_slot = false;
+            for (uint32_t slot = 0; slot < shown.slots.count && kind == 11 && row.opcode == bytecode::opcode_t::address_of; slot++)
+            {
+                const bytecode::slot_t &held = shown.slots.data[slot];
+                interface_slot = interface_slot || (held.kind == bytecode::slot_kind_t::memory && held.place == row.word && held.record < bytecode::record_count(program) &&
+                                                    bytecode::record(program, held.record).kind == bytecode::record_kind_t::interface);
+            }
+            bool matches = kind == 6    ? row.opcode == bytecode::opcode_t::interface_make || row.opcode == bytecode::opcode_t::interface_make_scalar
+                           : kind == 10 ? row.opcode == bytecode::opcode_t::copy && (row.word >> 8) < bytecode::record_count(program) &&
+                                              bytecode::record(program, row.word >> 8).kind == bytecode::record_kind_t::interface
+                           : kind == 11 ? interface_slot
+                                        : row.opcode == bytecode::opcode_t::member_call || row.opcode == bytecode::opcode_t::member_call_mutable;
             if (matches && test::below(random, ++found) == 0)
             {
                 chosen_function = function;
@@ -1963,6 +1976,20 @@ static bool _mutate_interface(const bytecode::program_t *program, uint8_t *block
         _set_byte(block, offset, 0, bytecode::code_of(chosen_row.opcode == bytecode::opcode_t::member_call ? bytecode::opcode_t::member_call_mutable : bytecode::opcode_t::member_call), change);
         change->expected = bytecode::rule_t::call_member;
         break;
+    case 10:
+        // The extended row's code, its first word's top byte: the copy's two places compared, its record the slot's.
+        _set_byte(block, offset, 3, bytecode::code_of(test::below(random, 2) == 0 ? bytecode::opcode_t::equal_records : bytecode::opcode_t::not_equal_records), change);
+        change->rejects = true;
+        return true;
+    case 11:
+    {
+        // `load_frame a, <scalar>, place`, at the slot's place or its second word.
+        uint32_t scalar = test::below(random, static_cast<uint32_t>(bytecode::type_t::address));
+        _set_word(block, offset, bytecode::code_of(bytecode::opcode_t::load_frame) | static_cast<uint32_t>(chosen_row.a) << 8 | scalar << 16, change);
+        _set_word(block, offset + 4, chosen_row.word + (test::below(random, 2) == 0 ? 0u : 8u), change);
+        change->rejects = true;
+        return true;
+    }
     default:
         _set_byte(block, offset + 4, 0, (chosen_row.d + 1 + test::below(random, 255)) & 0xFFu, change);
         return true;
@@ -6029,8 +6056,9 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, function_kinds[kind] > 0);
     }
     printf("pyco-script-spec-tests: the bytecode fuzz's interface value mutations (006/02 R13): a table's function %u, held type %u, interface %u, run %u; a member's signature %u, `mutable` bit %u; "
-           "a make's table %u; a member call's signature %u, row %u, value %u\n",
-           interface_kinds[0], interface_kinds[1], interface_kinds[2], interface_kinds[3], interface_kinds[4], interface_kinds[5], interface_kinds[6], interface_kinds[7], interface_kinds[8], interface_kinds[9]);
+           "a make's table %u; a member call's signature %u, row %u, value %u; a slot compared %u (AQ435), read as a scalar %u (AQ437)\n",
+           interface_kinds[0], interface_kinds[1], interface_kinds[2], interface_kinds[3], interface_kinds[4], interface_kinds[5], interface_kinds[6], interface_kinds[7], interface_kinds[8], interface_kinds[9],
+           interface_kinds[10], interface_kinds[11]);
     for (uint32_t kind = 0; kind < _INTERFACE_KINDS && count >= 2000; kind++)
     {
         PYCO_SCRIPT_CHECK(context, interface_kinds[kind] > 0);

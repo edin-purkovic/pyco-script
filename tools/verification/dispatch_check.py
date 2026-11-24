@@ -213,13 +213,41 @@ def _relocations(path):
     return _run(["xcrun", "llvm-objdump", "-r", path])
 
 
+# The instructions that write no register of theirs but a load's or store's index base (AQ425): branches, compares and
+# tests, stores, a prefetch.
+_NO_DESTINATION = {"b", "bl", "br", "blr", "ret", "cbz", "cbnz", "tbz", "tbnz", "cmp", "cmn", "tst", "ccmp", "ccmn", "fcmp", "fcmpe", "prfm", "nop"}
+
+
+def _register_number(name):
+    """A general register's number, `x8` and `w8` alike; None for sp, xzr, wzr and a vector register."""
+    found = re.match(r"[xw](\d+)$", name)
+    return found.group(1) if found else None
+
+
+def _writes(instruction, number):
+    """Whether `instruction` writes the general register `number` by either name (AQ425): its destination, a pair
+    load's second, or a pre- or post-indexed base."""
+    mnemonic, _, operands = instruction.partition("\t")
+    places = [place.strip() for place in re.split(r",(?![^\[]*\])", operands)] if operands else []
+    written = []
+    if places and mnemonic not in _NO_DESTINATION and not mnemonic.startswith(("b.", "st")):
+        written.append(places[0])
+        if mnemonic.startswith(("ldp", "ldnp", "ldxp", "ldaxp")) and len(places) > 1:
+            written.append(places[1])
+    base = re.search(r"\[(x\d+)[^\]]*\]!", operands) or re.search(r"\[(x\d+)\], #", operands)
+    if base:
+        written.append(base.group(1))
+    return any(_register_number(place) == number for place in written)
+
+
 def _dispatches(straight):
     """Whether a straight line's `br` is a dispatch: its register followed back through the line, through each `mov`
     that copies it, to its one load (`ldr xR, [xS]`), whose address is an index into a table of 8-byte handler
     addresses by a code (`add xS, xB, wN, uxtb #3` for the primary page's byte, `uxtw #3` for the extended page's top
     byte, `lsl #3` where asserts first hold the code to the table's size). The index may stand anywhere before the
     `br` in the line: the dev build moves registers between it and the load (006-02-1: store_frame, array_store and
-    fixed_store, each its own `br`). Any other write of the register followed ends the walk unmatched, so a jump
+    fixed_store, each its own `br`). Any other write of the register followed, by either of its names and in any
+    destination place (a pair load's second, a pre- or post-indexed base), ends the walk unmatched (AQ425), so a jump
     table's `br`, which indexes 4-byte offsets, signed (`ldrsw ..., lsl #2`), and adds them to a base, is none. A
     dispatch two rows share is `check`'s to refuse, by its address."""
     if not straight or not straight[-1].startswith("br\t"):
@@ -236,7 +264,7 @@ def _dispatches(straight):
             register, loaded = load.group(2), True
         elif index and index.group(1) == register:
             return loaded
-        elif re.match(r"\w+(\.\w+)?\t" + register + r"\b", instruction) or re.search(r"\[" + register + r"\b[^\]]*\]!", instruction):
+        elif _writes(instruction, _register_number(register)):
             return False
     return False
 
@@ -363,7 +391,17 @@ def self_test():
         "a moved-register dispatch two rows share": dict(good, move=(moved, 0x20, {0x20}, []), jump=(moved, 0x20, {0x20}, [])),
         # A load whose address was written again after the index: no dispatch.
         "an index overwritten before its load": dict(good, move=(["add\tx8, x25, w28, uxtb #3", "ldr\tx8, [x9, #0x10]", "ldr\tx8, [x8]", "br\tx8"], 0x20, {0x20}, [])),
+        # AQ425: the register followed written by its w name, as a pair load's second, and the loaded address by its w
+        # name, each between the index and the `br`.
+        "an index rewritten by its w name (AQ425)": dict(good, move=(["add\tx8, x25, w28, uxtb #3", "ldr\tw8, [x9, #0x8]", "ldr\tx8, [x8]", "br\tx8"], 0x20, {0x20}, [])),
+        "an index rewritten as a pair's second (AQ425)": dict(good, move=(["add\tx8, x25, w28, uxtb #3", "ldp\tx9, x8, [sp, #0x10]", "ldr\tx8, [x8]", "br\tx8"], 0x20, {0x20}, [])),
+        "a loaded address rewritten by its w name (AQ425)": dict(good, move=(["add\tx8, x25, w28, uxtb #3", "ldr\tx8, [x8]", "mov\tw8, w9", "br\tx8"], 0x20, {0x20}, [])),
+        "an index's base written back (AQ425)": dict(good, move=(["add\tx8, x25, w28, uxtb #3", "ldr\tw9, [x8, #0x4]!", "ldr\tx8, [x8]", "br\tx8"], 0x20, {0x20}, [])),
     }
+    # A copy whose source is written after the copy is no write of the register followed (AQ425's held case).
+    if check(dict(good, move=(["add\tx9, x25, w28, uxtb #3", "mov\tx8, x9", "mov\tx9, x22", "ldr\tx8, [x8]", "br\tx8"], 0x20, {0x20}, [])), {"call"}):
+        print("dispatch_check: self-test: a dispatch through a copy whose source was written after the copy was refused (AQ425)")
+        return False
     # The dev build's shape alone in its own row is a dispatch.
     if check(dict(good, move=(moved, 0x20, {0x20}, [])), {"call"}):
         print("dispatch_check: self-test: the dev build's dispatch, its registers moved after its index, was refused (006-02-1)")

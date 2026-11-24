@@ -274,6 +274,7 @@ void function_values_hold_their_pins_and_records(pyco_script::test::context_t *c
 // Interface values below the checker (plans/006-abstraction 02 R1 to R6): interface_tests.cpp.
 void interface_values_are_made_and_called(pyco_script::test::context_t *context);
 void interface_rules_refuse_their_programs(pyco_script::test::context_t *context);
+void interface_slots_are_no_scalars_and_no_equalities(pyco_script::test::context_t *context);
 // 07 R7: a reference into an array or a map in a map's value pins the map by its chain.
 void a_reference_inside_a_maps_value_pins_its_map(pyco_script::test::context_t *context);
 void array_records_name_any_record_but_a_cycle_of_arrays_alone(pyco_script::test::context_t *context);

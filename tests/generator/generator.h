@@ -103,7 +103,12 @@ namespace pyco_script
         // given a module function, an inline function capturing locals and passed on, `sort_by` keys and a built-in
         // made a value; the first feature past 32 bits, the mask widened to 64 for it.
         constexpr uint64_t FEATURE_FUNCTION_VALUES = uint64_t{1} << 32;
-        constexpr uint64_t FEATURE_ALL = (uint64_t{1} << 33) - 1; // every bit a feature, FEATURE_FUNCTION_VALUES the 33rd
+        // Interface values (plans/006-abstraction 02 R13): the reach family's `r_N_shapes`, an interface held by two
+        // structs and a distinct scalar, its values converted at an argument, a return, an array's element, an `if`'s
+        // and a `match`'s arms and written out, its members called, `mutable` on an element and on a shared copy, and
+        // through `?.`; with function values, one captured by an inline function and one passed through a value.
+        constexpr uint64_t FEATURE_INTERFACES = uint64_t{1} << 33;
+        constexpr uint64_t FEATURE_ALL = (uint64_t{1} << 34) - 1; // every bit a feature, FEATURE_INTERFACES the 34th
 
         struct options_t
         {
@@ -393,6 +398,13 @@ namespace pyco_script
             function_write_back,  // a scalar `&mutable` parameter of a function type, written back through the value
             sort_string_key,      // `sort_by` with a string key
             fixed_sort_key,       // a fixed array's `sort_by`, the `fixed_sort_by` row (AQ416)
+            interface_conversion, // a value converted to an interface, at each place 02 R19 names (plans/006-abstraction 02)
+            interface_member,     // a member called through an interface value, over an array of them
+            interface_mutable,    // a `mutable` member called, on an element and on a copy sharing its block
+            interface_optional,   // members called through `?.` on a `?shape`, read and `mutable`, present and not
+            interface_scalar,     // a distinct scalar held, its members called through its made functions (R5)
+            interface_captured,   // an interface value captured by an inline function, and one passed through a value
+            interface_same_lowered, // two distinct types of `int` converted to one interface, each asserted by its own method (AQ442)
             count,
         };
 

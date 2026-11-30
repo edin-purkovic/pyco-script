@@ -47,7 +47,7 @@ namespace pyco_script
             {"mat3", symbol_kind_t::built_in_type, TYPE_MAT3, built_in_t::none, feature_t::none, SYMBOL_TYPE},
             {"mat4", symbol_kind_t::built_in_type, TYPE_MAT4, built_in_t::none, feature_t::none, SYMBOL_TYPE},
             // Generic types (08, 11) and the constraints (14).
-            {"optional", symbol_kind_t::unsupported_built_in, TYPE_ERROR, built_in_t::none, feature_t::generics, SYMBOL_TYPE},
+            {"optional", symbol_kind_t::optional_type, TYPE_ERROR, built_in_t::none, feature_t::none, SYMBOL_TYPE},
             {"span", symbol_kind_t::span_type, TYPE_ERROR, built_in_t::none, feature_t::none, SYMBOL_TYPE},
             // The seven constraints (14, plans/006-abstraction 03 R6, R7, R15): no types, their bits by their names
             // below.
@@ -213,7 +213,8 @@ namespace pyco_script
                     return false;
                 }
                 // A constraint's bit by its place among the seven, in CONSTRAINT_*'s order.
-                static const char *const CONSTRAINTS[CONSTRAINT_COUNT] = {"comparable", "ordered", "numeric", "integer", "hashable", "defaulted", "printable"};
+                static const char *const CONSTRAINTS[] = {"comparable", "ordered", "numeric", "integer", "hashable", "defaulted", "printable"};
+                static_assert(PYCO_SCRIPT_COUNT_OF(CONSTRAINTS) == CONSTRAINT_COUNT, "a name for each constraint (AQ470's class)");
                 uint32_t constraints = 0;
                 for (uint32_t bit = 0; bit < CONSTRAINT_COUNT && row.kind == symbol_kind_t::constraint; bit++)
                 {

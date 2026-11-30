@@ -125,6 +125,7 @@ namespace pyco_script
                 return;
             }
             static const char *const LETTERS[] = {"", "x", "b", "e"};
+            static_assert(PYCO_SCRIPT_COUNT_OF(LETTERS) == static_cast<uint32_t>(core::specifier_letter_t::scientific) + 1, "a letter for each specifier letter");
             _text(disassembly, core::text(" :"));
             _text(disassembly, core::text(specifier.zero_pad ? "0" : ""));
             if (specifier.width != 0)
@@ -538,6 +539,7 @@ namespace pyco_script
                 _register(disassembly, instruction.c);
                 // A comparison's condition, as `<` writes it; one past them as a number.
                 static const char *const CONDITIONS[] = {"<", "<=", ">", ">="};
+                static_assert(PYCO_SCRIPT_COUNT_OF(CONDITIONS) == STRING_CONDITION_COUNT, "a name for each string condition");
                 uint32_t condition = static_cast<uint32_t>(condition_of(instruction));
                 if (info.format == format_t::string_compare)
                 {
@@ -975,7 +977,10 @@ namespace pyco_script
             _position(disassembly, shown.name_range);
             _text(disassembly, core::text("\n"));
             // Its slots (plans/005-data 01 R17): `slot 0: memory, record 1 at 16`, `slot 2: result 0, record 0`.
-            static const char *const KINDS[] = {"memory", "parameter", "result"};
+            // One name for each kind, held to their count, so no kind reads past them (AQ470: `captures`, 01-1's, had
+            // none, and a captures slot read past the table).
+            static const char *const KINDS[] = {"memory", "parameter", "result", "captures"};
+            static_assert(PYCO_SCRIPT_COUNT_OF(KINDS) == SLOT_KIND_COUNT, "a name for each slot kind");
             for (uint32_t slot = 0; slot < shown.slots.count; slot++)
             {
                 const slot_t &held = shown.slots.data[slot];

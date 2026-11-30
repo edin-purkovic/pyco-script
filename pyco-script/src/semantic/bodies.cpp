@@ -659,7 +659,7 @@ namespace pyco_script
                 diagnostics::report(checker->diagnostics, code_t::e0608, _range(context, target));
                 const symbol_row_t &row = _row(checker, method);
                 _context_t defined = _context(checker, row.file);
-                uint32_t first = _past_annotations(checker, defined, row.node) + 2;
+                uint32_t first = _past_annotations(checker, defined, row.node) + _head_parts(checker, defined, row.node, true);
                 uint32_t parameters = syntax::child(defined.tree, row.node, first);
                 // `function` is the token before the parameters' `(`.
                 source::location_t at = _token_range(defined, _node(defined, parameters).first_token - 1).start;
@@ -2528,6 +2528,19 @@ namespace pyco_script
             const _instance_t instance = checker->instances.data[index];
             const symbol_row_t generic = _row(checker, instance.generic);
             model_t *model = checker->model;
+            // A method's instance in a generic's own code, its signature that code's parameters' (03 R8), has no body
+            // to check again: its generic's was checked once.
+            if (generic.kind == symbol_kind_t::generic_type || mentions_parameter(&model->types, _row(checker, instance.function).type))
+            {
+                // A generic type's instance (03 R8): its rows are made with it, and it has no body; its table, empty,
+                // keeps every function instance's at its place.
+                file_model_t none = {.first_node = 0, .file = generic.file};
+                if (!core::push(&model->instance_tables, none))
+                {
+                    _refused(checker);
+                }
+                return;
+            }
             const syntax::tree_t *tree = core::at(&checker->program->files, generic.file);
             uint32_t first = _first_node(tree, generic.node);
             uint32_t nodes = generic.node + 1 - first;
@@ -2604,6 +2617,12 @@ namespace pyco_script
             // (AQ453); any other report is the fault R3 names.
             checker->instance_failed = checker->instance_failed || (!checker->instance_limited && diagnostics::has_errors(&reports));
             checker->instance_limited = false;
+            // A report the hidden list could not keep is the compile's refusal, as one the user's list could not keep
+            // is (l0631: the checker fuzz on fedb2af, a refused allocation that ended the compile failed).
+            if (diagnostics::out_of_memory(&reports))
+            {
+                _refused(checker);
+            }
             checker->diagnostics = checker->reported;
             checker->reported = nullptr;
             diagnostics::destroy(&reports);
@@ -2629,7 +2648,7 @@ namespace pyco_script
                         continue;
                     }
                     // A method's symbol is recorded at its own name, after its type's (02 R1).
-                    uint32_t name = _past_annotations(checker, context, item) + (kind == syntax::node_kind_t::method_definition ? 1 : 0);
+                    uint32_t name = _past_annotations(checker, context, item) + (kind == syntax::node_kind_t::method_definition ? _head_parts(checker, context, item, true) - 1 : 0);
                     symbol_t function = core::at(&context.side->symbols, _place(context, syntax::child(context.tree, item, name)));
                     if (function._value != 0 && (_row(checker, function).flags & SYMBOL_GENERIC))
                     {

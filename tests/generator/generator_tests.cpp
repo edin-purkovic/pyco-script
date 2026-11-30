@@ -78,7 +78,7 @@ static bool _pressure_marks(core::string_view_t text, uint32_t at, generator::pr
 
 bool program_of_text(const allocator_t *allocator, core::string_view_t text, generator::program_t *program)
 {
-    *program = {.allocator = allocator, .bytes = {.allocator = allocator}, .files = {.allocator = allocator}, .ranges = {.allocator = allocator}, .pressure = {.allocator = allocator}, .features = 0, .constructs = {}, .operations = {}, .types = {}, .planted = {}, .float_constants = {}, .most_live = 0, .main_results = {}, .main_result_count = 0, .twins = {.allocator = allocator}, .twin_bytes = {.allocator = allocator}};
+    *program = {.allocator = allocator, .bytes = {.allocator = allocator}, .files = {.allocator = allocator}, .ranges = {.allocator = allocator}, .pressure = {.allocator = allocator}, .features = 0, .constructs = {}, .operations = {}, .types = {}, .planted = {}, .float_constants = {}, .most_live = 0, .main_results = {}, .main_result_count = 0, .twins = {.allocator = allocator}, .twin_bytes = {.allocator = allocator}, .generic_pairs = {.allocator = allocator}};
     const uint32_t mark_length = static_cast<uint32_t>(strlen(_FILE_MARK));
     core::string_view_t path = core::text("main.pyco");
     uint32_t first = 0;
@@ -1922,9 +1922,67 @@ void the_oracle_reports_each_fault(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, _judged(context, &wrong, oracle_fault_t::none, &code) == oracle_check_t::diagnostic && code == static_cast<uint32_t>(diagnostics::code_t::e0202));
     generator::destroy(&wrong);
     generator::program_t beyond = {};
-    PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::text("pair[T] :: struct {\n    first T\n}\n\nmain :: function() int {\n    return 0\n}\n"), &beyond));
+    PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::text("pending :: async[int]\n\nmain :: function() int {\n    return 0\n}\n"), &beyond));
     PYCO_SCRIPT_CHECK(context, _judged(context, &beyond, oracle_fault_t::none, &code) == oracle_check_t::unsupported);
     generator::destroy(&beyond);
+    // X7 (plans/006-abstraction 03 R10): an instance named in the pairs, beside a twin that compiles alike, passes;
+    // beside a twin written otherwise, `>=` for `>`, it is `generics`.
+    static const char *const TWINS[2] = {"first > second", "first >= second"};
+    for (uint32_t which = 0; which < 2; which++)
+    {
+        char text[512];
+        snprintf(text, sizeof text,
+                 "larger :: function[T: ordered](first T, second T) T {\n    return if first > second then first else second\n}\n\n"
+                 "larger_0 :: function(first int, second int) int {\n    return if %s then first else second\n}\n\n"
+                 "main :: function() int {\n    return larger[int](3, 7) + larger_0(3, 7)\n}\n",
+                 TWINS[which]);
+        generator::program_t paired = {};
+        PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::text(text), &paired));
+        static const char PAIRS[] = "larger[int]\0larger_0";
+        for (uint32_t at = 0; at < sizeof(PAIRS); at++)
+        {
+            PYCO_SCRIPT_REQUIRE(context, core::push(&paired.generic_pairs, PAIRS[at]));
+        }
+        PYCO_SCRIPT_CHECK(context, _judged(context, &paired, oracle_fault_t::none, &code) == (which == 0 ? oracle_check_t::none : oracle_check_t::generics));
+        generator::destroy(&paired);
+    }
+}
+
+// plans/006-abstraction 03 R10: the generics part draws each of its nine kinds, and writes a pair of an instance and
+// its twin for each type it draws, over 200 programs with every feature but the traps and the pressure function, drawn
+// by the run's seed: so a kind the census never counts fails here at once, where the production sweeps above would
+// draw on to their time limit.
+void the_generics_part_draws_every_kind(test::context_t *context)
+{
+    generator::options_t options = generator::DEFAULT_OPTIONS;
+    options.features = generator::FEATURE_ALL & ~(generator::FEATURE_TRAPS | generator::FEATURE_PRESSURE);
+    test::random_t random = {.state = test::seed(context)};
+    static const generator::construct_t KINDS[] = {generator::construct_t::generic_ordered,    generator::construct_t::generic_numeric,   generator::construct_t::generic_integer,
+                                                   generator::construct_t::generic_comparable, generator::construct_t::generic_hashable,  generator::construct_t::generic_defaulted,
+                                                   generator::construct_t::generic_printable,  generator::construct_t::generic_interface, generator::construct_t::generic_struct};
+    uint64_t counts[PYCO_SCRIPT_COUNT_OF(KINDS)] = {};
+    uint32_t paired = 0;
+    for (uint32_t input = 0; input < 200; input++)
+    {
+        generator::program_t program = {.allocator = context->allocator};
+        PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, options, &program));
+        for (uint32_t kind = 0; kind < PYCO_SCRIPT_COUNT_OF(KINDS); kind++)
+        {
+            counts[kind] += program.constructs[static_cast<uint32_t>(KINDS[kind])];
+        }
+        paired += program.generic_pairs.count > 0 ? 1 : 0;
+        generator::destroy(&program);
+    }
+    printf("pyco-script-generator-tests: the generics part over 200 programs: %u with pairs; by kind", paired);
+    bool every = true;
+    for (uint32_t kind = 0; kind < PYCO_SCRIPT_COUNT_OF(KINDS); kind++)
+    {
+        core::string_view_t name = generator::construct_name(KINDS[kind]);
+        printf("%s %.*s %llu", kind == 0 ? ":" : ",", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(counts[kind]));
+        every = every && counts[kind] > 0;
+    }
+    printf("\n");
+    PYCO_SCRIPT_CHECK(context, every && paired > 0);
 }
 
 // AQ156: a run whose allocation is refused ends as a refusal, or, where the refused allocation was the copy of a trap's

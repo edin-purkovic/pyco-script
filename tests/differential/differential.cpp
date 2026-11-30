@@ -909,5 +909,130 @@ namespace pyco_script
             }
             return true;
         }
+
+        // ---- an instance and its twin -------------------------------------------------------------------------------
+
+        // Whether `text` at its start holds `prefix` and then digits, within `length`; the whole, prefix and digits, in
+        // `*taken`.
+        static bool _digits_after(const char *text, uint32_t length, const char *prefix, uint32_t *taken)
+        {
+            uint32_t size = static_cast<uint32_t>(strlen(prefix));
+            if (size > length || memcmp(text, prefix, size) != 0)
+            {
+                return false;
+            }
+            uint32_t count = 0;
+            while (size + count < length && text[size + count] >= '0' && text[size + count] <= '9')
+            {
+                count++;
+            }
+            *taken = size + count;
+            return count > 0;
+        }
+
+        bool bytecode_normal_form(core::string_view_t listing, core::string_builder_t *out)
+        {
+            static const char *const NUMBERED[] = {"function ", "record ", "constant ", "call "};
+            bool kept = listing.length > 0 && listing.data[listing.length - 1] == '\n';
+            uint32_t at = 0;
+            while (at < listing.length && kept)
+            {
+                uint32_t end = at;
+                while (end < listing.length && listing.data[end] != '\n')
+                {
+                    end++;
+                }
+                for (uint32_t index = at; index < end && kept;)
+                {
+                    const char *here = listing.data + index;
+                    uint32_t left = end - index;
+                    uint32_t taken = 0;
+                    bool numbered = false;
+                    for (uint32_t word = 0; word < sizeof(NUMBERED) / sizeof(NUMBERED[0]) && !numbered; word++)
+                    {
+                        numbered = (index == at || here[-1] == ' ') && _digits_after(here, left, NUMBERED[word], &taken);
+                        if (numbered)
+                        {
+                            kept = core::append(out, core::text(NUMBERED[word])) && core::append(out, core::text("N"));
+                        }
+                    }
+                    if (numbered)
+                    {
+                        index += taken;
+                        continue;
+                    }
+                    uint32_t line = 0;
+                    uint32_t column = 0;
+                    if (_digits_after(here, left, " @", &line) && _digits_after(here + line, left - line, ":", &column))
+                    {
+                        index += line + column; // ` @line:column`
+                        continue;
+                    }
+                    kept = core::append_byte(out, *here);
+                    index++;
+                }
+                kept = kept && core::append_byte(out, '\n');
+                at = end + 1;
+            }
+            return kept;
+        }
+
+        core::string_view_t function_block(core::string_view_t normal, core::string_view_t name)
+        {
+            static const char HEAD[] = "function N ";
+            uint32_t head = sizeof(HEAD) - 1;
+            for (uint32_t index = 0; index + head + name.length + 2 <= normal.length; index++)
+            {
+                bool starts = (index == 0 || normal.data[index - 1] == '\n') && memcmp(normal.data + index, HEAD, head) == 0 && memcmp(normal.data + index + head, name.data, name.length) == 0 &&
+                              memcmp(normal.data + index + head + name.length, " (", 2) == 0;
+                if (!starts)
+                {
+                    continue;
+                }
+                uint32_t end = index + 1;
+                while (end < normal.length && !(normal.data[end - 1] == '\n' && end + head <= normal.length && memcmp(normal.data + end, HEAD, head) == 0))
+                {
+                    end++;
+                }
+                return {.data = normal.data + index, .length = end - index};
+            }
+            return {.data = nullptr, .length = 0};
+        }
+
+        bool compiles_as_twin(core::string_view_t normal, core::string_view_t instance, core::string_view_t twin, const core::string_view_t *names, const core::string_view_t *twins, uint32_t count,
+                              core::string_builder_t *difference)
+        {
+            core::string_view_t made = function_block(normal, instance);
+            core::string_view_t written = function_block(normal, twin);
+            core::string_builder_t renamed = {.bytes = {.allocator = difference->bytes.allocator}};
+            bool kept = true;
+            for (uint32_t index = 0; index < made.length && kept;)
+            {
+                bool replaced = false;
+                for (uint32_t name = 0; name < count && !replaced; name++)
+                {
+                    replaced = index + names[name].length <= made.length && memcmp(made.data + index, names[name].data, names[name].length) == 0;
+                    if (replaced)
+                    {
+                        kept = core::append(&renamed, twins[name]);
+                        index += names[name].length;
+                    }
+                }
+                if (!replaced)
+                {
+                    kept = core::append_byte(&renamed, made.data[index]);
+                    index++;
+                }
+            }
+            bool alike = kept && made.length > 0 && written.length > 0 && core::equal(core::view(&renamed), written);
+            if (!alike)
+            {
+                PYCO_SCRIPT_UNUSED(core::append(difference, core::text("the instance `")) && core::append(difference, instance) && core::append(difference, core::text("`, its twin's names in it:\n")) &&
+                                   core::append(difference, made.length > 0 ? core::view(&renamed) : core::text("(not in the listing)\n")) && core::append(difference, core::text("and its twin `")) &&
+                                   core::append(difference, twin) && core::append(difference, core::text("`:\n")) && core::append(difference, written.length > 0 ? written : core::text("(not in the listing)\n")));
+            }
+            core::destroy(&renamed);
+            return alike;
+        }
     } // namespace differential
 } // namespace pyco_script

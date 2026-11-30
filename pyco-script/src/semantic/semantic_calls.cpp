@@ -1322,14 +1322,18 @@ namespace pyco_script
         // takes its target as a type argument, and covers only the conversions its table names (E0310, E0318).
         PYCO_SCRIPT_NOINLINE static _operand_t _deliberate_value(_checker_t *checker, const _context_t &context, built_in_t built_in, type_t target, uint32_t value_node, _operand_t operand, source::range_t call);
 
-        PYCO_SCRIPT_NOINLINE static _operand_t _deliberate(_checker_t *checker, const _context_t &context, built_in_t built_in, uint32_t bracket, uint32_t arguments, source::range_t call)
+        PYCO_SCRIPT_NOINLINE static _operand_t _deliberate(_checker_t *checker, const _context_t &context, built_in_t built_in, uint32_t bracket, uint32_t arguments, source::range_t written, source::range_t call)
         {
             _record_resolution(context, bracket, resolution_t::type_argument);
             _record_resolution(context, arguments, resolution_t::built_in_call);
             if (syntax::child_count(context.tree, bracket) != 1)
             {
-                // A wrong number of type arguments is 14's E1405.
-                _unsupported(checker, feature_t::generics, context.file, _range(context, bracket));
+                // A wrong number of type arguments is 14's E1405, at the name with its arguments (03 R13, AQ452).
+                diagnostics::report(checker->diagnostics, code_t::e1405, written);
+                for (uint32_t index = 0; index < syntax::child_count(context.tree, arguments); index++)
+                {
+                    _argument(checker, context, syntax::child(context.tree, arguments, index), TYPE_NONE);
+                }
                 return ERROR_OPERAND;
             }
             type_t target = _resolve_type(checker, context, syntax::child(context.tree, bracket, 0));
@@ -1991,7 +1995,7 @@ namespace pyco_script
         // Whether a type argument meets one type parameter's constraints (14, R6), E1403 at `range` where it does not,
         // naming what is missing. A type parameter given as the argument, a generic's call inside another's body, meets
         // what its own constraints give; a span or a function type is no type argument (E1103, R6).
-        static bool _meets_constraints(_checker_t *checker, const _context_t &context, type_t argument, symbol_t parameter, source::range_t range)
+        bool _meets_constraints(_checker_t *checker, const _context_t &context, type_t argument, symbol_t parameter, source::range_t range)
         {
             const type_table_t *types = &checker->model->types;
             const symbol_row_t &row = _row(checker, parameter);
@@ -2137,7 +2141,6 @@ namespace pyco_script
             diagnostics::edit(checker->diagnostics, {.start = end, .end = end}, core::view(written));
         }
 
-        static bool _meets_constraints(_checker_t *checker, const _context_t &context, type_t argument, symbol_t parameter, source::range_t range);
 
         // A generic function named as a value (14, plans/006-abstraction 03 R17): with its type arguments written,
         // `largest[int]`, its instance's function value, asked for where it is named, E1405 and E1403 at the written
@@ -2773,7 +2776,9 @@ namespace pyco_script
             {
                 return _limit(checker, context, type, first_suffix);
             }
-            _unsupported(checker, feature_t::generics, context.file, _through(context, node, callee));
+            // Type arguments on a type that takes none: E1405 at its name with them (14, plans/006-abstraction 03 R13).
+            diagnostics::report(checker->diagnostics, code_t::e1405, _through(context, node, callee));
+            _suffix_parts(checker, context, node, callee + 1);
             return ERROR_OPERAND;
         }
 
@@ -2853,7 +2858,8 @@ namespace pyco_script
             }
             if (suffix_kind != syntax::node_kind_t::selector)
             {
-                _unsupported(checker, feature_t::generics, context.file, _through(context, node, callee));
+                diagnostics::report(checker->diagnostics, code_t::e1405, _through(context, node, callee)); // type arguments on a type of none (03 R13)
+                _suffix_parts(checker, context, node, callee + 1);
                 return ERROR_OPERAND;
             }
             const syntax::node_t &selector = _node(context, first_suffix);
@@ -3503,6 +3509,7 @@ namespace pyco_script
             interface_conversion, // `shape(value)` (plans/006-abstraction 02 R9)
             structure_conversion, // a struct's one conversion, from a distinct struct over it (16)
             type_parameter,       // a generic's type parameter: `T(7)`, `T.MAXIMUM` (14, plans/006-abstraction 03)
+            generic_type,         // a generic struct's or enum's instance: `outcome[int].done(3)` (03 R8)
             value,                // any other operand
             count,
         };
@@ -3567,9 +3574,11 @@ namespace pyco_script
                     return _callee_form_t::script_call;
                 }
                 // A call in a constant expression runs at compile time (18, V15): M3's evaluator has none. A bracket
-                // is a generic function's type arguments (14), its instance a value when no call follows (03 R17). Any
-                // other suffix follows the function as a value (12), which has no member and no element.
-                if ((suffix_kind != syntax::node_kind_t::arguments && suffix_kind != syntax::node_kind_t::bracket) || ((row.flags & SYMBOL_GENERIC) && suffix_kind == syntax::node_kind_t::bracket))
+                // is a generic function's type arguments (14), its instance a value when no call follows (03 R17), and
+                // a call when one does. Any other suffix follows the function as a value (12), which has no member and
+                // no element.
+                bool called = count > callee + 1 && _kind(context, syntax::child(context.tree, node, callee + 1)) == syntax::node_kind_t::arguments;
+                if ((suffix_kind != syntax::node_kind_t::arguments && suffix_kind != syntax::node_kind_t::bracket) || ((row.flags & SYMBOL_GENERIC) && suffix_kind == syntax::node_kind_t::bracket && !called))
                 {
                     return _callee_form_t::script_value;
                 }
@@ -3699,11 +3708,60 @@ namespace pyco_script
             return _symbol_operand(checker, context, callee.callee_node, callee.symbol);
         }
 
-        PYCO_SCRIPT_NOINLINE static _operand_t _script_unsupported_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *)
+        // Whether a script function is written with type parameters. Its flag says so once its signature is made; a
+        // constant that a type needs is checked before any signature is (the phases' order, until 04 makes them on
+        // need, X9), so its definition says so there.
+        static bool _written_generic(_checker_t *checker, symbol_t function)
+        {
+            const symbol_row_t &row = _row(checker, function);
+            if (row.flags & SYMBOL_GENERIC)
+            {
+                return true;
+            }
+            if (row.kind != symbol_kind_t::function || (row.flags & (SYMBOL_INLINE | SYMBOL_INSTANCE)) || row.node == 0)
+            {
+                return false;
+            }
+            _context_t context = _context(checker, row.file);
+            if (_kind(context, row.node) != syntax::node_kind_t::function_definition)
+            {
+                return false;
+            }
+            uint32_t at = _past_annotations(checker, context, row.node) + _head_parts(checker, context, row.node, false);
+            return at < syntax::child_count(context.tree, row.node) && _kind(context, syntax::child(context.tree, row.node, at)) == syntax::node_kind_t::type_parameters;
+        }
+
+        PYCO_SCRIPT_NOINLINE static _operand_t _script_unsupported_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *next)
         {
             _function_named(checker, context, callee);
-            syntax::node_kind_t suffix_kind = _kind(context, syntax::child(context.tree, node, callee.callee));
-            _unsupported(checker, suffix_kind == syntax::node_kind_t::arguments ? feature_t::compile_time_calls : feature_t::generics, context.file, _through(context, node, callee.callee));
+            uint32_t count = syntax::child_count(context.tree, node);
+            uint32_t suffix = syntax::child(context.tree, node, callee.callee);
+            syntax::node_kind_t suffix_kind = _kind(context, suffix);
+            bool generic = _written_generic(checker, callee.symbol);
+            bool called = suffix_kind == syntax::node_kind_t::arguments ||
+                          (generic && count > callee.callee + 1 && _kind(context, syntax::child(context.tree, node, callee.callee + 1)) == syntax::node_kind_t::arguments);
+            // A call in a constant expression is stage 04's, a generic's with its type arguments too (18, 14).
+            if (called)
+            {
+                uint32_t call = suffix_kind == syntax::node_kind_t::arguments ? callee.callee : callee.callee + 1;
+                _unsupported(checker, feature_t::compile_time_calls, context.file, _through(context, node, call));
+                return ERROR_OPERAND;
+            }
+            if (generic)
+            {
+                // A generic's instance as a value in a constant a type needs, before its signature is made: as any
+                // function's value there, its type arguments resolved.
+                _record_resolution(context, suffix, resolution_t::type_argument);
+                for (uint32_t index = 0; index < syntax::child_count(context.tree, suffix); index++)
+                {
+                    PYCO_SCRIPT_UNUSED(_resolve_type(checker, context, syntax::child(context.tree, suffix, index)));
+                }
+                *next = callee.callee + 1;
+                return _symbol_operand(checker, context, callee.callee_node, callee.symbol);
+            }
+            // Type arguments on a function of none: E1405 at its name with them (14, plans/006-abstraction 03 R13).
+            diagnostics::report(checker->diagnostics, code_t::e1405, _through(context, node, callee.callee));
+            _suffix_parts(checker, context, node, callee.callee + 1);
             return ERROR_OPERAND;
         }
 
@@ -3720,11 +3778,14 @@ namespace pyco_script
             return _conversion_value(checker, context, node, callee.symbol, syntax::child(context.tree, node, callee.callee), expected);
         }
 
-        // Without its type argument, which can't be inferred (14's E1401).
+        // Without its type argument, which can't be inferred (14's E1401, 03 R13): at its name, as 22's `parse_int`'s
+        // is, its manual fix writing the argument.
         PYCO_SCRIPT_NOINLINE static _operand_t _conversion_untyped_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *)
         {
             _function_named(checker, context, callee);
-            _unsupported(checker, feature_t::generics, context.file, _through(context, node, callee.callee));
+            diagnostics::report(checker->diagnostics, code_t::e1401, _range(context, callee.callee_node), core::text("T")); // 03 writes `saturating_convert[T]`
+            diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::manual, core::text("write the type argument after the conversion's name"));
+            _suffix_parts(checker, context, node, callee.callee);
             return ERROR_OPERAND;
         }
 
@@ -3733,7 +3794,7 @@ namespace pyco_script
             _function_named(checker, context, callee);
             *next = callee.callee + 2;
             return _deliberate(checker, context, _row(checker, callee.symbol).built_in, syntax::child(context.tree, node, callee.callee), syntax::child(context.tree, node, callee.callee + 1),
-                               _through(context, node, callee.callee + 1));
+                               _through(context, node, callee.callee), _through(context, node, callee.callee + 1));
         }
 
         // Named as a value, a suffix after it (R18): a function value has no member and no element.
@@ -4143,7 +4204,8 @@ namespace pyco_script
                 {
                     _record(context, syntax::child(context.tree, node, index - 1), value.type, value.value);
                 }
-                result = _method_call(checker, context, node, index, found);
+                found = _instance_member(checker, inner.type, found, _through(context, node, index + 1));
+                result = found._value != 0 ? _method_call(checker, context, node, index, found) : ERROR_OPERAND;
             }
             else
             {
@@ -5534,6 +5596,12 @@ namespace pyco_script
                         {
                             return _method_value(checker, context, node, index);
                         }
+                        member = _instance_member(checker, value.type, member, _through(context, node, index + 1));
+                        if (member._value == 0)
+                        {
+                            _suffix_parts(checker, context, node, index + 1);
+                            return ERROR_OPERAND;
+                        }
                         // A receiver that a call or a conversion gives is no node of its own: its type and value are
                         // recorded at that suffix's arguments, which the IR reads (005/02 R2).
                         if (index >= 2 && _kind(context, syntax::child(context.tree, node, index - 1)) == syntax::node_kind_t::arguments)
@@ -5693,6 +5761,10 @@ namespace pyco_script
             {
                 callee.form = _callee_form_t::enumerated;
             }
+            else if (kind == symbol_kind_t::generic_type)
+            {
+                callee.form = _callee_form_t::generic_type;
+            }
             else if (defined_type && !type_call && !structure)
             {
                 callee.form = _callee_form_t::defined_type;
@@ -5739,6 +5811,34 @@ namespace pyco_script
         {
             _callee_used(checker, context, callee, callee.callee_node);
             return _enum_postfix(checker, context, node, _row(checker, callee.symbol).type, callee.callee, callee.callee_node, next);
+        }
+
+        // A generic struct's or enum's instance named as a callee (14, plans/006-abstraction 03 R8), its bracket the
+        // instance's arguments: an enum's cases and methods then as any enum's, `outcome[int].done(3)`; E1406 at the
+        // name without its arguments; anything else a type where a value goes (E0607).
+        PYCO_SCRIPT_NOINLINE static _operand_t _generic_type_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *next)
+        {
+            _callee_used(checker, context, callee, callee.callee_node);
+            uint32_t count = syntax::child_count(context.tree, node);
+            uint32_t bracket = callee.callee < count ? syntax::child(context.tree, node, callee.callee) : 0;
+            *next = _NO_SUFFIXES;
+            if (bracket == 0 || _kind(context, bracket) != syntax::node_kind_t::bracket)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e1406, _range(context, callee.callee_node));
+                _suffix_parts(checker, context, node, callee.callee);
+                return ERROR_OPERAND;
+            }
+            type_t type = _instance_type(checker, context, callee.symbol, bracket, _through(context, node, callee.callee));
+            if (!same(type, TYPE_ERROR) && is_enumeration(&checker->model->types, type) && callee.callee + 1 < count)
+            {
+                return _enum_postfix(checker, context, node, type, callee.callee + 1, bracket, next);
+            }
+            if (!same(type, TYPE_ERROR))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0607, _through(context, node, callee.callee));
+            }
+            _suffix_parts(checker, context, node, callee.callee + 1);
+            return ERROR_OPERAND;
         }
 
         PYCO_SCRIPT_NOINLINE static _operand_t _defined_type_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *next)
@@ -5851,6 +5951,7 @@ namespace pyco_script
             _callee_handlers_t table = {};
             table.handlers[static_cast<uint32_t>(_callee_form_t::finished)] = _finished_callee;
             table.handlers[static_cast<uint32_t>(_callee_form_t::enumerated)] = _enumerated_callee;
+            table.handlers[static_cast<uint32_t>(_callee_form_t::generic_type)] = _generic_type_callee;
             table.handlers[static_cast<uint32_t>(_callee_form_t::defined_type)] = _defined_type_callee;
             table.handlers[static_cast<uint32_t>(_callee_form_t::built_in_type)] = _built_in_type_callee;
             table.handlers[static_cast<uint32_t>(_callee_form_t::script_call)] = _script_call_callee;

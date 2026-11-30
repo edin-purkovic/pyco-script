@@ -107,7 +107,7 @@ namespace pyco_script
         constexpr type_t TYPE_UNTYPED_INTEGER = {13};
         constexpr type_t TYPE_UNTYPED_FLOAT = {14};
         constexpr type_t TYPE_STRING = {15};
-        constexpr uint32_t BUILT_IN_TYPE_COUNT = 16;
+        constexpr uint32_t BUILT_IN_TYPE_COUNT = TYPE_STRING._value + 1;
         // The vectors of 15 (005/08 R2): interned right after the built-ins, in this order, so each has a fixed handle
         // the universe names; a vector's kind is `vector`, its operands its component and its count.
         constexpr type_t TYPE_VEC2 = {16};
@@ -164,6 +164,11 @@ namespace pyco_script
         // The struct `symbol` defines, named `name` (the interner's), interned: one type for each definition.
         [[nodiscard]] bool intern_structure(type_table_t *table, uint32_t symbol, core::string_view_t name, type_t *structure);
         uint32_t structure_symbol(const type_table_t *table, type_t structure); // the symbol a struct type's definition has
+        // A generic struct's or enum's instance (plans/006-abstraction 03 R8): one type for each instance's symbol,
+        // which the checker makes, its type arguments kept beside it so an instance in its generic's own code, its
+        // arguments mentioning a parameter, mentions one too.
+        [[nodiscard]] bool intern_structure_instance(type_table_t *table, uint32_t symbol, core::view_t<const type_t> arguments, core::string_view_t name, type_t *structure);
+        [[nodiscard]] bool intern_enumeration_instance(type_table_t *table, uint32_t symbol, type_t underlying, core::view_t<const type_t> arguments, core::string_view_t name, type_t *enumeration);
         // The distinct type `symbol` defines over `base`, named `name`, interned: one type for each definition.
         [[nodiscard]] bool intern_distinct(type_table_t *table, uint32_t symbol, type_t base, core::string_view_t name, type_t *distinct);
         // An interface's type (13, plans/006-abstraction 02): its definition's symbol, its members the symbols after
@@ -321,6 +326,7 @@ namespace pyco_script
             built_in_function,      // the universe's functions, `built_in` says which
             unsupported_built_in,   // a universe name beyond M3's subset, `feature` says which; its use ends unsupported
             span_type,              // the universe's `span`, a type of one type argument, a parameter's alone (11, 005/07 R11)
+            optional_type,          // the universe's `optional`: `optional[T]` is `?T`, written out (08, 14, 03 R13)
             module_name,            // a qualified import's name in its file (17): `target_module` is what it reaches
             imported_name,          // a selectively imported name in its file: `target` is what it names
             local,                  // a `:=` local of a function body (02)
@@ -329,6 +335,10 @@ namespace pyco_script
             binding,                // a pattern's binding: a read-only copy of its payload field, taken when its arm begins; `target` its field (005/03 R5)
             label,                  // a loop's label (04), in a namespace of its own: `node` is its loop
             constraint,             // a built-in constraint (14, plans/006-abstraction 03 R6): `constraints` its bits
+            // A generic struct or enum (14, 03 R8), as its node's kind says: no type itself, its type parameters
+            // `field_count` symbols from `first_field`, right after it; its instances are structs and enums the checker
+            // makes, its own one, at its own parameters, right after them.
+            generic_type,
             type_parameter,         // a generic's type parameter (03 R2): `type` its parameter type, `constraints` the built-in
                                     // ones' bits, `first_field` and `field_count` its interface constraints in the
                                     // model's run
@@ -475,6 +485,7 @@ namespace pyco_script
         constexpr uint32_t CONSTRAINT_DEFAULTED = 1u << 5;
         constexpr uint32_t CONSTRAINT_PRINTABLE = 1u << 6;
         constexpr uint32_t CONSTRAINT_COUNT = 7;
+        static_assert(CONSTRAINT_PRINTABLE == 1u << (CONSTRAINT_COUNT - 1), "the count is the last constraint's bit and one");
         // What a constraint written by its bit gives, the ones it includes with it.
         constexpr uint32_t constraint_closure(uint32_t bit)
         {

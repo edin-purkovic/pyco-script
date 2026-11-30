@@ -338,10 +338,14 @@ namespace pyco_script
             core::array_t<type_t> instance_arguments;
             core::hash_map_t<uint64_t, uint32_t> instance_by_hash; // its hash to the last instance with it, plus 1
             core::array_t<uint32_t> instance_same_hash;            // each instance's previous with its hash, plus 1
+            core::hash_map_t<uint32_t, uint32_t> instance_places;  // a type instance's symbol to its place in `instances`, plus 1
+            core::array_t<uint8_t> instance_laid;                  // by symbol: a type instance laid out (2), being laid out (1)
+            bool instances_laid_out;                               // containment has laid out the records, so an instance is laid out as it is made (AQ468)
             uint64_t instance_bytes;                               // E9924's charge so far
             uint64_t instance_budget;                              // E9924's bound for this program
             uint32_t instance_depth;
             source::range_t instance_origin; // the use the one being checked's chain began at
+            source::range_t substituting_at; // where a type a substitution makes is asked for, R12's place (R8)
             uint32_t instance_index;         // the one being checked, in `instances`
             bool instance_limited;           // it passed a limit of the language, reported at its call (AQ453)
             file_model_t *instance_table;
@@ -384,6 +388,10 @@ namespace pyco_script
             // a cycle or a diamond of names ends.
             core::array_t<uint32_t> shape_road_walks;
             core::array_t<uint32_t> shape_road_added;
+            // By a generic type's parameter's symbol (03 R8): the levels its instance adds above the argument at that
+            // place when it holds the argument by value, UINT32_MAX when it holds it in no field by value, so a written
+            // instance's shape reaches its arguments as its fields hold them.
+            core::array_t<uint32_t> shape_offsets;
             // A map's key type held to E0904 (005/07 R3) where it is written: those written before the structs' fields
             // are typed, queued until containment; and the key walk's mark on each record, its walk's number, so a
             // record met twice in one walk is walked once.
@@ -816,6 +824,9 @@ namespace pyco_script
         // A type parameter's type where it is named: its argument while its generic's instance is checked, else its own
         // parameter type (14, plans/006-abstraction 03 R3).
         type_t _bound_type(const _checker_t *checker, symbol_t parameter);
+        // The parts of a function's or a method's definition before its signature, past its annotations: a function's
+        // name; a method's type name, its type's parameters where it restates them (14, 03 R8), and its own name.
+        uint32_t _head_parts(_checker_t *checker, const _context_t &context, uint32_t definition, bool method);
         // A function's or a method's `parameters` node, after its name (a method's after its type's too) and, for a
         // generic, after its type parameters (14).
         uint32_t _parameters_node(_checker_t *checker, const _context_t &context, uint32_t definition, bool method);
@@ -862,6 +873,44 @@ namespace pyco_script
         // calls is reached from where it is used (W0203, AQ448). False, with nothing made, past E9923's depth or
         // E9924's bytes (reported to the user's list) or when the allocator refused.
         bool _instance_of(_checker_t *checker, source::range_t asked, symbol_t generic, core::view_t<const type_t> arguments, symbol_t *instance);
+        // A generic struct's or enum's own instance (03 R8), at its own parameters, made at collection right after
+        // them: its row, its record and, for a struct, its type; its fields or cases are the definition's, collected
+        // after.
+        bool _own_instance(_checker_t *checker, symbol_t generic, core::view_t<const type_t> parameters, symbol_t *instance);
+        // The type of a generic struct's or enum's instance at `arguments` (03 R8): the program's, or a new one, its
+        // rows copied from the own instance's and its fields' types resolved from the definition with the parameters
+        // bound, their reports hidden as an instance's are (R3), then its defaults; `asked` the type or the call that
+        // asked, where R12's limits are reported. False, the type in error, past them, for a generic in error, or when
+        // the allocator refused.
+        bool _type_instance(_checker_t *checker, source::range_t asked, symbol_t generic, core::view_t<const type_t> arguments, type_t *type);
+        // A type instance laid out, E9918 and E9915 where it was asked for, once containment has laid out the records
+        // (AQ468); before, containment lays out every instance made so far.
+        void _lay_out_instance(_checker_t *checker, symbol_t instance);
+        // A member's key in `members`: its type's symbol and its name.
+        uint64_t _member_key(symbol_t type, core::name_t name);
+        // A generic enum's instance's type, named for its arguments (03 R8). False when the allocator refused.
+        bool _intern_enumeration_instance(_checker_t *checker, symbol_t instance, type_t underlying, core::view_t<const type_t> arguments, type_t *type);
+        // A generic struct's or enum's instance written as a type, `stack[int]` (14, 03 R8): E1405 at `range`, the name
+        // with its arguments, for a wrong number of them; each argument resolved and held to its parameter's
+        // constraints (E1403 at it); the instance's type, or the error type.
+        type_t _instance_type(_checker_t *checker, const _context_t &context, symbol_t generic, uint32_t bracket, source::range_t range);
+        // Whether a type argument meets one type parameter's constraints (14, R6), E1403 at `range` where it does not.
+        bool _meets_constraints(_checker_t *checker, const _context_t &context, type_t argument, symbol_t parameter, source::range_t range);
+        // A generic type's own instance, at its own parameters (R8), made at collection; 0 when the allocator refused.
+        symbol_t _own_instance_of(_checker_t *checker, symbol_t generic);
+        // The method a call on a value of `type` reaches through `member` (03 R8): a generic type's method instantiated
+        // at the value's instance's arguments, `asked` the call, an open instance's in its generic's own code, whose
+        // signature names that code's parameters; any other member as it is. 0 past R12's limits, reported.
+        symbol_t _instance_member(_checker_t *checker, type_t type, symbol_t member, source::range_t asked);
+        // A limit a type instance's layout passes (E9915, E9918, 03 R8, AQ453): at the type or the call that asked for
+        // it, its note naming it, once.
+        void _instance_limit(_checker_t *checker, symbol_t instance, diagnostics::code_t code);
+        // A type instance's arguments, `field_count` of its generic's, or none for any other symbol.
+        core::view_t<const type_t> _instance_arguments(const _checker_t *checker, symbol_t instance);
+        // A generic type's type parameters (03 R8): their symbols at collection; their names' and constraints' checks
+        // once every module's names are bound (`_type_parameter_constraints`).
+        bool _type_parameter_symbols(_checker_t *checker, const _context_t &context, symbol_t generic, uint32_t list);
+        void _type_parameter_constraints(_checker_t *checker, const _context_t &context, symbol_t generic, uint32_t list);
         // An instance's name as a diagnostic writes it: its generic's, then its arguments in brackets, `grow[[]int]`.
         bool _append_instance_name(_checker_t *checker, core::string_builder_t *out, symbol_t generic, core::view_t<const type_t> arguments);
         // A limit of the language passed (E9903, E9915, E9918): at `range`, `argument` the report's. While an instance

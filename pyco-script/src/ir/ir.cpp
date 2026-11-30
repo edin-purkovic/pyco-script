@@ -10,8 +10,10 @@ namespace pyco_script
     {
         // ---- types --------------------------------------------------------------------------------------------------
 
-        static const char *const TYPE_NAMES[TYPE_COUNT] = {"none", "bool", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "float32", "float64"};
-        static const uint32_t BIT_WIDTHS[TYPE_COUNT] = {0, 8, 8, 16, 32, 64, 8, 16, 32, 64, 32, 64};
+        static const char *const TYPE_NAMES[] = {"none", "bool", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "float32", "float64"};
+        static_assert(PYCO_SCRIPT_COUNT_OF(TYPE_NAMES) == TYPE_COUNT, "a name for each type (AQ470's class)");
+        static const uint32_t BIT_WIDTHS[] = {0, 8, 8, 16, 32, 64, 8, 16, 32, 64, 32, 64};
+        static_assert(PYCO_SCRIPT_COUNT_OF(BIT_WIDTHS) == TYPE_COUNT, "a width for each type (AQ470's class)");
 
         bool is_scalar(type_t type)
         {
@@ -74,6 +76,7 @@ namespace pyco_script
         // ---- traps --------------------------------------------------------------------------------------------------
 
         static const char *const TRAP_NAMES[] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped", "index_out_of_bounds", "string_boundary", "array_empty", "empty_separator", "invalid_step", "negative_count", "empty_interface"};
+        static_assert(PYCO_SCRIPT_COUNT_OF(TRAP_NAMES) == static_cast<uint32_t>(trap_t::empty_interface) + 1, "a name for each trap (AQ470's class)");
 
         core::string_view_t trap_name(trap_t trap)
         {

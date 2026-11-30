@@ -682,13 +682,15 @@ struct _unsupported_t
 
 // Each construct beyond M3's subset at the module level, ended with its feature at its place (R5).
 static const _unsupported_t UNSUPPORTED[] = {
-    {"pair[T] :: struct { first T }", "generics", "pair[T] :: struct { first T }"},
+    {"pending :: async[int]", "coroutines", "async[int]"},
     {"point :: struct { x int }\n\npoint.wait :: async function() {\n}", "coroutines", "point.wait :: async function() {\n}"},
-    {"pair :: struct { x int }\n\npair[T].swap :: function() {\n}", "generics", "[T]"},
     {"wait :: async function() {\n}", "coroutines", "wait :: async function() {\n}"},
     {"@inline\narea :: function() {\n}", "annotations", "@inline"},
     {"X :: helper()\nhelper :: function() int {\n    return 1\n}", "compile_time_calls", "helper()"},
-    {"X :: bit_cast(1.0)", "generics", "bit_cast(1.0)"},
+    // A generic's call with its type arguments written is a call (14, 18), before the signatures are made (a constant a
+    // type needs) and after.
+    {"empty :: function[T]() ?T {\n    return none\n}\n\nN :: if empty[int]() == none then 1 else 2", "compile_time_calls", "empty[int]()"},
+    {"holder :: struct { cells [N]int }\n\nempty :: function[T]() ?T {\n    return none\n}\n\nN :: if empty[int]() == none then 1 else 2", "compile_time_calls", "empty[int]()"},
 };
 
 void unsupported_names_the_first_feature_met(test::context_t *context)
@@ -727,21 +729,22 @@ void unsupported_compilations_report_what_they_check(test::context_t *context)
         const char *listing;
     };
     const order_t ORDERS[] = {
-        // Collection meets the generic struct before any constant's expression is checked, but the call stands first.
-        {"X :: helper()\nhelper :: function() int {\n    return 1\n}\npair[T] :: struct { first T }", "compile_time_calls", ""},
-        {"pair[T] :: struct { first T }\nmax_health :: 100", "generics", "E0206 2 `max_health`\n"},
-        {"X :: [\"a\": 1]\nY :: X + 1\nZ :: int8(100) * int8(2)\npair[T] :: struct { first T }", "generics", "E0302 2 `X + 1`\nE0308 3 `int8(100) * int8(2)`\n"},
-        // A use of an unsupported definition is quiet.
-        {"pair[T] :: struct { first T }\narea :: function(at pair) {\n}\nORIGIN :: pair.area", "generics", ""},
+        // The task type's alias is resolved before any constant's expression is checked, but the call stands first.
+        // (A task type stands in for every construct still beyond the subset since 006/03 made generics whole, R14.)
+        {"X :: helper()\nhelper :: function() int {\n    return 1\n}\npending :: async[int]", "compile_time_calls", ""},
+        {"pending :: async[int]\nmax_health :: 100", "coroutines", "E0206 2 `max_health`\n"},
+        {"X :: [\"a\": 1]\nY :: X + 1\nZ :: int8(100) * int8(2)\npending :: async[int]", "coroutines", "E0302 2 `X + 1`\nE0308 3 `int8(100) * int8(2)`\n"},
+        // A use of an alias of an unsupported type is quiet.
+        {"pending :: async[int]\narea :: function(at pending) {\n}\nORIGIN :: pending", "coroutines", "E0207 4 `ORIGIN`\n"},
         // A definition's name is checked by what it defines, supported or not.
-        {"Pair[T] :: struct { first T }", "generics", "E0207 1 `Pair`\n"},
+        {"Pending :: async[int]", "coroutines", "E0207 1 `Pending`\n"},
         // `NAME :: type` is an alias (02), named as a type is. Aliases of aliases and their cycles, which stage 02-2
         // builds, are type_definition_tests.cpp's.
-        {"pair[T] :: struct { first T }\nORIGIN :: pair", "generics", "E0207 2 `ORIGIN`\n"},
-        {"X :: [\"a\": 1] + [\"b\": 2]\npair[T] :: struct { first T }", "generics", "E0302 1 `[\"a\": 1] + [\"b\": 2]`\n"},
+        {"pending :: async[int]\nORIGIN :: pending", "coroutines", "E0207 2 `ORIGIN`\n"},
+        {"X :: [\"a\": 1] + [\"b\": 2]\npending :: async[int]", "coroutines", "E0302 1 `[\"a\": 1] + [\"b\": 2]`\n"},
         // An unused untyped float takes no default type where a construct was skipped, since a use may stand unseen
         // there: a missed diagnostic is allowed, a false one is not (05 R6, C4; S18).
-        {"UNUSED :: 1e40\npair[T] :: struct { first T }", "generics", ""},
+        {"UNUSED :: 1e40\npending :: async[int]", "coroutines", ""},
     };
     uint32_t rows = 0;
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(ORDERS); index++)

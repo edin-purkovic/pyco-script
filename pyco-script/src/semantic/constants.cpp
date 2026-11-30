@@ -140,6 +140,27 @@ namespace pyco_script
         // its cases; any other default needs none (an optional's `none`, an array's empty one).
         static symbol_t _named_definition(_checker_t *checker, const _context_t &context, uint32_t type_node);
 
+        // A dependency on a type's default by the type, once resolved (03 R8): a field's whose type names a generic
+        // type's instance, or a parameter an instance binds, has a default its syntax can't name. Through fixed arrays
+        // and distinct types to a struct's every field, or an enum by its cases, as by the syntax below.
+        static void _depend_on_default_of(_checker_t *checker, type_t type)
+        {
+            const type_table_t *types = &checker->model->types;
+            type_t held = representation(types, type);
+            while (is_fixed(types, held))
+            {
+                held = representation(types, fixed_element(types, held));
+            }
+            if (is_structure(types, held))
+            {
+                _depend_on_fields(checker, _structure_of(checker, held));
+            }
+            else if (is_enumeration(types, held))
+            {
+                _depend(checker, {enumeration_symbol(types, held)});
+            }
+        }
+
         static void _depend_on_type_default(_checker_t *checker, const _context_t &context, uint32_t type_node)
         {
             // Through fixed arrays and the aliases and distinct types it names, each alias once (an alias cycle,
@@ -469,6 +490,10 @@ namespace pyco_script
                 if (value != 0)
                 {
                     _gather(checker, context, value);
+                }
+                else if (!quiet && _node_declared(checker, {constant._value | _TYPE_NODE}).state == _resolution_state_t::resolved)
+                {
+                    _depend_on_default_of(checker, row.type); // its type resolved, by its type (03 R8)
                 }
                 else if (!quiet)
                 {
@@ -1158,8 +1183,9 @@ namespace pyco_script
             symbol_row_t &resolved = _row(checker, field);
             resolved.value = value;
             // A field whose type has no default (R10, AQ428) has none and is no error: a literal gives it, and `T{}`
-            // and a literal leaving it out are E0615.
-            bool lacking = node == 0 && value._value == 0 && _lacks_default(checker, row.type);
+            // and a literal leaving it out are E0615. Nor has one whose type mentions a type parameter, in its
+            // generic's own code: its default is its instance's type's, if any (plans/006-abstraction 03 R3, R7).
+            bool lacking = node == 0 && value._value == 0 && (mentions_parameter(&checker->model->types, row.type) || _lacks_default(checker, row.type));
             _row(checker, field).flags |= value._value == 0 && !lacking ? SYMBOL_ERRONEOUS : 0u;
         }
 

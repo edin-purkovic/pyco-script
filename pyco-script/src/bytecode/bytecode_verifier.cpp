@@ -3101,7 +3101,7 @@ namespace pyco_script
         // rises with its operands, as a dataflow needs.
 
         // Each set's up-set: bit s of _ABOVE[t] when set s holds set t.
-        static const uint8_t _ABOVE[TYPE_SET_COUNT] = {
+        static const uint8_t _ABOVE[] = {
             0xFF, // boolean: every set
             0xFA, // uint8: uint8, uint16, int16, uint32, int32 and all
             0xD4, // int8: int8, int16, int32 and all
@@ -3111,10 +3111,13 @@ namespace pyco_script
             0xC0, // int32: int32 and all
             0x80, // all
         };
+        static_assert(PYCO_SCRIPT_COUNT_OF(_ABOVE) == TYPE_SET_COUNT, "an up-set for each type set (AQ470's class)");
 
         // Each type's set, in type_t's order, and each set's one type whose canonical bits it is.
-        static const type_set_t _TYPE_SETS[TYPE_COUNT] = {type_set_t::boolean, type_set_t::int8, type_set_t::int16, type_set_t::int32, type_set_t::all, type_set_t::uint8, type_set_t::uint16, type_set_t::uint32, type_set_t::all, type_set_t::uint32, type_set_t::all};
-        static const type_t _SET_TYPES[TYPE_SET_COUNT] = {type_t::boolean, type_t::uint8, type_t::int8, type_t::uint16, type_t::int16, type_t::uint32, type_t::int32, type_t::int64};
+        static const type_set_t _TYPE_SETS[] = {type_set_t::boolean, type_set_t::int8, type_set_t::int16, type_set_t::int32, type_set_t::all, type_set_t::uint8, type_set_t::uint16, type_set_t::uint32, type_set_t::all, type_set_t::uint32, type_set_t::all};
+        static_assert(PYCO_SCRIPT_COUNT_OF(_TYPE_SETS) == TYPE_COUNT, "a set for each type (AQ470's class)");
+        static const type_t _SET_TYPES[] = {type_t::boolean, type_t::uint8, type_t::int8, type_t::uint16, type_t::int16, type_t::uint32, type_t::int32, type_t::int64};
+        static_assert(PYCO_SCRIPT_COUNT_OF(_SET_TYPES) == TYPE_SET_COUNT, "a type for each type set (AQ470's class)");
 
         static uint32_t _bit(type_set_t set)
         {

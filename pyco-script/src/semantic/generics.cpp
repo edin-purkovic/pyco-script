@@ -17,7 +17,8 @@ namespace pyco_script
         using code_t = diagnostics::code_t;
 
         // The built-in constraints by their bits' order, as 14 writes them.
-        static const char *const _CONSTRAINT_NAMES[CONSTRAINT_COUNT] = {"comparable", "ordered", "numeric", "integer", "hashable", "defaulted", "printable"};
+        static const char *const _CONSTRAINT_NAMES[] = {"comparable", "ordered", "numeric", "integer", "hashable", "defaulted", "printable"};
+        static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRAINT_NAMES) == CONSTRAINT_COUNT, "a name for each constraint (AQ470's class)");
 
         core::string_view_t constraint_name(uint32_t bit)
         {
@@ -156,6 +157,18 @@ namespace pyco_script
 
         // ---- substitution and matching (03 R3, R5) ------------------------------------------------------------------
 
+        // A view's types appended to `out`, which owns them: an instance's arguments copied before anything makes
+        // another instance, which moves the run they are in.
+        static bool _copied(core::array_t<type_t> *out, core::view_t<const type_t> view)
+        {
+            bool kept = true;
+            for (uint32_t index = 0; index < view.count && kept; index++)
+            {
+                kept = core::push(out, view.data[index]);
+            }
+            return kept;
+        }
+
         // The place of a generic's type parameter `type` among its parameters, or UINT32_MAX for any other type.
         static uint32_t _parameter_place(const _checker_t *checker, symbol_t generic, type_t type)
         {
@@ -229,6 +242,31 @@ namespace pyco_script
                 core::destroy(&modes);
                 return kept;
             }
+            case type_kind_t::structure:
+            case type_kind_t::enumeration:
+            {
+                // A generic type's instance (R8): its arguments substituted, then the instance at them.
+                // Its arguments copied first: an instance a substitution makes moves the run they are in.
+                symbol_t instance = {kind_of(types, type) == type_kind_t::structure ? structure_symbol(types, type) : enumeration_symbol(types, type)};
+                core::array_t<type_t> each = {.allocator = checker->allocator};
+                bool kept = _copied(&each, _instance_arguments(checker, instance));
+                for (uint32_t index = 0; index < each.count && kept; index++)
+                {
+                    kept = _substitute(checker, generic, bound, each.data[index], &first);
+                    each.data[index] = first;
+                }
+                if (!kept)
+                {
+                    core::destroy(&each);
+                    return false;
+                }
+                if (!_type_instance(checker, checker->substituting_at, _row(checker, instance).target, {.data = each.data, .count = each.count}, out))
+                {
+                    *out = TYPE_ERROR; // past R12's limits, reported, or a generic in error
+                }
+                core::destroy(&each);
+                return !checker->refused;
+            }
             default:
                 return true; // a parameter of another generic's, which this one's arguments do not bind
             }
@@ -283,6 +321,26 @@ namespace pyco_script
             case type_kind_t::map:
                 first = _match(checker, generic, map_key(types, pattern), map_key(types, actual), bound, count, place);
                 return first == _matched_t::disagrees ? first : (second = _match(checker, generic, map_value(types, pattern), map_value(types, actual), bound, count, first == _matched_t::bound ? &ignored : place)) == _matched_t::matched ? first : second;
+            case type_kind_t::structure:
+            case type_kind_t::enumeration:
+            {
+                // Two instances of one generic type (R8): their arguments, each against its own.
+                symbol_t wanted = {kind == type_kind_t::structure ? structure_symbol(types, pattern) : enumeration_symbol(types, pattern)};
+                symbol_t given = {kind == type_kind_t::structure ? structure_symbol(types, actual) : enumeration_symbol(types, actual)};
+                core::view_t<const type_t> patterns = _instance_arguments(checker, wanted);
+                core::view_t<const type_t> actuals = _instance_arguments(checker, given);
+                if (patterns.count == 0 || patterns.count != actuals.count || _row(checker, wanted).target._value != _row(checker, given).target._value)
+                {
+                    return _matched_t::matched;
+                }
+                _matched_t made = _matched_t::matched;
+                for (uint32_t index = 0; index < patterns.count && made != _matched_t::disagrees; index++)
+                {
+                    _matched_t one = _match(checker, generic, patterns.data[index], actuals.data[index], bound, count, made == _matched_t::bound ? &ignored : place);
+                    made = one == _matched_t::matched ? made : one;
+                }
+                return made;
+            }
             case type_kind_t::signature:
             {
                 if (parameter_count(types, pattern) != parameter_count(types, actual))
@@ -374,12 +432,13 @@ namespace pyco_script
             return generic;
         }
 
-        bool _instance_of(_checker_t *checker, source::range_t asked, symbol_t generic, core::view_t<const type_t> arguments, symbol_t *instance)
+        // The instance the program has of `generic` at `arguments`, its place in `instances` plus 1, or 0; `*last` the
+        // last instance of its hash, which a new one's record chains to.
+        static uint32_t _instance_found(_checker_t *checker, symbol_t generic, core::view_t<const type_t> arguments, uint64_t hash, uint32_t *last)
         {
-            *instance = {0};
-            uint64_t hash = _instance_hash(generic, arguments);
-            const uint32_t *last = core::find(&checker->instance_by_hash, hash);
-            for (uint32_t candidate = last ? *last : 0; candidate != 0; candidate = checker->instance_same_hash.data[candidate - 1])
+            const uint32_t *found = core::find(&checker->instance_by_hash, hash);
+            *last = found ? *found : 0;
+            for (uint32_t candidate = *last; candidate != 0; candidate = checker->instance_same_hash.data[candidate - 1])
             {
                 const _instance_t &made = checker->instances.data[candidate - 1];
                 bool equal = made.generic._value == generic._value;
@@ -389,16 +448,23 @@ namespace pyco_script
                 }
                 if (equal)
                 {
-                    *instance = made.function;
-                    _use(checker, made.function);
-                    return true;
+                    return candidate;
                 }
             }
+            return 0;
+        }
+
+        // R12's two limits for a new instance asked for at `asked`: false past either, reported; else its charge taken,
+        // `*depth` its depth and `*origin` the use its chain began at.
+        static bool _instance_admitted(_checker_t *checker, source::range_t asked, symbol_t generic, core::view_t<const type_t> arguments, uint32_t *depth_out, source::range_t *origin_out)
+        {
             // The two limits (R12), each reported to the user's own list at the call or type that asked, whether that
             // is in an instance's body or not: an instance first asked for by an instance is one deeper than it.
             diagnostics::list_t *list = checker->reported ? checker->reported : checker->diagnostics;
             uint32_t depth = checker->instance_depth + 1;
             source::range_t origin = checker->instance_depth == 0 ? asked : checker->instance_origin;
+            *depth_out = depth;
+            *origin_out = origin;
             if (depth > INSTANCE_DEPTH_MAXIMUM)
             {
                 // Its note the instance and how deep, and its label the use the chain began at (R12, AQ451).
@@ -446,21 +512,12 @@ namespace pyco_script
                 return false;
             }
             checker->instance_bytes += charge;
-            const symbol_row_t &row = _row(checker, generic);
-            type_t signature = TYPE_ERROR;
-            if (!_substitute(checker, generic, arguments, row.type, &signature))
-            {
-                _refused(checker);
-                return false;
-            }
-            uint32_t table = checker->model->files.count + checker->instances.count;
-            symbol_t made = _add_symbol(checker, {.kind = symbol_kind_t::function, .name = row.name, .module = row.module, .file = row.file, .node = row.node, .name_node = row.name_node, .type = signature,
-                                                  .flags = (row.flags & ~SYMBOL_GENERIC) | SYMBOL_INSTANCE, .target = generic, .first_field = table});
-            if (made._value == 0)
-            {
-                return false;
-            }
-            core::at(&checker->declared, made._value).state = _resolution_state_t::resolved;
+            return true;
+        }
+
+        // A new instance's record: its arguments, its place, its hash's chain (03 R3).
+        static bool _instance_recorded(_checker_t *checker, symbol_t generic, symbol_t made, core::view_t<const type_t> arguments, uint32_t depth, source::range_t asked, source::range_t origin, uint64_t hash, uint32_t last)
+        {
             uint32_t first = checker->instance_arguments.count;
             bool kept = true;
             for (uint32_t index = 0; index < arguments.count && kept; index++)
@@ -468,20 +525,464 @@ namespace pyco_script
                 kept = core::push(&checker->instance_arguments, arguments.data[index]);
             }
             kept = kept && core::push(&checker->instances, _instance_t{.generic = generic, .function = made, .first_argument = first, .depth = depth, .asked = asked, .origin = origin}) &&
-                   core::push(&checker->instance_same_hash, last ? *last : 0u) && core::insert(&checker->instance_by_hash, hash, checker->instances.count);
+                   core::push(&checker->instance_same_hash, last) && core::insert(&checker->instance_by_hash, hash, checker->instances.count);
             if (!kept)
+            {
+                _refused(checker);
+            }
+            return kept;
+        }
+
+        bool _instance_of(_checker_t *checker, source::range_t asked, symbol_t generic, core::view_t<const type_t> arguments, symbol_t *instance)
+        {
+            *instance = {0};
+            uint64_t hash = _instance_hash(generic, arguments);
+            uint32_t last = 0;
+            uint32_t found = _instance_found(checker, generic, arguments, hash, &last);
+            if (found != 0)
+            {
+                *instance = checker->instances.data[found - 1].function;
+                _use(checker, *instance);
+                return true;
+            }
+            uint32_t depth = 0;
+            source::range_t origin = {};
+            if (!_instance_admitted(checker, asked, generic, arguments, &depth, &origin))
+            {
+                return false;
+            }
+            const symbol_row_t row = _row(checker, generic);
+            type_t signature = TYPE_ERROR;
+            source::range_t substituting_at = checker->substituting_at;
+            checker->substituting_at = asked;
+            bool substituted = _substitute(checker, generic, arguments, row.type, &signature);
+            checker->substituting_at = substituting_at;
+            if (!substituted)
             {
                 _refused(checker);
                 return false;
             }
+            // A generic type's method's instance (R8) is a method, its receiver right after it, of the instance's type.
+            bool method = row.kind == symbol_kind_t::method;
+            const symbol_row_t receiver = method ? _row(checker, {generic._value + 1}) : symbol_row_t{};
+            uint32_t table = checker->model->files.count + checker->instances.count;
+            symbol_t made = _add_symbol(checker, {.kind = method ? symbol_kind_t::method : symbol_kind_t::function, .name = row.name, .module = row.module, .file = row.file, .node = row.node, .name_node = row.name_node,
+                                                  .type = signature, .flags = (row.flags & ~SYMBOL_GENERIC) | SYMBOL_INSTANCE, .target = generic, .first_field = table});
+            if (made._value == 0)
+            {
+                return false;
+            }
+            if (method)
+            {
+                type_t held = TYPE_ERROR;
+                checker->substituting_at = asked;
+                substituted = _substitute(checker, generic, arguments, receiver.type, &held);
+                checker->substituting_at = substituting_at;
+                symbol_t made_receiver = substituted ? _add_symbol(checker, {.kind = symbol_kind_t::parameter, .name = receiver.name, .module = receiver.module, .file = receiver.file, .node = receiver.node,
+                                                                            .name_node = receiver.name_node, .type = held, .flags = SYMBOL_RECEIVER, .mode = receiver.mode})
+                                                 : symbol_t{0};
+                if (made_receiver._value == 0)
+                {
+                    _refused(checker);
+                    return false;
+                }
+            }
+            core::at(&checker->declared, made._value).state = _resolution_state_t::resolved;
+            if (!_instance_recorded(checker, generic, made, arguments, depth, asked, origin, hash, last))
+            {
+                return false;
+            }
+            _use(checker, generic); // a generic type's method is used where its instance is (W0203)
             *instance = made;
             _use(checker, made);
             return true;
         }
 
+        // ---- generic types' instances (03 R8)
+        // ----------------------------------------------------------------------------------------
+
+        // A type instance's name, `stack[int]`, each argument as a program writes it, `geometry.point` for another
+        // module's type (17), interned, so its row, the table and a text form name it alike.
+        static bool _instance_type_name(_checker_t *checker, symbol_t generic, core::view_t<const type_t> arguments, core::name_t *name)
+        {
+            core::string_builder_t written = {.bytes = {.allocator = checker->allocator}};
+            bool kept = core::append(&written, core::text_of(checker->interner, _row(checker, generic).name)) && core::append(&written, core::text("["));
+            for (uint32_t index = 0; index < arguments.count && kept; index++)
+            {
+                kept = (index == 0 || core::append(&written, core::text(", "))) && append_written_type(&written, checker->model, checker->program, arguments.data[index]);
+            }
+            kept = kept && core::append(&written, core::text("]")) && core::intern(checker->interner, core::view(&written), name);
+            core::destroy(&written.bytes);
+            return kept;
+        }
+
+        bool _intern_enumeration_instance(_checker_t *checker, symbol_t instance, type_t underlying, core::view_t<const type_t> arguments, type_t *type)
+        {
+            return intern_enumeration_instance(&checker->model->types, instance._value, underlying, arguments, core::text_of(checker->interner, _row(checker, instance).name), type);
+        }
+
+        core::view_t<const type_t> _instance_arguments(const _checker_t *checker, symbol_t instance)
+        {
+            const uint32_t *place = core::find(&checker->instance_places, instance._value);
+            if (place == nullptr)
+            {
+                return {};
+            }
+            const _instance_t &made = checker->instances.data[*place - 1];
+            return {.data = checker->instance_arguments.data + made.first_argument, .count = core::at(&checker->model->symbols, made.generic._value).field_count};
+        }
+
+        // A type instance's row, interned at once for a struct, an enum's when its underlying type is
+        // (`_enumeration_type`).
+        static bool _type_instance_row(_checker_t *checker, symbol_t generic, symbol_kind_t kind, core::view_t<const type_t> arguments, symbol_t *made)
+        {
+            const symbol_row_t row = _row(checker, generic);
+            core::name_t name = {0};
+            if (!_instance_type_name(checker, generic, arguments, &name))
+            {
+                _refused(checker);
+                return false;
+            }
+            *made = _add_symbol(checker, {.kind = kind, .name = name, .module = row.module, .file = row.file, .node = row.node, .name_node = row.name_node, .type = TYPE_ERROR,
+                                          .flags = SYMBOL_TYPE | SYMBOL_INSTANCE | (row.flags & SYMBOL_EXPORTED), .target = generic});
+            if (made->_value == 0)
+            {
+                return false;
+            }
+            if (kind != symbol_kind_t::structure)
+            {
+                return true;
+            }
+            type_t type = TYPE_ERROR;
+            if (!intern_structure_instance(&checker->model->types, made->_value, arguments, core::text_of(checker->interner, name), &type))
+            {
+                _refused(checker);
+                return false;
+            }
+            _row(checker, *made).type = type;
+            return true;
+        }
+
+        bool _own_instance(_checker_t *checker, symbol_t generic, core::view_t<const type_t> parameters, symbol_t *instance)
+        {
+            const _context_t context = _context(checker, _row(checker, generic).file);
+            bool structure = _kind(context, _row(checker, generic).node) == syntax::node_kind_t::struct_definition;
+            uint64_t hash = _instance_hash(generic, parameters);
+            uint32_t last = 0;
+            PYCO_SCRIPT_ASSERT(_instance_found(checker, generic, parameters, hash, &last) == 0, "one own instance a generic type");
+            return _type_instance_row(checker, generic, structure ? symbol_kind_t::structure : symbol_kind_t::enumeration, parameters, instance) &&
+                   _instance_recorded(checker, generic, *instance, parameters, 0, {}, {}, hash, last) && core::insert(&checker->instance_places, instance->_value, checker->instances.count);
+        }
+
+        symbol_t _own_instance_of(_checker_t *checker, symbol_t generic)
+        {
+            const symbol_row_t &row = _row(checker, generic);
+            core::array_t<type_t> own = {.allocator = checker->allocator};
+            bool kept = true;
+            for (uint32_t index = 0; index < row.field_count && kept; index++)
+            {
+                kept = core::push(&own, core::at(&checker->model->symbols, row.first_field + index).type);
+            }
+            uint32_t last = 0;
+            uint32_t found = kept ? _instance_found(checker, generic, {.data = own.data, .count = own.count}, _instance_hash(generic, {.data = own.data, .count = own.count}), &last) : 0;
+            core::destroy(&own);
+            if (!kept)
+            {
+                _refused(checker);
+            }
+            return found != 0 ? checker->instances.data[found - 1].function : symbol_t{0};
+        }
+
+        // A copy of the own instance's field or case `from` for `owner`, an instance's struct, enum or case: its name,
+        // its place and its being in error, a member of `record` by its name, a payload's field of none (0); its type
+        // and its default resolved later, as the instance's.
+        static symbol_t _copied_field(_checker_t *checker, symbol_t from, symbol_t owner, symbol_t record)
+        {
+            const symbol_row_t row = _row(checker, from);
+            symbol_t made = _add_symbol(checker, {.kind = row.kind, .name = row.name, .module = row.module, .file = row.file, .node = row.node, .name_node = row.name_node, .type = TYPE_ERROR,
+                                                  .flags = row.flags & SYMBOL_ERRONEOUS, .target = owner});
+            if (made._value != 0 && record._value != 0 && !(row.flags & SYMBOL_ERRONEOUS) && !core::insert(&checker->members, _member_key(record, row.name), made))
+            {
+                _refused(checker);
+                return {0};
+            }
+            return made;
+        }
+
+        // What a type instance's types and defaults are resolved in (R3): its generic's parameters bound to its
+        // arguments, its reports hidden (a fault unless a limit's), itself as deep as it was asked for, its fields'
+        // nodes in their file's table; each saved for `_leave_type_instance`.
+        struct _instance_scope_t
+        {
+            symbol_t binding;
+            core::array_t<type_t> bound;
+            diagnostics::list_t *diagnostics;
+            diagnostics::list_t *reported;
+            diagnostics::list_t hidden;
+            uint32_t depth;
+            uint32_t index;
+            source::range_t origin;
+            bool limited;
+            file_model_t *table;
+        };
+
+        static bool _enter_type_instance(_checker_t *checker, uint32_t place, _instance_scope_t *scope)
+        {
+            const _instance_t made = checker->instances.data[place];
+            uint32_t count = _row(checker, made.generic).field_count;
+            *scope = {.binding = checker->binding, .bound = {.allocator = checker->allocator}, .diagnostics = checker->diagnostics, .reported = checker->reported,
+                      .hidden = {.allocator = checker->allocator}, .depth = checker->instance_depth, .index = checker->instance_index, .origin = checker->instance_origin,
+                      .limited = checker->instance_limited, .table = checker->instance_table};
+            bool kept = core::resize(&scope->bound, checker->bound.count);
+            for (uint32_t index = 0; index < checker->bound.count && kept; index++)
+            {
+                scope->bound.data[index] = checker->bound.data[index];
+            }
+            core::clear(&checker->bound);
+            for (uint32_t index = 0; index < count && kept; index++)
+            {
+                kept = core::push(&checker->bound, checker->instance_arguments.data[made.first_argument + index]);
+            }
+            if (!kept)
+            {
+                core::destroy(&scope->bound);
+                _refused(checker);
+                return false;
+            }
+            checker->binding = made.generic;
+            checker->reported = scope->reported ? scope->reported : scope->diagnostics;
+            checker->diagnostics = &scope->hidden;
+            checker->instance_table = nullptr; // its fields' nodes are its generic's definition's, in their file's table
+            checker->instance_depth = made.depth;
+            checker->instance_index = place;
+            checker->instance_origin = made.origin;
+            checker->instance_limited = false;
+            return true;
+        }
+
+        static void _leave_type_instance(_checker_t *checker, _instance_scope_t *scope)
+        {
+            checker->instance_failed = checker->instance_failed || (!checker->instance_limited && diagnostics::has_errors(&scope->hidden));
+            if (diagnostics::out_of_memory(&scope->hidden))
+            {
+                _refused(checker); // a report the hidden list could not keep is the compile's refusal
+            }
+            checker->diagnostics = scope->diagnostics;
+            checker->reported = scope->reported;
+            diagnostics::destroy(&scope->hidden);
+            checker->instance_depth = scope->depth;
+            checker->instance_index = scope->index;
+            checker->instance_origin = scope->origin;
+            checker->instance_limited = scope->limited;
+            checker->instance_table = scope->table;
+            checker->binding = scope->binding;
+            core::clear(&checker->bound);
+            for (uint32_t index = 0; index < scope->bound.count && !checker->refused; index++)
+            {
+                if (!core::push(&checker->bound, scope->bound.data[index]))
+                {
+                    _refused(checker);
+                }
+            }
+            core::destroy(&scope->bound);
+        }
+
+        // An instance's member `made` takes its own instance's `own`'s value as resolved, its being in error with it.
+        // The own one is the definition's, resolved where its reports are the user's (R3): outside every instance's
+        // scope, though this instance was asked for in one.
+        static void _copied_value(_checker_t *checker, symbol_t own, symbol_t made)
+        {
+            diagnostics::list_t *diagnostics = checker->diagnostics;
+            symbol_t binding = checker->binding;
+            file_model_t *table = checker->instance_table;
+            checker->diagnostics = checker->reported ? checker->reported : diagnostics;
+            checker->binding = {0};
+            checker->instance_table = nullptr;
+            _resolve_constant(checker, own);
+            checker->diagnostics = diagnostics;
+            checker->binding = binding;
+            checker->instance_table = table;
+            symbol_row_t &row = _row(checker, made);
+            row.value = _row(checker, own).value;
+            row.flags |= _row(checker, own).flags & SYMBOL_ERRONEOUS;
+            core::at(&checker->declared, made._value).state = _resolution_state_t::resolved;
+        }
+
+        // A type instance's defaults and an enum's cases' values (06, 07, 03 R8), outside its scope. A default written
+        // in the definition, and a case's value, are no parameter's (R3), so they are the own instance's, resolved and
+        // reported there, once: each is copied. A field without one takes its type's default, its type resolved.
+        static void _instance_defaults(_checker_t *checker, symbol_t made)
+        {
+            const symbol_row_t row = _row(checker, made);
+            const symbol_row_t &generic = _row(checker, row.target);
+            symbol_t own = {generic.first_field + generic.field_count};
+            bool enumeration = row.kind == symbol_kind_t::enumeration;
+            uint32_t groups = enumeration ? row.field_count : 1;
+            for (uint32_t group = 0; group < groups && !checker->refused; group++)
+            {
+                const symbol_row_t holder = enumeration ? _row(checker, {made._value + 1 + group}) : row;
+                const symbol_row_t own_holder = enumeration ? _row(checker, {own._value + 1 + group}) : _row(checker, own);
+                uint32_t first = enumeration ? holder.first_field : made._value + 1;
+                uint32_t own_first = enumeration ? own_holder.first_field : own._value + 1;
+                for (uint32_t index = 0; index < holder.field_count && !checker->refused; index++)
+                {
+                    symbol_t field = {first + index};
+                    symbol_t own_field = {own_first + index};
+                    if (_default_node(checker, own_field) != 0)
+                    {
+                        _copied_value(checker, own_field, field);
+                    }
+                    else
+                    {
+                        _resolve_constant(checker, field);
+                    }
+                }
+                if (enumeration && !checker->refused)
+                {
+                    _copied_value(checker, {own._value + 1 + group}, {made._value + 1 + group});
+                }
+            }
+        }
+
+        bool _type_instance(_checker_t *checker, source::range_t asked, symbol_t generic, core::view_t<const type_t> arguments, type_t *type)
+        {
+            *type = TYPE_ERROR;
+            if (_row(checker, generic).flags & SYMBOL_ERRONEOUS)
+            {
+                return false;
+            }
+            uint64_t hash = _instance_hash(generic, arguments);
+            uint32_t last = 0;
+            uint32_t found = _instance_found(checker, generic, arguments, hash, &last);
+            if (found != 0)
+            {
+                symbol_t instance = checker->instances.data[found - 1].function;
+                *type = _row(checker, instance).kind == symbol_kind_t::enumeration ? _enumeration_type(checker, instance) : _row(checker, instance).type;
+                return !same(*type, TYPE_ERROR);
+            }
+            symbol_t own = _own_instance_of(checker, generic);
+            if (own._value == 0)
+            {
+                return false;
+            }
+            uint32_t depth = 0;
+            source::range_t origin = {};
+            if (!_instance_admitted(checker, asked, generic, arguments, &depth, &origin))
+            {
+                // A type that asks for itself at an ever larger type can have no instance at all: its generic is in
+                // error from here, so every later use of it is quiet (R12's E9923 reported once).
+                _row(checker, generic).flags |= checker->instance_depth + 1 > INSTANCE_DEPTH_MAXIMUM ? SYMBOL_ERRONEOUS : 0u;
+                return false;
+            }
+            const symbol_row_t own_row = _row(checker, own);
+            symbol_t made = {0};
+            if (!_type_instance_row(checker, generic, own_row.kind, arguments, &made))
+            {
+                return false;
+            }
+            // Its fields, or its cases and then their payloads' fields, right after it as the own instance's are.
+            uint32_t members = own_row.field_count;
+            for (uint32_t index = 0; index < members && !checker->refused; index++)
+            {
+                PYCO_SCRIPT_UNUSED(_copied_field(checker, {own._value + 1 + index}, made, made));
+            }
+            _row(checker, made).field_count = members;
+            if (own_row.kind == symbol_kind_t::enumeration)
+            {
+                _row(checker, made).first_field = checker->model->symbols.count;
+                for (uint32_t index = 0; index < members && !checker->refused; index++)
+                {
+                    const symbol_row_t from = _row(checker, {own._value + 1 + index});
+                    uint32_t first = checker->model->symbols.count;
+                    for (uint32_t field = from.first_field; field < from.first_field + from.field_count && !checker->refused; field++)
+                    {
+                        PYCO_SCRIPT_UNUSED(_copied_field(checker, {field}, {made._value + 1 + index}, {0}));
+                    }
+                    symbol_row_t &copied = _row(checker, {made._value + 1 + index});
+                    copied.first_field = first;
+                    copied.field_count = from.field_count;
+                }
+            }
+            if (checker->refused || !_instance_recorded(checker, generic, made, arguments, depth, asked, origin, hash, last) || !core::insert(&checker->instance_places, made._value, checker->instances.count))
+            {
+                _refused(checker);
+                return false;
+            }
+            // Its types, its fields', from the definition with the parameters bound, as an instance's check is (R3);
+            // then its defaults, the definition's and its types'.
+            _instance_scope_t scope = {};
+            if (!_enter_type_instance(checker, checker->instances.count - 1, &scope))
+            {
+                return false;
+            }
+            type_t made_type = own_row.kind == symbol_kind_t::enumeration ? _enumeration_type(checker, made) : _row(checker, made).type;
+            uint32_t first = own_row.kind == symbol_kind_t::enumeration ? _row(checker, made).first_field : made._value + 1;
+            uint32_t end = checker->model->symbols.count;
+            for (uint32_t field = first; field < end && !checker->refused; field++)
+            {
+                if (_row(checker, {field}).kind == symbol_kind_t::field && _row(checker, {field}).target._value != 0)
+                {
+                    PYCO_SCRIPT_UNUSED(_field_type_walked(checker, {field}));
+                }
+            }
+            _leave_type_instance(checker, &scope);
+            _instance_defaults(checker, made);
+            _lay_out_instance(checker, made);
+            *type = made_type;
+            return !same(made_type, TYPE_ERROR);
+        }
+
+        symbol_t _instance_member(_checker_t *checker, type_t type, symbol_t member, source::range_t asked)
+        {
+            const type_table_t *types = &checker->model->types;
+            if (member._value == 0 || _row(checker, member).kind != symbol_kind_t::method || !(_row(checker, member).flags & SYMBOL_GENERIC))
+            {
+                return member;
+            }
+            symbol_t record = is_enumeration(types, type) ? symbol_t{enumeration_symbol(types, type)} : is_structure(types, type) ? symbol_t{structure_symbol(types, type)} : symbol_t{0};
+            core::view_t<const type_t> arguments = record._value != 0 ? _instance_arguments(checker, record) : core::view_t<const type_t>{};
+            if (arguments.count == 0)
+            {
+                return member;
+            }
+            // Copied: the instance's record moves the run they are in.
+            core::array_t<type_t> held = {.allocator = checker->allocator};
+            symbol_t instance = {0};
+            bool copied = _copied(&held, arguments);
+            if (!copied)
+            {
+                _refused(checker);
+            }
+            bool made = copied && _instance_of(checker, asked, member, {.data = held.data, .count = held.count}, &instance);
+            core::destroy(&held);
+            return made ? instance : symbol_t{0};
+        }
+
+        void _instance_limit(_checker_t *checker, symbol_t instance, code_t code)
+        {
+            const uint32_t *place = core::find(&checker->instance_places, instance._value);
+            if (place == nullptr)
+            {
+                return;
+            }
+            const _instance_t &made = checker->instances.data[*place - 1];
+            diagnostics::list_t *list = checker->reported ? checker->reported : checker->diagnostics;
+            diagnostics::report(list, code, made.asked);
+            core::string_builder_t *note = _scratch(checker);
+            bool written = core::append(note, core::text("the instance `")) && append_type_name(note, &checker->model->types, _row(checker, instance).type) &&
+                           core::append(note, core::text(code == code_t::e9918 ? "` nests more than 64 deep" : "` reaches 2^31 bytes"));
+            if (!written)
+            {
+                _refused(checker);
+                return;
+            }
+            diagnostics::note(list, core::view(note));
+            checker->instance_limited = checker->reported != nullptr || checker->instance_limited;
+        }
+
         void _limit_passed(_checker_t *checker, code_t code, source::range_t range, core::string_view_t argument, core::string_view_t what)
         {
-            if (checker->instance_table == nullptr)
+            if (checker->reported == nullptr)
             {
                 PYCO_SCRIPT_UNUSED(argument.length > 0 ? diagnostics::report(checker->diagnostics, code, range, argument) : diagnostics::report(checker->diagnostics, code, range));
                 return;

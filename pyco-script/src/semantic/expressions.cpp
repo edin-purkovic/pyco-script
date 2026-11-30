@@ -367,6 +367,9 @@ namespace pyco_script
                 const symbol_row_t &wanted = _row(checker, {member});
                 symbol_t method = _type_member(checker, given, wanted.name);
                 method = method._value != 0 && _row(checker, method).kind == symbol_kind_t::method ? method : symbol_t{0};
+                // A generic type's instance is satisfied by its methods' instances at its arguments, whose signatures
+                // name them (14, plans/006-abstraction 03 R8, AQ467).
+                method = _instance_member(checker, given, method, range);
                 if ((wanted.flags & SYMBOL_ERRONEOUS) || (method._value != 0 && (_row(checker, method).flags & SYMBOL_ERRONEOUS)))
                 {
                     continue;
@@ -548,7 +551,12 @@ namespace pyco_script
                 *operand = ERROR_OPERAND;
                 return _converted_t::failed;
             }
-            _record_conversion(checker, context, node, *operand, target);
+            // A type that names a type parameter is converted in its generic's own code, which is never built: its
+            // pair is its instances' (03 R3), so none is kept for it (AQ467).
+            if (!mentions_parameter(types, operand->type))
+            {
+                _record_conversion(checker, context, node, *operand, target);
+            }
             *operand = {.type = target, .value = {0}};
             // The node's value is the interface value's, never a constant (E1803): the held value's constant, which the
             // node's own check recorded, is the conversion's alone, and `_record` keeps a value it is not given.
@@ -896,11 +904,19 @@ namespace pyco_script
                 diagnostics::report(checker->diagnostics, code_t::e0607, range);
                 diagnostics::note(checker->diagnostics, core::text("a constraint names what a type parameter allows, and is no value"));
                 return ERROR_OPERAND;
+            case symbol_kind_t::generic_type:
+                // A generic type where a value goes (14, plans/006-abstraction 03 R8): no default without its
+                // arguments.
+                diagnostics::report(checker->diagnostics, code_t::e0607, range);
+                return ERROR_OPERAND;
             case symbol_kind_t::unsupported_built_in:
                 _unsupported(checker, row.feature, context.file, range);
                 return ERROR_OPERAND;
             case symbol_kind_t::span_type:
                 diagnostics::report(checker->diagnostics, code_t::e0607, range); // no default value to write: a span is a view
+                return ERROR_OPERAND;
+            case symbol_kind_t::optional_type:
+                diagnostics::report(checker->diagnostics, code_t::e0607, range); // `optional` alone, its value's type unsaid (03 R13)
                 return ERROR_OPERAND;
             case symbol_kind_t::module_name:
                 if (!(row.flags & SYMBOL_ERRONEOUS))
@@ -2784,9 +2800,9 @@ namespace pyco_script
                 {
                     type = _enumeration_type(checker, symbol);
                 }
-                else if (row.kind == symbol_kind_t::span_type)
+                else if (row.kind == symbol_kind_t::span_type || row.kind == symbol_kind_t::generic_type || row.kind == symbol_kind_t::optional_type)
                 {
-                    diagnostics::report(checker->diagnostics, code_t::e1406, range); // `span` alone, its element unsaid
+                    diagnostics::report(checker->diagnostics, code_t::e1406, range); // `span`, `optional` or `stack` alone, its arguments unsaid (14)
                 }
                 else if (row.kind == symbol_kind_t::unsupported_built_in && (row.flags & SYMBOL_TYPE))
                 {
@@ -2858,6 +2874,10 @@ namespace pyco_script
                     {
                         type = _enumeration_type(checker, reached);
                     }
+                    else if (exported.kind == symbol_kind_t::generic_type && !(exported.flags & SYMBOL_ERRONEOUS))
+                    {
+                        type = _instance_type(checker, context, reached, syntax::child_count(context.tree, node) == 3 ? syntax::child(context.tree, node, 2) : 0, range);
+                    }
                     else if (exported.kind == symbol_kind_t::unsupported_definition)
                     {
                         _unsupported(checker, exported.feature, context.file, range);
@@ -2883,17 +2903,41 @@ namespace pyco_script
                 {
                     _module_used(checker, context, operand); // `shapes[int]`, or `shapes?.circle`
                 }
+                else if (row.kind == symbol_kind_t::generic_type && syntax::child_count(context.tree, node) == 2)
+                {
+                    _record_symbol(context, operand, symbol);
+                    _use(checker, symbol);
+                    type = _instance_type(checker, context, symbol, syntax::child(context.tree, node, 1), range);
+                }
                 else if (row.kind == symbol_kind_t::span_type)
                 {
                     type = _span_type(checker, context, node, span_parameter);
+                }
+                else if (row.kind == symbol_kind_t::optional_type)
+                {
+                    // `optional[T]`, `?T` written out (08, plans/006-abstraction 03 R13): one type argument, E1405 at
+                    // the name with its arguments otherwise.
+                    uint32_t bracket = syntax::child_count(context.tree, node) == 2 ? syntax::child(context.tree, node, 1) : 0;
+                    if (bracket == 0 || _kind(context, bracket) != syntax::node_kind_t::bracket || syntax::child_count(context.tree, bracket) != 1)
+                    {
+                        diagnostics::report(checker->diagnostics, code_t::e1405, range);
+                    }
+                    else
+                    {
+                        _record_symbol(context, operand, symbol);
+                        _record_resolution(context, bracket, resolution_t::type_argument);
+                        type_t value = _resolve_type(checker, context, syntax::child(context.tree, bracket, 0));
+                        type = same(value, TYPE_ERROR) ? TYPE_ERROR : _held_optional(checker, _optional_type(checker, value), range);
+                    }
                 }
                 else if (row.kind == symbol_kind_t::unsupported_built_in)
                 {
                     _unsupported(checker, row.feature, context.file, range);
                 }
-                else if (row.kind == symbol_kind_t::built_in_type)
+                else if (row.kind == symbol_kind_t::built_in_type || row.kind == symbol_kind_t::structure || row.kind == symbol_kind_t::enumeration || row.kind == symbol_kind_t::alias ||
+                         row.kind == symbol_kind_t::distinct_type || row.kind == symbol_kind_t::interface_type)
                 {
-                    _unsupported(checker, feature_t::generics, context.file, range);
+                    diagnostics::report(checker->diagnostics, code_t::e1405, range); // type arguments on a type of none (03 R13)
                 }
                 else if (row.kind != symbol_kind_t::unsupported_definition && row.kind != symbol_kind_t::module_declaration)
                 {
@@ -2916,6 +2960,36 @@ namespace pyco_script
                 type = TYPE_ERROR;
             }
             _record(context, node, type, {0});
+            return type;
+        }
+
+        type_t _instance_type(_checker_t *checker, const _context_t &context, symbol_t generic, uint32_t bracket, source::range_t range)
+        {
+            const symbol_row_t row = _row(checker, generic);
+            if (bracket == 0 || _kind(context, bracket) != syntax::node_kind_t::bracket || syntax::child_count(context.tree, bracket) != row.field_count)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e1405, range);
+                return TYPE_ERROR;
+            }
+            _record_resolution(context, bracket, resolution_t::type_argument);
+            core::array_t<type_t> arguments = {.allocator = checker->allocator};
+            bool failed = !core::resize(&arguments, row.field_count);
+            if (failed)
+            {
+                _refused(checker);
+            }
+            for (uint32_t place = 0; place < row.field_count && !failed; place++)
+            {
+                uint32_t written = syntax::child(context.tree, bracket, place);
+                arguments.data[place] = _resolve_type(checker, context, written);
+                failed = same(arguments.data[place], TYPE_ERROR) || !_meets_constraints(checker, context, arguments.data[place], {row.first_field + place}, _range(context, written));
+            }
+            type_t type = TYPE_ERROR;
+            if (!failed)
+            {
+                PYCO_SCRIPT_UNUSED(_type_instance(checker, range, generic, {.data = arguments.data, .count = arguments.count}, &type));
+            }
+            core::destroy(&arguments);
             return type;
         }
 
@@ -3328,7 +3402,10 @@ namespace pyco_script
             }
             // Every field left out takes its default, which the constants' walk resolved; one in error is quiet, and
             // one whose type has none is E0615, a note for each such field (R10, AQ428).
+            // A field whose type mentions a type parameter has no constant default in its generic's own code (03 R3),
+            // only the default its instance's type has: it fails only where its parameter lacks `defaulted` (R7).
             core::array_t<symbol_t> lacking = {.allocator = checker->allocator};
+            bool open_defaults = false;
             for (uint32_t index = 0; index < fields && !checker->refused; index++)
             {
                 symbol_t field = {structure._value + 1 + index};
@@ -3340,13 +3417,15 @@ namespace pyco_script
                     {
                         _refused(checker);
                     }
-                    failed = failed || (row.flags & SYMBOL_ERRONEOUS) || row.value._value == 0;
+                    bool open = none && mentions_parameter(&checker->model->types, row.type);
+                    open_defaults = open_defaults || open;
+                    failed = failed || (row.flags & SYMBOL_ERRONEOUS) || (row.value._value == 0 && !open);
                     core::at(&values, index) = row.value;
                 }
             }
-            if (lacking.count > 0)
+            if (lacking.count > 0 && _no_default(checker, type, _range(context, node), {.data = lacking.data, .count = lacking.count}))
             {
-                _no_default(checker, type, _range(context, node), {.data = lacking.data, .count = lacking.count});
+                failed = failed || open_defaults;
             }
             core::destroy(&lacking);
             // A refusal on either loop's way leaves fields unvisited, so the literal fails, and it is a constant only

@@ -57,6 +57,12 @@ namespace pyco_script
                 return index == 0;
             case type_kind_t::distinct:
                 return index == 1;
+            // A generic type's instance (plans/006-abstraction 03 R8): its type arguments after its symbol, and an
+            // enum's after its underlying type too, so one whose arguments mention a parameter mentions it.
+            case type_kind_t::structure:
+                return index >= 1;
+            case type_kind_t::enumeration:
+                return index >= 2;
             case type_kind_t::signature:
                 return index % 2 == 0 || index + 1 == count;
             default:
@@ -170,6 +176,44 @@ namespace pyco_script
         bool intern_structure(type_table_t *table, uint32_t symbol, core::string_view_t name, type_t *structure)
         {
             return _intern(table, type_kind_t::structure, {.data = &symbol, .count = 1}, structure) && _name(table, *structure, name);
+        }
+
+        // An instance's operands: its symbol, an enum's underlying type, then its type arguments. Its symbol alone
+        // makes it nominal, as any struct's and enum's does; the arguments are there for `mentions` (03 R8).
+        static bool _intern_instance(type_table_t *table, type_kind_t kind, uint32_t symbol, type_t underlying, core::view_t<const type_t> arguments, core::string_view_t name, type_t *type)
+        {
+            uint32_t inline_operands[_INLINE_OPERANDS];
+            core::array_t<uint32_t> grown = {.allocator = table->allocator};
+            uint32_t first = kind == type_kind_t::enumeration ? 2 : 1;
+            uint32_t needed = first + arguments.count;
+            uint32_t *operands = inline_operands;
+            if (needed > _INLINE_OPERANDS)
+            {
+                if (!core::resize(&grown, needed))
+                {
+                    return false;
+                }
+                operands = grown.data;
+            }
+            operands[0] = symbol;
+            operands[1] = underlying._value; // overwritten by the first argument for a struct
+            for (uint32_t index = 0; index < arguments.count; index++)
+            {
+                operands[first + index] = arguments.data[index]._value;
+            }
+            bool interned = _intern(table, kind, {.data = operands, .count = needed}, type) && _name(table, *type, name);
+            core::destroy(&grown);
+            return interned;
+        }
+
+        bool intern_structure_instance(type_table_t *table, uint32_t symbol, core::view_t<const type_t> arguments, core::string_view_t name, type_t *structure)
+        {
+            return _intern_instance(table, type_kind_t::structure, symbol, TYPE_NONE, arguments, name, structure);
+        }
+
+        bool intern_enumeration_instance(type_table_t *table, uint32_t symbol, type_t underlying, core::view_t<const type_t> arguments, core::string_view_t name, type_t *enumeration)
+        {
+            return _intern_instance(table, type_kind_t::enumeration, symbol, underlying, arguments, name, enumeration);
         }
 
         bool intern_distinct(type_table_t *table, uint32_t symbol, type_t base, core::string_view_t name, type_t *distinct)

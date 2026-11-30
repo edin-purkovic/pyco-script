@@ -97,7 +97,7 @@ void an_unsupported_construct_is_named(test::context_t *context)
         const char *feature; // null: it compiles
     };
     const case_t CASES[] = {
-        {"pair[T] :: struct { first T }\n\nmain :: function() int {\n    return 0\n}\n", false, "generics"},
+        {"pending :: async[int]\n\nmain :: function() int {\n    return 0\n}\n", false, "coroutines"},
         {"point :: struct {\n    x int\n}\n\nmain :: function() int {\n    spot := point{}\n    return spot.x\n}\n", false, nullptr},
         {"point :: struct {\n    x int\n}\n\nmain :: function() int {\n    spot := point{}\n    return spot.x\n}\n", true, nullptr},
         {"point :: struct {\n    x int\n}\n\nmain :: function() int {\n    return 0\n}\n", false, nullptr},

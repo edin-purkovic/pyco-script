@@ -353,10 +353,12 @@ namespace pyco_script
         }
 
         // Whether a function is a generic's code, built only as its instances (plans/006-abstraction 03 R11): the
-        // generic, or an inline function in its body as the generic's check made it (AQ458).
+        // generic, or an inline function in its body as the generic's check made it (AQ458), or a method's instance
+        // in a generic's own code, its signature that code's parameters' (R8).
         static bool _generic_code(const semantic::model_t *model, semantic::symbol_t function)
         {
-            return (semantic::symbol(model, _outermost(model, function)).flags & semantic::SYMBOL_GENERIC) != 0;
+            const semantic::symbol_row_t &outer = semantic::symbol(model, _outermost(model, function));
+            return (outer.flags & semantic::SYMBOL_GENERIC) != 0 || ((outer.flags & semantic::SYMBOL_INSTANCE) != 0 && semantic::mentions_parameter(&model->types, outer.type));
         }
 
         static bool _declare_structures(const semantic::model_t *model, program_t *ir)
@@ -373,6 +375,12 @@ namespace pyco_script
             for (uint32_t symbol = model->first_declared; symbol < model->symbols.count && kept; symbol++)
             {
                 const semantic::symbol_row_t &row = semantic::symbol(model, {symbol});
+                // A generic type's instance in its generic's own code, its arguments a parameter's, is no record: only
+                // the instances a program runs are (plans/006-abstraction 03 R8).
+                if ((row.kind == semantic::symbol_kind_t::structure || row.kind == semantic::symbol_kind_t::enumeration) && semantic::mentions_parameter(&model->types, row.type))
+                {
+                    continue;
+                }
                 if (row.kind == semantic::symbol_kind_t::structure)
                 {
                     uint32_t index = ir->structures.count;
@@ -771,6 +779,31 @@ namespace pyco_script
 
         // An inline function's own name (006/01 R7): its enclosing function's, own or written, then `.function@` and
         // its `function` word's line and column, `main.function@7:22`.
+        // An instance's function's name (plans/006-abstraction 03 R11), which its source does not hold, the source
+        // naming its generic alone: its instance's, `largest[int]`, or a generic type's method's by its receiver's
+        // type, `stack[int].push`, so two instances of one generic are two names in bytecode.
+        static bool _instance_name(const semantic::model_t *model, program_t *ir, const source::registry_t *registry, const syntax::tree_t *tree, semantic::symbol_t symbol, bool method, function_t *function)
+        {
+            const semantic::symbol_row_t &row = semantic::symbol(model, symbol);
+            core::string_builder_t names = {.bytes = ir->names};
+            function->own_name_first = names.bytes.count;
+            bool kept = true;
+            if (method)
+            {
+                semantic::type_t receiver = semantic::symbol(model, {symbol._value + 1}).type;
+                core::string_view_t own = source::text(registry, syntax::range(tree, row.name_node));
+                kept = semantic::append_type_name(&names, &model->types, receiver) && core::append_byte(&names, '.') && core::append(&names, own);
+            }
+            else
+            {
+                const semantic::file_model_t &table = core::at(&model->instance_tables, row.first_field - model->files.count);
+                kept = core::append(&names, {.data = model->instance_names.data + table.name_first, .length = table.name_length});
+            }
+            function->own_name_length = names.bytes.count - function->own_name_first;
+            ir->names = names.bytes;
+            return kept;
+        }
+
         static bool _inline_name(program_t *ir, const source::registry_t *registry, semantic::symbol_t enclosing, source::range_t word, function_t *function)
         {
             uint32_t outer = 0;
@@ -908,6 +941,10 @@ namespace pyco_script
                     function.callable = false;
                     function.name = syntax::range(core::at(&tree->tokens.tokens, core::at(&tree->nodes, row.node).first_token));
                     kept = kept && _inline_name(ir, registry, row.target, function.name, &function);
+                }
+                else if ((row.flags & semantic::SYMBOL_INSTANCE) != 0)
+                {
+                    kept = kept && _instance_name(model, ir, registry, tree, {symbol}, method, &function);
                 }
                 // Its limits at its name; an instance's, an inline function's in one too, at the call or type that
                 // asked for the instance, the note naming it (plans/006-abstraction 03 AQ453).
@@ -1087,7 +1124,11 @@ namespace pyco_script
                     }
                     else if (wrap == nullptr)
                     {
-                        kept = function_of(ir, method, &function);
+                        // A method the checker gave that is no function of the program is the checker's defect, never
+                        // a refusal: its entry is left past the functions, so the IR's verifier refuses the table and
+                        // the compile ends `faulted` (AQ467: a generic type's method, not its instance, had ended it
+                        // `refused`).
+                        function = function_of(ir, method, &function) ? function : UINT32_MAX;
                     }
                     else
                     {
@@ -4570,7 +4611,10 @@ namespace pyco_script
                 _push(builder, &ir->text_names, '.');
             }
             const syntax::tree_t *tree = core::at(&builder->program->files, row.file);
-            core::string_view_t name = source::text(builder->registry, syntax::range(tree, row.name_node));
+            // A generic type's instance by its name with its arguments, `stack[int]` (plans/006-abstraction 03 R8).
+            core::string_view_t name = (row.flags & semantic::SYMBOL_INSTANCE) != 0 && (row.kind == semantic::symbol_kind_t::structure || row.kind == semantic::symbol_kind_t::enumeration)
+                                           ? core::at(&builder->model->types.names, row.type._value)
+                                           : source::text(builder->registry, syntax::range(tree, row.name_node));
             for (uint32_t at = 0; at < name.length; at++)
             {
                 _push(builder, &ir->text_names, name.data[at]);
@@ -11982,7 +12026,10 @@ namespace pyco_script
                 // A function's parameters follow its name, a method's its receiver's type and its name, an inline
                 // function's are its first child (006/01).
                 bool inline_function = (row.flags & semantic::SYMBOL_INLINE) != 0;
-                uint32_t parameters = syntax::child(tree, row.node, inline_function ? 0 : row.kind == semantic::symbol_kind_t::method ? 2 : 1);
+                // A generic type's method restates its type's parameters after its type's name (14,
+                // plans/006-abstraction 03 R8).
+                bool restated = row.kind == semantic::symbol_kind_t::method && syntax::kind(core::at(&tree->nodes, syntax::child(tree, row.node, 1))) == syntax::node_kind_t::type_parameters;
+                uint32_t parameters = syntax::child(tree, row.node, inline_function ? 0 : row.kind == semantic::symbol_kind_t::method ? (restated ? 3 : 2) : 1);
                 if (syntax::kind(core::at(&tree->nodes, parameters)) == syntax::node_kind_t::type_parameters)
                 {
                     parameters = syntax::child(tree, row.node, row.kind == semantic::symbol_kind_t::method ? 3 : 2); // an instance's generic's (14)

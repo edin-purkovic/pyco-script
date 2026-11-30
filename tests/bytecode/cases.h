@@ -235,6 +235,7 @@ void the_disassembly_shows_every_format(pyco_script::test::context_t *context);
 void the_disassembly_shows_records_and_slots(pyco_script::test::context_t *context);
 void the_disassembly_shows_text_forms_and_formats(pyco_script::test::context_t *context);
 void the_disassembly_shows_a_trap_message(pyco_script::test::context_t *context);
+void the_disassembly_shows_a_captures_slot(pyco_script::test::context_t *context);
 void the_disassembly_shows_a_malformed_program_by_number(pyco_script::test::context_t *context);
 
 // evaluator_tests.cpp: hand-built programs run.

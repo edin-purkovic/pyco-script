@@ -74,6 +74,11 @@ namespace pyco_script
             {
                 return false;
             }
+            // A generic type's instance by its name with its arguments, `stack[int]` (plans/006-abstraction 03 R8).
+            if ((row.flags & SYMBOL_INSTANCE) != 0 && (row.kind == symbol_kind_t::structure || row.kind == symbol_kind_t::enumeration))
+            {
+                return _write(writer, core::at(&writer->model->types.names, row.type._value));
+            }
             return _write_name(writer, row.name);
         }
 

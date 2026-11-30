@@ -432,6 +432,9 @@ namespace pyco_script
                 core::name_t name = core::at(&model->symbols, member).name;
                 symbol_t method = _type_member(checker, held.type, name);
                 method = method._value != 0 && core::at(&model->symbols, method._value).kind == symbol_kind_t::method ? method : symbol_t{0};
+                // A generic type's instance's table holds its methods' instances (03 R8, AQ467), made where
+                // satisfaction was judged.
+                method = _instance_member(checker, held.type, method, _range(context, node));
                 resolution_t built_in = method._value == 0 ? _built_in_method_of(checker, held.type, name) : resolution_t::none;
                 kept = core::push(&model->conversion_methods, conversion_method_t{.method = method, .built_in = built_in});
             }
@@ -781,8 +784,15 @@ namespace pyco_script
             symbol_row_t &row = _row(checker, symbol);
             row.uses++;
             bool definition = row.kind == symbol_kind_t::constant || row.kind == symbol_kind_t::function || row.kind == symbol_kind_t::structure || row.kind == symbol_kind_t::method ||
-                              row.kind == symbol_kind_t::alias || row.kind == symbol_kind_t::distinct_type || row.kind == symbol_kind_t::enumeration || row.kind == symbol_kind_t::interface_type;
-            if (definition && !core::push(&checker->definition_uses, {.from = checker->owner, .to = symbol}))
+                              row.kind == symbol_kind_t::alias || row.kind == symbol_kind_t::distinct_type || row.kind == symbol_kind_t::enumeration || row.kind == symbol_kind_t::interface_type ||
+                              row.kind == symbol_kind_t::generic_type;
+            // A generic type's instance's fields and defaults are its generic's, which its uses reach (03 R8, W0203).
+            symbol_t from = checker->owner;
+            if (from._value != 0 && (_row(checker, from).flags & SYMBOL_INSTANCE) && _row(checker, _row(checker, from).target).kind == symbol_kind_t::generic_type)
+            {
+                from = _row(checker, from).target;
+            }
+            if (definition && !core::push(&checker->definition_uses, {.from = from, .to = symbol}))
             {
                 _refused(checker);
             }
@@ -835,7 +845,7 @@ namespace pyco_script
             return index;
         }
 
-        static uint64_t _member_key(symbol_t type, core::name_t name)
+        uint64_t _member_key(symbol_t type, core::name_t name)
         {
             return (static_cast<uint64_t>(type._value) << 32) | name._value;
         }
@@ -866,13 +876,22 @@ namespace pyco_script
                 type_t base = representation(types, type);
                 return own._value != 0 ? own : (is_structure(types, base) ? _field(checker, _structure_of(checker, base), name) : symbol_t{0});
             }
-            if (is_enumeration(types, type))
+            symbol_t record = is_enumeration(types, type) ? symbol_t{enumeration_symbol(types, type)} : is_structure(types, type) ? _structure_of(checker, type) : symbol_t{0};
+            if (record._value == 0)
             {
-                // A value's members are its enum's methods; a case is named through the type (07).
-                symbol_t member = _member(checker, {enumeration_symbol(types, type)}, name);
-                return member._value != 0 && core::at(&checker->model->symbols, member._value).kind == symbol_kind_t::method ? member : symbol_t{0};
+                return {0};
             }
-            return is_structure(types, type) ? _member(checker, _structure_of(checker, type), name) : symbol_t{0};
+            symbol_t member = _member(checker, record, name);
+            // A generic type's instance's methods are its generic's (14, plans/006-abstraction 03 R8), each
+            // instantiated where it is called (`_instance_member`).
+            const symbol_row_t &row = core::at(&checker->model->symbols, record._value);
+            if (member._value == 0 && (row.flags & SYMBOL_INSTANCE))
+            {
+                member = _member(checker, row.target, name);
+            }
+            // A value's members are its enum's methods; a case is named through the type (07).
+            bool method = member._value != 0 && core::at(&checker->model->symbols, member._value).kind == symbol_kind_t::method;
+            return is_enumeration(types, type) && !method ? symbol_t{0} : member;
         }
 
         uint32_t _default_node(const _checker_t *checker, symbol_t field)
@@ -1258,6 +1277,41 @@ namespace pyco_script
             return false;
         }
 
+        // A generic struct or enum (14, plans/006-abstraction 03 R8): its type parameters, right after it, and its own
+        // instance, the generic at those parameters, whose fields or cases are collected from the definition here, so
+        // what they report is the generic's, once. Every other instance copies them (`_type_instance`).
+        static void _collect_generic_type(_checker_t *checker, const _context_t &context, symbol_t generic, uint32_t list)
+        {
+            if (!_type_parameter_symbols(checker, context, generic, list))
+            {
+                return;
+            }
+            const symbol_row_t row = _row(checker, generic);
+            core::array_t<type_t> own = {.allocator = checker->allocator};
+            bool kept = true;
+            for (uint32_t index = 0; index < row.field_count && kept; index++)
+            {
+                kept = core::push(&own, _row(checker, {row.first_field + index}).type);
+            }
+            symbol_t instance = {0};
+            kept = kept && _own_instance(checker, generic, {.data = own.data, .count = own.count}, &instance);
+            core::destroy(&own);
+            if (!kept)
+            {
+                _refused(checker);
+                return;
+            }
+            uint32_t first = _past_annotations(checker, context, row.node) + 2; // past the name and the parameters
+            if (_kind(context, row.node) == syntax::node_kind_t::struct_definition)
+            {
+                _collect_fields(checker, context, instance, first);
+            }
+            else
+            {
+                _collect_cases(checker, context, instance, first);
+            }
+        }
+
         static void _collect_definition(_checker_t *checker, const _context_t &context, uint32_t item)
         {
             uint32_t name_index = _past_annotations(checker, context, item);
@@ -1274,6 +1328,8 @@ namespace pyco_script
             bool head = after != 0 && _kind(context, after) == syntax::node_kind_t::type_parameters &&
                         syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, after).last_token + 1)) == syntax::token_kind_t::colon_colon;
             bool function = made == syntax::node_kind_t::function_definition;
+            bool generic_head = (made == syntax::node_kind_t::struct_definition || made == syntax::node_kind_t::enum_definition) && after != 0 &&
+                                _kind(context, after) == syntax::node_kind_t::type_parameters;
             if (after != 0 && _kind(context, after) == syntax::node_kind_t::type_parameters && made != syntax::node_kind_t::struct_definition && made != syntax::node_kind_t::enum_definition &&
                 made != syntax::node_kind_t::method_definition && (!function || head))
             {
@@ -1306,21 +1362,18 @@ namespace pyco_script
                 row.kind = symbol_kind_t::function;
                 break;
             case syntax::node_kind_t::struct_definition:
-                if (name_index + 1 < count && _kind(context, syntax::child(context.tree, item, name_index + 1)) == syntax::node_kind_t::type_parameters)
-                {
-                    // A generic struct is 14's.
-                    row = {.kind = symbol_kind_t::unsupported_definition, .name = row.name, .module = row.module, .file = row.file, .node = item, .name_node = name_node, .type = TYPE_ERROR, .feature = feature_t::generics, .flags = row.flags | SYMBOL_TYPE};
-                    break;
-                }
-                row.kind = symbol_kind_t::structure;
-                row.type = TYPE_ERROR; // until it is interned, below
+                // A generic struct (14, plans/006-abstraction 03 R8) is no type itself: its instances are, its own one
+                // made below.
+                row.kind = generic_head ? symbol_kind_t::generic_type : symbol_kind_t::structure;
+                row.type = generic_head ? TYPE_NONE : TYPE_ERROR; // a generic has no type of its own; a struct's is interned below
                 row.flags |= SYMBOL_TYPE;
                 break;
             case syntax::node_kind_t::enum_definition:
-                if (name_index + 1 < count && _kind(context, syntax::child(context.tree, item, name_index + 1)) == syntax::node_kind_t::type_parameters)
+                if (generic_head)
                 {
-                    // A generic enum is 14's.
-                    row = {.kind = symbol_kind_t::unsupported_definition, .name = row.name, .module = row.module, .file = row.file, .node = item, .name_node = name_node, .type = TYPE_ERROR, .feature = feature_t::generics, .flags = row.flags | SYMBOL_TYPE};
+                    row.kind = symbol_kind_t::generic_type;
+                    row.type = TYPE_NONE;
+                    row.flags |= SYMBOL_TYPE;
                     break;
                 }
                 row.kind = symbol_kind_t::enumeration;
@@ -1359,7 +1412,11 @@ namespace pyco_script
             {
                 _bind(checker, context, symbol);
             }
-            if (row.kind == symbol_kind_t::structure)
+            if (row.kind == symbol_kind_t::generic_type)
+            {
+                _collect_generic_type(checker, context, symbol, after);
+            }
+            else if (row.kind == symbol_kind_t::structure)
             {
                 type_t type = TYPE_ERROR;
                 if (!intern_structure(&checker->model->types, symbol._value, core::text_of(checker->interner, row.name), &type))
@@ -2691,7 +2748,10 @@ namespace pyco_script
             // type, the enum then `int`'s so its cases are still checked (V3). An enum with payloads has none (R9): a
             // name there is E0710 too, its cases unnumbered.
             uint32_t name_index = _past_annotations(checker, context, row.node);
-            uint32_t written = name_index + 1 < syntax::child_count(context.tree, row.node) ? syntax::child(context.tree, row.node, name_index + 1) : 0;
+            // A generic enum's instance (03 R8): its underlying type after the type parameters.
+            uint32_t at = name_index + 1;
+            at += at < syntax::child_count(context.tree, row.node) && _kind(context, syntax::child(context.tree, row.node, at)) == syntax::node_kind_t::type_parameters ? 1 : 0;
+            uint32_t written = at < syntax::child_count(context.tree, row.node) ? syntax::child(context.tree, row.node, at) : 0;
             bool payloads = _has_payload(context, row.node);
             type_t underlying = payloads ? TYPE_NONE : TYPE_INT32;
             if (payloads && written != 0 && _kind(context, written) == syntax::node_kind_t::name)
@@ -2718,7 +2778,10 @@ namespace pyco_script
             if (core::at(&checker->declared, enumeration._value).type_state == _resolution_state_t::visiting)
             {
                 type_t interned = TYPE_ERROR;
-                if (!intern_enumeration(&checker->model->types, enumeration._value, underlying, core::text_of(checker->interner, _row(checker, enumeration).name), &interned))
+                core::view_t<const type_t> arguments = _instance_arguments(checker, enumeration);
+                bool kept = arguments.count == 0 ? intern_enumeration(&checker->model->types, enumeration._value, underlying, core::text_of(checker->interner, _row(checker, enumeration).name), &interned)
+                                                 : _intern_enumeration_instance(checker, enumeration, underlying, arguments, &interned);
+                if (!kept)
                 {
                     _refused(checker);
                 }
@@ -2813,6 +2876,10 @@ namespace pyco_script
             declared.type_state = _resolution_state_t::resolved;
             const symbol_row_t row = _row(checker, symbol);
             _context_t context = _context(checker, row.file);
+            // A field of a generic type's instance names its generic's parameters, bound to the instance's arguments
+            // where `_type_instance` resolves it (03 R8).
+            const symbol_row_t &record = _row(checker, _owner_record(checker, symbol));
+            context.generic = (record.flags & SYMBOL_INSTANCE) ? record.target : symbol_t{0};
             symbol_t owner = checker->owner;
             checker->owner = _owner_record(checker, symbol);
             type_t type = _resolve_type(checker, context, _field_type_node(checker, context, row.node));
@@ -2852,12 +2919,39 @@ namespace pyco_script
             symbol_t held;
         };
 
+        // Whether a symbol is a generic type's own instance, the one at its own parameters, made right after them
+        // (03 R8).
+        static bool _is_own_instance(_checker_t *checker, uint32_t index)
+        {
+            const symbol_row_t &row = core::at(&checker->model->symbols, index);
+            if (!(row.flags & SYMBOL_INSTANCE) || row.target._value == 0)
+            {
+                return false;
+            }
+            const symbol_row_t &generic = _row(checker, row.target);
+            return generic.kind == symbol_kind_t::generic_type && generic.field_count > 0 && generic.first_field + generic.field_count == index;
+        }
+
         // Whether a symbol is a record, a struct or an enum with payloads (005/03 R1).
         // By its syntax, so containment by shape knows it before any type is resolved (R34).
         static bool _is_record(_checker_t *checker, uint32_t index)
         {
             const symbol_row_t &row = core::at(&checker->model->symbols, index);
+            // Any other instance of a generic type is laid out on demand from its types (`_instance_layout`, 03 R8),
+            // held where it is written; its generic's own instance stands for the generic in the walks by shape, its
+            // fields' shapes with the parameters free, so a generic that holds itself by value is E0603's.
+            if ((row.flags & SYMBOL_INSTANCE) && !_is_own_instance(checker, index))
+            {
+                return false;
+            }
             return row.kind == symbol_kind_t::structure || (row.kind == symbol_kind_t::enumeration && _has_payload(_context(checker, row.file), row.node));
+        }
+
+        // The generic type whose own instance a field is of, whose parameters its type names (03 R8); 0 for any other.
+        static symbol_t _field_generic(_checker_t *checker, symbol_t field)
+        {
+            symbol_t owner = _owner_record(checker, field);
+            return owner._value != 0 && _is_own_instance(checker, owner._value) ? _row(checker, owner).target : symbol_t{0};
         }
 
         // The records a field holds by value, each an edge from it: a struct or an enum with payloads, through an
@@ -2899,13 +2993,24 @@ namespace pyco_script
                         kept = core::push(pending, result_at(types, success, index - 1));
                     }
                 }
-                else if (is_structure(types, held))
+                else if (is_structure(types, held) || (is_enumeration(types, held) && has_payloads(types, held)))
                 {
-                    kept = core::push(edges, _containment_edge_t{.field = field, .held = _structure_of(checker, held)});
-                }
-                else if (is_enumeration(types, held) && has_payloads(types, held))
-                {
-                    kept = core::push(edges, _containment_edge_t{.field = field, .held = {enumeration_symbol(types, held)}});
+                    // A generic type's instance is opened where it is held, its fields' types in its place (03 R8),
+                    // so the field reaches the records its arguments are; the shapes' walk found no cycle by value
+                    // through it, so the opening ends.
+                    symbol_t record = is_structure(types, held) ? _structure_of(checker, held) : symbol_t{enumeration_symbol(types, held)};
+                    if (!(_row(checker, record).flags & SYMBOL_INSTANCE))
+                    {
+                        kept = core::push(edges, _containment_edge_t{.field = field, .held = record});
+                        continue;
+                    }
+                    uint32_t from = 0;
+                    uint32_t count = _record_fields(checker, record, &from);
+                    for (uint32_t member = from; member < from + count && kept; member++)
+                    {
+                        const symbol_row_t &opened = _row(checker, {member});
+                        kept = (opened.flags & SYMBOL_ERRONEOUS) || core::push(pending, opened.type);
+                    }
                 }
             }
             return kept;
@@ -2915,6 +3020,8 @@ namespace pyco_script
         // (005/04 R5), alignment 0 when it has none (R12). An optional is laid out as bytecode lays it out, around its
         // `some` payload, a struct of its value, so it is two levels deeper than its value (R17), as an enum with
         // payloads is. An optional's nesting is the parser's, which bounds it.
+        static bytecode::layout_t _instance_layout(_checker_t *checker, symbol_t record, core::array_t<bytecode::layout_t> *layouts);
+
         static bytecode::layout_t _type_layout(_checker_t *checker, type_t type, core::array_t<bytecode::layout_t> *layouts)
         {
             const type_table_t *types = &checker->model->types;
@@ -2955,13 +3062,14 @@ namespace pyco_script
                 core::destroy(&values);
                 return laid;
             }
-            if (is_structure(types, held))
+            if (is_structure(types, held) || is_enumeration(types, held))
             {
-                return core::at(layouts, _structure_of(checker, held)._value);
-            }
-            if (is_enumeration(types, held))
-            {
-                return core::at(layouts, enumeration_symbol(types, held));
+                symbol_t record = is_structure(types, held) ? _structure_of(checker, held) : symbol_t{enumeration_symbol(types, held)};
+                if (core::at(&checker->model->symbols, record._value).flags & SYMBOL_INSTANCE)
+                {
+                    return _instance_layout(checker, record, layouts);
+                }
+                return core::at(layouts, record._value);
             }
             if (same(held, TYPE_STRING))
             {
@@ -3062,6 +3170,53 @@ namespace pyco_script
         // A record's layout from its fields' (R12), each a scalar's or an earlier record's; false when a field is in
         // error or holds a record that has none, so a record around an error is not reported again. An enum's is 20's
         // (005/03 R9): each case's payload laid out as a struct, then `lay_out_enumeration` over them.
+        static bool _layout(_checker_t *checker, symbol_t record, core::array_t<bytecode::layout_t> *layouts, core::array_t<bytecode::layout_t> *fields);
+
+        // A generic type's instance's layout (03 R8), from its fields' types, once, kept in `layouts` at its symbol:
+        // none for one whose arguments mention a parameter, or that holds itself by value. E9915 and E9918 past their
+        // limits, at the place that asked for it, its note naming it (R4, AQ453).
+        static bytecode::layout_t _instance_layout(_checker_t *checker, symbol_t record, core::array_t<bytecode::layout_t> *layouts)
+        {
+            const symbol_row_t row = _row(checker, record);
+            if (mentions_parameter(&checker->model->types, row.type) || same(row.type, TYPE_ERROR))
+            {
+                return {.size = 0, .alignment = 0};
+            }
+            uint32_t needed = checker->model->symbols.count;
+            if ((layouts->count < needed && !core::resize(layouts, needed)) || (checker->instance_laid.count < needed && !core::resize(&checker->instance_laid, needed)))
+            {
+                _refused(checker);
+                return {.size = 0, .alignment = 0};
+            }
+            uint8_t &state = checker->instance_laid.data[record._value];
+            if (state != 0)
+            {
+                return state == 2 ? layouts->data[record._value] : bytecode::layout_t{.size = 0, .alignment = 0}; // 1: holds itself
+            }
+            checker->instance_laid.data[record._value] = 1;
+            core::array_t<bytecode::layout_t> fields = {.allocator = checker->allocator};
+            bool laid = _layout(checker, record, layouts, &fields);
+            core::destroy(&fields);
+            bytecode::layout_t layout = laid ? layouts->data[record._value] : bytecode::layout_t{.size = 0, .alignment = 0};
+            bool deep = laid && layout.depth > bytecode::RECORD_DEPTH_MAXIMUM;
+            if (laid && (deep || layout.size > STRUCT_BYTES_MAXIMUM))
+            {
+                _instance_limit(checker, record, deep ? code_t::e9918 : code_t::e9915);
+                layout = {.size = 0, .alignment = 0};
+            }
+            layouts->data[record._value] = layout;
+            checker->instance_laid.data[record._value] = 2;
+            return layout;
+        }
+
+        void _lay_out_instance(_checker_t *checker, symbol_t instance)
+        {
+            if (checker->instances_laid_out)
+            {
+                PYCO_SCRIPT_UNUSED(_instance_layout(checker, instance, &checker->layouts));
+            }
+        }
+
         static bool _layout(_checker_t *checker, symbol_t record, core::array_t<bytecode::layout_t> *layouts, core::array_t<bytecode::layout_t> *fields)
         {
             const symbol_row_t &row = _row(checker, record);
@@ -3129,6 +3284,7 @@ namespace pyco_script
             uint32_t file;
             uint32_t node;
             uint32_t added;
+            uint32_t generic; // the generic type whose fields it is part of, whose parameters its names name; 0 for none
         };
 
         // A record a shape reaches by value, and the levels above it.
@@ -3155,6 +3311,35 @@ namespace pyco_script
             return {0};
         }
 
+        // A written instance's generic and its type arguments (03 R8, R13): `stack[int]`, `collections.stack[score]`,
+        // or `optional[int]`, `?int` written out. False for any other form.
+        static bool _shape_instance(_checker_t *checker, const _context_t &context, uint32_t node, symbol_t *generic, uint32_t *bracket)
+        {
+            uint32_t count = _kind(context, node) == syntax::node_kind_t::postfix ? syntax::child_count(context.tree, node) : 0;
+            if (count < 2 || _kind(context, syntax::child(context.tree, node, count - 1)) != syntax::node_kind_t::bracket)
+            {
+                return false;
+            }
+            uint32_t operand = syntax::child(context.tree, node, 0);
+            symbol_t module = {0};
+            symbol_t named = {0};
+            if (count == 2 && _kind(context, operand) == syntax::node_kind_t::name)
+            {
+                named = _meaning(checker, _lookup(checker, context, _name(context, operand)));
+            }
+            else if (count == 3 && _is_qualified(checker, context, node, &module))
+            {
+                named = _meaning(checker, _export(checker, context, node, module, false));
+            }
+            if (named._value == 0 || (_row(checker, named).kind != symbol_kind_t::generic_type && _row(checker, named).kind != symbol_kind_t::optional_type))
+            {
+                return false;
+            }
+            *generic = named;
+            *bracket = syntax::child(context.tree, node, count - 1);
+            return true;
+        }
+
         // A type's shape followed to what it holds by value, on `stack` (K3), with no type interned and no length
         // evaluated: each record it reaches into `reached`, and the most levels above anything else it holds, a scalar,
         // a string, an enum without payloads, a dynamic array's word (06 R25: its element is elsewhere, never opened
@@ -3163,21 +3348,22 @@ namespace pyco_script
         // walk, an alias reached at two depths counted at whichever came first), and never past E9918's depth, which
         // such a road's levels already pass: so an alias cycle, E1601's, ends here, and a diamond of names costs each
         // name at most that many roads. False when refused.
-        static bool _shape_reach(_checker_t *checker, uint32_t file, uint32_t node, core::array_t<_shape_item_t> *stack, core::array_t<_shape_reach_t> *reached, uint32_t *leaf)
+        static bool _shape_reach(_checker_t *checker, uint32_t file, uint32_t node, symbol_t generic, core::array_t<_shape_item_t> *stack, core::array_t<_shape_reach_t> *reached, uint32_t *leaf)
         {
             checker->shape_walks++;
             core::clear(stack);
             core::clear(reached);
             *leaf = 0;
-            bool kept = core::push(stack, _shape_item_t{.file = file, .node = node, .added = 0});
+            bool kept = core::push(stack, _shape_item_t{.file = file, .node = node, .added = 0, .generic = generic._value});
             while (kept && stack->count > 0)
             {
                 _shape_item_t item = stack->data[--stack->count];
                 _context_t context = _context(checker, item.file);
+                context.generic = {item.generic};
                 switch (_kind(context, item.node))
                 {
                 case syntax::node_kind_t::optional_type:
-                    kept = core::push(stack, _shape_item_t{.file = item.file, .node = syntax::child(context.tree, item.node, 0), .added = item.added + 2});
+                    kept = core::push(stack, _shape_item_t{.file = item.file, .node = syntax::child(context.tree, item.node, 0), .added = item.added + 2, .generic = item.generic});
                     continue;
                 case syntax::node_kind_t::array_type:
                 case syntax::node_kind_t::map_type:
@@ -3186,7 +3372,7 @@ namespace pyco_script
                     *leaf = item.added + 1 > *leaf ? item.added + 1 : *leaf;
                     continue;
                 case syntax::node_kind_t::fixed_array_type:
-                    kept = core::push(stack, _shape_item_t{.file = item.file, .node = syntax::child(context.tree, item.node, 1), .added = item.added + 1});
+                    kept = core::push(stack, _shape_item_t{.file = item.file, .node = syntax::child(context.tree, item.node, 1), .added = item.added + 1, .generic = item.generic});
                     continue;
                 case syntax::node_kind_t::result_type:
                 case syntax::node_kind_t::results:
@@ -3196,17 +3382,54 @@ namespace pyco_script
                     uint32_t added = item.added + (_kind(context, item.node) == syntax::node_kind_t::results ? 0u : 2u);
                     for (uint32_t child = 0; child < syntax::child_count(context.tree, item.node) && kept; child++)
                     {
-                        kept = core::push(stack, _shape_item_t{.file = item.file, .node = syntax::child(context.tree, item.node, child), .added = added});
+                        kept = core::push(stack, _shape_item_t{.file = item.file, .node = syntax::child(context.tree, item.node, child), .added = added, .generic = item.generic});
                     }
                     continue;
                 }
                 case syntax::node_kind_t::name:
                 case syntax::node_kind_t::postfix:
                 {
+                    symbol_t instance_of = {0};
+                    uint32_t bracket = 0;
+                    if (_shape_instance(checker, context, item.node, &instance_of, &bracket))
+                    {
+                        // `optional[T]` is `?T` (03 R13). A generic type's instance reaches its generic's own instance,
+                        // which gives its depth with the arguments as scalars, and each argument its generic holds by
+                        // value, as deep as its fields hold it (R8); a wrong count of arguments is E1405's.
+                        const symbol_row_t &made = _row(checker, instance_of);
+                        uint32_t written = syntax::child_count(context.tree, bracket);
+                        if (made.kind == symbol_kind_t::optional_type)
+                        {
+                            kept = written != 1 || core::push(stack, _shape_item_t{.file = item.file, .node = syntax::child(context.tree, bracket, 0), .added = item.added + 2, .generic = item.generic});
+                            continue;
+                        }
+                        uint32_t own = made.first_field + made.field_count;
+                        if ((made.flags & SYMBOL_ERRONEOUS) || made.field_count == 0 || own >= checker->shape_depths.count || !_is_record(checker, own))
+                        {
+                            *leaf = item.added > *leaf ? item.added : *leaf;
+                            continue;
+                        }
+                        kept = core::push(reached, _shape_reach_t{.held = {own}, .added = item.added});
+                        for (uint32_t place = 0; place < made.field_count && place < written && kept; place++)
+                        {
+                            uint32_t offset = checker->shape_offsets.data[made.first_field + place];
+                            if (offset != UINT32_MAX)
+                            {
+                                kept = core::push(stack, _shape_item_t{.file = item.file, .node = syntax::child(context.tree, bracket, place), .added = item.added + offset, .generic = item.generic});
+                            }
+                        }
+                        continue;
+                    }
                     symbol_t named = _shape_named(checker, context, item.node);
                     const symbol_row_t *row = named._value != 0 ? &_row(checker, named) : nullptr;
                     if (row && named._value >= checker->model->first_declared && named._value < checker->shape_depths.count && _is_record(checker, named._value))
                     {
+                        kept = core::push(reached, _shape_reach_t{.held = named, .added = item.added});
+                        continue;
+                    }
+                    if (row && row->kind == symbol_kind_t::type_parameter && row->target._value == item.generic && item.generic != 0)
+                    {
+                        // A generic type's parameter in its own fields (R8): what holds it, kept for its offset.
                         kept = core::push(reached, _shape_reach_t{.held = named, .added = item.added});
                         continue;
                     }
@@ -3223,7 +3446,7 @@ namespace pyco_script
                         {
                             checker->shape_road_walks.data[road] = checker->shape_walks;
                             checker->shape_road_added.data[road] = item.added;
-                            kept = core::push(stack, _shape_item_t{.file = row->file, .node = _right_of(checker, *row), .added = item.added});
+                            kept = core::push(stack, _shape_item_t{.file = row->file, .node = _right_of(checker, *row), .added = item.added, .generic = 0});
                         }
                         continue;
                     }
@@ -3255,19 +3478,29 @@ namespace pyco_script
 
         // A field's depth by its shape, as `_type_layout` gives it: the deepest of what it holds, a record's depth and
         // the levels above it. UINT32_MAX when it holds a record with none, past E9918's or in error, as a layout of
-        // none is: its holder is not reported again.
-        static uint32_t _shape_field_depth(_checker_t *checker, symbol_t field, core::array_t<_shape_item_t> *stack, core::array_t<_shape_reach_t> *reached)
+        // none is: its holder is not reported again. A generic type's parameter counts as a scalar there, and with
+        // `level` the levels its record adds above its fields (03 R8), the deepest place it is held at, plus that, is
+        // kept as its offset.
+        static uint32_t _shape_field_depth(_checker_t *checker, symbol_t field, core::array_t<_shape_item_t> *stack, core::array_t<_shape_reach_t> *reached, uint32_t level)
         {
             const symbol_row_t &row = _row(checker, field);
             _context_t context = _context(checker, row.file);
             uint32_t depth = 0;
-            if (!_shape_reach(checker, row.file, _field_type_node(checker, context, row.node), stack, reached, &depth))
+            if (!_shape_reach(checker, row.file, _field_type_node(checker, context, row.node), _field_generic(checker, field), stack, reached, &depth))
             {
                 _refused(checker);
                 return UINT32_MAX;
             }
             for (uint32_t index = 0; index < reached->count; index++)
             {
+                const _shape_reach_t &reach = reached->data[index];
+                if (_row(checker, reach.held).kind == symbol_kind_t::type_parameter)
+                {
+                    uint32_t &offset = checker->shape_offsets.data[reach.held._value];
+                    offset = offset == UINT32_MAX || reach.added + level > offset ? reach.added + level : offset;
+                    depth = reach.added > depth ? reach.added : depth;
+                    continue;
+                }
                 uint32_t held = checker->shape_depths.data[reached->data[index].held._value];
                 if (held == 0 || held == UINT32_MAX)
                 {
@@ -3280,12 +3513,24 @@ namespace pyco_script
         }
 
         // A record's depth by its shape (R34): a struct one more than its deepest field, an enum two more than its
-        // deepest payload's field (each case's payload a struct), as `lay_out` and `lay_out_enumeration` give them.
+        // deepest payload's field (each case's payload a struct), as `lay_out` and `lay_out_enumeration` give them. A
+        // generic type's own instance's is its instances' with every argument a scalar, and each parameter's offset
+        // is found on the way (03 R8).
         static uint32_t _shape_record_depth(_checker_t *checker, symbol_t record, core::array_t<_shape_item_t> *stack, core::array_t<_shape_reach_t> *reached)
         {
             const symbol_row_t &row = _row(checker, record);
             bool enumeration = row.kind == symbol_kind_t::enumeration;
             uint32_t groups = enumeration ? row.field_count : 1;
+            uint32_t level = 0;
+            if (_is_own_instance(checker, record._value))
+            {
+                const symbol_row_t &generic = _row(checker, row.target);
+                for (uint32_t parameter = generic.first_field; parameter < generic.first_field + generic.field_count; parameter++)
+                {
+                    checker->shape_offsets.data[parameter] = UINT32_MAX;
+                }
+                level = enumeration ? 2 : 1;
+            }
             uint32_t deepest = 0;
             for (uint32_t group = 0; group < groups; group++)
             {
@@ -3294,7 +3539,7 @@ namespace pyco_script
                 uint32_t fields = 0;
                 for (uint32_t field = first; field < first + holder.field_count; field++)
                 {
-                    uint32_t depth = _shape_field_depth(checker, {field}, stack, reached);
+                    uint32_t depth = _shape_field_depth(checker, {field}, stack, reached, level);
                     if (depth == UINT32_MAX)
                     {
                         return UINT32_MAX;
@@ -3314,10 +3559,13 @@ namespace pyco_script
             const symbol_row_t &row = _row(checker, field);
             _context_t context = _context(checker, row.file);
             uint32_t leaf = 0;
-            bool kept = _shape_reach(checker, row.file, _field_type_node(checker, context, row.node), stack, reached, &leaf);
+            bool kept = _shape_reach(checker, row.file, _field_type_node(checker, context, row.node), _field_generic(checker, field), stack, reached, &leaf);
             for (uint32_t index = 0; index < reached->count && kept; index++)
             {
-                kept = core::push(edges, _containment_edge_t{.field = field, .held = reached->data[index].held});
+                if (_row(checker, reached->data[index].held).kind != symbol_kind_t::type_parameter) // a parameter is no record (03 R8)
+                {
+                    kept = core::push(edges, _containment_edge_t{.field = field, .held = reached->data[index].held});
+                }
             }
             return kept;
         }
@@ -3338,6 +3586,10 @@ namespace pyco_script
                 uint32_t from = 0;
                 uint32_t count = _record_fields(checker, structure, &from);
                 _row(checker, structure).flags |= SYMBOL_ERRONEOUS;
+                if (_is_own_instance(checker, structure._value))
+                {
+                    _row(checker, _row(checker, structure).target).flags |= SYMBOL_ERRONEOUS; // every instance of it is (03 R8)
+                }
                 for (uint32_t field = from; field < from + count; field++)
                 {
                     _row(checker, {field}).flags |= SYMBOL_ERRONEOUS;
@@ -3480,7 +3732,7 @@ namespace pyco_script
             uint32_t visits = 0;
             for (uint32_t start = checker->model->first_declared; start < collected && kept && !checker->refused; start++)
             {
-                bool walked = _is_record(checker, start) && !(walk == _walk_t::laid_out && (_row(checker, {start}).flags & SYMBOL_ERRONEOUS));
+                bool walked = _is_record(checker, start) && !(walk == _walk_t::laid_out && (_row(checker, {start}).flags & (SYMBOL_ERRONEOUS | SYMBOL_INSTANCE)));
                 if (!walked || order[start] != 0)
                 {
                     continue;
@@ -3563,6 +3815,72 @@ namespace pyco_script
             core::destroy(&tarjan->shape_reached);
         }
 
+        // Which parameters each generic type's instances hold by value (03 R8): those its fields' shapes reach outside
+        // every dynamic array and map, directly or as an argument another generic's instance holds by value, kept as
+        // an offset of 0 until the shaped walk finds each one's (`_shape_record_depth`), so the edges a written
+        // instance gives reach its arguments' records. A generic is walked after the generics its by-value instances
+        // name, on an explicit stack (K3), again once those it met unwalked are done, so each walk meets at least one
+        // more done; one met while it waits holds a cycle by value with it, which is E0603's and stands for none here.
+        static bool _generic_shapes(_checker_t *checker, uint32_t collected, core::array_t<_shape_item_t> *stack, core::array_t<_shape_reach_t> *reached)
+        {
+            core::array_t<uint8_t> states = {.allocator = checker->allocator}; // by symbol: 0 unwalked, 1 waiting, 2 done
+            core::array_t<symbol_t> waiting = {.allocator = checker->allocator};
+            core::array_t<bool> held = {.allocator = checker->allocator};
+            bool kept = core::resize(&states, collected);
+            for (uint32_t start = checker->model->first_declared; start < collected && kept; start++)
+            {
+                if (states.data[start] != 0 || !_is_own_instance(checker, start) || !_is_record(checker, start))
+                {
+                    continue;
+                }
+                states.data[start] = 1;
+                kept = core::push(&waiting, {start});
+                while (kept && waiting.count > 0)
+                {
+                    symbol_t own = waiting.data[waiting.count - 1];
+                    const symbol_row_t generic = _row(checker, _row(checker, own).target);
+                    uint32_t count = waiting.count;
+                    core::clear(&held);
+                    kept = core::resize(&held, generic.field_count);
+                    uint32_t from = 0;
+                    uint32_t fields = _record_fields(checker, own, &from);
+                    for (uint32_t field = from; field < from + fields && kept; field++)
+                    {
+                        const symbol_row_t &row = _row(checker, {field});
+                        uint32_t leaf = 0;
+                        kept = (row.flags & SYMBOL_ERRONEOUS) ||
+                               _shape_reach(checker, row.file, _field_type_node(checker, _context(checker, row.file), row.node), _row(checker, own).target, stack, reached, &leaf);
+                        for (uint32_t index = 0; index < reached->count && kept && !(row.flags & SYMBOL_ERRONEOUS); index++)
+                        {
+                            uint32_t reach = reached->data[index].held._value;
+                            if (_row(checker, {reach}).kind == symbol_kind_t::type_parameter)
+                            {
+                                held.data[reach - generic.first_field] = true;
+                            }
+                            else if (reach < collected && states.data[reach] == 0 && _is_own_instance(checker, reach))
+                            {
+                                states.data[reach] = 1;
+                                kept = core::push(&waiting, {reach});
+                            }
+                        }
+                    }
+                    if (kept && waiting.count == count)
+                    {
+                        for (uint32_t place = 0; place < generic.field_count; place++)
+                        {
+                            checker->shape_offsets.data[generic.first_field + place] = held.data[place] ? 0 : UINT32_MAX;
+                        }
+                        states.data[own._value] = 2;
+                        waiting.count--;
+                    }
+                }
+            }
+            core::destroy(&states);
+            core::destroy(&waiting);
+            core::destroy(&held);
+            return kept;
+        }
+
         // Containment by the types' shapes (R34), before any length is evaluated, so no constant a length names ever
         // makes a record's default value through a cycle by value or past E9918's depth: each record's fields' edges
         // from their syntax (`_held_records_by_shape`), then the walk by value (E0603) and the shaped walk (E9918),
@@ -3584,7 +3902,12 @@ namespace pyco_script
             core::array_t<_containment_edge_t> held_edges = {.allocator = checker->allocator};
             bool kept = core::resize(&tarjan.order, collected) && core::resize(&tarjan.low, collected) && core::resize(&tarjan.stacked, collected) && core::resize(&first_edge, collected + 1) &&
                         core::resize(&checker->shape_marks, collected) && core::resize(&checker->shape_depths, collected) &&
-                        core::resize(&checker->shape_road_walks, collected) && core::resize(&checker->shape_road_added, collected);
+                        core::resize(&checker->shape_road_walks, collected) && core::resize(&checker->shape_road_added, collected) && core::resize(&checker->shape_offsets, collected);
+            for (uint32_t index = 0; index < checker->shape_offsets.count && kept; index++)
+            {
+                checker->shape_offsets.data[index] = UINT32_MAX;
+            }
+            kept = kept && _generic_shapes(checker, collected, &tarjan.shape_stack, &tarjan.shape_reached);
             for (uint32_t record = checker->model->first_declared; record < collected && kept; record++)
             {
                 first_edge.data[record] = held_edges.count;
@@ -3636,7 +3959,8 @@ namespace pyco_script
             {
                 first_edge.data[record] = held_edges.count;
                 uint32_t from = 0;
-                uint32_t count = _is_record(checker, record) ? _record_fields(checker, {record}, &from) : 0;
+                // A generic's own instance is laid out by none of its fields' types, which name its parameters (03 R8).
+                uint32_t count = _is_record(checker, record) && !(_row(checker, {record}).flags & SYMBOL_INSTANCE) ? _record_fields(checker, {record}, &from) : 0;
                 for (uint32_t field = from; field < from + count && kept; field++)
                 {
                     kept = _held_records(checker, {field}, &pending, &held_edges);
@@ -3660,6 +3984,19 @@ namespace pyco_script
             // Kept for the optional and result types written after containment (R17).
             core::destroy(&checker->layouts);
             checker->layouts = layouts;
+            // Every type instance made so far laid out now, and each one made after as it is made (`_type_instance`):
+            // its depth and size are its own, judged where it was asked for (E9918, E9915; 03 R4, AQ453), whether a
+            // record holds it or a body names it alone (AQ468).
+            checker->instances_laid_out = true;
+            for (uint32_t index = 0; index < checker->instances.count && !checker->refused; index++)
+            {
+                symbol_t made = checker->instances.data[index].function;
+                symbol_kind_t kind = _row(checker, made).kind;
+                if (kind == symbol_kind_t::structure || kind == symbol_kind_t::enumeration)
+                {
+                    PYCO_SCRIPT_UNUSED(_instance_layout(checker, made, &checker->layouts));
+                }
+            }
         }
 
         type_t _held_optional(_checker_t *checker, type_t optional, source::range_t range)
@@ -3882,9 +4219,19 @@ namespace pyco_script
             core::destroy(&seen);
         }
 
+        uint32_t _head_parts(_checker_t *checker, const _context_t &context, uint32_t definition, bool method)
+        {
+            if (!method)
+            {
+                return 1;
+            }
+            uint32_t past = _past_annotations(checker, context, definition);
+            return past + 1 < syntax::child_count(context.tree, definition) && _kind(context, syntax::child(context.tree, definition, past + 1)) == syntax::node_kind_t::type_parameters ? 3 : 2;
+        }
+
         uint32_t _parameters_node(_checker_t *checker, const _context_t &context, uint32_t definition, bool method)
         {
-            uint32_t at = _past_annotations(checker, context, definition) + (method ? 2 : 1);
+            uint32_t at = _past_annotations(checker, context, definition) + _head_parts(checker, context, definition, method);
             uint32_t part = syntax::child(context.tree, definition, at);
             return _kind(context, part) == syntax::node_kind_t::type_parameters ? syntax::child(context.tree, definition, at + 1) : part;
         }
@@ -3913,7 +4260,11 @@ namespace pyco_script
         // of the seven built-in ones, whose bits it gathers with what each includes, or an interface, gathered in the
         // model's run; anything else, or one named twice, is E1408. The symbols are made first, so they follow one
         // another, and the constraints resolved after.
-        static bool _type_parameters(_checker_t *checker, const _context_t &context, symbol_t function, uint32_t list)
+        //
+        // The symbols are `_type_parameter_symbols`', the names and constraints `_type_parameter_constraints`': a
+        // generic function's both where its signature is made, a generic type's symbols at collection, since its own
+        // instance's fields name them, and its constraints once every module's names are bound (03 R8).
+        bool _type_parameter_symbols(_checker_t *checker, const _context_t &context, symbol_t function, uint32_t list)
         {
             uint32_t count = syntax::child_count(context.tree, list);
             symbol_t first = {0};
@@ -3942,8 +4293,13 @@ namespace pyco_script
             row.first_field = first._value;
             row.field_count = count;
             row.flags |= SYMBOL_GENERIC;
-            _context_t scoped = context;
-            scoped.generic = function;
+            return true;
+        }
+
+        void _type_parameter_constraints(_checker_t *checker, const _context_t &context, symbol_t function, uint32_t list)
+        {
+            uint32_t count = syntax::child_count(context.tree, list);
+            symbol_t first = {_row(checker, function).first_field};
             for (uint32_t index = 0; index < count && !checker->refused; index++)
             {
                 symbol_t symbol = {first._value + index};
@@ -4019,7 +4375,7 @@ namespace pyco_script
                     if (!core::push(&checker->model->constraint_interfaces, interface))
                     {
                         _refused(checker);
-                        return false;
+                        return;
                     }
                 }
                 symbol_row_t &made = _row(checker, symbol);
@@ -4027,6 +4383,15 @@ namespace pyco_script
                 made.first_field = first_interface;
                 made.field_count = checker->model->constraint_interfaces.count - first_interface;
             }
+        }
+
+        static bool _type_parameters(_checker_t *checker, const _context_t &context, symbol_t function, uint32_t list)
+        {
+            if (!_type_parameter_symbols(checker, context, function, list))
+            {
+                return false;
+            }
+            _type_parameter_constraints(checker, context, function, list);
             return !checker->refused;
         }
 
@@ -4057,12 +4422,21 @@ namespace pyco_script
             // A method's parameters follow its type's name and its own; its receiver is its first parameter (02 R2). An
             // inline function's come first, with no name before them (12, plans/006-abstraction 01).
             bool method = row.kind == symbol_kind_t::method;
-            uint32_t index = _kind(context, definition) == syntax::node_kind_t::inline_function ? 0 : _past_annotations(checker, context, definition) + (method ? 2 : 1);
+            uint32_t index = _kind(context, definition) == syntax::node_kind_t::inline_function ? 0 : _past_annotations(checker, context, definition) + _head_parts(checker, context, definition, method);
             if (_node(context, definition).flags & syntax::NODE_ASYNC)
             {
                 _unsupported(checker, feature_t::coroutines, context.file, _range(context, definition));
                 _row(checker, function).type = TYPE_ERROR;
                 return;
+            }
+            // A generic type's method names its head's parameters, and its instance them bound (03 R8).
+            if (method && (row.flags & SYMBOL_GENERIC))
+            {
+                context.generic = function;
+            }
+            else if (method && (row.flags & SYMBOL_INSTANCE))
+            {
+                context.generic = row.target;
             }
             uint32_t part = syntax::child(context.tree, definition, index);
             if (_kind(context, part) == syntax::node_kind_t::type_parameters)
@@ -4175,6 +4549,13 @@ namespace pyco_script
                 _refused(checker);
             }
             _row(checker, function).type = signature;
+            // A generic's parameters, its receiver among them, are as many in every instance: past E9910's 255 it is
+            // the generic's, reported once by its own check, at its name (03 R4, AQ463). Its results' count, a
+            // `&mutable` parameter's write-back among them, is its instance's, since only a scalar's is written back.
+            if ((_row(checker, function).flags & SYMBOL_GENERIC) && types->count > 255)
+            {
+                diagnostics::report(checker->diagnostics, code_t::e9910, _range(context, _row(checker, function).name_node));
+            }
         }
 
         // ---- public faces -------------------------------------------------------------------------------------------
@@ -4279,7 +4660,7 @@ namespace pyco_script
                 if ((row.kind == symbol_kind_t::function || row.kind == symbol_kind_t::method) && !same(row.type, TYPE_ERROR))
                 {
                     // A method's face is its parameters and results; its receiver's type is E1708's (17).
-                    uint32_t at = _past_annotations(checker, context, row.node) + (row.kind == symbol_kind_t::method ? 2 : 1);
+                    uint32_t at = _past_annotations(checker, context, row.node) + _head_parts(checker, context, row.node, row.kind == symbol_kind_t::method);
                     at += _kind(context, syntax::child(context.tree, row.node, at)) == syntax::node_kind_t::type_parameters ? 1 : 0;
                     uint32_t parameters = syntax::child(context.tree, row.node, at);
                     bool private_face = false;
@@ -4459,7 +4840,7 @@ namespace pyco_script
             {
                 return {0};
             }
-            if ((row.kind == symbol_kind_t::structure || row.kind == symbol_kind_t::distinct_type || row.kind == symbol_kind_t::enumeration) && row.module == context.module)
+            if ((row.kind == symbol_kind_t::structure || row.kind == symbol_kind_t::distinct_type || row.kind == symbol_kind_t::enumeration || row.kind == symbol_kind_t::generic_type) && row.module == context.module)
             {
                 _record_symbol(context, type_name, symbol);
                 return symbol;
@@ -4490,13 +4871,82 @@ namespace pyco_script
                 _no_method_here(checker, _range(context, type_name), core::text("an interface has no methods of its own: a method is defined on a type that satisfies it"));
                 return {0};
             }
-            if (row.kind == symbol_kind_t::structure || row.kind == symbol_kind_t::enumeration || ((row.flags & SYMBOL_TYPE) && found._value != symbol._value))
+            if (row.kind == symbol_kind_t::structure || row.kind == symbol_kind_t::enumeration || row.kind == symbol_kind_t::generic_type || ((row.flags & SYMBOL_TYPE) && found._value != symbol._value))
             {
                 _no_method_here(checker, head, core::text("a method is defined in the module that defines its type"));
                 return {0};
             }
             _no_method_here(checker, _range(context, type_name), row.kind == symbol_kind_t::built_in_type ? core::text("a built-in type has no methods a script defines") : core::text("a method is defined on a type"));
             return {0};
+        }
+
+        // Whether a generic type's method's head restates its type's parameters (14, 03 R8): as many, each a name
+        // alone, written after the type's name; E1407 at the head otherwise, its machine fix writing the type's own.
+        static bool _restates_parameters(_checker_t *checker, const _context_t &context, symbol_t type, uint32_t type_name, uint32_t list, source::range_t head)
+        {
+            const symbol_row_t &row = _row(checker, type);
+            bool restated = list != 0 && syntax::child_count(context.tree, list) == row.field_count;
+            for (uint32_t index = 0; restated && index < row.field_count; index++)
+            {
+                restated = syntax::child_count(context.tree, syntax::child(context.tree, list, index)) == 1; // a name, no constraint
+            }
+            if (restated)
+            {
+                return true;
+            }
+            diagnostics::report(checker->diagnostics, code_t::e1407, head);
+            core::string_builder_t *written = _scratch(checker);
+            bool kept = core::append(written, core::text("["));
+            for (uint32_t index = 0; index < row.field_count && kept; index++)
+            {
+                kept = (index == 0 || core::append(written, core::text(", "))) && core::append(written, core::text_of(checker->interner, _row(checker, {row.first_field + index}).name));
+            }
+            if (!kept || !core::append(written, core::text("]")))
+            {
+                _refused(checker);
+                return false;
+            }
+            source::range_t at = _range(context, type_name);
+            diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("restate the type's parameters"));
+            diagnostics::edit(checker->diagnostics, list != 0 ? _range(context, list) : source::range_t{.start = at.end, .end = at.end}, core::view(written));
+            return false;
+        }
+
+        // A generic type's method (03 R8): a generic over its head's parameters, which take the type's constraints by
+        // place, its receiver the type's instance at them; checked once, and instantiated at each instance it is
+        // called on.
+        static bool _generic_method(_checker_t *checker, const _context_t &context, symbol_t method, symbol_t type, uint32_t list)
+        {
+            if (!_type_parameter_symbols(checker, context, method, list))
+            {
+                return false;
+            }
+            _type_parameter_constraints(checker, context, method, list);
+            const symbol_row_t &row = _row(checker, method);
+            core::array_t<type_t> parameters = {.allocator = checker->allocator};
+            bool kept = true;
+            for (uint32_t index = 0; index < row.field_count && kept; index++)
+            {
+                const symbol_row_t &own = _row(checker, {_row(checker, type).first_field + index});
+                symbol_row_t &restated = _row(checker, {_row(checker, method).first_field + index});
+                restated.constraints = own.constraints;
+                restated.first_field = own.first_field;
+                restated.field_count = own.field_count;
+                kept = core::push(&parameters, restated.type);
+            }
+            type_t receiver = TYPE_ERROR;
+            if (kept)
+            {
+                PYCO_SCRIPT_UNUSED(_type_instance(checker, _range(context, list), type, {.data = parameters.data, .count = parameters.count}, &receiver));
+            }
+            core::destroy(&parameters);
+            if (!kept)
+            {
+                _refused(checker);
+                return false;
+            }
+            _row(checker, {method._value + 1}).type = receiver;
+            return !checker->refused;
         }
 
         // Each method definition (06 "Methods"), in the module's path and source order, once every type and field is
@@ -4528,9 +4978,19 @@ namespace pyco_script
                     continue;
                 }
                 uint8_t flags = _node(context, item).flags;
-                if (generic)
+                // A generic type's method restates its type's parameters on the receiver, their names alone (14, 03
+                // R8): E1407 where it does not, its machine fix the type's own; a head with parameters on a type of
+                // none is E1409's.
+                bool generic_type = _row(checker, type).kind == symbol_kind_t::generic_type;
+                uint32_t list = generic ? syntax::child(context.tree, item, next) : 0;
+                if (generic && !generic_type)
                 {
-                    _unsupported(checker, feature_t::generics, context.file, _range(context, syntax::child(context.tree, item, next)));
+                    diagnostics::report(checker->diagnostics, code_t::e1409, _range(context, list));
+                    diagnostics::note(checker->diagnostics, core::text("a method's head restates its type's type parameters, and this type has none"));
+                    continue;
+                }
+                if (generic_type && !_restates_parameters(checker, context, type, type_name, list, head))
+                {
                     continue;
                 }
                 if (flags & syntax::NODE_ASYNC)
@@ -4550,7 +5010,13 @@ namespace pyco_script
                 }
                 PYCO_SCRIPT_ASSERT(receiver._value == method._value + 1, "a method's receiver follows it");
                 _record_symbol(context, name_node, method);
+                if (generic_type && !_generic_method(checker, context, method, type, list))
+                {
+                    return;
+                }
+                // A generic type's fields are its instances', its own one's here (03 R8).
                 symbol_t earlier = _member(checker, type, name);
+                earlier = earlier._value == 0 && generic_type ? _member(checker, _own_instance_of(checker, type), name) : earlier;
                 if (earlier._value != 0)
                 {
                     source::range_t range = _range(context, name_node);
@@ -4588,6 +5054,17 @@ namespace pyco_script
                 return;
             }
             _collect_imports(checker);
+            // A generic type's parameters' names and constraints (03 R8), once every module's names are bound and
+            // before any type is resolved, so its own instance's fields, and every instance, meet them.
+            for (uint32_t index = model->first_declared; index < model->symbols.count && !checker->refused; index++)
+            {
+                const symbol_row_t &row = core::at(&model->symbols, index);
+                if (row.kind == symbol_kind_t::generic_type)
+                {
+                    _context_t context = _context(checker, row.file);
+                    _type_parameter_constraints(checker, context, {index}, syntax::child(context.tree, row.node, _past_annotations(checker, context, row.node) + 1));
+                }
+            }
             core::array_t<symbol_t> symbols = {.allocator = checker->allocator};
             core::array_t<type_t> types = {.allocator = checker->allocator};
             core::array_t<parameter_mode_t> modes = {.allocator = checker->allocator};
@@ -4852,6 +5329,8 @@ namespace pyco_script
             core::destroy(&checker->instance_arguments);
             core::destroy(&checker->instance_by_hash);
             core::destroy(&checker->instance_same_hash);
+            core::destroy(&checker->instance_places);
+            core::destroy(&checker->instance_laid);
             core::destroy(&checker->held);
             core::destroy(&checker->held_fields);
             core::destroy(&checker->held_last);
@@ -4866,6 +5345,7 @@ namespace pyco_script
             core::destroy(&checker->shape_depths);
             core::destroy(&checker->shape_road_walks);
             core::destroy(&checker->shape_road_added);
+            core::destroy(&checker->shape_offsets);
             core::destroy(&checker->pending_keys);
             core::destroy(&checker->key_marks);
             core::destroy(&checker->key_string_hashes);
@@ -4931,10 +5411,14 @@ namespace pyco_script
                 .instance_arguments = {.allocator = allocator},
                 .instance_by_hash = {.allocator = allocator, .seed = options.map_seed},
                 .instance_same_hash = {.allocator = allocator},
+                .instance_places = {.allocator = allocator, .seed = options.map_seed},
+                .instance_laid = {.allocator = allocator},
+                .instances_laid_out = false,
                 .instance_bytes = 0,
                 .instance_budget = 0,
                 .instance_depth = 0,
                 .instance_origin = {},
+                .substituting_at = {},
                 .instance_index = 0,
                 .instance_limited = false,
                 .instance_table = nullptr,
@@ -4967,6 +5451,7 @@ namespace pyco_script
                 .shape_depths = {.allocator = allocator},
                 .shape_road_walks = {.allocator = allocator},
                 .shape_road_added = {.allocator = allocator},
+                .shape_offsets = {.allocator = allocator},
                 .pending_keys = {.allocator = allocator},
                 .key_marks = {.allocator = allocator},
                 .key_walks = 0,

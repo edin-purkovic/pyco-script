@@ -223,6 +223,8 @@ namespace pyco_script
                 return core::text("unsupported_built_in");
             case symbol_kind_t::span_type:
                 return core::text("span_type");
+            case symbol_kind_t::optional_type:
+                return core::text("optional_type");
             case symbol_kind_t::module_name:
                 return core::text("module_name");
             case symbol_kind_t::imported_name:
@@ -239,6 +241,8 @@ namespace pyco_script
                 return core::text("label");
             case symbol_kind_t::constraint:
                 return core::text("constraint");
+            case symbol_kind_t::generic_type:
+                return core::text("generic_type");
             case symbol_kind_t::type_parameter:
                 return core::text("type_parameter");
             case symbol_kind_t::capture:

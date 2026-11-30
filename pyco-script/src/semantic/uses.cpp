@@ -562,6 +562,7 @@ namespace pyco_script
                 case symbol_kind_t::distinct_type:
                 case symbol_kind_t::enumeration:
                 case symbol_kind_t::interface_type:
+                case symbol_kind_t::generic_type:
                     if (!core::at(&reached, symbol) && !(row.flags & SYMBOL_EXPORTED) && !_exempt(checker, row))
                     {
                         _warn(checker, code_t::w0203, row, range);

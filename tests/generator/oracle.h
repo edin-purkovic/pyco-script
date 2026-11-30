@@ -27,6 +27,7 @@ enum class oracle_check_t : uint32_t
     bounds,      // a function's frame or code, or the block, past codegen's bound of it (005/05 AQ136)
     refused,     // an allocator refused, which skips the program
     holds,       // the program's own check failed: an assertion trapped where no assertion trap was planted (AQ442)
+    generics,    // an instance's bytecode is not its twin's written by hand (plans/006-abstraction 03 X7, R10)
 };
 
 // How a twin's side programs ended (R15), for the census: its folded copies alike with its run, or an error of the

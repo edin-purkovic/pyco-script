@@ -68,6 +68,8 @@ static const test::case_t CASES[] = {
     {"generic_functions_run_alike", generic_functions_run_alike},
     {"the_constraint_table_holds_at_every_admitted_type", the_constraint_table_holds_at_every_admitted_type},
     {"what_an_instance_leaves_to_run_traps", what_an_instance_leaves_to_run_traps},
+    {"generic_types_run_alike", generic_types_run_alike},
+    {"an_instance_compiles_as_its_twin", an_instance_compiles_as_its_twin},
     {"interface_values_give_their_held_types_methods", interface_values_give_their_held_types_methods},
     {"built_in_types_satisfy_by_their_methods", built_in_types_satisfy_by_their_methods},
     {"the_ir_verifier_compares_no_value_holding_an_interface", the_ir_verifier_compares_no_value_holding_an_interface},

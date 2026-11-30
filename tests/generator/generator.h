@@ -108,7 +108,12 @@ namespace pyco_script
         // and a `match`'s arms and written out, its members called, `mutable` on an element and on a shared copy, and
         // through `?.`; with function values, one captured by an inline function and one passed through a value.
         constexpr uint64_t FEATURE_INTERFACES = uint64_t{1} << 33;
-        constexpr uint64_t FEATURE_ALL = (uint64_t{1} << 34) - 1; // every bit a feature, FEATURE_INTERFACES the 34th
+        // Generics (plans/006-abstraction 03 R10): the reach family's `r_N_generics`, a generic drawn over a constraint
+        // of the seven or an interface, or a generic struct with methods, its instances at two or three types it
+        // admits and the twin of each written by hand, both called with one draw; the oracle holds each instance's
+        // bytecode to its twin's (X7).
+        constexpr uint64_t FEATURE_GENERICS = uint64_t{1} << 34;
+        constexpr uint64_t FEATURE_ALL = (uint64_t{1} << 35) - 1; // every bit a feature, FEATURE_GENERICS the 35th
 
         struct options_t
         {
@@ -405,6 +410,15 @@ namespace pyco_script
             interface_scalar,     // a distinct scalar held, its members called through its made functions (R5)
             interface_captured,   // an interface value captured by an inline function, and one passed through a value
             interface_same_lowered, // two distinct types of `int` converted to one interface, each asserted by its own method (AQ442)
+            generic_ordered,        // a generic over `ordered` and its twins (plans/006-abstraction 03 R10), each kind once a program
+            generic_numeric,        // over `numeric`
+            generic_integer,        // over `integer`
+            generic_comparable,     // over `comparable`
+            generic_hashable,       // over `hashable`, a map keyed by its parameter
+            generic_defaulted,      // over `defaulted`, its parameter's default
+            generic_printable,      // over `printable`, its parameter interpolated
+            generic_interface,      // over an interface, its member called directly in each instance (X7)
+            generic_struct,         // a generic struct with methods, at two types, beside a struct written for each
             count,
         };
 
@@ -447,6 +461,9 @@ namespace pyco_script
             uint32_t main_result_count;
             core::array_t<twin_t> twins; // with FEATURE_TWINS
             core::array_t<char> twin_bytes;
+            // With FEATURE_GENERICS: each instance's name and its twin's, as the disassembly names them, NUL after each
+            // (plans/006-abstraction 03 R10).
+            core::array_t<char> generic_pairs;
         };
 
         // Draws a program into `program`, which the caller destroys; false when its allocator refused.

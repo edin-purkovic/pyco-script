@@ -1103,6 +1103,28 @@ void the_abstraction_chapters_end_refused_at_any_allocation(test::context_t *con
                                   "    blank := holder { .tag = 2 }\n    return given.item.size() + blank.tag\n}\n";
     const differential::hosted_file_t file = {.path = core::text("main.pyco"), .text = core::text(MUTATED)};
     PYCO_SCRIPT_CHECK(context, _refused_at_every_allocation(context, {.data = &file, .count = 1}, "13's E0615 example mutated (l0620)"));
+    // 14's E1404 example mutated, its body's error reported again in its instance's hidden list (AQ464: l0631, the
+    // checker fuzz on fedb2af, seed 2510711114).
+    static const char INSTANCE[] = "bigger :: function[T](first T, second T) bool {\n    ret}rn first > second\n}\n\nmain :: function() bool {\n    return bigger(1, 2)\n}\n";
+    const differential::hosted_file_t instance = {.path = core::text("main.pyco"), .text = core::text(INSTANCE)};
+    PYCO_SCRIPT_CHECK(context, _refused_at_every_allocation(context, {.data = &instance, .count = 1}, "14's E1404 example mutated (AQ464)"));
+    // 14's first example mutated, `largest`'s result type removed, so its `return` is in error and its instances'
+    // checks report into their hidden lists (l0631, the checker fuzz on fedb2af, seed 4002314268, allocation 175 of
+    // 199).
+    static const char RESULTLESS[] = "largest :: function[T: ordered](first T, second T)  {\n    return if first > second then first else second\n}\n\n"
+                                     "default_of :: function[T: defaulted]() T {\n    return T{}\n}\n\nstack[T] :: struct { items []T }\n\n"
+                                     "stack[T].push :: mutable function(item T) {\n    this.items.push(item)\n}\n\nstack[T].top :: function() ?T {\n    return this.items.last()\n}\n\n"
+                                     "main :: function() (int, float, ?string, int) {\n    names := stack[string]{}\n    names.push(\"ana\")\n    names.push(\"bo\")\n"
+                                     "    return largest(3, 7), largest(2.5, 1.5), names.top(), default_of[int]()\n}\n";
+    const differential::hosted_file_t resultless = {.path = core::text("main.pyco"), .text = core::text(RESULTLESS)};
+    PYCO_SCRIPT_CHECK(context, _refused_at_every_allocation(context, {.data = &resultless, .count = 1}, "14's first example mutated (l0631, seed 4002314268)"));
+    // 14's third example mutated, `smallest`'s result type removed (l0631, the release checker fuzz's process 3 on
+    // fedb2af, allocation 202 of 211): the same shape.
+    static const char SMALLEST[] = "distinct_count :: function[T: hashable](&values []T) int {\n    seen := [T: bool]{}\n    for value in values {\n        seen[value] = true\n    }\n    return seen.length()\n}\n\n"
+                                   "smallest :: function[T: numeric](&values []T)  {\n    result := T.MAXIMUM\n    for value in values {\n        result = min(result, value)\n    }\n    return result\n}\n\n"
+                                   "main :: function() (int, int8) {\n    numbers := [3, 1, 3, 2]\n    small := [int8(5), int8(-2)]\n    return distinct_count(numbers), smallest(small)\n}\n";
+    const differential::hosted_file_t smallest = {.path = core::text("main.pyco"), .text = core::text(SMALLEST)};
+    PYCO_SCRIPT_CHECK(context, _refused_at_every_allocation(context, {.data = &smallest, .count = 1}, "14's third example mutated (l0631, process 3)"));
     spec::destroy(&specification);
 }
 

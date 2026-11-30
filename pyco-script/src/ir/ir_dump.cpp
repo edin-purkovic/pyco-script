@@ -374,6 +374,7 @@ namespace pyco_script
                 if (written && row.specifier != 0)
                 {
                     static const char *const LETTERS[] = {"", "x", "b", "e"};
+                    static_assert(PYCO_SCRIPT_COUNT_OF(LETTERS) == static_cast<uint32_t>(core::specifier_letter_t::scientific) + 1, "a letter for each specifier letter");
                     written = _append(dump, " :") && (!specifier.zero_pad || _append(dump, "0")) && (!specifier.has_width || core::append_unsigned(dump->out, specifier.width)) &&
                               (!specifier.has_precision || (_append(dump, ".") && core::append_unsigned(dump->out, specifier.precision))) && _append(dump, LETTERS[static_cast<uint32_t>(specifier.letter)]);
                 }
@@ -394,6 +395,7 @@ namespace pyco_script
         }
 
         static const char *const REGION_KINDS[] = {"function", "selection", "loop"};
+        static_assert(PYCO_SCRIPT_COUNT_OF(REGION_KINDS) == static_cast<uint32_t>(region_kind_t::loop) + 1, "a name for each region kind");
 
         static bool _region(const _dump_t *dump, uint32_t index)
         {

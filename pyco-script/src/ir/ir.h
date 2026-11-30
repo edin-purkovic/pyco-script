@@ -50,7 +50,7 @@ namespace pyco_script
         constexpr type_t TYPE_UINT64 = {9};
         constexpr type_t TYPE_FLOAT32 = {10};
         constexpr type_t TYPE_FLOAT64 = {11};
-        constexpr uint32_t TYPE_COUNT = 12;
+        constexpr uint32_t TYPE_COUNT = TYPE_FLOAT64._value + 1;
 
         bool is_scalar(type_t type);     // bool or a number
         bool is_structure(type_t type);  // a program's struct
@@ -998,7 +998,7 @@ namespace pyco_script
             dead_code,     // dead code elimination, rooted in every effect the table gives
         };
 
-        constexpr uint32_t PASS_COUNT = 4;
+        constexpr uint32_t PASS_COUNT = static_cast<uint32_t>(pass_t::dead_code) + 1;
 
         core::string_view_t pass_name(pass_t pass); // as a message names it: "constants"
         // Runs one pass on a built function, which is then compacted and renumbered (R9): its blocks in reverse
@@ -1028,6 +1028,7 @@ namespace pyco_script
         constexpr uint32_t CAPABILITY_MAPS = 1u << 10;        // a map: a slot or a signature's type that holds one (005/07)
         constexpr uint32_t CAPABILITY_MATH = 1u << 11;        // one of 21's `math` operations (plans/005-data 09 R15)
         constexpr uint32_t CAPABILITY_COUNT = 12;
+        static_assert(CAPABILITY_MATH == 1u << (CAPABILITY_COUNT - 1), "the count is the last capability's bit and one");
         // Bytecode, the one target built, declares every capability, structs' since stage 01's compiler (005/01 R20's
         // 01-3): a struct's slots are frame memory and references (R17, R19, R22); an enum with payloads' since 03-2's
         // (005/03 R9), its record of its cases' payloads, made and unpacked by `make_case` and `unpack_case`; strings'

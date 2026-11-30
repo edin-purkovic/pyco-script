@@ -1,7 +1,7 @@
-// tests/semantic/generic_tests.cpp - generic functions in the checker (14, plans/006-abstraction 03-1): type
-// parameters and their constraints (R2, R6, R8), the body checked once against them (R2, R4, R15), inference and
-// written type arguments (R5), instances (R3) and the limits on them (R12), each diagnostic at its place. The examples
-// of 14 are the spec suite's; these hold what no example shows.
+// tests/semantic/generic_tests.cpp - generics in the checker (14, plans/006-abstraction 03): type parameters and their
+// constraints (R2, R6, R8), the body checked once against them (R2, R4, R15), inference and written type arguments
+// (R5), instances (R3) and the limits on them (R12), generic types, their methods and what holds them (R8, R13), each
+// diagnostic at its place. The examples of 14 are the spec suite's; these hold what no example shows.
 
 #include "cases.h"
 #include "programs.h"
@@ -245,6 +245,244 @@ void generic_entries_and_faces_are_checked(test::context_t *context)
         _one("a generic entry", "main :: function[T]() int {\n    return 1\n}\n", "E2007 main.pyco:1 `main`\n  note the host registered `main :: function()`, with any results, async or not\n"),
         _one("a private constraint", "shape :: interface {\n    area :: function() int,\n}\n\nexport measure :: function[T: shape](item T) int {\n    return item.area()\n}\n\nmain :: function() int {\n    return 0\n}\n",
              "E1709 main.pyco:5 `shape`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+// `count` parameters of type `T` for `export wide`, a generic nothing calls, each named unused on purpose.
+static void _wide_generic(char *text, size_t size, uint32_t count)
+{
+    size_t at = static_cast<size_t>(snprintf(text, size, "export wide :: function[T](_p0 T"));
+    for (uint32_t index = 1; index < count && at < size; index++)
+    {
+        at += static_cast<size_t>(snprintf(text + at, size - at, ", _p%u T", index));
+    }
+    snprintf(text + at, size - at, ") int {\n    return 0\n}\n\nmain :: function() int {\n    return 0\n}\n");
+}
+
+void a_generics_parameters_are_its_definitions_limit(test::context_t *context)
+{
+    // AQ463: a generic's parameters are as many in every instance, so E9910 past 255 is its definition's, at its name,
+    // reported once though nothing calls it; 255 compile.
+    static char at_limit[8192];
+    static char past_limit[8192];
+    _wide_generic(at_limit, sizeof at_limit, 255);
+    _wide_generic(past_limit, sizeof past_limit, 256);
+    const program_case_t PROGRAMS[] = {
+        _one("255 parameters", at_limit, ""),
+        _one("256 parameters", past_limit, "E9910 main.pyco:1 `wide`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void generic_types_take_their_arguments(test::context_t *context)
+{
+    // R8, R13: a generic struct's or enum's name takes its type arguments wherever it is a type, E1405 for another
+    // count and E1406 bare, at the name with them; `optional[T]` is `?T` under both; a type or a function of none given
+    // them is E1405; E1403 at an argument a constraint refuses; a method's head restates the parameters, their names
+    // alone (E1407, its fix the type's own), and takes none of its own (E1409).
+    const program_case_t PROGRAMS[] = {
+        _one("too few", "pair[K, V] :: struct { key K, value V }\n\nmain :: function() int {\n    held := pair[int]{}\n    return 0\n}\n", "E1405 main.pyco:4 `pair[int]`\n"),
+        _one("bare as a parameter's type", "stack[T] :: struct { items []T }\n\nexport count :: function(held stack) int {\n    return 0\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E1406 main.pyco:3 `stack`\n"),
+        _one("bare enum as a result", "outcome[T] :: enum { done(value T), failed }\n\nexport made :: function() outcome {\n    return outcome[int].failed\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E1406 main.pyco:3 `outcome`\n"),
+        _one("a struct of none given them", "point :: struct { x int }\n\nmain :: function() int {\n    held := point[int]{}\n    return 0\n}\n", "E1405 main.pyco:4 `point[int]`\n"),
+        _one("a function of none given them", "one :: function() int {\n    return 1\n}\n\nmain :: function() int {\n    return one[int]()\n}\n", "E1405 main.pyco:6 `one[int]`\n"),
+        _one("an argument a constraint refuses", "sorted[T: ordered] :: struct { items []T }\n\npoint :: struct { x int }\n\nmain :: function() int {\n    held := sorted[point]{}\n    return 0\n}\n",
+             "E1403 main.pyco:6 `point`\n  note `point` is not `ordered`, which `T` asks for\n"),
+        _one("an argument a constraint refuses, in a type", "sorted[T: ordered] :: struct { items []T }\n\npoint :: struct { x int }\n\nexport count :: function(held sorted[point]) int {\n    return 0\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E1403 main.pyco:5 `point`\n  note `point` is not `ordered`, which `T` asks for\n"),
+        _one("optional with two", "main :: function() int {\n    held := optional[int, int]{}\n    return 1\n}\n", "E1405 main.pyco:2 `optional[int, int]`\n"),
+        _one("optional bare", "main :: function() int {\n    held := optional{}\n    return 1\n}\n", "E1406 main.pyco:2 `optional`\n"),
+        _one("optional is ?T", "main :: function() int {\n    held := optional[int]{}\n    other := ?int{}\n    other = held\n    return other ?? 5\n}\n", ""),
+        _one("a generic type as a value", "stack[T] :: struct { items []T }\n\nmain :: function() int {\n    held := stack\n    return 0\n}\n", "E0607 main.pyco:4 `stack`\n"),
+        _one("an enum's method without its parameters",
+             "outcome[T] :: enum { done(value T), failed }\n\noutcome.finished :: function() bool {\n    return true\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E1407 main.pyco:3 `outcome.finished`\n"),
+        _one("a head of another count", "stack[T] :: struct { items []T }\n\nstack[T, U].size :: function() int {\n    return 0\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E1407 main.pyco:3 `stack[T, U].size`\n"),
+        _one("a head with a constraint", "stack[T] :: struct { items []T }\n\nstack[T: ordered].size :: function() int {\n    return 0\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E1407 main.pyco:3 `stack[T: ordered].size`\n"),
+        _one("a head on a type of none", "point :: struct { x int }\n\npoint[T].scaled :: function() int {\n    return this.x\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E1409 main.pyco:3 `[T]`\n  note a method's head restates its type's type parameters, and this type has none\n"),
+        _one("a method's own", "stack[T] :: struct { items []T }\n\nstack[T].mapped :: function[U](change function(T) U) int {\n    return this.items.length()\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "E1409 main.pyco:3 `[U]`\n  note a method takes its type's type parameters, and has none of its own in this version\n"),
+        // AQ467: an instance satisfies an interface by its methods' instances, whose signatures name its arguments.
+        _one("an instance's method's signature at its arguments", "valued :: interface {\n    value :: function() int,\n}\n\nbox[T] :: struct { held T }\n\nbox[T].value :: function() T {\n    return this.held\n}\n\n"
+             "main :: function() int {\n    one := valued(box[string]{ .held = \"x\" })\n    return 0\n}\n",
+             "E1301 main.pyco:12 `box[string]{ .held = \"x\" }`\n  label main.pyco:12 `box[string]{ .held = \"x\" }` this is `box[string]`, which does not satisfy `valued`\n"
+             "  note `box[string].value` is `function() string`, and the member is `function() int`\n"),
+        _one("restated by other names",
+             "stack[T] :: struct { items []T }\n\nstack[U].push :: mutable function(item U) {\n    this.items.push(item)\n}\n\nmain :: function() int {\n    held := stack[int]{}\n    held.push(3)\n    return held.items[0]\n}\n",
+             ""),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+    // E1407's fix is a machine one: it restates the type's own parameters on the head.
+    const program_file_t files[] = {{"main.pyco", "pair[K, V] :: struct { key K, value V }\n\npair.first :: function() K {\n    return this.key\n}\n\nmain :: function() int {\n    return 0\n}\n"}};
+    compiled_program_t compiled = {};
+    compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+    core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+    bool right = compiled.checked && diagnostics::count(&compiled.diagnostics) >= 1 && diagnostics::diagnostic(&compiled.diagnostics, 0).code == diagnostics::code_t::e1407 && fixed_text(&compiled, 0, &out) &&
+                 same_text(core::view(&out), "machine `restate the type's parameters`\npair[K, V] :: struct { key K, value V }\n\npair[K, V].first :: function() K {\n    return this.key\n}\n\nmain :: function() int {\n    return 0\n}\n");
+    if (!right)
+    {
+        printf("E1407's fix is: %.*s\n", static_cast<int>(out.bytes.count), out.bytes.data);
+    }
+    PYCO_SCRIPT_CHECK(context, right);
+    core::destroy(&out);
+    destroy_program(&compiled);
+}
+
+void generic_types_ask_what_their_parameters_give(test::context_t *context)
+{
+    // R2, R7, R10, R15: an operation on a type that mentions a parameter asks the parameter's constraint, as on the
+    // parameter (E1404 with its fix); a field of a parameter's type has its instance's type's default, and an
+    // instance whose field's type has none is E0615 where a literal leaves it out.
+    const char *BOX = "box[T] :: struct { value T, tag int = 2 }\n\n";
+    char unconstrained[512];
+    char compared[512];
+    char keyed[512];
+    char shown[512];
+    char lacking[512];
+    char defaulted[512];
+    snprintf(unconstrained, sizeof unconstrained, "%sfresh_box :: function[T]() box[T] {\n    return box[T]{}\n}\n\nmain :: function() int {\n    return 0\n}\n", BOX);
+    snprintf(compared, sizeof compared, "%ssame :: function[T](first box[T], second box[T]) bool {\n    return first == second\n}\n\nmain :: function() int {\n    return 0\n}\n", BOX);
+    snprintf(keyed, sizeof keyed, "%scount :: function[T](items []box[T]) int {\n    seen := [box[T]: int]{}\n    return seen.length()\n}\n\nmain :: function() int {\n    return 0\n}\n", BOX);
+    snprintf(shown, sizeof shown, "%sshow :: function[T](held box[T]) string {\n    return \"{held}\"\n}\n\nmain :: function() int {\n    return 0\n}\n", BOX);
+    snprintf(lacking, sizeof lacking, "weighted :: interface {\n    weight :: function() int,\n}\n\n%smain :: function() int {\n    held := box[weighted]{}\n    return held.tag\n}\n", BOX);
+    snprintf(defaulted, sizeof defaulted, "%sfresh_box :: function[T: defaulted]() box[T] {\n    return box[T]{}\n}\n\nmain :: function() int {\n    return fresh_box[int]().value + fresh_box[string]().tag\n}\n", BOX);
+    const program_case_t PROGRAMS[] = {
+        _one("a default without defaulted", unconstrained, "E1404 main.pyco:4 `box[T]{}`\n  note `T` needs `defaulted`\n"),
+        _one("== without comparable", compared, "E1404 main.pyco:4 `first == second`\n  note `T` needs `comparable`\n"),
+        _one("a key without hashable", keyed, "E1404 main.pyco:4 `box[T]`\n  note `T` needs `hashable`\n"),
+        _one("an interpolation without printable", shown, "E1404 main.pyco:4 `held`\n  note `T` needs `printable`\n"),
+        _one("a field whose type has no default", lacking,
+             "E0615 main.pyco:8 `box[weighted]{}`\n  label main.pyco:8 `box[weighted]{}` a default value is needed here\n  note `box[weighted].value` is `weighted`, an interface, which has no default value\n"),
+        _one("with defaulted", defaulted, ""),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void generic_types_are_held_by_value(test::context_t *context)
+{
+    // R8 and 06 R1: a struct holds an instance by value as it holds a struct, and the instance holds its arguments by
+    // value where its fields do, so a cycle through one is E0603 at the first field on it; a generic that holds
+    // itself by value at any arguments has no instance of a finite size, E0603 at its field. Through a dynamic array
+    // there is none (06 R25).
+    const program_case_t PROGRAMS[] = {
+        _one("a struct through an instance", "box[T] :: struct { value T }\n\nnode :: struct { inner box[node] }\n\nmain :: function() int {\n    return 0\n}\n",
+             "E0603 main.pyco:3 `box[node]`\n"),
+        _one("a struct through an enum's instance", "maybe[T] :: enum { some(value T), nothing }\n\nnode :: struct { next maybe[node] }\n\nmain :: function() int {\n    return 0\n}\n",
+             "E0603 main.pyco:3 `maybe[node]`\n"),
+        _one("a generic holding itself", "bad[T] :: struct { value T, inner bad[T] }\n\nmain :: function() int {\n    return 0\n}\n", "E0603 main.pyco:1 `bad[T]`\n"),
+        _one("a generic holding itself at a larger type", "grow[T] :: struct { value T, inner grow[[]T] }\n\nmain :: function() int {\n    return 0\n}\n", "E0603 main.pyco:1 `grow[[]T]`\n"),
+        // R12: through a dynamic array a type may ask for itself at an ever larger type, each instance finite, until
+        // E9923 at the type that asked.
+        _one("a type asking for itself at a larger type", "wide[T] :: struct { value T, next []wide[[]T] }\n\nmain :: function() int {\n    held := wide[int]{ .value = 1 }\n    return held.value\n}\n",
+             "E9923 main.pyco:1 `wide[[]T]`\n  label main.pyco:1 `wide[[]T]` the chain began at this use\n"
+             "  note `wide[[][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][][]T]` would be 65 deep: each instance asked for by an instance's own code is one deeper than it, and one asked for by code in no instance is at depth 1\n"),
+        _one("a generic holding itself, used", "bad[T] :: struct { value T, inner bad[T] }\n\nholder :: struct { b bad[int] }\n\nmain :: function() int {\n    held := bad[int]{}\n    return holder{}.b.value\n}\n",
+             "E0603 main.pyco:1 `bad[T]`\n"),
+        _one("two generics holding each other", "first[T] :: struct { value T, other second[T] }\n\nsecond[T] :: struct { back first[T] }\n\nmain :: function() int {\n    return 0\n}\n",
+             "E0603 main.pyco:1 `second[T]`\n  label main.pyco:3 `first[T]` in the cycle\n"),
+        _one("through a dynamic array", "list[T] :: struct { items []T }\n\nnode :: struct { kids list[node], size int }\n\nmain :: function() int {\n    root := node{ .size = 1 }\n    root.kids.items.push(node{ .size = 2 })\n    return root.kids.items[0].size\n}\n",
+             ""),
+        // Laid out after what it holds, an argument declared later among it (06 R12): E9915 at the instance a struct
+        // holds, two of an argument under the limit passing it.
+        _one("an instance past E9915 by an argument declared after", "box[T] :: struct { value T, other T }\n\nholder :: struct { b box[half], tag int }\n\nhalf :: struct { cells [300000000]int }\n\nmain :: function() int {\n    return 0\n}\n",
+             "E9915 main.pyco:3 `box[half]`\n  note the instance `box[half]` reaches 2^31 bytes\n"),
+        _one("an instance of an instance", "pair[T] :: struct { first T, second T }\n\nholder :: struct { q pair[pair[int]], tag ?pair[int] }\n\nmain :: function() int {\n    held := holder{}\n    return held.q.first.second\n}\n", ""),
+        _one("a constant through an instance's default",
+             "box[T] :: struct { value T }\n\nholder :: struct { cells [N]int }\n\nN :: box[holder]{}.value.cells.length()\n\nmain :: function() int {\n    return N\n}\n",
+             "E0210 main.pyco:3 `cells`\n  label main.pyco:5 `N` in the cycle\n"),
+        // An instance's defaults: the definition's written ones, and its types' where none is written, with the
+        // records they name declared later.
+        _one("defaults of an instance a struct holds",
+             "box[T] :: struct { value T, tag int = 2 }\n\nholder :: struct { b box[point] }\n\npoint :: struct { x int = 1 }\n\nmain :: function() int {\n    held := holder{}\n    return held.b.value.x * 10 + held.b.tag\n}\n",
+             ""),
+        _one("a default in error, of an instance a struct holds", "box[T] :: struct { value T, tag int = \"x\" }\n\nholder :: struct { b box[int] }\n\nmain :: function() int {\n    return holder{}.b.tag\n}\n",
+             "E0316 main.pyco:1 `\"x\"`\n"),
+        _one("an instance's default in a length", "box[T] :: struct { value T, tag int = 2 }\n\nholder :: struct { cells [N]int }\n\nN :: box[int]{}.tag\n\nmain :: function() int {\n    return holder{}.cells.length()\n}\n", ""),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+// `name` nested `levels` times around `int`: `box[box[int]]` for 2.
+static void _nested(char *text, size_t size, const char *name, uint32_t levels)
+{
+    size_t at = 0;
+    for (uint32_t level = 0; level < levels && at < size; level++)
+    {
+        at += static_cast<size_t>(snprintf(text + at, size - at, "%s[", name));
+    }
+    at += static_cast<size_t>(snprintf(text + at, size - at, "int"));
+    for (uint32_t level = 0; level < levels && at < size; level++)
+    {
+        at += static_cast<size_t>(snprintf(text + at, size - at, "]"));
+    }
+}
+
+void an_instance_is_judged_where_it_is_asked_for(test::context_t *context)
+{
+    // AQ468 (R4, AQ453): an instance's depth and size are its own, judged where it is asked for, E9918 past 64 levels
+    // and E9915 at 2^31 bytes, whether a record holds it or a body, a signature or a type argument names it alone, or
+    // a constant a type needs made it before the records were laid out. Each beside its edge that compiles.
+    static char deep[1024];
+    static char deeper[1024];
+    static char wide[1024];
+    static char wider[1024];
+    _nested(deep, sizeof deep, "box", 64);
+    _nested(deeper, sizeof deeper, "box", 65);
+    _nested(wide, sizeof wide, "quad", 14);
+    _nested(wider, sizeof wider, "quad", 15);
+    const char *BOX = "box[T] :: struct { held T, size int = 1 }\n\n";
+    const char *QUAD = "quad[T] :: struct { a T, b T, c T, d T }\n\n";
+    static char texts[8][4096];
+    static char listings[8][4096];
+    char note_deep[1200];
+    char note_wide[1200];
+    snprintf(note_deep, sizeof note_deep, "  note the instance `%s` nests more than 64 deep\n", deeper);
+    snprintf(note_wide, sizeof note_wide, "  note the instance `%s` reaches 2^31 bytes\n", wider);
+    snprintf(texts[0], sizeof texts[0], "%smain :: function() int {\n    held := %s{}\n    return held.size\n}\n", BOX, deep);
+    snprintf(listings[0], sizeof listings[0], "%s", "");
+    snprintf(texts[1], sizeof texts[1], "%smain :: function() int {\n    held := %s{}\n    return held.size\n}\n", BOX, deeper);
+    snprintf(listings[1], sizeof listings[1], "E9918 main.pyco:4 `%s`\n%s", deeper, note_deep);
+    snprintf(texts[2], sizeof texts[2], "%sexport unused :: function() int {\n    _held := %s{}\n    return 0\n}\n\nmain :: function() int {\n    return 0\n}\n", QUAD, wide);
+    snprintf(listings[2], sizeof listings[2], "%s", "");
+    snprintf(texts[3], sizeof texts[3], "%sexport unused :: function() int {\n    _held := %s{}\n    return 0\n}\n\nmain :: function() int {\n    return 0\n}\n", QUAD, wider);
+    snprintf(listings[3], sizeof listings[3], "E9915 main.pyco:4 `%s`\n%s", wider, note_wide);
+    snprintf(texts[4], sizeof texts[4], "%stake :: function(item %s) int {\n    return item.size\n}\n\nmain :: function() int {\n    return 0\n}\n", BOX, deeper);
+    snprintf(listings[4], sizeof listings[4], "E9918 main.pyco:3 `%s`\n%s", deeper, note_deep);
+    snprintf(texts[5], sizeof texts[5], "%sidentity :: function[T](value T) T {\n    return value\n}\n\nmain :: function() int {\n    return identity[%s](%s{}).size\n}\n", BOX, deeper, deeper);
+    snprintf(listings[5], sizeof listings[5], "E9918 main.pyco:8 `%s`\n%s", deeper, note_deep);
+    snprintf(texts[6], sizeof texts[6], "%sholder :: struct { cells [N]int }\n\nN :: %s{}.size\n\nmain :: function() int {\n    return holder{}.cells.length()\n}\n", BOX, deeper);
+    snprintf(listings[6], sizeof listings[6], "E9918 main.pyco:5 `%s`\n%s", deeper, note_deep);
+    snprintf(texts[7], sizeof texts[7], "%smade :: function() []%s {\n    return []%s{}\n}\n\nmain :: function() int {\n    return made().length()\n}\n", BOX, deeper, deeper);
+    snprintf(listings[7], sizeof listings[7], "E9918 main.pyco:3 `%s`\n%s", deeper, note_deep);
+    const program_case_t PROGRAMS[] = {
+        _one("64 deep in a body", texts[0], listings[0]),
+        _one("65 deep in a body", texts[1], listings[1]),
+        _one("under 2^31 bytes in a body", texts[2], listings[2]),
+        _one("at 2^31 bytes in a body", texts[3], listings[3]),
+        _one("65 deep as a parameter's type", texts[4], listings[4]),
+        _one("65 deep as a type argument", texts[5], listings[5]),
+        _one("65 deep in a constant a type needs", texts[6], listings[6]),
+        _one("65 deep as an element", texts[7], listings[7]),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void generic_types_are_used_by_their_uses(test::context_t *context)
+{
+    // W0203 (05 R5): a generic type is used where an instance of it is written, its fields' uses its own, so a type
+    // only an instance's fields name is used; a method nothing calls is unused, as any method.
+    const program_case_t PROGRAMS[] = {
+        _one("used through another generic's field", "box[T] :: struct { value T }\n\npair[T] :: struct { first box[T], second T }\n\nmain :: function() int {\n    held := pair[int]{}\n    return held.second\n}\n", ""),
+        _one("unused with its method", "stack[T] :: struct { items []T }\n\nstack[T].size :: function() int {\n    return this.items.length()\n}\n\nmain :: function() int {\n    return 0\n}\n",
+             "W0203 main.pyco:1 `stack`\nW0203 main.pyco:3 `size`\n"),
+        _one("a method unused", "stack[T] :: struct { items []T }\n\nstack[T].size :: function() int {\n    return this.items.length()\n}\n\nmain :: function() int {\n    return stack[int]{}.items.length()\n}\n",
+             "W0203 main.pyco:3 `size`\n"),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }

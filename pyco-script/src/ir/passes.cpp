@@ -1471,7 +1471,8 @@ namespace pyco_script
 
         // ---- running ------------------------------------------------------------------------------------------------
 
-        static const char *const PASS_NAMES[PASS_COUNT] = {"constants", "control_flow", "copies", "dead_code"};
+        static const char *const PASS_NAMES[] = {"constants", "control_flow", "copies", "dead_code"};
+        static_assert(PYCO_SCRIPT_COUNT_OF(PASS_NAMES) == PASS_COUNT, "a name for each pass (AQ470's class)");
 
         core::string_view_t pass_name(pass_t pass)
         {

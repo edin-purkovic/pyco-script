@@ -10,7 +10,8 @@ namespace pyco_script
     {
         // ---- types --------------------------------------------------------------------------------------------------
 
-        static const char *const TYPE_NAMES[TYPE_COUNT] = {"bool", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "float32", "float64"};
+        static const char *const TYPE_NAMES[] = {"bool", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "float32", "float64"};
+        static_assert(PYCO_SCRIPT_COUNT_OF(TYPE_NAMES) == TYPE_COUNT, "a name for each type (AQ470's class)");
 
         core::string_view_t type_name(type_t type)
         {
@@ -99,6 +100,7 @@ namespace pyco_script
         }
 
         static const char *const CLASS_NAMES[] = {"none", "bool", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "float32", "float64", "integer", "signed integer", "unsigned integer", "integer or bool", "unsigned integer or bool", "scalar", "address"};
+        static_assert(PYCO_SCRIPT_COUNT_OF(CLASS_NAMES) == static_cast<uint32_t>(type_class_t::address) + 1, "a name for each type class (AQ470's class)");
 
         core::string_view_t class_name(type_class_t type_class)
         {
@@ -108,7 +110,8 @@ namespace pyco_script
 
         // ---- traps --------------------------------------------------------------------------------------------------
 
-        static const char *const TRAP_NAMES[TRAP_COUNT] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped", "index_out_of_bounds", "string_boundary", "array_empty", "empty_separator", "invalid_step", "negative_count", "empty_interface"};
+        static const char *const TRAP_NAMES[] = {"none", "integer_overflow", "division_by_zero", "shift_out_of_range", "conversion_out_of_range", "assertion_failed", "budget_exhausted", "stack_overflow", "out_of_memory", "none_unwrapped", "failure_unwrapped", "index_out_of_bounds", "string_boundary", "array_empty", "empty_separator", "invalid_step", "negative_count", "empty_interface"};
+        static_assert(PYCO_SCRIPT_COUNT_OF(TRAP_NAMES) == TRAP_COUNT, "a name for each trap (AQ470's class)");
 
         core::string_view_t trap_name(trap_t trap)
         {

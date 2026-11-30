@@ -1,7 +1,8 @@
-// tests/codegen/generic_tests.cpp - generic functions run (14, plans/006-abstraction 03-1): instances built from their
-// tables as functions of their own (R3, R11), each constraint's operations at the types it admits, an interface
-// constraint's calls direct (X7) and an interface type as the argument (U2), what is left to run in an instance (R3's
-// quiet fold, R16's unsigned `-`), each value held on the IR interpreter and then run alike on every engine.
+// tests/codegen/generic_tests.cpp - generics run (14, plans/006-abstraction 03): instances built from their tables as
+// functions of their own (R3, R11), each constraint's operations at the types it admits, an interface constraint's
+// calls direct (X7) and an interface type as the argument (U2), what is left to run in an instance (R3's quiet fold,
+// R16's unsigned `-`), generic types and their methods (R8), each value held on the IR interpreter and then run alike
+// on every engine; and an instance compiled to the instructions of its twin written by hand (X7, R10).
 
 #include "programs.h"
 
@@ -288,5 +289,153 @@ void what_an_instance_leaves_to_run_traps(test::context_t *context)
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
     {
         PYCO_SCRIPT_CHECK(context, _runs_to(context, PROGRAMS[index].text, 0, ir::trap_t::integer_overflow, PROGRAMS[index].name));
+    }
+}
+
+void generic_types_run_alike(test::context_t *context)
+{
+    struct program_t
+    {
+        const char *name;
+        const char *text;
+        int32_t value;
+    };
+    static const program_t PROGRAMS[] = {
+        {"a stack at two types", "stack[T] :: struct { items []T }\n\nstack[T].push :: mutable function(item T) {\n    this.items.push(item)\n}\n\n"
+                                 "stack[T].pop :: mutable function() T {\n    return this.items.pop()\n}\n\n"
+                                 "main :: function() int {\n    numbers := stack[int]{}\n    numbers.push(4)\n    numbers.push(9)\n    words := stack[string]{}\n    words.push(\"ab\")\n"
+                                 "    return numbers.pop() * 100 + numbers.items.length() * 10 + words.pop().length()\n}\n",
+         912},
+        {"a generic enum matched", "outcome[T] :: enum { done(value T), failed(reason string) }\n\n"
+                                   "unwrap_or :: function[T](result outcome[T], fallback T) T {\n    match result {\n        .done(value) => return value\n        .failed(_) => return fallback\n    }\n}\n\n"
+                                   "main :: function() int {\n    return unwrap_or(outcome[int].done(7), 1) * 10 + unwrap_or(outcome[int].failed(\"x\"), 2)\n}\n",
+         72},
+        {"a tree through an array", "tree[T] :: struct { value T, children []tree[T] }\n\n"
+                                    "total :: function[T: numeric](&node tree[T]) T {\n    sum := node.value\n    for child in node.children {\n        sum += total(child)\n    }\n    return sum\n}\n\n"
+                                    "main :: function() int {\n    leaf := tree[int]{ .value = 2 }\n    root := tree[int]{ .value = 5, .children = [leaf, leaf] }\n    return total(root)\n}\n",
+         9},
+        {"an instance a struct holds, with defaults", "box[T] :: struct { value T, tag int = 2 }\n\nholder :: struct { b box[point], count int }\n\npoint :: struct { x int = 1 }\n\n"
+                                                     "main :: function() int {\n    held := holder{}\n    held.b.value.x += 4\n    return held.b.value.x * 10 + held.b.tag\n}\n",
+         52},
+        {"instances of instances", "pair[T] :: struct { first T, second T }\n\npair[T].swapped :: function() pair[T] {\n    return pair[T]{ .first = this.second, .second = this.first }\n}\n\n"
+                                   "main :: function() int {\n    inner := pair[int]{ .first = 1, .second = 2 }\n    outer := pair[pair[int]]{ .first = inner, .second = inner.swapped() }\n"
+                                   "    turned := outer.swapped()\n    return turned.first.first * 10 + turned.second.second\n}\n",
+         22},
+        {"optional[T] and an instance's text", "box[T] :: struct { value T }\n\nlast_of :: function(values []int) optional[int] {\n    return values.last()\n}\n\n"
+                                               "main :: function() int {\n    text := \"{box[int]{ .value = 3 }}\"\n    return (last_of([1, 2]) ?? 0) * 100 + text.length()\n}\n",
+         223}, // `box[int] { .value = 3 }`
+        // AQ467: instances converted to an interface at R19's places, an argument, an assignment, a return and an
+        // element, a mutable member among the members, two instances of one generic two tables, an enum's instance
+        // among them; a member whose method's signature names the type's parameter; and a conversion in a generic's
+        // body, which its instances make.
+        {"instances converted to an interface",
+         "sized :: interface {\n    size :: function() int,\n    grow :: mutable function(step int) int,\n}\n\nstack[T] :: struct { items []T, extra int }\n\n"
+         "stack[T].size :: function() int {\n    return this.items.length() + this.extra\n}\n\nstack[T].grow :: mutable function(step int) int {\n    this.extra += step\n    return this.extra\n}\n\n"
+         "outcome[T] :: enum { done(value T), failed(reason string) }\n\noutcome[T].size :: function() int {\n    return match this {\n        .done(_) => 1\n        .failed(reason) => reason.length()\n    }\n}\n\n"
+         "outcome[T].grow :: mutable function(step int) int {\n    return step\n}\n\nmeasure :: function(item sized) int {\n    return item.size()\n}\n\n"
+         "made :: function(count int) sized {\n    return stack[string]{ .extra = count }\n}\n\n"
+         "main :: function() int {\n    numbers := stack[int]{}\n    numbers.items.push(1)\n    words := stack[string]{ .items = [\"a\", \"b\"] }\n    held := sized(numbers)\n    held = words\n"
+         "    items := [sized(numbers), sized(words), sized(outcome[int].failed(\"xyz\")), made(4)]\n    total := 0\n    for item in items {\n        total += item.size()\n    }\n"
+         "    kept := items[0]\n    total += kept.grow(10) * 100\n    return measure(numbers) * 10000 + measure(outcome[string].done(\"q\")) * 1000 + held.size() + total\n}\n",
+         12012},
+        {"a member's method naming the parameter", "valued :: interface {\n    value :: function() int,\n}\n\nbox[T] :: struct { held T }\n\nbox[T].value :: function() T {\n    return this.held\n}\n\n"
+                                                   "main :: function() int {\n    one := valued(box[int]{ .held = 7 })\n    return one.value()\n}\n",
+         7},
+        {"a conversion in a generic's body", "sized :: interface {\n    size :: function() int,\n}\n\nstack[T] :: struct { items []T }\n\nstack[T].size :: function() int {\n    return this.items.length()\n}\n\n"
+                                             "measure :: function(item sized) int {\n    return item.size()\n}\n\ncount_of :: function[T](held stack[T]) int {\n    return measure(held)\n}\n\n"
+                                             "main :: function() int {\n    return count_of(stack[int]{ .items = [1, 2] }) * 10 + count_of(stack[string]{})\n}\n",
+         20},
+        {"== of instances", "box[T] :: struct { value T, tag int }\n\nsame :: function[T: comparable](first box[T], second box[T]) bool {\n    return first == second\n}\n\n"
+                            "main :: function() int {\n    one := box[string]{ .value = \"a\", .tag = 1 }\n    two := box[string]{ .value = \"a\", .tag = 2 }\n"
+                            "    return (if same(one, one) then 1 else 0) + (if same(one, two) then 10 else 0)\n}\n",
+         1},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(PROGRAMS); index++)
+    {
+        PYCO_SCRIPT_CHECK(context, _runs_to(context, PROGRAMS[index].text, PROGRAMS[index].value, ir::trap_t::none, PROGRAMS[index].name));
+    }
+}
+
+void an_instance_compiles_as_its_twin(test::context_t *context)
+{
+    // X7, R10 (the reading's Q10): one program holding, for each kind of constraint and for a generic struct with
+    // methods, a generic and its twin written by hand for its arguments, both called; each instance's bytecode is its
+    // twin's, at O0 and optimized (R3: it folds what its twin folds), in kernel_code.py's normal form, an instance's
+    // name its twin's. Run alike too, so equal code is held to equal results.
+    static const char TEXT[] =
+        "weighted :: interface {\n    weight :: function() int,\n}\n\nscore :: struct { points int }\n\nscore.weight :: function() int {\n    return this.points * 2\n}\n\n"
+        "largest :: function[T: ordered](first T, second T) T {\n    return if first > second then first else second\n}\n\n"
+        "largest_int :: function(first int, second int) int {\n    return if first > second then first else second\n}\n\n"
+        "largest_string :: function(first string, second string) string {\n    return if first > second then first else second\n}\n\n"
+        "sum :: function[T: numeric](first T, second T) T {\n    return first + second * T(2)\n}\n\n"
+        "sum_int8 :: function(first int8, second int8) int8 {\n    return first + second * int8(2)\n}\n\n"
+        "sum_float :: function(first float, second float) float {\n    return first + second * float(2)\n}\n\n"
+        "count_of :: function[T: hashable](&values []T) int {\n    seen := [T: bool]{}\n    for value in values {\n        seen[value] = true\n    }\n    return seen.length()\n}\n\n"
+        "count_of_int :: function(&values []int) int {\n    seen := [int: bool]{}\n    for value in values {\n        seen[value] = true\n    }\n    return seen.length()\n}\n\n"
+        "has :: function[T: comparable](&values []T, wanted T) bool {\n    for value in values {\n        if value == wanted {\n            return true\n        }\n    }\n    return false\n}\n\n"
+        "has_string :: function(&values []string, wanted string) bool {\n    for value in values {\n        if value == wanted {\n            return true\n        }\n    }\n    return false\n}\n\n"
+        "fresh :: function[T: defaulted]() T {\n    return T{}\n}\n\n"
+        "fresh_int :: function() int {\n    return int{}\n}\n\n"
+        "show :: function[T: printable](value T) string {\n    return \"<{value}>\"\n}\n\n"
+        "show_int :: function(value int) string {\n    return \"<{value}>\"\n}\n\n"
+        "total_weight :: function[T: weighted](&items []T) int {\n    total := 0\n    for item in items {\n        total += item.weight()\n    }\n    return total\n}\n\n"
+        "total_weight_score :: function(&items []score) int {\n    total := 0\n    for item in items {\n        total += item.weight()\n    }\n    return total\n}\n\n"
+        "stack[T] :: struct { items []T }\n\nstack[T].push :: mutable function(item T) {\n    this.items.push(item)\n}\n\nstack[T].pop :: mutable function() T {\n    return this.items.pop()\n}\n\n"
+        "int_stack :: struct { items []int }\n\nint_stack.push :: mutable function(item int) {\n    this.items.push(item)\n}\n\nint_stack.pop :: mutable function() int {\n    return this.items.pop()\n}\n\n"
+        "main :: function() int {\n"
+        "    total := largest(3, 7) + largest_int(3, 7) + largest(\"ab\", \"b\").length() + largest_string(\"ab\", \"b\").length()\n"
+        "    total += int(sum(int8(3), int8(4))) + int(sum_int8(int8(3), int8(4))) + int(sum(1.5, 2.5)) + int(sum_float(1.5, 2.5))\n"
+        "    numbers := [3, 1, 3]\n    words := [\"a\", \"b\"]\n"
+        "    total += count_of(numbers) + count_of_int(numbers) + (if has(words, \"b\") then 1 else 0) + (if has_string(words, \"b\") then 1 else 0)\n"
+        "    total += fresh[int]() + fresh_int() + show(4).length() + show_int(4).length()\n"
+        "    scores := [score{ .points = 2 }]\n    total += total_weight(scores) + total_weight_score(scores)\n"
+        "    held := stack[int]{}\n    held.push(5)\n    other := int_stack{}\n    other.push(6)\n"
+        "    return total + held.pop() + other.pop()\n}\n";
+    static const char *const NAMES[] = {"largest[int]", "largest[string]", "sum[int8]", "sum[float]", "count_of[int]", "has[string]", "fresh[int]", "show[int]", "total_weight[score]", "stack[int]"};
+    static const char *const TWINS[] = {"largest_int", "largest_string", "sum_int8", "sum_float", "count_of_int", "has_string", "fresh_int", "show_int", "total_weight_score", "int_stack"};
+    static const char *const FUNCTIONS[][2] = {{"largest[int]", "largest_int"},       {"largest[string]", "largest_string"}, {"sum[int8]", "sum_int8"},  {"sum[float]", "sum_float"},
+                                               {"count_of[int]", "count_of_int"},     {"has[string]", "has_string"},         {"fresh[int]", "fresh_int"}, {"show[int]", "show_int"},
+                                               {"total_weight[score]", "total_weight_score"}, {"stack[int].push", "int_stack.push"}, {"stack[int].pop", "int_stack.pop"}};
+    core::string_view_t names[PYCO_SCRIPT_COUNT_OF(NAMES)];
+    core::string_view_t twins[PYCO_SCRIPT_COUNT_OF(NAMES)];
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(NAMES); index++)
+    {
+        names[index] = core::text(NAMES[index]);
+        twins[index] = core::text(TWINS[index]);
+    }
+    PYCO_SCRIPT_CHECK(context, runs_alike(context, TEXT, "an instance and its twin"));
+    for (uint32_t optimized = 0; optimized < 2; optimized++)
+    {
+        built_program_t built = {};
+        build_text(context->allocator, TEXT, &built);
+        if (optimized != 0 && built.built)
+        {
+            optimize_program(&built);
+        }
+        core::string_builder_t listing = {.bytes = {.allocator = context->allocator}};
+        core::string_builder_t normal = {.bytes = {.allocator = context->allocator}};
+        bytecode::verified_program_t program = {};
+        bool kept = built.built && generate_bytecode(context, &built, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = 0}, &program, &listing) == codegen::generated_t::generated;
+        if (kept)
+        {
+            core::clear(&listing);
+            kept = bytecode::disassemble(bytecode::program(&program), nullptr, &listing) && differential::bytecode_normal_form(core::view(&listing), &normal);
+        }
+        PYCO_SCRIPT_CHECK(context, kept);
+        for (uint32_t pair = 0; pair < PYCO_SCRIPT_COUNT_OF(FUNCTIONS) && kept; pair++)
+        {
+            core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
+            bool held = differential::compiles_as_twin(core::view(&normal), core::text(FUNCTIONS[pair][0]), core::text(FUNCTIONS[pair][1]), names, twins, PYCO_SCRIPT_COUNT_OF(NAMES), &difference);
+            if (!held)
+            {
+                printf("%s: %.*s", optimized != 0 ? "optimized" : "at O0", static_cast<int>(difference.bytes.count), difference.bytes.data);
+            }
+            PYCO_SCRIPT_CHECK(context, held);
+            core::destroy(&difference);
+        }
+        bytecode::destroy(&program);
+        core::destroy(&listing);
+        core::destroy(&normal);
+        destroy(&built);
     }
 }

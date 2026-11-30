@@ -22,8 +22,9 @@ namespace pyco_script
             copied->pressure = {.allocator = allocator};
             copied->twins = {.allocator = allocator};
             copied->twin_bytes = {.allocator = allocator};
+            copied->generic_pairs = {.allocator = allocator};
             bool kept = core::resize(&copied->bytes, program->bytes.count) && core::resize(&copied->files, program->files.count) && core::resize(&copied->ranges, program->ranges.count) && core::resize(&copied->pressure, program->pressure.count) && core::resize(&copied->twins, program->twins.count) &&
-                        core::resize(&copied->twin_bytes, program->twin_bytes.count);
+                        core::resize(&copied->twin_bytes, program->twin_bytes.count) && core::resize(&copied->generic_pairs, program->generic_pairs.count);
             for (uint32_t at = 0; kept && at < program->bytes.count; at++)
             {
                 copied->bytes.data[at] = program->bytes.data[at];
@@ -47,6 +48,10 @@ namespace pyco_script
             for (uint32_t at = 0; kept && at < program->twin_bytes.count; at++)
             {
                 copied->twin_bytes.data[at] = program->twin_bytes.data[at];
+            }
+            for (uint32_t at = 0; kept && at < program->generic_pairs.count; at++)
+            {
+                copied->generic_pairs.data[at] = program->generic_pairs.data[at];
             }
             if (!kept)
             {
@@ -84,6 +89,7 @@ namespace pyco_script
             // program's, and its twins would only cost each judgment their side programs.
             candidate->twins = {.allocator = allocator};
             candidate->twin_bytes = {.allocator = allocator};
+            candidate->generic_pairs = {.allocator = allocator};
             bool kept = true;
             int64_t delta = static_cast<int64_t>(replacement.length) - static_cast<int64_t>(range.end - range.first);
             // Every file's path and text again, the chosen one's with the range replaced.
@@ -149,6 +155,11 @@ namespace pyco_script
             for (uint32_t at = 0; at < program->pressure.count && kept; at++)
             {
                 kept = core::push(&candidate->pressure, program->pressure.data[at]);
+            }
+            // The pairs stay: one whose instance or twin the reduction removed is passed over by the oracle.
+            for (uint32_t at = 0; at < program->generic_pairs.count && kept; at++)
+            {
+                kept = core::push(&candidate->generic_pairs, program->generic_pairs.data[at]);
             }
             if (!kept)
             {

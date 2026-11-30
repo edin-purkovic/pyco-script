@@ -171,6 +171,12 @@ void member_calls_are_checked_as_method_calls(pyco_script::test::context_t *cont
 void a_type_holding_an_interface_has_no_default(pyco_script::test::context_t *context);
 // generic_tests.cpp (14, plans/006-abstraction 03-1)
 void generic_definitions_are_collected(pyco_script::test::context_t *context);
+void a_generics_parameters_are_its_definitions_limit(pyco_script::test::context_t *context);
+void generic_types_take_their_arguments(pyco_script::test::context_t *context);
+void generic_types_ask_what_their_parameters_give(pyco_script::test::context_t *context);
+void generic_types_are_held_by_value(pyco_script::test::context_t *context);
+void an_instance_is_judged_where_it_is_asked_for(pyco_script::test::context_t *context);
+void generic_types_are_used_by_their_uses(pyco_script::test::context_t *context);
 void a_generic_body_is_checked_against_its_constraints(pyco_script::test::context_t *context);
 void a_constant_given_to_a_type_parameter_takes_every_type_it_admits(pyco_script::test::context_t *context);
 void type_arguments_are_inferred_or_written(pyco_script::test::context_t *context);

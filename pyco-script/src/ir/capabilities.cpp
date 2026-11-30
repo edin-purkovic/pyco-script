@@ -21,7 +21,8 @@ namespace pyco_script
 {
     namespace ir
     {
-        static const char *const CAPABILITY_NAMES[CAPABILITY_COUNT] = {"int64", "float64", "traps", "counts", "recursion", "exits", "structs", "enums", "strings", "arrays", "maps", "math"};
+        static const char *const CAPABILITY_NAMES[] = {"int64", "float64", "traps", "counts", "recursion", "exits", "structs", "enums", "strings", "arrays", "maps", "math"};
+        static_assert(PYCO_SCRIPT_COUNT_OF(CAPABILITY_NAMES) == CAPABILITY_COUNT, "a name for each capability (AQ470's class)");
 
         core::string_view_t capability_name(uint32_t capability)
         {

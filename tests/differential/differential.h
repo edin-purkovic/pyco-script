@@ -230,5 +230,21 @@ namespace pyco_script
         // functions by the same names, and each name found by `find` in both or in neither, at one index, since
         // neither depends on optimizing. Else the first difference is appended to `difference`.
         bool named_alike(const bytecode::program_t *built, const bytecode::program_t *optimized, core::string_builder_t *difference);
+
+        // ---- an instance and its twin (plans/006-abstraction 03 X7, R10) --------------------------------------------
+
+        // A disassembly (`bytecode::disassemble`) in kernel_code.py's normal form, appended to `out`: each line with a
+        // source position dropped and a function's, a record's, a constant's and a call's number written N, so what
+        // renumbers between an instance and its twin written by hand is no difference. False when the allocator
+        // refused, or the listing does not end its last line.
+        [[nodiscard]] bool bytecode_normal_form(core::string_view_t listing, core::string_builder_t *out);
+        // The block of the function named `name` in a normal form, its `function N name (` line to the next function's;
+        // empty when it has none.
+        core::string_view_t function_block(core::string_view_t normal, core::string_view_t name);
+        // Whether the function `instance`'s block in `normal` is `twin`'s, each of `names` in it written as the same
+        // place's of `twins` (an instance's name as its twin's, those of the instances it calls too). Else the two
+        // blocks, the instance's renamed, are appended to `difference`.
+        bool compiles_as_twin(core::string_view_t normal, core::string_view_t instance, core::string_view_t twin, const core::string_view_t *names, const core::string_view_t *twins, uint32_t count,
+                              core::string_builder_t *difference);
     } // namespace differential
 } // namespace pyco_script

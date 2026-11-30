@@ -243,6 +243,36 @@ function 0 fails () -> (), frame 1
     bytecode::destroy(&program);
 }
 
+void the_disassembly_shows_a_captures_slot(test::context_t *context)
+{
+    // A captures slot by its kind's name (AQ470: `captures`, plans/006-abstraction 01-1's, had no name, and the
+    // disassembler read past its names' table): the function program's `add_captured`, its one slot the captures its
+    // second parameter points to, among `main`'s memory slots and `apply`'s parameter slot.
+    bytecode::program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, build_hand(context->allocator, FUNCTION_FUNCTIONS, 4, false, &program, &FUNCTION_MEMORY));
+    core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+    PYCO_SCRIPT_REQUIRE(context, bytecode::disassemble(&program, nullptr, &out));
+    static const char EXPECTED[] = R"text(
+function 2 add_captured (int32, & address) -> (int32), frame 4
+  slot 0: captures 0, record 0
+     0  load_through r2, int32 [r1 + 0]
+)text";
+    core::string_view_t written = core::view(&out);
+    size_t length = sizeof(EXPECTED) - 1;
+    bool holds = false;
+    for (size_t at = 0; !holds && at + length <= written.length; at++)
+    {
+        holds = memcmp(written.data + at, EXPECTED, length) == 0;
+    }
+    if (!holds)
+    {
+        printf("the function program: the disassembly is:\n%.*s", static_cast<int>(written.length), written.data);
+    }
+    PYCO_SCRIPT_CHECK(context, holds);
+    core::destroy(&out);
+    bytecode::destroy(&program);
+}
+
 void the_disassembly_shows_text_forms_and_formats(test::context_t *context)
 {
     // The text program (programs.cpp, plans/005-data 05 R25, R27): its text forms, each kind's operand and children,

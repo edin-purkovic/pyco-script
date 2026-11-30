@@ -94,7 +94,8 @@ namespace pyco_script
         // 006/01-2, 12's E1201 and E1202 and 10's E1004 (plans/006-abstraction 01 R9, R11); from 006/01-2b, 12's E1203
         // (R25); from 006/02, 13's E1301 to E1303 and 23's E2312 (02 R8, R9), E1301 at a conversion of a type whose
         // methods are a script's until the built-in types' methods are built (R16); from 006/02-2, the limit E9922
-        // (R15); from 006/03-1, 14's E1401 to E1404, E1408 and E1409, and the limits E9923 and E9924 (03 R7, R12).
+        // (R15); from 006/03-1, 14's E1401 to E1404, E1408 and E1409, and the limits E9923 and E9924 (03 R7, R12);
+        // from 006/03-2, E1407 for a generic type's method (R8).
         static bool _checker_reports(code_t code)
         {
             if (_within(code, code_t::e0201, code_t::e0213) || _within(code, code_t::e0301, code_t::e0310) || _within(code, code_t::e0315, code_t::e0318) || _within(code, code_t::e0401, code_t::e0409) ||
@@ -215,6 +216,7 @@ namespace pyco_script
             case code_t::e1402:
             case code_t::e1403:
             case code_t::e1404:
+            case code_t::e1407:
             case code_t::e1408:
             case code_t::e1409:
             case code_t::e9923:

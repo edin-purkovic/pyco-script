@@ -172,7 +172,10 @@ namespace pyco_script
                                                        "calls through values", "inline captures", "sort keys", "built-in values",
                                                        "counted captures", "struct captures", "nested inline functions", "write-backs through values",
                                                        "string sort keys", "fixed sort keys", "interface conversions", "member calls", "mutable member calls",
-                                                       "member calls through ?.", "held scalars", "interface captures", "two held types of one lowered type"};
+                                                       "member calls through ?.", "held scalars", "interface captures", "two held types of one lowered type",
+                                                       "generics over ordered", "generics over numeric", "generics over integer", "generics over comparable",
+                                                       "generics over hashable", "generics over defaulted", "generics over printable", "generics over an interface",
+                                                       "generic structs"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -381,6 +384,7 @@ namespace pyco_script
                                         // (AQ260), with FEATURE_MAPS and FEATURE_STRUCTS, or 0
             uint32_t reach_number;      // the root's reach family, `r_N` and its parts (005/11 R2), or 0
             uint32_t reach_parts;       // its parts written, by _REACH_* bit
+            uint32_t reach_generic;     // with _REACH_GENERICS, the kind of generic its part drew (_GENERIC_KINDS)
             uint64_t unbudgeted;        // the wide family's bytes, its declarations' and its statements', outside the budget
             bool kept;                // false once an allocator refused
         };
@@ -3715,6 +3719,7 @@ namespace pyco_script
         constexpr uint32_t _REACH_TEXT = 1u << 6;
         constexpr uint32_t _REACH_FUNCTIONS = 1u << 7;
         constexpr uint32_t _REACH_INTERFACES = 1u << 8;
+        constexpr uint32_t _REACH_GENERICS = 1u << 9;
         // The function values' parts beyond `r_N_through`'s own (006/01 Q11, AQ400), each drawn on its own where its
         // features are, so the family's shapes vary: captures of a string parameter, an array local and, with maps, a
         // map local; a struct local captured and `this` in a method; an inline function inside an inline function,
@@ -3737,10 +3742,228 @@ namespace pyco_script
             opcode_t::math_log2, opcode_t::math_log10, opcode_t::math_mod, opcode_t::math_step, opcode_t::math_atan2, opcode_t::math_pow,
             opcode_t::math_mix, opcode_t::math_smoothstep};
 
+        // ---- the generics part (plans/006-abstraction 03 R10) ------------------------------------------------------
+
+        // A kind of generic the part draws: over a constraint (its name after `T: `, `$R` the reach's prefix for an
+        // interface's), its parameters, result and body, `$T` the type parameter, `$C`, `$D` and `$E` the part's drawn
+        // constants; and the types it admits, each with the arguments a call gives it from `s` and the `int` its result
+        // folds to (`$V`). The struct's kind writes its own text (`_write_generic_struct`).
+        struct _generic_type_t
+        {
+            const char *type;
+            const char *arguments;
+            const char *fold;
+        };
+
+        struct _generic_kind_t
+        {
+            construct_t construct;
+            const char *constraint;
+            const char *signature;
+            const char *body;
+            _generic_type_t types[4];
+            uint32_t type_count;
+        };
+
+        static const _generic_kind_t _GENERIC_KINDS[] = {
+            {construct_t::generic_ordered, "ordered", "(first $T, second $T) $T", "    return if first > second then first else second\n",
+             {{"int", "s & 63, (s >> 3) & 63", "$V"}, {"int8", "int8(s & 63), int8((s >> 2) & 63)", "int($V)"}, {"float", "float(s & 15) * 0.5, float((s >> 4) & 15)", "int($V)"},
+              {"string", "\"{s & 7}\", \"{(s >> 3) & 7}\"", "$V.length()"}},
+             4},
+            {construct_t::generic_numeric, "numeric", "(first $T, second $T) $T", "    return first * $T($C) + second + $T($D)\n",
+             {{"int", "s & 3, (s >> 2) & 3", "$V"}, {"int8", "int8(s & 3), int8((s >> 2) & 3)", "int($V)"}, {"uint8", "uint8(s & 3), uint8((s >> 2) & 3)", "int($V)"},
+              {"float", "float(s & 3), float((s >> 2) & 3)", "int($V)"}},
+             4},
+            {construct_t::generic_integer, "integer", "(first $T, second $T) $T", "    return ((first ^ second) & $T($C)) | (first << 1) | (second % $T($E))\n",
+             {{"int", "s & 15, (s >> 4) & 15", "$V"}, {"int8", "int8(s & 15), int8((s >> 4) & 15)", "int($V)"}, {"uint8", "uint8(s & 15), uint8((s >> 4) & 15)", "int($V)"},
+              {"uint16", "uint16(s & 15), uint16((s >> 4) & 15)", "int($V)"}},
+             4},
+            {construct_t::generic_comparable, "comparable", "(&values []$T, wanted $T) int",
+             "    count := 0\n    for value in values {\n        if value == wanted {\n            count += 1\n        }\n    }\n    return count\n",
+             {{"int", "[s & 3, 1, (s >> 2) & 3], 1", "$V"}, {"string", "[\"{s & 3}\", \"1\"], \"1\"", "$V"}, {"bool", "[(s & 1) == 0, true], true", "$V"}},
+             3},
+            {construct_t::generic_hashable, "hashable", "(&values []$T) int", "    seen := [$T: bool]{}\n    for value in values {\n        seen[value] = true\n    }\n    return seen.length()\n",
+             {{"int", "[s & 3, 1, (s >> 2) & 3]", "$V"}, {"string", "[\"{s & 3}\", \"1\", \"{(s >> 2) & 3}\"]", "$V"}},
+             2},
+            {construct_t::generic_defaulted, "defaulted", "() $T", "    return $T{}\n",
+             {{"int", "", "$V"}, {"string", "", "$V.length()"}, {"bool", "", "(if $V then 1 else 0)"}},
+             3},
+            {construct_t::generic_printable, "printable", "(value $T) string", "    return \"<{value}>\"\n",
+             {{"int", "s & 63", "$V.length()"}, {"float", "float(s & 15) * 0.25", "$V.length()"}, {"string", "\"{s & 7}\"", "$V.length()"}},
+             3},
+            {construct_t::generic_interface, "$R_gweighted", "(&items []$T) int", "    total := 0\n    for item in items {\n        total += item.weight()\n    }\n    return total\n",
+             {{"$R_gcrate", "[$R_gcrate{ .mass = s & 63 }]", "$V"}, {"$R_gsack", "[$R_gsack{ .load = s & 7, .extra = 2 }]", "$V"}},
+             2},
+            {construct_t::generic_struct, nullptr, nullptr, nullptr, {{"int", "s & 63", ""}, {"string", "\"{s & 7}\"", ""}, {"float", "float(s & 3)", ""}}, 3},
+        };
+
+        // `text` written with its marks filled: `$T` as `type` (itself expanded), `$R` as `r_N`, `$K` as `k`, `$V` as
+        // `value`, and `$C`, `$D` and `$E` as the drawn constants.
+        static void _write_expanded(_state_t *state, const char *text, uint32_t r, const char *type, uint32_t k, const char *value, const uint32_t *drawn)
+        {
+            for (const char *at = text; *at != 0 && state->kept; at++)
+            {
+                char one[2] = {*at, 0};
+                if (*at != '$' || at[1] == 0)
+                {
+                    _write(state, one);
+                    continue;
+                }
+                at++;
+                switch (*at)
+                {
+                case 'T':
+                    _write_expanded(state, type, r, "", k, value, drawn);
+                    break;
+                case 'R':
+                    _write_name(state, "r_", r);
+                    break;
+                case 'K':
+                    _write_unsigned(state, k);
+                    break;
+                case 'V':
+                    _write(state, value);
+                    break;
+                case 'C':
+                case 'D':
+                case 'E':
+                    _write_unsigned(state, drawn[*at - 'C']);
+                    break;
+                default:
+                    _write(state, "$");
+                    _write(state, one);
+                    one[0] = *at;
+                    _write(state, one);
+                    break;
+                }
+            }
+        }
+
+        // An instance's name and its twin's into the program's pairs, each as `_write_expanded` writes it.
+        static void _pair(_state_t *state, const char *instance, const char *twin, uint32_t r, const char *type, uint32_t k, const uint32_t *drawn)
+        {
+            const char *names[2] = {instance, twin};
+            for (uint32_t which = 0; which < 2 && state->kept; which++)
+            {
+                uint32_t first = state->out.bytes.count;
+                _write_expanded(state, names[which], r, type, k, "", drawn);
+                for (uint32_t at = first; at < state->out.bytes.count && state->kept; at++)
+                {
+                    state->kept = core::push(&state->program->generic_pairs, state->out.bytes.data[at]);
+                }
+                state->kept = state->kept && core::push(&state->program->generic_pairs, '\0');
+                state->out.bytes.count = first;
+            }
+        }
+
+        // The part: one kind drawn, its generic, two or three of its types drawn in a drawn order, the twin of each
+        // (`r_N_generic_K`, or `r_N_gbox_K` and its methods) written by hand, its body the generic's with the type for
+        // `T`; and `r_N_generics(s)`, which calls each instance, its type arguments written, and its twin with one
+        // draw, asserts their values alike and folds them in by `^`.
+        static void _write_generics(_state_t *state, uint32_t r)
+        {
+            uint32_t kind_index = _below(state, PYCO_SCRIPT_COUNT_OF(_GENERIC_KINDS));
+            const _generic_kind_t &kind = _GENERIC_KINDS[kind_index];
+            state->reach_generic = kind_index;
+            uint32_t drawn[3] = {1 + _below(state, 7), _below(state, 4), 1 + _below(state, 7)};
+            uint32_t order[4] = {0, 1, 2, 3};
+            for (uint32_t at = kind.type_count; at > 1; at--)
+            {
+                uint32_t other = _below(state, at);
+                uint32_t held = order[at - 1];
+                order[at - 1] = order[other];
+                order[other] = held;
+            }
+            uint32_t count = kind.type_count < 3 ? kind.type_count : 2 + _below(state, 2);
+            bool structure = kind.signature == nullptr;
+            if (kind.construct == construct_t::generic_interface)
+            {
+                _write_expanded(state, "$R_gweighted :: interface {\n    weight :: function() int,\n}\n\n$R_gcrate :: struct { mass int }\n\n"
+                                       "$R_gcrate.weight :: function() int {\n    return this.mass ^ $C\n}\n\n$R_gsack :: struct { load int, extra int }\n\n"
+                                       "$R_gsack.weight :: function() int {\n    return this.load + this.extra\n}\n\n",
+                                r, "", 0, "", drawn);
+            }
+            static const char STRUCT[] = " :: struct { items []$T, mark int = $C }\n\n";
+            static const char PUT[] = ".put :: mutable function(item $T) {\n    this.items.push(item)\n}\n\n";
+            static const char COUNT[] = ".count :: function() int {\n    return this.items.length() + this.mark\n}\n\n";
+            // The generic.
+            if (structure)
+            {
+                _write_expanded(state, "$R_gbox[T]", r, "", 0, "", drawn);
+                _write_expanded(state, STRUCT, r, "T", 0, "", drawn);
+                _write_expanded(state, "$R_gbox[T]", r, "", 0, "", drawn);
+                _write_expanded(state, PUT, r, "T", 0, "", drawn);
+                _write_expanded(state, "$R_gbox[T]", r, "", 0, "", drawn);
+                _write_expanded(state, COUNT, r, "T", 0, "", drawn);
+            }
+            else
+            {
+                _write_expanded(state, "$R_generic :: function[T: ", r, "", 0, "", drawn);
+                _write_expanded(state, kind.constraint, r, "", 0, "", drawn);
+                _write(state, "]");
+                _write_expanded(state, kind.signature, r, "T", 0, "", drawn);
+                _write(state, " {\n");
+                _write_expanded(state, kind.body, r, "T", 0, "", drawn);
+                _write(state, "}\n\n");
+            }
+            // The twins.
+            for (uint32_t k = 0; k < count && state->kept; k++)
+            {
+                const _generic_type_t &type = kind.types[order[k]];
+                if (structure)
+                {
+                    _write_expanded(state, "$R_gbox_$K", r, "", k, "", drawn);
+                    _write_expanded(state, STRUCT, r, type.type, k, "", drawn);
+                    _write_expanded(state, "$R_gbox_$K", r, "", k, "", drawn);
+                    _write_expanded(state, PUT, r, type.type, k, "", drawn);
+                    _write_expanded(state, "$R_gbox_$K", r, "", k, "", drawn);
+                    _write_expanded(state, COUNT, r, type.type, k, "", drawn);
+                    _pair(state, "$R_gbox[$T]", "$R_gbox_$K", r, type.type, k, drawn);
+                    _pair(state, "$R_gbox[$T].put", "$R_gbox_$K.put", r, type.type, k, drawn);
+                    _pair(state, "$R_gbox[$T].count", "$R_gbox_$K.count", r, type.type, k, drawn);
+                    continue;
+                }
+                _write_expanded(state, "$R_generic_$K :: function", r, "", k, "", drawn);
+                _write_expanded(state, kind.signature, r, type.type, k, "", drawn);
+                _write(state, " {\n");
+                _write_expanded(state, kind.body, r, type.type, k, "", drawn);
+                _write(state, "}\n\n");
+                _pair(state, "$R_generic[$T]", "$R_generic_$K", r, type.type, k, drawn);
+            }
+            // The calls.
+            _write_expanded(state, "$R_generics :: function(s int) int {\n    total := 0\n", r, "", 0, "", drawn);
+            for (uint32_t k = 0; k < count && state->kept; k++)
+            {
+                const _generic_type_t &type = kind.types[order[k]];
+                if (structure)
+                {
+                    _write_expanded(state, "    made_$K := $R_gbox[$T]{}\n    made_$K.put(", r, type.type, k, "", drawn);
+                    _write_expanded(state, type.arguments, r, "", k, "", drawn);
+                    _write_expanded(state, ")\n    twin_$K := $R_gbox_$K{}\n    twin_$K.put(", r, "", k, "", drawn);
+                    _write_expanded(state, type.arguments, r, "", k, "", drawn);
+                    _write_expanded(state, ")\n    assert(made_$K.count() == twin_$K.count())\n    total = total ^ made_$K.count()\n", r, "", k, "", drawn);
+                    continue;
+                }
+                char made[16];
+                snprintf(made, sizeof made, "made_%u", k);
+                _write_expanded(state, "    made_$K := $R_generic[$T](", r, type.type, k, "", drawn);
+                _write_expanded(state, type.arguments, r, "", k, "", drawn);
+                _write_expanded(state, ")\n    twin_$K := $R_generic_$K(", r, "", k, "", drawn);
+                _write_expanded(state, type.arguments, r, "", k, "", drawn);
+                // The two values compared as they are, so the assertion opens with no parenthesis: AQ461's case reads
+                // every `assert((` as the identity or the planted trap.
+                _write_expanded(state, ")\n    assert(made_$K == twin_$K)\n    total = total ^ ", r, "", k, "", drawn);
+                _write_expanded(state, type.fold, r, "", k, made, drawn);
+                _write(state, "\n");
+            }
+            _write(state, "    return total\n}\n\n");
+        }
+
         static void _write_reach(_state_t *state)
         {
             state->reach_number = 0;
             state->reach_parts = 0;
+            state->reach_generic = 0;
             uint32_t parts = 0;
             parts |= _has(state, FEATURE_MAPS) && _has(state, FEATURE_ARRAYS) ? _REACH_MAPS : 0;
             parts |= _has(state, FEATURE_FLOATS) && _has(state, FEATURE_OPTIONALS) && _has(state, FEATURE_ARRAYS) ? _REACH_FLOATS : 0;
@@ -3751,6 +3974,7 @@ namespace pyco_script
             parts |= _has(state, FEATURE_STRINGS) ? _REACH_TEXT : 0;
             parts |= _has(state, FEATURE_FUNCTION_VALUES) ? _REACH_FUNCTIONS : 0;
             parts |= _has(state, FEATURE_INTERFACES) ? _REACH_INTERFACES : 0;
+            parts |= _has(state, FEATURE_GENERICS) ? _REACH_GENERICS : 0;
             if (parts == 0)
             {
                 return;
@@ -4202,6 +4426,10 @@ namespace pyco_script
                     _write(state, "\n");
                 }
                 _write(state, "    return bit_cast[int](a) ^ int(bit_cast[int64](b) >> 32) ^ int(bit_cast[int64](b) & int64(2147483647))\n}\n\n");
+            }
+            if ((parts & _REACH_GENERICS) != 0)
+            {
+                _write_generics(state, r);
             }
             state->unbudgeted += state->out.bytes.count - before;
         }
@@ -7133,7 +7361,7 @@ namespace pyco_script
             }
             uint64_t before = state->out.bytes.count;
             uint32_t parts = state->reach_parts;
-            static const char *const NAMES[9] = {"_maps(", "_floats(", "_fixed(", "_values(", "_math(", "_narrow(", "_text(", "_through(", "_shapes("};
+            static const char *const NAMES[10] = {"_maps(", "_floats(", "_fixed(", "_values(", "_math(", "_narrow(", "_text(", "_through(", "_shapes(", "_generics("};
             _write(state, "{\n");
             state->indent++;
             // A store through a bound index where the root's result functions are (AQ245; 005/11 R3: 3 to 4 a seed).
@@ -7154,7 +7382,7 @@ namespace pyco_script
                 _write_name(state, " ^ v_", bounds);
                 _write(state, "[1]\n");
             }
-            for (uint32_t part = 0; part < 9; part++)
+            for (uint32_t part = 0; part < 10; part++)
             {
                 if ((parts & (1u << part)) == 0)
                 {
@@ -7220,6 +7448,10 @@ namespace pyco_script
                         _count(state, COUNTED[at].construct);
                     }
                 }
+            }
+            if ((parts & _REACH_GENERICS) != 0)
+            {
+                _count(state, _GENERIC_KINDS[state->reach_generic].construct);
             }
             if ((parts & _REACH_INTERFACES) != 0)
             {
@@ -8994,7 +9226,7 @@ namespace pyco_script
         bool write_twin_program(type_t type, core::string_view_t literal, core::string_view_t opaque, bool folded, program_t *side, twin_spans_t *spans)
         {
             const allocator_t *allocator = side->allocator;
-            *side = {.allocator = allocator, .bytes = {.allocator = allocator}, .files = {.allocator = allocator}, .ranges = {.allocator = allocator}, .pressure = {.allocator = allocator}, .features = 0, .constructs = {}, .operations = {}, .types = {}, .planted = {}, .float_constants = {}, .most_live = 0, .main_results = {}, .main_result_count = 0, .twins = {.allocator = allocator}, .twin_bytes = {.allocator = allocator}};
+            *side = {.allocator = allocator, .bytes = {.allocator = allocator}, .files = {.allocator = allocator}, .ranges = {.allocator = allocator}, .pressure = {.allocator = allocator}, .features = 0, .constructs = {}, .operations = {}, .types = {}, .planted = {}, .float_constants = {}, .most_live = 0, .main_results = {}, .main_result_count = 0, .twins = {.allocator = allocator}, .twin_bytes = {.allocator = allocator}, .generic_pairs = {.allocator = allocator}};
             core::string_view_t name = ir::type_name(type);
             core::string_builder_t out = {.bytes = {.allocator = allocator}};
             *spans = {.constant_first = 0, .local_first = 0, .length = literal.length};
@@ -9092,7 +9324,7 @@ namespace pyco_script
         bool generate(test::random_t *random, const options_t &options, program_t *program)
         {
             const allocator_t *allocator = program->allocator;
-            *program = {.allocator = allocator, .bytes = {.allocator = allocator}, .files = {.allocator = allocator}, .ranges = {.allocator = allocator}, .pressure = {.allocator = allocator}, .features = options.features, .constructs = {}, .operations = {}, .types = {}, .planted = {}, .float_constants = {}, .most_live = 0, .main_results = {}, .main_result_count = 0, .twins = {.allocator = allocator}, .twin_bytes = {.allocator = allocator}};
+            *program = {.allocator = allocator, .bytes = {.allocator = allocator}, .files = {.allocator = allocator}, .ranges = {.allocator = allocator}, .pressure = {.allocator = allocator}, .features = options.features, .constructs = {}, .operations = {}, .types = {}, .planted = {}, .float_constants = {}, .most_live = 0, .main_results = {}, .main_result_count = 0, .twins = {.allocator = allocator}, .twin_bytes = {.allocator = allocator}, .generic_pairs = {.allocator = allocator}};
             if (program->features == 0)
             {
                 program->features = test::next(random) & FEATURE_ALL;
@@ -9194,6 +9426,7 @@ namespace pyco_script
             core::destroy(&program->pressure);
             core::destroy(&program->twins);
             core::destroy(&program->twin_bytes);
+            core::destroy(&program->generic_pairs);
         }
 
         core::string_view_t path(const program_t *program, uint32_t file)

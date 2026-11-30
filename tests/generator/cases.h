@@ -81,6 +81,7 @@ void a_capped_production_is_passed_over(pyco_script::test::context_t *context);
 void a_twins_entry_replays_as_a_side_pair(pyco_script::test::context_t *context);
 void a_corpus_file_holds_every_file_of_its_program(pyco_script::test::context_t *context);
 void the_oracle_reports_each_fault(pyco_script::test::context_t *context);
+void the_generics_part_draws_every_kind(pyco_script::test::context_t *context);
 void a_refused_message_copy_ends_as_its_trap(pyco_script::test::context_t *context);
 void a_hosted_run_is_held_to_the_oracle(pyco_script::test::context_t *context);
 void the_drawn_seeds_write_every_production(pyco_script::test::context_t *context);

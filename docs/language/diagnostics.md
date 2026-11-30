@@ -170,7 +170,7 @@ what the fix does, and which kind it is.
 |---|---|---|---|
 | E0601 | Two fields of one struct with the same name | | [Struct definitions](06-structs-and-methods.md#struct-definitions) |
 | E0602 | Retired in 001/03: a field default that is not a constant expression. Since compile-time calls, every expression a default can hold is constant or is one of E1801, E1803 and E0613 | | [Struct definitions](06-structs-and-methods.md#struct-definitions) |
-| E0603 | A struct or enum that contains itself by value, directly or through an optional or a fixed array: once per cycle, at its first field in program order, labels at the other structs' fields in it | | [Struct definitions](06-structs-and-methods.md#struct-definitions) |
+| E0603 | A struct or enum that contains itself by value, directly or through an optional, a fixed array or a generic type's instance; a generic type that holds an instance of itself by value: once per cycle, at its first field in program order, labels at the other structs' fields in it | | [Struct definitions](06-structs-and-methods.md#struct-definitions) |
 | E0604 | A field or method the type does not have; the note names the nearest one, or for a distinct type over an array or a fixed array the conversion to its base | manual: the nearest name | [Fields](06-structs-and-methods.md#fields) |
 | E0605 | A field named twice in a literal | | [Struct literals](06-structs-and-methods.md#struct-literals) |
 | E0606 | A literal value without its field's `.name =` | machine where the field is clear: add the names | [Struct literals](06-structs-and-methods.md#struct-literals) |

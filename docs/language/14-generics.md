@@ -24,6 +24,11 @@ type_arguments  = "[" type { "," type } [ "," ] "]" .
   compile-time names. They obey the shadowing ban.
 - A generic type written without its arguments where a type is needed (`numbers := stack{}`) is an error (E1406), and
   so is a wrong number of type arguments (E1405).
+- *Pending user review (plans/006-abstraction 03 R8).* **An instance holds its arguments where its fields hold its
+  parameters,** so a struct holding `box[node]`, where `box` holds its `T` by value, contains `node`
+  ([06](06-structs-and-methods.md#struct-definitions)'s E0603), while one holding `list[node]` over a `[]T` does not.
+  A generic type that holds an instance of itself by value, at its own arguments or any others (`bad[T]` holding
+  `bad[T]`, `grow[T]` holding `grow[[]T]`), has no instance of a finite size: E0603 at that field.
 - *Pending user review (plans/006-abstraction 03 R8).* A function, a struct and an enum take type parameters; an
   alias, a function type, a distinct type, an interface, a constant and a method's own beside its type's do not in
   this version, and type parameters on one are an error at them (E1409).
@@ -252,6 +257,24 @@ main :: function() int {
 
 ```pyco
 pair[T] :: [2]T   # expect error E1409 at "[T]"
+
+main :: function() int {
+    return 0
+}
+```
+
+```pyco
+box[T] :: struct { value T }
+
+node :: struct { inner box[node] }   # expect error E0603 at "box[node]"
+
+main :: function() int {
+    return 0
+}
+```
+
+```pyco
+grow[T] :: struct { value T, inner grow[[]T] }   # expect error E0603 at "grow[[]T]"
 
 main :: function() int {
     return 0

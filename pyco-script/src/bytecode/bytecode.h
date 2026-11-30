@@ -44,7 +44,7 @@ namespace pyco_script
         };
 
         // The scalar types, which every table by type counts; `address` is no scalar, and no row's type.
-        constexpr uint32_t TYPE_COUNT = 11;
+        constexpr uint32_t TYPE_COUNT = static_cast<uint32_t>(type_t::float64) + 1;
 
         constexpr bool is_scalar(type_t type)
         {
@@ -121,7 +121,7 @@ namespace pyco_script
             empty_interface,
         };
 
-        constexpr uint32_t TRAP_COUNT = 18;
+        constexpr uint32_t TRAP_COUNT = static_cast<uint32_t>(trap_t::empty_interface) + 1;
 
         constexpr uint32_t trap_bit(trap_t trap)
         {
@@ -459,7 +459,7 @@ namespace pyco_script
             greater_equal,
         };
 
-        constexpr uint32_t STRING_CONDITION_COUNT = 4;
+        constexpr uint32_t STRING_CONDITION_COUNT = static_cast<uint32_t>(string_condition_t::greater_equal) + 1;
 
         constexpr string_condition_t condition_of(const instruction_t &instruction)
         {
@@ -500,7 +500,7 @@ namespace pyco_script
             sort_by, // a the array, b a reference to its keys' array, of its length (plans/006-abstraction 01 R13)
         };
 
-        constexpr uint32_t ARRAY_METHOD_COUNT = 10;
+        constexpr uint32_t ARRAY_METHOD_COUNT = static_cast<uint32_t>(array_method_t::sort_by) + 1;
 
         constexpr array_method_t array_method_of(const instruction_t &instruction)
         {
@@ -604,7 +604,7 @@ namespace pyco_script
             parse_float,
         };
 
-        constexpr uint32_t BUILT_IN_COUNT = 16;
+        constexpr uint32_t BUILT_IN_COUNT = static_cast<uint32_t>(built_in_t::parse_float) + 1;
 
         // A built-in's name, as the disassembler and the coverage run's counts write it: "trim", "pad_left".
         core::string_view_t built_in_name(built_in_t built_in);
@@ -1156,7 +1156,7 @@ namespace pyco_script
             interface,
         };
 
-        constexpr uint32_t RECORD_KIND_COUNT = 13;
+        constexpr uint32_t RECORD_KIND_COUNT = static_cast<uint32_t>(record_kind_t::interface) + 1;
 
         // A record's shape, how its slot is laid out and walked (AQ295). A place that decides by a record's kind beyond
         // the one kind it admits takes its shape, naming the shapes it takes, and this switch names every kind with no
@@ -1404,7 +1404,7 @@ namespace pyco_script
             captures,
         };
 
-        constexpr uint32_t SLOT_KIND_COUNT = 4;
+        constexpr uint32_t SLOT_KIND_COUNT = static_cast<uint32_t>(slot_kind_t::captures) + 1;
 
         struct slot_t
         {
@@ -1622,7 +1622,7 @@ namespace pyco_script
             mutable_reference, // `&mutable`
         };
 
-        constexpr uint32_t PARAMETER_MODE_COUNT = 3;
+        constexpr uint32_t PARAMETER_MODE_COUNT = static_cast<uint32_t>(parameter_mode_t::mutable_reference) + 1;
 
         // One function of a program, as views into its block.
         struct function_t
@@ -1970,7 +1970,7 @@ namespace pyco_script
             all, // every 64 bits: int64's, uint64's and float64's
         };
 
-        constexpr uint32_t TYPE_SET_COUNT = 8;
+        constexpr uint32_t TYPE_SET_COUNT = static_cast<uint32_t>(type_set_t::all) + 1;
 
         // A function's slots (plans/005-data 01), each of which a reference in the verifier's 16-bit register states
         // can name: past the states of not reached, the sets and unset, two a slot, read-only and mutable (R17; E9917

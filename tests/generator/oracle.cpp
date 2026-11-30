@@ -12,8 +12,8 @@
 
 using namespace pyco_script;
 
-static const char *const _CHECK_NAMES[] = {"none", "diagnostic", "unsupported", "verifier", "passes", "interpreter", "optimized", "bytecode", "ladder", "twins", "bounds", "refused", "holds"};
-static_assert(PYCO_SCRIPT_COUNT_OF(_CHECK_NAMES) == static_cast<uint32_t>(oracle_check_t::holds) + 1, "a name for each check");
+static const char *const _CHECK_NAMES[] = {"none", "diagnostic", "unsupported", "verifier", "passes", "interpreter", "optimized", "bytecode", "ladder", "twins", "bounds", "refused", "holds", "generics"};
+static_assert(PYCO_SCRIPT_COUNT_OF(_CHECK_NAMES) == static_cast<uint32_t>(oracle_check_t::generics) + 1, "a name for each check");
 
 static const char *const _TWIN_OUTCOME_NAMES[] = {"alike", "E0308 integer_overflow", "E0304 conversion_out_of_range", "E0306 division_by_zero", "E0307 shift_out_of_range", "E0309 an infinity or NaN", "E0309 inside"};
 static_assert(PYCO_SCRIPT_COUNT_OF(_TWIN_OUTCOME_NAMES) == TWIN_OUTCOMES, "a name for each twin outcome");
@@ -215,6 +215,59 @@ static bool _within_bounds(const allocator_t *allocator, const built_program_t *
     return true;
 }
 
+// X7 (plans/006-abstraction 03 R10): each instance the program's pairs name compiles to its twin's bytecode, by the
+// normal form kernel_code.py compares in, every pair's instance named as its twin in it. A pair whose instance or twin
+// is not in the listing, which a reduction may remove, is passed over.
+static bool _generics_alike(const allocator_t *allocator, const generator::program_t *program, const bytecode::verified_program_t *generated, const char *level, oracle_report_t *report)
+{
+    if (program->generic_pairs.count == 0)
+    {
+        return true;
+    }
+    core::array_t<core::string_view_t> names = {.allocator = allocator};
+    core::array_t<core::string_view_t> twins = {.allocator = allocator};
+    bool kept = true;
+    uint32_t start = 0;
+    for (uint32_t at = 0; at < program->generic_pairs.count && kept; at++)
+    {
+        if (program->generic_pairs.data[at] == '\0')
+        {
+            core::string_view_t name = {.data = program->generic_pairs.data + start, .length = at - start};
+            kept = core::push(names.count == twins.count ? &names : &twins, name);
+            start = at + 1;
+        }
+    }
+    core::string_builder_t listing = {.bytes = {.allocator = allocator}};
+    core::string_builder_t normal = {.bytes = {.allocator = allocator}};
+    kept = kept && names.count == twins.count && bytecode::disassemble(bytecode::program(generated), nullptr, &listing) && differential::bytecode_normal_form(core::view(&listing), &normal);
+    bool alike = true;
+    if (!kept)
+    {
+        _fail(report, oracle_check_t::refused, core::text("the generics' listing"));
+        alike = false;
+    }
+    for (uint32_t pair = 0; pair < names.count && kept && alike; pair++)
+    {
+        if (differential::function_block(core::view(&normal), names.data[pair]).length == 0 || differential::function_block(core::view(&normal), twins.data[pair]).length == 0)
+        {
+            continue;
+        }
+        core::string_builder_t difference = {.bytes = {.allocator = allocator}};
+        alike = differential::compiles_as_twin(core::view(&normal), names.data[pair], twins.data[pair], names.data, twins.data, names.count, &difference);
+        if (!alike)
+        {
+            PYCO_SCRIPT_UNUSED(core::append(&difference, core::text("(")) && core::append(&difference, core::text(level)) && core::append(&difference, core::text(")")));
+            _fail(report, oracle_check_t::generics, core::view(&difference));
+        }
+        core::destroy(&difference);
+    }
+    core::destroy(&names);
+    core::destroy(&twins);
+    core::destroy(&listing);
+    core::destroy(&normal);
+    return kept && alike;
+}
+
 static bool _level(const allocator_t *allocator, const generator::program_t *program, built_program_t *built, const char *level, interpreter::outcome_t *expected, oracle_report_t *report, oracle_fault_t fault)
 {
     uint32_t entry = static_cast<uint32_t>(built->ir.entry);
@@ -290,7 +343,8 @@ static bool _level(const allocator_t *allocator, const generator::program_t *pro
         {
             drawn = (drawn ^ static_cast<uint8_t>(program->bytes.data[at])) * 0x100000001B3ull;
         }
-        going = _within_bounds(allocator, built, &generated, level, report) && _ladder(allocator, &built->ir, entry, &generated, expected->steps, expected->deepest, expected->trap == ir::trap_t::budget_exhausted, drawn, report, fault);
+        going = _within_bounds(allocator, built, &generated, level, report) && _ladder(allocator, &built->ir, entry, &generated, expected->steps, expected->deepest, expected->trap == ir::trap_t::budget_exhausted, drawn, report, fault) &&
+                _generics_alike(allocator, program, &generated, level, report);
     }
     bytecode::destroy(&generated);
     core::destroy(&difference.bytes);

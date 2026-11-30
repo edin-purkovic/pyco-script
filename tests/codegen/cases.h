@@ -128,7 +128,9 @@ void interface_values_give_their_held_types_methods(pyco_script::test::context_t
 void built_in_types_satisfy_by_their_methods(pyco_script::test::context_t *context);
 void the_ir_verifier_compares_no_value_holding_an_interface(pyco_script::test::context_t *context);
 
-// generic_tests.cpp (14, plans/006-abstraction 03-1)
+// generic_tests.cpp (14, plans/006-abstraction 03)
 void generic_functions_run_alike(pyco_script::test::context_t *context);
 void the_constraint_table_holds_at_every_admitted_type(pyco_script::test::context_t *context);
 void what_an_instance_leaves_to_run_traps(pyco_script::test::context_t *context);
+void generic_types_run_alike(pyco_script::test::context_t *context);
+void an_instance_compiles_as_its_twin(pyco_script::test::context_t *context);

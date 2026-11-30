@@ -93,7 +93,7 @@ namespace pyco_script
             parse_float, // `float32` or `float64` (parse_float32, parse_float64)
         };
 
-        constexpr uint32_t STRINGS_FUNCTION_COUNT = 10;
+        constexpr uint32_t STRINGS_FUNCTION_COUNT = static_cast<uint32_t>(strings_function_t::parse_float) + 1;
 
         enum class text_trap_t : uint32_t
         {

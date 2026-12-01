@@ -138,15 +138,15 @@ namespace pyco_script
             return layout;
         }
 
-        void lay_out_records(const program_t *program, layout_t *layouts, uint64_t *offsets)
+        void lay_out_records(const program_t *program, layout_t *layouts, uint64_t *offsets, uint32_t first)
         {
             // Each field's layout from its type, a scalar's or an earlier record's (containment order), placed as
             // lay_out places it; an enum's payloads each at its union's offset (plans/005-data 03 R9), an optional's
             // payload at 0 (plans/005-data 04 R5), a string one word (plans/005-data 05 R1), an array one word, its
             // element's field at 0 (06 R1), which no access reaches, and a fixed array its elements, its field at 0.
             uint32_t count = record_count(program);
-            uint32_t at = 0;
-            for (uint32_t index = 0; index < count; index++)
+            uint32_t at = 0; // `offsets` from the first record's first field
+            for (uint32_t index = first; index < count; index++)
             {
                 record_t row = record(program, index);
                 // Every kind named, no default (AQ295): a kind added is a compile error here, never a struct's layout.

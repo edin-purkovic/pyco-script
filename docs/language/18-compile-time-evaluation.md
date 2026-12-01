@@ -174,8 +174,10 @@ A constant's value is a scalar, a vector, a quaternion or a matrix; a string, an
 fixed array, an array or a map of these. An interface value can't be a constant (E1803): it would hold a value of a
 type the constant does not name, and calls through it would have nothing to check against. Nor can a value that holds
 one, a field's default included, the note naming where; an optional of one that is `none` holds none, and may be in a
-constant (*pending user review, plans/006-abstraction 02 R10*). Spans, references and
-function values can't even be returned ([11](11-values-and-references.md#value-semantics)).
+constant (*pending user review, plans/006-abstraction 02 R10*). Nor can a result (`T or E`): a constant holds what a
+computation gives, so its author unwraps it with `??` or `must` (E1803, *pending user review, plans/006-abstraction 04
+U4*). Spans, references and function values can't even be returned
+([11](11-values-and-references.md#value-semantics)).
 
 **What a constant costs.** A constant of an array, map or string type is stored once in the program and never changes.
 Using it is an O(1) copy of a shared value ([11](11-values-and-references.md#value-semantics)); a copy that is then
@@ -256,10 +258,15 @@ main :: function() string {
   - **Memory: 16,777,216 (2^24) bytes and elements,** summed over a compile, since a constant lives until the compile
     ends: the bytes of every string a constant expression makes (a join, an interpolation, a text form, a slice) and
     the elements of every array one makes (a slice). A literal's own bytes and elements are the source's and count
-    nothing.
+    nothing. With calls, an array counts its room: `reserve` takes the room asked, or twice the array's room when that
+    is more, and a push's growth up to twice its elements; a string counts its room and a map its entries' room; the
+    calls in progress count their frames' memory past the first 64 KiB, in steps of 64 KiB, and their stacks' growth
+    past their first state (*pending user review, plans/006-abstraction 04 R6, AQ476, AQ483*).
   - **Steps: 1,048,576 (2^20),** each pair of elements a constant comparison compares, as a run counts them, a fixed
     array's too (a repeated form's pair once), stopping at the first difference.
   - **Depth** is set with compile-time calls.
+  - **Nesting: 256 levels,** what a literal can write ([grammar](grammar.md#nesting)): a constant's value nests no
+    deeper, so a call that makes one deeper (a chain of structs, each holding the next in an array) passes it.
   - E9903 is reported at the expression that passes a limit, once a compile; nothing is made after it.
 
 ```pyco

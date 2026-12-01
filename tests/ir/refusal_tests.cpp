@@ -42,9 +42,12 @@ enum class _ended_t : uint32_t
 // run into `before`, optimized, and run into `after`. How it ended, and why when it faulted.
 static _ended_t _through(built_program_t *built, ir::program_t *ir, interpreter::outcome_t *before, interpreter::outcome_t *after, core::string_builder_t *why)
 {
-    if (!ir::build_program(&built->model, &built->program, &built->registry, &built->diagnostics, ir))
+    // A refusal is the allocator's, a fault ours (AQ469): never read as one another.
+    ir::built_t constructed = ir::build_program(&built->model, &built->program, &built->registry, &built->diagnostics, ir);
+    if (constructed != ir::built_t::built)
     {
-        return _ended_t::refused;
+        PYCO_SCRIPT_UNUSED(constructed == ir::built_t::refused || core::append(why, core::text("the builder faulted (AQ469)")));
+        return constructed == ir::built_t::refused ? _ended_t::refused : _ended_t::faulted;
     }
     const interpreter::limits_t limits = {.recursion_limit = 64, .step_budget = 100000};
     // The program's tables, its equality marks made again among them, which an allocator may refuse (AQ447).

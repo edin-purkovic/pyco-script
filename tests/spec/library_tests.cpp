@@ -10,6 +10,7 @@
 #include "generator/generator.h"
 
 #include <pyco-script/pyco_script.h>
+#include <pyco-script/src/compile_time/compile_time.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -669,10 +670,13 @@ static bool _compile_seeded(const spec::specification_t *specification, const sp
     semantic::model_t model = {.allocator = allocator};
     ir::program_t built = {.allocator = allocator, .functions = {.allocator = allocator}, .types = {.allocator = allocator}, .modes = {.allocator = allocator}, .module_paths = {.allocator = allocator}, ._by_symbol = {.allocator = allocator}, .entry = -1, .map_seed = 0};
     core::string_builder_t message = {.bytes = {.allocator = allocator}};
+    // A constant's run, as every driver of the check gives one (plans/006-abstraction 04 R18).
+    compile_time::state_t running = compile_time::state(allocator, &program, &registry, seed, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0});
     bool kept = semantic::resolve(source, specification->files.data[example->first_file].path, &registry, &interner, &list, &program, {.map_seed = seed}) &&
-                semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main"), .map_seed = seed});
+                semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main"), .map_seed = seed, .runner = compile_time::runner(&running)});
+    compile_time::destroy(&running);
     bool compiled = kept && model.status == semantic::status_t::compiled && !diagnostics::has_errors(&list);
-    kept = kept && (!compiled || ir::build_program(&model, &program, &registry, &list, &built, {.map_seed = seed}));
+    kept = kept && (!compiled || ir::build_program(&model, &program, &registry, &list, &built, {.map_seed = seed}) == ir::built_t::built);
     bool generating = compiled && kept && !diagnostics::has_errors(&list);
     kept = kept && (!generating || ir::verify_program(&built, &message) == ir::verified_t::held);
     for (uint32_t function = 0; generating && kept && function < built.functions.count; function++)
@@ -819,9 +823,11 @@ static void _check_one(test::context_t *context, semantic::resolver_source_t sou
     semantic::model_t model = {.allocator = context->allocator};
     ir::program_t built_ir = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, .modes = {.allocator = context->allocator}, .module_paths = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
     core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
-    *sound = semantic::resolve(source, root, &registry, &interner, &list, &program) && semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main")});
+    compile_time::state_t running = compile_time::state(context->allocator, &program, &registry, 0, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0});
+    *sound = semantic::resolve(source, root, &registry, &interner, &list, &program) && semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main"), .runner = compile_time::runner(&running)});
+    compile_time::destroy(&running);
     *compiled = *sound && model.status == semantic::status_t::compiled && !diagnostics::has_errors(&list);
-    *sound = *sound && (!*compiled || ir::build_program(&model, &program, &registry, &list, &built_ir)) && diagnostics::finish(&list, &registry) && semantic::dump(&model, &program, &registry, &interner, &out);
+    *sound = *sound && (!*compiled || ir::build_program(&model, &program, &registry, &list, &built_ir) == ir::built_t::built) && diagnostics::finish(&list, &registry) && semantic::dump(&model, &program, &registry, &interner, &out);
     *what = !*sound ? "failed" : "left an error unreported";
     *accounted = !*sound || errors_accounted_for(&model);
     *sound = *sound && (!*compiled || _built_and_run(context, &model, &program, &registry, &interner, &built_ir, step_budget, what));
@@ -1062,6 +1068,56 @@ static bool _refused_at_every_allocation(test::context_t *context, core::view_t<
     return clean && allocations > 10;
 }
 
+void compile_time_runs_end_refused_at_any_allocation(test::context_t *context)
+{
+    // plans/006-abstraction 04 R5: every example of 18 and 06 (06's defaults, its calls 04-2's), each allocation of
+    // its compile refused in turn, the allocations of a constant's run inside the compile among them: the compile's
+    // allocator refusing is the compile `refused`, through the run's wrapper's record, on every path the examples
+    // reach. Then one program for each of the three ends a run's allocation can have (R5): its value made, the
+    // language's memory limit (E9903, the context's count refusing), and the run's own `out_of_memory` (E1802, a
+    // length past R1's bound, refused before any count), each swept so too.
+    spec::specification_t specification = {};
+    PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification));
+    uint32_t swept = 0;
+    bool clean = true;
+    for (uint32_t index = 0; index < specification.examples.count && clean; index++)
+    {
+        const spec::example_t &example = specification.examples.data[index];
+        core::string_view_t path = specification.documents.data[specification.fences.data[example.fence].document].path;
+        bool chapter = core::starts_with(path, core::text("docs/language/18-")) || core::starts_with(path, core::text("docs/language/06-"));
+        if (!chapter || example.file_count == 0 || example.bytes)
+        {
+            continue;
+        }
+        core::array_t<differential::hosted_file_t> files = {.allocator = context->allocator};
+        bool kept = true;
+        for (uint32_t file = 0; file < example.file_count && kept; file++)
+        {
+            const spec::example_file_t &one = specification.files.data[example.first_file + file];
+            kept = core::push(&files, {.path = one.path, .text = one.text});
+        }
+        PYCO_SCRIPT_REQUIRE(context, kept);
+        char name[256];
+        snprintf(name, sizeof(name), "%.*s:%u", static_cast<int>(path.length), path.data, specification.fences.data[example.fence].line);
+        clean = _refused_at_every_allocation(context, {.data = files.data, .count = files.count}, name);
+        swept++;
+        core::destroy(&files);
+    }
+    printf("pyco-script-spec-tests: every allocation refused in turn in %u examples of 18 and 06\n", swept);
+    PYCO_SCRIPT_CHECK(context, clean && swept > 25);
+    static const char *const ENDS[][2] = {
+        {"a run's value made", "squares :: function(count int) []int {\n    made := []int{}\n    for at in 0 ..< count {\n        made.push(at * at)\n    }\n    return made\n}\n\nSQUARES :: squares(8)\n\nmain :: function() int {\n    return SQUARES[7]\n}\n"},
+        {"a run past the memory limit (E9903)", "big :: function() int {\n    made := []int{}\n    made.reserve(20000000)\n    return made.length()\n}\n\nN :: big()\n\nmain :: function() int {\n    return N\n}\n"},
+        {"a run's own out_of_memory (E1802)", "big :: function() int {\n    made := []int{}\n    made.reserve(int64(3000000000))\n    return made.length()\n}\n\nN :: big()\n\nmain :: function() int {\n    return N\n}\n"},
+    };
+    for (const auto &end : ENDS)
+    {
+        const differential::hosted_file_t file = {.path = core::text("main.pyco"), .text = core::text(end[1])};
+        PYCO_SCRIPT_CHECK(context, _refused_at_every_allocation(context, {.data = &file, .count = 1}, end[0]));
+    }
+    spec::destroy(&specification);
+}
+
 void the_abstraction_chapters_end_refused_at_any_allocation(test::context_t *context)
 {
     // Every example of 12, 13 and 14 (M4b's chapters), each allocation of its compile refused in turn: a refusal is
@@ -1172,10 +1228,12 @@ void ir_survives_mutated_programs(test::context_t *context)
         semantic::program_t program = {.allocator = context->allocator};
         semantic::model_t model = {.allocator = context->allocator};
         ir::program_t built_ir = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, .modes = {.allocator = context->allocator}, .module_paths = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
+        compile_time::state_t compiling = compile_time::state(context->allocator, &program, &registry, 0, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0});
         sound = built && semantic::resolve(source, specification.files.data[example.first_file].path, &registry, &interner, &list, &program) &&
-                semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main")});
+                semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main"), .runner = compile_time::runner(&compiling)});
+        compile_time::destroy(&compiling);
         bool compiled = sound && model.status == semantic::status_t::compiled && !diagnostics::has_errors(&list);
-        sound = sound && (!compiled || ir::build_program(&model, &program, &registry, &list, &built_ir)) && diagnostics::finish(&list, &registry);
+        sound = sound && (!compiled || ir::build_program(&model, &program, &registry, &list, &built_ir) == ir::built_t::built) && diagnostics::finish(&list, &registry);
         const char *what = "failed";
         sound = sound && (!compiled || _built_and_run(context, &model, &program, &registry, &interner, &built_ir, SOURCE_MOST_STEPS, &what));
         carried += compiled ? 1 : 0;

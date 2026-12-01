@@ -2,6 +2,8 @@
 
 #include "programs.h"
 
+#include <pyco-script/src/compile_time/compile_time.h>
+
 #include <stdio.h>
 #include <string.h>
 
@@ -62,9 +64,12 @@ void compile_program(const allocator_t *allocator, const allocator_t *ir_allocat
         .plain_count = 0,
     };
     semantic::resolver_source_t source = {.user_data = built, .list = _list, .read = _read, .is_host_module = _is_host_module};
-    semantic::check_options_t options = {.required_entry = entry ? core::text("main") : core::string_view_t{}};
+    // A constant's run, as every driver of the check gives one (plans/006-abstraction 04 R18).
+    compile_time::state_t running = compile_time::state(allocator, &built->program, &built->registry, 0, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0});
+    semantic::check_options_t options = {.required_entry = entry ? core::text("main") : core::string_view_t{}, .runner = compile_time::runner(&running)};
     bool kept = semantic::resolve(source, core::text("main.pyco"), &built->registry, &built->interner, &built->diagnostics, &built->program) &&
                 semantic::check(&built->program, &built->registry, &built->interner, &built->diagnostics, &built->model, options);
+    compile_time::destroy(&running);
     built->compiled = kept && built->model.status == semantic::status_t::compiled && !diagnostics::has_errors(&built->diagnostics);
     // The resolver read the rows; the registry keeps their texts, which are the caller's.
     built->files = nullptr;
@@ -73,7 +78,7 @@ void compile_program(const allocator_t *allocator, const allocator_t *ir_allocat
 
 bool build_ir(built_program_t *built)
 {
-    bool constructed = built->compiled && ir::build_program(&built->model, &built->program, &built->registry, &built->diagnostics, &built->ir);
+    bool constructed = built->compiled && ir::build_program(&built->model, &built->program, &built->registry, &built->diagnostics, &built->ir) == ir::built_t::built;
     // E9908 is the builder's, reported before the list is finished.
     bool kept = diagnostics::finish(&built->diagnostics, &built->registry);
     return kept && (!built->compiled || constructed);

@@ -59,6 +59,7 @@ void checker_survives_mutated_examples(pyco_script::test::context_t *context);
 // AQ361: a call's diagnostic ends `refused` at any allocation of its compile refused.
 void a_calls_diagnostic_ends_refused_at_any_allocation(pyco_script::test::context_t *context);
 void the_abstraction_chapters_end_refused_at_any_allocation(pyco_script::test::context_t *context);
+void compile_time_runs_end_refused_at_any_allocation(pyco_script::test::context_t *context);
 void compilations_are_the_same_under_any_map_seed(pyco_script::test::context_t *context);
 void ir_survives_mutated_programs(pyco_script::test::context_t *context);
 // The source target of the coverage-guided fuzzer (plans/003 10 R20), a fuzzer::target_t whose `user_data` is the

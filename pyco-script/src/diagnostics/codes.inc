@@ -250,7 +250,7 @@ PYCO_SCRIPT_CODE(w1702, "nothing uses `{0}`")
 // 18 Compile-time evaluation
 PYCO_SCRIPT_CODE(e1801, "the constant reaches something that can't run at compile time")
 PYCO_SCRIPT_CODE(e1802, "the constant traps with `{0}`")
-PYCO_SCRIPT_CODE(e1803, "a constant can't hold an interface value")
+PYCO_SCRIPT_CODE(e1803, "a constant can't hold an interface value or a result")
 
 // 19 Annotations
 PYCO_SCRIPT_CODE(e1901, "no annotation `@{0}` is registered")
@@ -310,3 +310,4 @@ PYCO_SCRIPT_CODE(e9921, "the format specifier's width or precision is more than 
 PYCO_SCRIPT_CODE(e9922, "the interface has more than 256 members, or the program's interfaces more than 65536 distinct member signatures")
 PYCO_SCRIPT_CODE(e9923, "the instance is asked for more than 64 instances deep")
 PYCO_SCRIPT_CODE(e9924, "the program's instances would pass the size its source allows")
+PYCO_SCRIPT_CODE(e9925, "a check this needs would nest more than 256 levels deep")

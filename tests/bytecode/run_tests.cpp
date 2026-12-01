@@ -20,6 +20,7 @@ static const test::case_t CASES[] = {
     {"the_layout_is_the_librarys", the_layout_is_the_librarys},
     {"a_program_reads_as_it_was_built", a_program_reads_as_it_was_built},
     {"debug_info_changes_no_code", debug_info_changes_no_code},
+    {"the_block_with_room_is_the_compile_time_programs_alone", the_block_with_room_is_the_compile_time_programs_alone},
     {"the_builder_meets_the_encodings_limits", the_builder_meets_the_encodings_limits},
     {"the_builders_maxima_only_lower_the_encodings", the_builders_maxima_only_lower_the_encodings},
     {"a_refused_build_leaks_nothing", a_refused_build_leaks_nothing},

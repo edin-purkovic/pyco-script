@@ -37,6 +37,31 @@ static void _append_quadratic(core::string_builder_t *out, const char *name, uin
     *written = *written && core::append(out, core::text("\n}\n\n"));
 }
 
+void a_limit_beneath_a_run_is_reported_once(test::context_t *context)
+{
+    // plans/006-abstraction 04 R18's one reporter, R3: a constant's run builds a function past E9908, the limit the
+    // program's own build would meet; the run reports it, at the function's name, at the walk's time, and the compile
+    // ends with that error, its build never made, so E9908 stands once. The growth not whole spends the compile-time
+    // program (R3 (b)): the later constant's run ends it in error quietly, the trap it would report not reported.
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    bool written = true;
+    _append_quadratic(&text, "large", 3000, 3000, &written);
+    written = written && core::append(&text, core::text("N :: large(true)\n\nT :: crash(0)\n\ncrash :: function(n int) int {\n    return 8 / n\n}\n\nmain :: function() int {\n    return N + T\n}\n")) &&
+              core::append_byte(&text, '\0');
+    PYCO_SCRIPT_REQUIRE(context, written);
+    built_program_t built = {};
+    build_text(context->allocator, text.bytes.data, &built);
+    core::string_builder_t shown = {.bytes = {.allocator = context->allocator}};
+    PYCO_SCRIPT_CHECK(context, !built.compiled && listing(&built, &shown) && core::equal(core::view(&shown), core::text("E9908 main.pyco 1:1\n")));
+    if (!core::equal(core::view(&shown), core::text("E9908 main.pyco 1:1\n")))
+    {
+        printf("the listing: %.*s\n", static_cast<int>(shown.bytes.count), shown.bytes.data);
+    }
+    core::destroy(&shown.bytes);
+    core::destroy(&text.bytes);
+    destroy(&built);
+}
+
 void functions_past_e9908_are_not_built(test::context_t *context)
 {
     // Found 9: 3,000 slots and 3,000 breaks ask for 9 million edge arguments from about 120 KB, past the limit of
@@ -78,7 +103,7 @@ static void _build_on_its_own_stack(void *argument)
 {
     _stack_run_t *run = static_cast<_stack_run_t *>(argument);
     built_program_t *built = run->built;
-    run->kept = ir::build_program(&built->model, &built->program, &built->registry, &built->diagnostics, &built->ir);
+    run->kept = ir::build_program(&built->model, &built->program, &built->registry, &built->diagnostics, &built->ir) == ir::built_t::built;
 }
 
 // How many bytes of stack building `text`'s IR takes, its checking done before on the caller's, measured on a painted
@@ -208,14 +233,14 @@ void a_function_builds_alone(test::context_t *context)
     ir::destroy(&built.ir);
     built.ir = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, .modes = {.allocator = context->allocator}, .module_paths = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
     PYCO_SCRIPT_REQUIRE(context, ir::declare(&built.model, &built.program, &built.registry, &built.ir) && built.ir.functions.count == 2 && built.ir.entry == 1);
-    PYCO_SCRIPT_REQUIRE(context, ir::build_function(&built.model, &built.program, &built.registry, &built.diagnostics, &built.ir, 1));
+    PYCO_SCRIPT_REQUIRE(context, ir::build_function(&built.model, &built.program, &built.registry, &built.diagnostics, &built.ir, 1) == ir::built_t::built);
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
     PYCO_SCRIPT_CHECK(context, !built.ir.functions.data[0].built && built.ir.functions.data[1].built && ir::verify(&built.ir, 1, &message) == ir::verified_t::held);
     interpreter::outcome_t outcome = {.allocator = context->allocator};
     PYCO_SCRIPT_CHECK(context, interpreter::run(&built.ir, 1, {.data = nullptr, .count = 0}, {.recursion_limit = 10, .step_budget = 10}, &outcome) == interpreter::ran_t::unbuilt);
     interpreter::destroy(&outcome);
     outcome = {.allocator = context->allocator};
-    PYCO_SCRIPT_REQUIRE(context, ir::build_function(&built.model, &built.program, &built.registry, &built.diagnostics, &built.ir, 0));
+    PYCO_SCRIPT_REQUIRE(context, ir::build_function(&built.model, &built.program, &built.registry, &built.diagnostics, &built.ir, 0) == ir::built_t::built);
     PYCO_SCRIPT_CHECK(context, interpreter::run(&built.ir, 1, {.data = nullptr, .count = 0}, {.recursion_limit = 10, .step_budget = 10}, &outcome) == interpreter::ran_t::ran && outcome.results.count == 1 && outcome.results.data[0] == 42);
     interpreter::destroy(&outcome);
     core::destroy(&message.bytes);

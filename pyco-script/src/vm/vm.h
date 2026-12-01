@@ -50,6 +50,13 @@ namespace pyco_script
             // by default, so a default run is the same on every machine; a program's maps are made under 0 whatever
             // it is. Nothing a program observes turns on it (R3).
             uint64_t map_seed;
+            // A chunk of the frames' memory, 0 = VM_MEMORY_CHUNK_SIZE: a constant's run's context sets its own, so its
+            // count (counter_t) is a function of the program alone, never of the host's configuration
+            // (plans/006-abstraction 04 R6, AQ476).
+            uint64_t memory_chunk_size;
+            // The frames' memory's first chunk made with the context, part of its first state, as its first registers
+            // and frames are (a constant's run's: what its frames hold within it is counted nothing, AQ476).
+            bool first_chunk;
         };
 
         // A frame of the call stack: its function, its registers' base in the register stack, the call instruction in
@@ -79,6 +86,22 @@ namespace pyco_script
             uint32_t record;
             uint32_t field;
             uint64_t offset;
+        };
+
+        // A context's compile-time count (plans/006-abstraction 04 R6, X10): what a constant's run makes, in the
+        // language's terms, held to 18's memory limit. `base` is the compile's own, what its constants hold so far;
+        // `used` what the run holds alive, each string's room in bytes, each array's room in elements, each map's in
+        // entries and each interface block's bytes, given back as each is freed; `kept` what the context made and
+        // keeps from run to run, its frames' memory in bytes and its stacks' registers and frames. A make that would
+        // take their sum past `limit` is refused, as its allocator's refusal is, and sets `past`. It is read only where
+        // storage is made and released, never in `_execute`'s primary handlers; a run's context at run time has none.
+        struct counter_t
+        {
+            uint64_t base;
+            uint64_t used;
+            uint64_t kept;
+            uint64_t limit;
+            bool past;
         };
 
         // One thread's execution context (D8): its stacks and limits, and its last entry's report, which stays until
@@ -124,6 +147,11 @@ namespace pyco_script
             uint32_t message_length;
             bool has_message;
             bool message_lost;
+            counter_t *counter; // a constant's run's count (plans/006-abstraction 04 R6), null at run time
+            uint64_t memory_chunk_size;      // options_t's, its default applied
+            uint32_t first_register_capacity; // the stacks' first room, which `shrink` gives the context back
+            uint32_t first_frame_capacity;
+            uint32_t first_chunks; // the chunks of its first state, 1 with `first_chunk`, which `shrink` keeps
         };
 
         // A context with its first stacks; false when the allocator refused them, the context then holding nothing.
@@ -132,6 +160,10 @@ namespace pyco_script
         // The limits of the context's next entries, each 0 its default as create reads it, between entries. Its stacks
         // keep what they hold, and grow to the new limit's bound when a run needs them to.
         void set_limits(context_t *context, uint32_t recursion_limit, uint64_t step_budget);
+        // The context's stacks and frames' memory given back to their first room, between entries, its last report's
+        // frames with them (AQ476): a constant's run starts each run alike, so what an earlier one grew counts against
+        // no later one. False when the allocator refused a smaller block, that stack then as it was.
+        [[nodiscard]] bool shrink(context_t *context);
         // Stops the running entry, or the next, at its next `step` or call, or at the next entry's own step, which
         // traps with budget_exhausted there (R9). The one function another thread may call on a context; the trap
         // consumes the interrupt.

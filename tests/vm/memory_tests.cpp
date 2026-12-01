@@ -926,6 +926,56 @@ static bool _measure_appends(test::context_t *context, void *user_data, uint32_t
     return ran == vm::ran_t::returned && result == count;
 }
 
+// An allocator over the context's that moves a block at every reallocation (its `reallocate` null: allocate, copy,
+// free), so a growth by a constant each time copies the whole storage each time (AQ119, AQ477, AQ483).
+static void *_moving_allocate(void *user_data, size_t size, size_t alignment)
+{
+    return core::allocate(static_cast<const allocator_t *>(user_data), size, alignment);
+}
+
+static void _moving_free(void *user_data, void *pointer, size_t size, size_t alignment)
+{
+    core::free(static_cast<const allocator_t *>(user_data), pointer, size, alignment);
+}
+
+// `values.reserve(values.length() + 1)` then a push, `count` times, on the VM over the moving allocator, timed alone.
+static bool _measure_reserves(test::context_t *context, void *user_data, uint32_t count, double *seconds)
+{
+    const _appended_t *reserved = static_cast<const _appended_t *>(user_data);
+    const allocator_t moving = {.allocate = _moving_allocate, .reallocate = nullptr, .free = _moving_free, .user_data = const_cast<allocator_t *>(context->allocator)};
+    vm::context_t machine = {};
+    if (!vm::create({.allocator = &moving, .recursion_limit = 0, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = false}, &machine))
+    {
+        return false;
+    }
+    const uint64_t argument[1] = {count};
+    uint64_t result = 0;
+    clock_t started = clock();
+    vm::ran_t ran = vm::run(&machine, reserved->program, reserved->main, {argument, 1}, &result, &moving);
+    seconds[0] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
+    vm::destroy(&machine);
+    return ran == vm::ran_t::returned && result == count;
+}
+
+void reserves_of_one_more_scale_linearly(test::context_t *context)
+{
+    // plans/006-abstraction 04 AQ483: `reserve` takes the room asked, or twice the array's room when that is more, so
+    // a reserve of one more element before each push is amortized as the push's own growth is, linear under an
+    // allocator that moves the storage at every reallocation; a room taken exactly each time would copy the array at
+    // every call, quadratic, and fail the ladder.
+    const char *text = "reserved :: function(count int) int {\n    values := []int{}\n    for index in 0 ..< count {\n        values.reserve(values.length() + 1)\n        values.push(index)\n    }\n"
+                       "    return values.length()\n}\n\nmain :: function() int {\n    return reserved(3)\n}\n";
+    built_program_t built = {};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, generate_text(context, text, true, false, &built, &program));
+    _appended_t reserved = {.program = &program, .main = function_named(&program, "reserved")};
+    PYCO_SCRIPT_REQUIRE(context, reserved.main != UINT32_MAX);
+    const char *const names[1] = {"reserves of one more before each push"};
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure_reserves, &reserved, 2000000));
+    bytecode::destroy(&program);
+    destroy(&built);
+}
+
 void appends_in_a_loop_scale_linearly(test::context_t *context)
 {
     // R5: an append grows its string in place when it holds the only count, doubling its room (core::grown_capacity),
@@ -1160,6 +1210,60 @@ void pushes_grow_their_room_by_doubling(test::context_t *context)
         bytecode::destroy(&program);
         destroy(&built);
     }
+}
+
+void reserves_at_the_bound_run_alike(test::context_t *context)
+{
+    // AQ485: `reserve`'s room is one rule the VM and the evaluator both call (core::array_room): the count asked, or
+    // twice the present room when that is more, never past the most an array of its element holds. At the bound both
+    // trap alike, allocating nothing: a count past the length's bound (2^31 - 1), and one past the bytes' bound of an
+    // `int64` array (UINT32_MAX bytes); a reserve each of one more after pushes, within, runs alike too.
+    const char *text = "reserved :: function(count int64) int {\n    items := []int64{}\n    items.push(1)\n    items.reserve(count)\n    for index in 0 ..< 9 {\n        items.reserve(items.length() + 1)\n        items.push(int64(index))\n    }\n"
+                       "    return items.length()\n}\n\nmain :: function() int {\n    return reserved(3)\n}\n";
+    built_program_t built = {};
+    bytecode::verified_program_t program = {};
+    PYCO_SCRIPT_REQUIRE(context, generate_text(context, text, true, false, &built, &program));
+    uint32_t function = function_named(&program, "reserved");
+    PYCO_SCRIPT_REQUIRE(context, function != UINT32_MAX);
+    const evaluator::limits_t limits = {.recursion_limit = 16, .step_budget = 100000};
+    const uint64_t most_bytes = (UINT32_MAX - sizeof(bytecode::array_header_t)) / 8;
+    const uint64_t COUNTS[] = {2147483648ull, 2147483647ull, most_bytes + 1, 5, 2, 300000000};
+    const bytecode::trap_t TRAPS[] = {bytecode::trap_t::out_of_memory, bytecode::trap_t::out_of_memory, bytecode::trap_t::out_of_memory, bytecode::trap_t::none, bytecode::trap_t::none, bytecode::trap_t::none};
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(COUNTS); index++)
+    {
+        // Within the bounds and past the run's cap (300,000,000 `int64`s): the evaluator takes the room asked, as the
+        // VM does, so its run is refused at the cap, as the VM's is, never a trap a doubling past the bytes' bound
+        // made.
+        if (COUNTS[index] == 300000000)
+        {
+            const uint64_t argument[1] = {COUNTS[index]};
+            core::tracking_allocator_t evaluated = {.parent = context->allocator, .limit_bytes = differential::RUN_BYTES_MOST};
+            evaluator::outcome_t outcome = {.allocator = context->allocator};
+            evaluator::ran_t ran = differential::run_evaluator(&evaluated, bytecode::program(&program), function, {argument, 1}, limits, &outcome, evaluator::mode_t::trusting);
+            PYCO_SCRIPT_CHECK(context, ran == evaluator::ran_t::refused && core::past_limit(&evaluated) > 0);
+            evaluator::destroy(&outcome);
+            core::destroy(&evaluated);
+            continue;
+        }
+        const uint64_t argument[1] = {COUNTS[index]};
+        core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
+        core::tracking_allocator_t evaluated = {.parent = context->allocator, .limit_bytes = differential::RUN_BYTES_MOST};
+        evaluator::outcome_t outcome = {.allocator = context->allocator};
+        evaluator::ran_t ran = differential::run_evaluator(&evaluated, bytecode::program(&program), function, {argument, 1}, limits, &outcome, evaluator::mode_t::trusting);
+        bool alike = ran == evaluator::ran_t::ran && outcome.trap == TRAPS[index] && core::past_limit(&evaluated) == 0 &&
+                     differential::vm_alike(context->allocator, &program, function, {argument, 1}, limits, &outcome, core::peak_bytes(&evaluated), &difference) == differential::compared_t::alike;
+        if (!alike)
+        {
+            printf("a reserve of %llu: the evaluator ran %u, trap %u, past its cap %llu: %.*s\n", static_cast<unsigned long long>(COUNTS[index]), static_cast<uint32_t>(ran), static_cast<uint32_t>(outcome.trap),
+                   static_cast<unsigned long long>(core::past_limit(&evaluated)), static_cast<int>(difference.bytes.count), difference.bytes.data);
+            test::fail_at(context, __FILE__, __LINE__, "a reserve at the bound");
+        }
+        evaluator::destroy(&outcome);
+        core::destroy(&evaluated);
+        core::destroy(&difference.bytes);
+    }
+    bytecode::destroy(&program);
+    destroy(&built);
 }
 
 void a_run_the_cap_ends_is_told_from_a_difference(test::context_t *context)

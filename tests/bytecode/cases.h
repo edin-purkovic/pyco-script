@@ -229,6 +229,7 @@ void the_builder_meets_the_encodings_limits(pyco_script::test::context_t *contex
 void the_builders_maxima_only_lower_the_encodings(pyco_script::test::context_t *context);
 void a_refused_build_leaks_nothing(pyco_script::test::context_t *context);
 void the_block_is_bounded(pyco_script::test::context_t *context);
+void the_block_with_room_is_the_compile_time_programs_alone(pyco_script::test::context_t *context);
 
 // disassembler_tests.cpp: goldens of hand-built programs.
 void the_disassembly_shows_every_format(pyco_script::test::context_t *context);

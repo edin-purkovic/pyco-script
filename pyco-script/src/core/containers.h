@@ -38,6 +38,30 @@ namespace pyco_script
             return grown > CONTAINER_MAXIMUM_COUNT ? CONTAINER_MAXIMUM_COUNT : static_cast<uint32_t>(grown);
         }
 
+        // A script array's room for `room` elements, the one rule the VM and the tests' evaluator both call (005's N11,
+        // plans/005-data 06 R5, plans/006-abstraction 04 AQ483, AQ485), from its present room: a push's, an insert's or
+        // a copy's doubling from 4 until it holds `room`; or, `reserving`, the room asked, or twice the present room
+        // when that is more, never past `most` (the most an array holds of its element, by its length's and its bytes'
+        // bounds), so a first reserve takes exactly its count and a series of reserves each a little more is amortized
+        // as a push's growth is. `room` is at most `most`'s length bound, which the caller holds first.
+        inline uint64_t array_room(uint64_t present, uint64_t room, uint64_t most, bool reserving)
+        {
+            if (reserving)
+            {
+                uint64_t doubled = present * 2 > most ? most : present * 2;
+                return doubled > room ? doubled : room;
+            }
+            uint64_t grown = present < 4 ? 4 : present;
+            while (grown < room)
+            {
+                // A room past an array's bound is its caller's refusal before any growth is reckoned, so a refusal put
+                // back fails here at once, not at a case's time limit (AQ223).
+                PYCO_SCRIPT_ASSERT(grown < (uint64_t{1} << 32), "a storage's room within an array's bound, refused by its caller first (AQ223)");
+                grown *= 2;
+            }
+            return grown;
+        }
+
         // `count` elements of `element_size` bytes, in bytes, or false when that does not fit a size_t (it can, on a
         // 32-bit host).
         constexpr bool byte_size(uint64_t count, size_t element_size, size_t *bytes)

@@ -395,7 +395,7 @@ void generic_types_are_held_by_value(test::context_t *context)
         _one("an instance of an instance", "pair[T] :: struct { first T, second T }\n\nholder :: struct { q pair[pair[int]], tag ?pair[int] }\n\nmain :: function() int {\n    held := holder{}\n    return held.q.first.second\n}\n", ""),
         _one("a constant through an instance's default",
              "box[T] :: struct { value T }\n\nholder :: struct { cells [N]int }\n\nN :: box[holder]{}.value.cells.length()\n\nmain :: function() int {\n    return N\n}\n",
-             "E0210 main.pyco:3 `cells`\n  label main.pyco:5 `N` in the cycle\n"),
+             "E0210 main.pyco:1 `value`\n  label main.pyco:3 `cells` in the cycle\n  label main.pyco:5 `N` in the cycle\n"),
         // An instance's defaults: the definition's written ones, and its types' where none is written, with the
         // records they name declared later.
         _one("defaults of an instance a struct holds",

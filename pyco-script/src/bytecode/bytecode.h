@@ -1709,7 +1709,10 @@ namespace pyco_script
         // Every record of `program`, in containment order (layout.cpp): each one's layout into `layouts` (a record's
         // count) and each field's offset into `offsets` (record_fields' count), saturating, each field placed as
         // `lay_out` places it (R6). Each field's record must come before its own, which the verifier checks first.
-        void lay_out_records(const program_t *program, layout_t *layouts, uint64_t *offsets);
+        // From `first` on, those before it laid out already (a growth of the compile-time program's, plans/006-
+        // abstraction 04 R3 (b)), `offsets` from that record's first field: a record names a scalar or an earlier
+        // record, an array's element and a map's value any, read as a word.
+        void lay_out_records(const program_t *program, layout_t *layouts, uint64_t *offsets, uint32_t first = 0);
         // The jump table at `index` of the function at `function`.
         table_t table(const program_t *program, uint32_t function, uint32_t index);
         // The callable function named `name`, a root module's, by a binary search of their sorted names, each unique
@@ -1945,6 +1948,38 @@ namespace pyco_script
         // Lays out the program, its block from the builder's allocator. The builder can then be destroyed. Limited when
         // the block would pass the builder's block-byte maximum, or a part was past its own (`limit_program`).
         [[nodiscard]] built_t finish(const builder_t *builder, program_t *program);
+        // The compile-time program's block (plans/006-abstraction 04 R3 (b), R19), which grows: each section laid out
+        // with room after its entries, so a growth writes its new entries there and no standing byte moves or changes.
+        // The types' and the modes' sections keep room between their two parts, the functions' and then the
+        // signatures', so neither part's entries move: a signature's first type and first mode count from its part's
+        // start, at the functions' part's room's end (`types_split`, `modes_split`). What the block holds of the
+        // builder's arrays whose sizes the header does not give is `written`. No function of it is a host's to call, so
+        // its name index is empty. The room is the compile-time program's alone: a host's block is never laid out so.
+        struct block_room_t
+        {
+            uint64_t capacities[SECTION_COUNT]; // each section's bytes from its offset, its room among them
+            uint32_t types_split;
+            uint32_t modes_split;
+            uint32_t function_types; // the builder's `types`, `modes`, `array_bytes` and `map_bytes` written
+            uint32_t function_modes;
+            uint32_t array_bytes;
+            uint32_t map_bytes;
+        };
+        // Lays out the program as `finish` does, each section with room for as many bytes again as it holds (at least
+        // 64), its block from the builder's allocator. Limited as `finish` is.
+        [[nodiscard]] built_t finish_room(const builder_t *builder, program_t *program, block_room_t *room);
+        // What `extend` gave: the builder's new entries written into the block's room; no room for them in one
+        // section or more, the block unchanged (the caller lays it out anew with `finish_room`, every section's room
+        // grown with its size); or the builder past a limit, as `finish` is.
+        enum class extended_t : uint8_t
+        {
+            kept = 0,
+            no_room,
+            limited,
+        };
+        // Writes into `block`, laid out by `finish_room` and extended since only by `extend`, the builder's entries it
+        // does not hold yet, each section's after its standing ones, and sets the header's sizes and function count.
+        [[nodiscard]] extended_t extend(const builder_t *builder, uint8_t *block, block_room_t *room);
         // The maxima a builder holds to, its fields clamped to the encoding's (R14).
         uint32_t function_words_maximum(const builder_t *builder);
         uint64_t program_bytes_maximum(const builder_t *builder);
@@ -2032,6 +2067,11 @@ namespace pyco_script
         struct verify_options_t
         {
             bool audit_pins;
+            // The compile-time program's block, laid out with room (`finish_room`, plans/006-abstraction 04 R19): each
+            // section where the room puts it, zeros to the next, the signatures' types and modes past the functions'
+            // parts' room. Set only by `verify_resumable`, which no host reaches: a host's block with room is refused
+            // (`layout`).
+            bool room;
         };
 
         // Whether the VM can run `program` with no check but those plans/003 08 R1 leaves it: an accepted program
@@ -2142,6 +2182,18 @@ namespace pyco_script
             uint32_t _record_count;
             uint32_t _field_count;
             uint32_t _function_count;
+            // The compile-time program's, whose tables grow with it (plans/006-abstraction 04 R3 (b), R19): each
+            // table's room, by its count's name, a table grown geometrically; and each growth's arrays and maps in
+            // allocations of their own (`_grown_blocks`, three words each: its address, its bytes and its alignment),
+            // since a standing one's address is held in words. A program verified once has each room its count and
+            // none grown.
+            uint32_t _record_room;
+            uint32_t _field_room;
+            uint32_t _function_room;
+            uint32_t _constant_room;
+            uint32_t _array_room;
+            uint32_t _map_room;
+            core::array_t<uint64_t> _grown_blocks;
         };
 
         // The function at `index`'s call record, inline, since every call reads it.
@@ -2155,6 +2207,24 @@ namespace pyco_script
         // holding nothing, and otherwise leaves `program` as it was and `verified` empty.
         [[nodiscard]] verified_t verify(const allocator_t *allocator, program_t *program, rejection_t *rejection, verified_program_t *verified);
         [[nodiscard]] verified_t verify(const allocator_t *allocator, program_t *program, rejection_t *rejection, verified_program_t *verified, const verify_options_t &options);
+        // The compile-time program's verification, which resumes (plans/006-abstraction 04 R3 (b), R19).
+        // `verify_resumable` verifies `program`, a block `finish_room` laid out, from nothing, as `verify` does with
+        // the room's option, moves its block into `verified`, and keeps its state in `*resumable`; after `extend` has
+        // written a growth into that block, `verify_more` verifies what the growth added by the same rules, each check
+        // starting where the last one's held, and grows `verified`'s tables by it, its growth's arrays and maps in
+        // allocations of their own. On anything but `accepted` both are spent: destroy them. `verified` and its block
+        // do not move while `*resumable` lives.
+        struct resumable_t;
+        [[nodiscard]] verified_t verify_resumable(const allocator_t *allocator, program_t *program, rejection_t *rejection, verified_program_t *verified, resumable_t **resumable);
+        [[nodiscard]] verified_t verify_more(resumable_t *resumable, verified_program_t *verified, rejection_t *rejection);
+        void destroy(resumable_t *resumable);
+        // The verified block of the compile-time program, which `extend` writes into.
+        uint8_t *grown_block(verified_program_t *verified);
+        // Whether two verified programs of one block, one verified from nothing and one grown to it, hold the same
+        // tables (plans/006-abstraction 04 R19's equality): every record's layout, offsets, marks, counting, shape and
+        // payloads, every function's call record, and every array, map and cell as the run reads them, each word that
+        // names a program's array or map compared by the one it names. On a difference its text is in `message`.
+        [[nodiscard]] bool verified_alike(const verified_program_t *whole, const verified_program_t *grown, core::string_builder_t *message);
         // The verified program's block, which the accessors above read.
         const program_t *program(const verified_program_t *verified);
         // A record's layout from the verified program's own table, inline, since every whole write asks (06 R27).
@@ -2235,7 +2305,10 @@ namespace pyco_script
         // 0 for the empty string, else the block's string index plus 1. So the check-only verifier and the loader order
         // and compare keys by one walk, and give one verdict. Indexed, `string_hashes` and `string_ranks` are the
         // strings' (`map_rank_strings`, by word): a string part's hash under seed 0 is read from them, never from its
-        // bytes, and two string parts are ordered by their ranks, so no key's string is read twice (AQ247).
+        // bytes, and two string parts are ordered by their ranks, so no key's string is read twice (AQ247). Indexed
+        // with `string_hashes` and no ranks, a growth of the compile-time program's (plans/006-abstraction 04 R3 (b)),
+        // whose strings are not ranked again: two string parts are ordered by their hashes, then their lengths, then
+        // their bytes, which is the ranks' order (`map_rank_strings`).
         struct map_keys_t
         {
             const program_t *program;

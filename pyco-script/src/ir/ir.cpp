@@ -326,6 +326,8 @@ namespace pyco_script
             core::destroy(&program->types);
             core::destroy(&program->modes);
             core::destroy(&program->module_paths);
+            core::destroy(&program->_file_modules);
+            core::destroy(&program->_path_firsts);
             core::destroy(&program->_by_symbol);
             core::destroy(&program->structures);
             core::destroy(&program->equatable);
@@ -469,31 +471,48 @@ namespace pyco_script
             return true;
         }
 
-        bool equality_marks(const program_t *program, core::array_t<bool> *marks)
+        grown_t counts(const program_t *program)
         {
-            uint32_t count = program->structures.count;
+            return {.functions = program->functions.count,
+                    .structures = program->structures.count,
+                    .members = program->members.count,
+                    .method_tables = program->method_tables.count,
+                    .method_table_functions = program->method_table_functions.count,
+                    .constants = program->constants.count,
+                    .arrays = program->arrays.count,
+                    .maps = program->maps.count,
+                    .leaves = program->leaves.count};
+        }
+
+        bool equality_marks(const program_t *program, core::array_t<bool> *marks, uint32_t first_structure)
+        {
+            PYCO_SCRIPT_ASSERT(first_structure <= program->structures.count && (first_structure == 0 || marks->count >= first_structure), "the standing structs' marks made");
+            uint32_t count = program->structures.count - first_structure;
+            uint32_t base = first_structure;
             core::array_t<uint32_t> first = {.allocator = marks->allocator};
             core::array_t<uint32_t> dependents = {.allocator = marks->allocator};
             core::array_t<uint32_t> queue = {.allocator = marks->allocator};
-            bool kept = core::resize(marks, count) && core::resize(&first, count + 1) && core::reserve(&queue, count);
+            // The marks grown geometrically, since a compile's growths each add a few (R19).
+            bool kept = core::reserve_grown(marks, uint64_t{base} + count) && core::resize(marks, base + count) && core::resize(&first, count + 1) && core::reserve(&queue, count);
             for (uint32_t index = 0; index <= count && kept; index++)
             {
                 first.data[index] = 0;
             }
-            // Each struct's dependents, the structs whose fields name it, in CSR form: counted, then placed.
+            // Each struct's dependents, the structs whose fields name it, in CSR form: counted, then placed. A struct
+            // past `base` names one before it only as a standing one, whose mark is made.
             for (uint32_t pass = 0; pass < 2 && kept; pass++)
             {
                 for (uint32_t index = 0; index < count; index++)
                 {
-                    const structure_t &row = program->structures.data[index];
+                    const structure_t &row = program->structures.data[base + index];
                     for (uint32_t field = 0; field < row.field_count && row.first_field + field < program->fields.count; field++)
                     {
                         type_t type = program->fields.data[row.first_field + field];
-                        if (!is_structure(type) || type._value - TYPE_COUNT >= count)
+                        if (!is_structure(type) || type._value - TYPE_COUNT < base || type._value - TYPE_COUNT >= base + count)
                         {
                             continue;
                         }
-                        uint32_t named = type._value - TYPE_COUNT;
+                        uint32_t named = type._value - TYPE_COUNT - base;
                         if (pass == 0)
                         {
                             first.data[named + 1]++;
@@ -523,9 +542,15 @@ namespace pyco_script
             }
             for (uint32_t index = 0; index < count && kept; index++)
             {
-                structure_kind_t kind = program->structures.data[index].kind;
-                bool own = kind != structure_kind_t::interface && kind != structure_kind_t::function;
-                marks->data[index] = own;
+                const structure_t &row = program->structures.data[base + index];
+                bool own = row.kind != structure_kind_t::interface && row.kind != structure_kind_t::function;
+                // A standing struct it names that no equality may compare.
+                for (uint32_t field = 0; field < row.field_count && row.first_field + field < program->fields.count && own; field++)
+                {
+                    type_t type = program->fields.data[row.first_field + field];
+                    own = !is_structure(type) || type._value - TYPE_COUNT >= base || marks->data[type._value - TYPE_COUNT];
+                }
+                marks->data[base + index] = own;
                 if (!own)
                 {
                     queue.data[queue.count++] = index;
@@ -537,9 +562,9 @@ namespace pyco_script
                 for (uint32_t dependent = first.data[named]; dependent < first.data[named + 1]; dependent++)
                 {
                     uint32_t index = dependents.data[dependent];
-                    if (marks->data[index])
+                    if (marks->data[base + index])
                     {
-                        marks->data[index] = false;
+                        marks->data[base + index] = false;
                         queue.data[queue.count++] = index;
                     }
                 }

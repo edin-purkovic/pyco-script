@@ -99,16 +99,17 @@ void the_strings_type_arguments_take_their_forms(test::context_t *context)
 
 void strings_values_end_unsupported(test::context_t *context)
 {
-    // A call in a constant expression (18, V15), a parser's included, ends the compilation `unsupported`, as
-    // `math`'s does; a `strings` function is a value since 006/01 (R18, its cases in function_value_tests.cpp).
+    // A call in a field's default (18, V15, 04-2's place), a parser's included, ends the compilation `unsupported`, as
+    // `math`'s does, a module constant's running since 006/04-1; a `strings` function is a value since 006/01 (R18,
+    // its cases in function_value_tests.cpp).
     struct case_t
     {
         const char *text;
         const char *feature;
     };
     const case_t CASES[] = {
-        {"import strings\n\nWIDE :: strings.repeat(\"a\", 2)\n\nmain :: function() string {\n    return WIDE\n}\n", "compile_time_calls"},
-        {"import strings\n\nLIMIT :: strings.parse_int[int](\"42\") ?? 0\n\nmain :: function() int {\n    return LIMIT\n}\n", "compile_time_calls"},
+        {"import strings\n\nline :: struct { wide string = strings.repeat(\"a\", 2) }\n\nmain :: function() string {\n    return line{}.wide\n}\n", "compile_time_calls"},
+        {"import strings\n\nline :: struct { limit int = strings.parse_int[int](\"42\") ?? 0 }\n\nmain :: function() int {\n    return line{}.limit\n}\n", "compile_time_calls"},
     };
     for (const case_t &one : CASES)
     {

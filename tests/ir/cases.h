@@ -115,6 +115,7 @@ void building_and_verifying_compared_structs_scales_linearly(pyco_script::test::
 
 // ir/limit_tests.cpp: E9908, the builder's stack, and a function built alone.
 void functions_past_e9908_are_not_built(pyco_script::test::context_t *context);
+void a_limit_beneath_a_run_is_reported_once(pyco_script::test::context_t *context);
 void builder_stack_at_the_nesting_limit(pyco_script::test::context_t *context);
 void a_function_builds_alone(pyco_script::test::context_t *context);
 // vector_tests.cpp (plans/005-data 08)

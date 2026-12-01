@@ -285,7 +285,7 @@ record 2: float64
 record 3:
 record 4: enum of record 2, record 3
 record 5: int32
-record 6: kind 2, record 5
+record 6: optional of record 5
 record 7: vector of float32, float32
 struct constant 0: record 1, 07 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00
 struct constant 1: record 4, 00 00 00 00 00 00 00 00 00 00 00 00 00 00 04 40

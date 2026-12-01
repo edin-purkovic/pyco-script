@@ -197,7 +197,7 @@ namespace pyco_script
             node_layout_t layout = node_layout(kind);
             PYCO_SCRIPT_ASSERT((layout != node_layout_t::one && layout != node_layout_t::two) || (first && first < parser->tree->nodes.count), "a child made before its parent");
             PYCO_SCRIPT_ASSERT(layout != node_layout_t::two || (second && second < parser->tree->nodes.count), "a child made before its parent");
-            node_t node = {._kind = static_cast<uint8_t>(kind), .flags = flags, ._reserved = 0, .first_token = first_token, .last_token = last_token, .first = first, .second = second};
+            node_t node = {._kind = static_cast<uint8_t>(kind), .flags = flags, .level = static_cast<uint16_t>(parser->level), .first_token = first_token, .last_token = last_token, .first = first, .second = second};
             if (!core::push(&parser->tree->nodes, node))
             {
                 _refuse(parser);

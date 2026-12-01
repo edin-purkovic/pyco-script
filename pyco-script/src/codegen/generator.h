@@ -334,6 +334,9 @@ namespace pyco_script
             core::array_t<uint32_t> map_indices;       // an IR map's index among the program's maps, or _NONE (005/07)
             core::array_t<uint32_t> string_indices;    // an IR string's index among the block's, or _NONE (AQ252)
             bool records_past;                         // more records than the encoding names (RECORDS_MAXIMUM)
+            // The member call's figure for a growth's interfaces (plans/006-abstraction 04 R3 (b)): the encoding's, or
+            // a test's bound below it (`grown_options_t`).
+            uint32_t member_signatures_maximum;
             core::array_t<uint32_t> record_stack;      // the records' and a constant's walks
             core::array_t<uint64_t> record_fills;      // an array or map record (high, a map's with the top bit) whose element's or value's record (low, an IR struct) comes later (06 R25, 07 R12)
             core::array_t<uint32_t> record_words;
@@ -410,8 +413,10 @@ namespace pyco_script
         // Every interface's record, then every member's signature, in the interfaces' order and each one's member
         // order, before any function's or call's (plans/006-abstraction 02, the member call's encoding), so the
         // member call's 16 bits bound the distinct member signatures alone. False when the builder refused, past a
-        // limit (`records_past`), or a signature past the member call's figure (`faulted`).
-        [[nodiscard]] bool _intern_interfaces(_function_state_t *state);
+        // limit (`records_past`), or a signature past the member call's figure (`faulted`). From `first` on, a growth
+        // of the compile-time program (plans/006-abstraction 04 R3 (b)): its interfaces' as they come, after the
+        // standing program's signatures, a member's past the figure the growth's limit (`records_past`).
+        [[nodiscard]] bool _intern_interfaces(_function_state_t *state, uint32_t first = 0);
         // The bytecode table of the IR's method table at `index`, made at its first asking (R3). False as
         // `_intern_interfaces` is.
         [[nodiscard]] bool _method_table(_function_state_t *state, uint32_t index, uint32_t *table);
@@ -437,6 +442,22 @@ namespace pyco_script
         // R5's structural check of the emitted function (AQ3): held, violated with its text in `state->message`, or
         // refused.
         [[nodiscard]] ir::verified_t _check(_function_state_t *state);
+
+        // `value` from the array's count to `count`, grown geometrically, since a compile's growths each add a few
+        // (plans/006-abstraction 04 R19).
+        template <typename T>
+        bool _fill_grown(core::array_t<T> *array, uint32_t count, const T &value)
+        {
+            if (!core::reserve_grown(array, count))
+            {
+                return false;
+            }
+            while (array->count < count)
+            {
+                array->data[array->count++] = value;
+            }
+            return true;
+        }
 
         template <typename T>
         bool _fill(core::array_t<T> *array, uint32_t count, const T &value)

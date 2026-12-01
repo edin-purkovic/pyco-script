@@ -5,6 +5,8 @@
 
 #include "cases.h"
 
+#include <pyco-script/src/compile_time/compile_time.h>
+
 #include <stdio.h>
 #include <string.h>
 
@@ -52,8 +54,14 @@ static void _check_files(const allocator_t *allocator, const allocator_t *model_
         built = source::add_file(&checked->registry, core::text(sources[index].path), core::text(sources[index].text), module, &file) == source::add_result_t::added &&
                 syntax::parse(&checked->registry, file, &checked->interner, &checked->diagnostics, &checked->trees[index]) && semantic::add_file(&checked->program, &checked->trees[index]);
     }
-    checked->checked = built && semantic::check(&checked->program, &checked->registry, &checked->interner, &checked->diagnostics, &checked->model, options) &&
+    // A constant's run, as every driver of the check gives one (plans/006-abstraction 04 R18), unless the case gives
+    // its own.
+    compile_time::state_t running = compile_time::state(model_allocator, &checked->program, &checked->registry, 0, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0});
+    semantic::check_options_t given = options;
+    given.runner = given.runner.run != nullptr ? given.runner : compile_time::runner(&running);
+    checked->checked = built && semantic::check(&checked->program, &checked->registry, &checked->interner, &checked->diagnostics, &checked->model, given) &&
                        diagnostics::finish(&checked->diagnostics, &checked->registry);
+    compile_time::destroy(&running);
 }
 
 static void _check(test::context_t *context, const char *text, _checked_t *checked)
@@ -686,11 +694,11 @@ static const _unsupported_t UNSUPPORTED[] = {
     {"point :: struct { x int }\n\npoint.wait :: async function() {\n}", "coroutines", "point.wait :: async function() {\n}"},
     {"wait :: async function() {\n}", "coroutines", "wait :: async function() {\n}"},
     {"@inline\narea :: function() {\n}", "annotations", "@inline"},
-    {"X :: helper()\nhelper :: function() int {\n    return 1\n}", "compile_time_calls", "helper()"},
-    // A generic's call with its type arguments written is a call (14, 18), before the signatures are made (a constant a
-    // type needs) and after.
-    {"empty :: function[T]() ?T {\n    return none\n}\n\nN :: if empty[int]() == none then 1 else 2", "compile_time_calls", "empty[int]()"},
-    {"holder :: struct { cells [N]int }\n\nempty :: function[T]() ?T {\n    return none\n}\n\nN :: if empty[int]() == none then 1 else 2", "compile_time_calls", "empty[int]()"},
+    // A call where 04-1 runs none: a field's default (04-2's place). A module constant's call runs, at the walk's early
+    // times too (compile_time_tests.cpp).
+    {"point :: struct { x int = helper() }\nhelper :: function() int {\n    return 1\n}", "compile_time_calls", "helper()"},
+    // A generic's call with its type arguments written is a call (14, 18).
+    {"empty :: function[T]() ?T {\n    return none\n}\n\npoint :: struct { x int = if empty[int]() == none then 1 else 2 }", "compile_time_calls", "empty[int]()"},
 };
 
 void unsupported_names_the_first_feature_met(test::context_t *context)
@@ -729,9 +737,10 @@ void unsupported_compilations_report_what_they_check(test::context_t *context)
         const char *listing;
     };
     const order_t ORDERS[] = {
-        // The task type's alias is resolved before any constant's expression is checked, but the call stands first.
-        // (A task type stands in for every construct still beyond the subset since 006/03 made generics whole, R14.)
-        {"X :: helper()\nhelper :: function() int {\n    return 1\n}\npending :: async[int]", "compile_time_calls", ""},
+        // The task type's alias is resolved before any field's default is checked, but the call stands first. (A task
+        // type stands in for every construct still beyond the subset since 006/03 made generics whole, R14; a field's
+        // default for a call 04-1 runs none of.)
+        {"point :: struct { x int = helper() }\nhelper :: function() int {\n    return 1\n}\npending :: async[int]", "compile_time_calls", ""},
         {"pending :: async[int]\nmax_health :: 100", "coroutines", "E0206 2 `max_health`\n"},
         {"X :: [\"a\": 1]\nY :: X + 1\nZ :: int8(100) * int8(2)\npending :: async[int]", "coroutines", "E0302 2 `X + 1`\nE0308 3 `int8(100) * int8(2)`\n"},
         // A use of an alias of an unsupported type is quiet.

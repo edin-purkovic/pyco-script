@@ -8,6 +8,7 @@
 
 #include "differential/differential.h"
 
+#include <pyco-script/src/compile_time/compile_time.h>
 #include <pyco-script/src/vm/vm.h>
 
 namespace pyco_script
@@ -95,7 +96,8 @@ namespace pyco_script
         // (R25); from 006/02, 13's E1301 to E1303 and 23's E2312 (02 R8, R9), E1301 at a conversion of a type whose
         // methods are a script's until the built-in types' methods are built (R16); from 006/02-2, the limit E9922
         // (R15); from 006/03-1, 14's E1401 to E1404, E1408 and E1409, and the limits E9923 and E9924 (03 R7, R12);
-        // from 006/03-2, E1407 for a generic type's method (R8).
+        // from 006/03-2, E1407 for a generic type's method (R8); from 006/04-1, E9903 for a module constant's run's
+        // steps and depth (04 R4, R7), as its folds' memory before.
         static bool _checker_reports(code_t code)
         {
             if (_within(code, code_t::e0201, code_t::e0213) || _within(code, code_t::e0301, code_t::e0310) || _within(code, code_t::e0315, code_t::e0318) || _within(code, code_t::e0401, code_t::e0409) ||
@@ -174,6 +176,7 @@ namespace pyco_script
             case code_t::e1006:
             case code_t::e1802:
             case code_t::e1803:
+            case code_t::e9903:
             case code_t::e1002:
             case code_t::e1003:
             case code_t::e9921:
@@ -606,14 +609,19 @@ namespace pyco_script
             semantic::resolver_source_t source = {.user_data = &files, .list = _list, .read = _read, .is_host_module = _is_host_module};
             // The root's file is main.pyco, the text before the first file marker (README "Programs of several files").
             bool kept = semantic::resolve(source, specification->files.data[shown.first_file].path, &compiled->registry, &compiled->interner, &compiled->diagnostics, &compiled->program);
-            kept = kept && semantic::check(&compiled->program, &compiled->registry, &compiled->interner, &compiled->diagnostics, &compiled->model, {.required_entry = core::text("main")});
-            // E9908 is the builder's, reported before the list is finished.
+            // A constant's run, as every driver of the check gives one (plans/006-abstraction 04 R18).
+            compile_time::state_t running = compile_time::state(allocator, &compiled->program, &compiled->registry, 0, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0});
+            kept = kept && semantic::check(&compiled->program, &compiled->registry, &compiled->interner, &compiled->diagnostics, &compiled->model, {.required_entry = core::text("main"), .runner = compile_time::runner(&running)});
+            compile_time::destroy(&running);
+            // E9908 is the builder's, reported before the list is finished. A build that faulted is the example's
+            // internal failure, never a refusal (AQ469), and nothing of it runs.
             if (kept && compiled->model.status == semantic::status_t::compiled && !diagnostics::has_errors(&compiled->diagnostics))
             {
-                kept = ir::build_program(&compiled->model, &compiled->program, &compiled->registry, &compiled->diagnostics, &compiled->ir);
+                ir::built_t constructed = ir::build_program(&compiled->model, &compiled->program, &compiled->registry, &compiled->diagnostics, &compiled->ir);
+                kept = constructed != ir::built_t::refused && (constructed != ir::built_t::faulted || core::append(&compiled->internal, core::text("the IR builder faulted: a gap the checker left (AQ469)")));
             }
             kept = kept && diagnostics::finish(&compiled->diagnostics, &compiled->registry);
-            kept = kept && _run(compiled);
+            kept = kept && (compiled->internal.bytes.count > 0 || _run(compiled));
             if (kept && compiled->model.status == semantic::status_t::unsupported)
             {
                 compiled->unsupported = semantic::feature_name(compiled->model.feature);

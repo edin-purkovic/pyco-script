@@ -82,15 +82,24 @@ enum class _phase_t : uint32_t
     check,
 };
 
+// The compile-time program's counts of the last compilation `_run` made (plans/006-abstraction 04 R3 (b)), which a
+// case of constants' runs reads.
+static grown_counts_t _grown_counts = {};
+
 // The processor time `phase` takes compiling `count` items, and whether the compilation ended as it must; false when
-// writing was refused.
-static bool _run(test::context_t *context, _phase_t phase, write_t write, ends_right_t ends_right, uint32_t count, clock_t *ticks, bool *right)
+// writing was refused. A constants' case (`grown`) runs its compile-time program with no equality, which verifies the
+// program from nothing after every growth.
+static bool _run(test::context_t *context, _phase_t phase, write_t write, ends_right_t ends_right, uint32_t count, clock_t *ticks, bool *right, bool grown = false)
 {
     _written_t written = _written(context->allocator);
     write(&written, count);
     bool kept = _files(&written);
     compiled_program_t compiled = {};
-    if (kept)
+    if (kept && grown)
+    {
+        compile_grown(context->allocator, written.files.data, written.files.count, "main", {}, &compiled, &_grown_counts);
+    }
+    else if (kept)
     {
         compile_program(context->allocator, context->allocator, written.files.data, written.files.count, "main", &compiled);
     }
@@ -112,6 +121,7 @@ struct _measured_t
     ends_right_t ends_right;
     uint32_t count; // the whole size, whose compilation must end right
     bool right;
+    bool grown; // a constants' case's (`_run`)
 };
 
 static bool _measure(test::context_t *context, void *user_data, uint32_t count, double *seconds)
@@ -119,7 +129,7 @@ static bool _measure(test::context_t *context, void *user_data, uint32_t count, 
     _measured_t *measured = static_cast<_measured_t *>(user_data);
     clock_t ticks = 0;
     bool right = false;
-    bool kept = _run(context, measured->phase, measured->write, measured->ends_right, count, &ticks, &right);
+    bool kept = _run(context, measured->phase, measured->write, measured->ends_right, count, &ticks, &right, measured->grown);
     seconds[0] = static_cast<double>(ticks) / CLOCKS_PER_SEC;
     measured->right = count == measured->count ? right : measured->right;
     return kept;
@@ -128,7 +138,7 @@ static bool _measure(test::context_t *context, void *user_data, uint32_t count, 
 // The program of `count` items up the ladder, `phase` timed, the whole size ending as it must.
 static void _scales_linearly(test::context_t *context, const char *name, _phase_t phase, write_t write, ends_right_t ends_right, uint32_t count)
 {
-    _measured_t measured = {.phase = phase, .write = write, .ends_right = ends_right, .count = count, .right = false};
+    _measured_t measured = {.phase = phase, .write = write, .ends_right = ends_right, .count = count, .right = false, .grown = false};
     if (test::grows_linearly(context, &name, 1, _measure, &measured, count))
     {
         PYCO_SCRIPT_CHECK(context, measured.right);
@@ -1387,4 +1397,103 @@ void instance_chains_scale_linearly(test::context_t *context)
     // R12: 2,048 chains each 63 instances deep, 129,024 instances whose types nest 62 arrays deep: an instance's depth
     // is its asker's and one, never found by walking the chain, and E9924's charge is once an instance.
     _scales_linearly(context, "instance chains", _phase_t::check, _write_instance_chains, _instances_compiled, 2048);
+}
+
+// ---- the compile-time program that grows (plans/006-abstraction 04 R3 (b), R19) ------------------------------------
+
+// `count` constants, each a call of its own function over its own struct: each run adds its function, its struct and
+// its made function, and nothing of the runs before it is declared, built, generated or verified again.
+static void _write_own_runs(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "s");
+        _put_number(written, index);
+        _put(written, " :: struct { x int, y int }\n\nf");
+        _put_number(written, index);
+        _put(written, " :: function(v s");
+        _put_number(written, index);
+        _put(written, ") int {\n    return v.x * 3 + v.y\n}\n\nC");
+        _put_number(written, index);
+        _put(written, " :: f");
+        _put_number(written, index);
+        _put(written, "(s");
+        _put_number(written, index);
+        _put(written, " { .x = ");
+        _put_number(written, index);
+        _put(written, ", .y = 1 })\n\n");
+    }
+    _put(written, "main :: function() int {\n    return C0\n}\n");
+    _end_part(written);
+}
+
+// `count` constants, each a call of one function: the function built, generated and verified once, each run adding its
+// made function alone.
+static void _write_shared_runs(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "twice :: function(v int) int {\n    return v * 2\n}\n\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "C");
+        _put_number(written, index);
+        _put(written, " :: twice(");
+        _put_number(written, index);
+        _put(written, ")\n\n");
+    }
+    _put(written, "main :: function() int {\n    return C0\n}\n");
+    _end_part(written);
+}
+
+// Compiled, its compile-time program holding each function once, `per` functions a constant (its own and its made
+// function, or its made function alone and the one shared), its block grown in place but for its layouts anew, which
+// are geometric: at most a few for each doubling.
+static bool _runs_grown(const compiled_program_t *compiled, uint32_t count, uint32_t per, uint32_t shared)
+{
+    uint32_t doublings = 0;
+    for (uint32_t size = count; size > 0; size /= 2)
+    {
+        doublings++;
+    }
+    bool right = compiled->model.status == semantic::status_t::compiled && !diagnostics::has_errors(&compiled->diagnostics) && _grown_counts.functions == per * count + shared &&
+                 _grown_counts.laid_out + _grown_counts.extended == count && _grown_counts.laid_out <= 4 * doublings + 4;
+    if (!right)
+    {
+        printf("%u constants' runs end %u with %u diagnostics: %u functions, %u layouts anew and %u growths in place\n", count, static_cast<uint32_t>(compiled->model.status), diagnostics::count(&compiled->diagnostics), _grown_counts.functions,
+               _grown_counts.laid_out, _grown_counts.extended);
+    }
+    return right;
+}
+
+static bool _own_runs_grown(const compiled_program_t *compiled, uint32_t count)
+{
+    return _runs_grown(compiled, count, 2, 0);
+}
+
+static bool _shared_runs_grown(const compiled_program_t *compiled, uint32_t count)
+{
+    return _runs_grown(compiled, count, 1, 1);
+}
+
+void constant_runs_scale_linearly(test::context_t *context)
+{
+    // R3 (b), R19: 4,096 constants, each run over its own function and struct, then over one function shared: the
+    // checker's part of a run (its closure from what is new, its reach of the new nodes and types), the IR's growth,
+    // codegen's and the block's (written into its room, `verify_more`) each cost what a run adds, so the whole is
+    // linear; the shared function is built once, every block's layout anew geometric.
+    _measured_t own = {.phase = _phase_t::check, .write = _write_own_runs, .ends_right = _own_runs_grown, .count = 4096, .right = false, .grown = true};
+    const char *own_name = "constants' runs, each over its own function";
+    if (test::grows_linearly(context, &own_name, 1, _measure, &own, own.count))
+    {
+        PYCO_SCRIPT_CHECK(context, own.right);
+    }
+    _measured_t shared = {.phase = _phase_t::check, .write = _write_shared_runs, .ends_right = _shared_runs_grown, .count = 4096, .right = false, .grown = true};
+    const char *shared_name = "constants' runs of one function";
+    if (test::grows_linearly(context, &shared_name, 1, _measure, &shared, shared.count))
+    {
+        PYCO_SCRIPT_CHECK(context, shared.right);
+    }
 }

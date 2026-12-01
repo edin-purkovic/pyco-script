@@ -5,6 +5,8 @@
 
 #include "accounting.h"
 
+#include <pyco-script/src/compile_time/compile_time.h>
+
 #include <stdio.h>
 
 using namespace pyco_script;
@@ -81,7 +83,8 @@ static bool _is_host_module(void *user_data, core::string_view_t path)
     return core::equal(path, core::text("test")) || (memory->host && core::equal(path, core::text(memory->host)));
 }
 
-void compile_hosted(const allocator_t *allocator, const allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, const char *host, compiled_program_t *compiled, uint32_t *reads, bool plant)
+static void _compile(const allocator_t *allocator, const allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, const char *host, compiled_program_t *compiled, uint32_t *reads, bool plant,
+                     const codegen::grown_options_t &grown, grown_counts_t *counts)
 {
     *compiled = {
         .memory = {.files = files, .count = count, .host = host, .reads = reads, .by_path = {.allocator = allocator}, .first_in = {.allocator = allocator}, .next_in = {.allocator = allocator}},
@@ -99,11 +102,31 @@ void compile_hosted(const allocator_t *allocator, const allocator_t *checker_all
     clock_t started = clock();
     compiled->resolved = _index(&compiled->memory) && semantic::resolve(source, core::text("main.pyco"), &compiled->registry, &compiled->interner, &compiled->diagnostics, &compiled->program);
     compiled->resolve_ticks = clock() - started;
-    semantic::check_options_t options = {.required_entry = entry ? core::text(entry) : core::string_view_t{}, .plant_instance_report = plant};
+    // A constant's run, as every driver of the check gives one (plans/006-abstraction 04 R18), from the checker's
+    // allocator, which a refusal case fails.
+    compile_time::state_t running = compile_time::state(checker_allocator, &compiled->program, &compiled->registry, 0, grown);
+    semantic::check_options_t options = {.required_entry = entry ? core::text(entry) : core::string_view_t{}, .plant_instance_report = plant, .runner = compile_time::runner(&running)};
     started = clock();
     compiled->checked = compiled->resolved && semantic::check(&compiled->program, &compiled->registry, &compiled->interner, &compiled->diagnostics, &compiled->model, options) &&
                         diagnostics::finish(&compiled->diagnostics, &compiled->registry);
+    if (counts != nullptr)
+    {
+        *counts = {.functions = running.program_made ? running.ir.functions.count : 0, .laid_out = 0, .extended = 0};
+        compile_time::growths(&running, &counts->laid_out, &counts->extended);
+    }
+    compile_time::destroy(&running);
     compiled->check_ticks = clock() - started;
+}
+
+void compile_hosted(const allocator_t *allocator, const allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, const char *host, compiled_program_t *compiled, uint32_t *reads, bool plant)
+{
+    // Every growth's verification held equal to one from nothing (plans/006-abstraction 04 R19).
+    _compile(allocator, checker_allocator, files, count, entry, host, compiled, reads, plant, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0}, nullptr);
+}
+
+void compile_grown(const allocator_t *allocator, const program_file_t *files, uint32_t count, const char *entry, const codegen::grown_options_t &options, compiled_program_t *compiled, grown_counts_t *counts)
+{
+    _compile(allocator, allocator, files, count, entry, nullptr, compiled, nullptr, false, options, counts);
 }
 
 void compile_program(const allocator_t *allocator, const allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, compiled_program_t *compiled, uint32_t *reads)

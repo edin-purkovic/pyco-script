@@ -4,6 +4,8 @@
 
 #include "cases.h"
 
+#include <pyco-script/src/codegen/codegen.h>
+
 #include <time.h>
 
 struct program_file_t
@@ -56,6 +58,17 @@ struct program_case_t
 // `plant` sets the checker's test plant (plans/006-abstraction 03 R3): its first instance's check reports once.
 void compile_hosted(const pyco_script::allocator_t *allocator, const pyco_script::allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, const char *host, compiled_program_t *compiled, uint32_t *reads = nullptr,
                     bool plant = false);
+// The compile-time program after a compile (plans/006-abstraction 04 R3 (b), R19): its IR's functions, each built once,
+// and its block's layouts anew and growths in place.
+struct grown_counts_t
+{
+    uint32_t functions;
+    uint32_t laid_out;
+    uint32_t extended;
+};
+// As compile_program, the compile-time program under `options` (the growth cases' own, with no equality, or the test
+// mode's), its counts in `*counts`.
+void compile_grown(const pyco_script::allocator_t *allocator, const program_file_t *files, uint32_t count, const char *entry, const pyco_script::codegen::grown_options_t &options, compiled_program_t *compiled, grown_counts_t *counts);
 // As compile_program, with the checker's plant set (03 R3).
 void compile_planted(const pyco_script::allocator_t *allocator, const program_file_t *files, uint32_t count, const char *entry, compiled_program_t *compiled);
 // As compile_hosted, with the runner's test host alone.

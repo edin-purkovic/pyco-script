@@ -1046,16 +1046,16 @@ namespace pyco_script
             return captures == 0 || (_record_of(state, function->slots.data[captures].type, &record) && bytecode::add_slot(state->builder, {.kind = bytecode::slot_kind_t::captures, .record = record, .place = 0}));
         }
 
-        bool _intern_interfaces(_function_state_t *state)
+        bool _intern_interfaces(_function_state_t *state, uint32_t first)
         {
             const ir::program_t *ir = state->ir;
             // The members' signatures are the table's first (AQ423), so the member call's 16 bits bound the distinct
             // member signatures alone: `_interfaces_first` calls this at each generation's start, the plain one's and
-            // the optimized one's, before any function interns a signature.
-            PYCO_SCRIPT_ASSERT(state->builder->signatures.count == 0, "the interfaces' members interned before any other signature (AQ423)");
+            // the optimized one's, before any function interns a signature; a growth's after the standing ones'.
+            PYCO_SCRIPT_ASSERT(first > 0 || state->builder->signatures.count == 0, "the interfaces' members interned before any other signature (AQ423)");
             // Each interface's record, its member words zero, since a member's signature may name its own interface or
             // a later one, so every interface has its record before any signature is made.
-            for (uint32_t index = 0; index < ir->structures.count; index++)
+            for (uint32_t index = first; index < ir->structures.count; index++)
             {
                 const ir::structure_t &row = ir->structures.data[index];
                 if (row.kind != ir::structure_kind_t::interface)
@@ -1082,7 +1082,7 @@ namespace pyco_script
                 state->structure_layouts.data[index] = {.size = 16, .alignment = 8, .depth = 1};
             }
             // Then each member's signature, set into its word with its `mutable` bit.
-            for (uint32_t index = 0; index < ir->structures.count; index++)
+            for (uint32_t index = first; index < ir->structures.count; index++)
             {
                 const ir::structure_t &row = ir->structures.data[index];
                 for (uint32_t member = 0; row.kind == ir::structure_kind_t::interface && member < row.member_count; member++)
@@ -1093,11 +1093,13 @@ namespace pyco_script
                     {
                         return false;
                     }
-                    // The checker holds the distinct member signatures to the figure (R15), each interned first.
-                    if (signature >= bytecode::MEMBER_SIGNATURES_MAXIMUM)
+                    // The checker holds the distinct member signatures to the figure (R15), each interned first; a
+                    // growth's after the standing program's signatures, past it a limit of the compile-time program's.
+                    if (signature >= (first > 0 ? state->member_signatures_maximum : bytecode::MEMBER_SIGNATURES_MAXIMUM))
                     {
-                        state->faulted = true;
-                        PYCO_SCRIPT_UNUSED(core::append(state->message, core::text("a member's signature past the member call's 65,536")));
+                        state->records_past = first > 0;
+                        state->faulted = first == 0;
+                        PYCO_SCRIPT_UNUSED(first > 0 || core::append(state->message, core::text("a member's signature past the member call's 65,536")));
                         return false;
                     }
                     bytecode::set_interface_member(state->builder, state->structure_records.data[index], member, signature | (held.is_mutable ? bytecode::MEMBER_MUTABLE : 0));

@@ -946,6 +946,75 @@ namespace pyco_script
             memcpy(at, &word, sizeof(word));
         }
 
+        // ---- the compile-time count (plans/006-abstraction 04 R6) ---------------------------------------------------
+        //
+        // A constant's run counts what it makes (counter_t). Each allocation of storage the count covers goes through
+        // one of these, out of line, where the site called its allocator before: a handler calls one function in
+        // place of another, and the counter is read inside it alone, never in a primary handler's straight line (R6;
+        // handler_check.py holds each handler's calls, spills and adrps). With no counter, each is its allocator's
+        // call.
+
+        // Charges `units` to the count, the context's own storage when `kept`: false, `past` set, past its limit.
+        static bool _charge(counter_t *counter, uint64_t units, bool kept)
+        {
+            uint64_t held = counter->base + counter->used + counter->kept;
+            if (held > counter->limit || units > counter->limit - held)
+            {
+                counter->past = true;
+                return false;
+            }
+            (kept ? counter->kept : counter->used) += units;
+            return true;
+        }
+
+        static void _give_back(counter_t *counter, uint64_t units, bool kept)
+        {
+            uint64_t &charged = kept ? counter->kept : counter->used;
+            PYCO_SCRIPT_ASSERT(units <= charged, "a count given back as it was charged (R6)");
+            charged -= units;
+        }
+
+        // `bytes` of the run's allocator (the context's own when `kept`) for storage of `units`, charged; null when
+        // the count or the allocator refused.
+        PYCO_SCRIPT_NOINLINE static void *_counted_allocate(const context_t *context, uint64_t units, size_t bytes, size_t alignment, bool kept = false)
+        {
+            if (context->counter != nullptr && !_charge(context->counter, units, kept))
+            {
+                return nullptr;
+            }
+            void *block = core::allocate(kept ? context->allocator : context->run_allocator, bytes, alignment);
+            if (block == nullptr && context->counter != nullptr)
+            {
+                _give_back(context->counter, units, kept);
+            }
+            return block;
+        }
+
+        // A block grown by `units`, charged; null when the count or the allocator refused, the block as it was.
+        PYCO_SCRIPT_NOINLINE static void *_counted_reallocate(const context_t *context, uint64_t units, void *pointer, size_t old_bytes, size_t new_bytes, size_t alignment, bool kept = false)
+        {
+            if (context->counter != nullptr && !_charge(context->counter, units, kept))
+            {
+                return nullptr;
+            }
+            void *block = core::reallocate(kept ? context->allocator : context->run_allocator, pointer, old_bytes, new_bytes, alignment);
+            if (block == nullptr && context->counter != nullptr)
+            {
+                _give_back(context->counter, units, kept);
+            }
+            return block;
+        }
+
+        // A block of storage of `units` freed, given back.
+        PYCO_SCRIPT_NOINLINE static void _counted_free(const context_t *context, uint64_t units, void *pointer, size_t bytes, size_t alignment, bool kept = false)
+        {
+            if (context->counter != nullptr)
+            {
+                _give_back(context->counter, units, kept);
+            }
+            core::free(kept ? context->allocator : context->run_allocator, pointer, bytes, alignment);
+        }
+
         static void _retain_text(uint64_t word)
         {
             if (word != 0 && _text(word)->count != bytecode::STRING_PROGRAMS)
@@ -958,7 +1027,7 @@ namespace pyco_script
         {
             if (word != 0 && _text(word)->count != bytecode::STRING_PROGRAMS && --_text(word)->count == 0)
             {
-                core::free(context->run_allocator, _text(word), sizeof(bytecode::string_header_t) + _text(word)->capacity, 8);
+                _counted_free(context, _text(word)->capacity, _text(word), sizeof(bytecode::string_header_t) + _text(word)->capacity, 8);
             }
         }
 
@@ -966,7 +1035,7 @@ namespace pyco_script
         // when it refused.
         static uint64_t _new_text(const context_t *context, uint32_t length, uint32_t capacity)
         {
-            auto *made = static_cast<bytecode::string_header_t *>(core::allocate(context->run_allocator, sizeof(bytecode::string_header_t) + capacity, 8));
+            auto *made = static_cast<bytecode::string_header_t *>(_counted_allocate(context, capacity, sizeof(bytecode::string_header_t) + capacity, 8));
             if (made == nullptr)
             {
                 return 0;
@@ -1012,8 +1081,9 @@ namespace pyco_script
 
         static void _free_storage(const context_t *context, bytecode::array_header_t *header)
         {
-            uint64_t bytes = header->owner == nullptr && header->elements == reinterpret_cast<uint8_t *>(header + 1) ? sizeof(bytecode::array_header_t) + uint64_t{header->capacity} * _stride(context->program, header->element) : sizeof(bytecode::array_header_t);
-            core::free(context->run_allocator, header, static_cast<size_t>(bytes), 8);
+            bool own = header->owner == nullptr && header->elements == reinterpret_cast<uint8_t *>(header + 1);
+            uint64_t bytes = own ? sizeof(bytecode::array_header_t) + uint64_t{header->capacity} * _stride(context->program, header->element) : sizeof(bytecode::array_header_t);
+            _counted_free(context, own ? header->capacity : 0, header, static_cast<size_t>(bytes), 8);
         }
 
         // A string's word at `at`, counted as `counting` says (05 R4).
@@ -1118,7 +1188,7 @@ namespace pyco_script
 
         static void _free_map(const context_t *context, bytecode::map_header_t *header)
         {
-            core::free(context->run_allocator, header, static_cast<size_t>(_map_block_bytes(header->capacity, header->entry_bytes, header->index_bits)), 8);
+            _counted_free(context, header->capacity, header, static_cast<size_t>(_map_block_bytes(header->capacity, header->entry_bytes, header->index_bits)), 8);
         }
 
         // An interface value's block (plans/006-abstraction 02 R1, R2): its header, then the value it holds.
@@ -1129,7 +1199,8 @@ namespace pyco_script
 
         static void _free_interface(const context_t *context, bytecode::interface_block_t *block)
         {
-            core::free(context->run_allocator, block, static_cast<size_t>(_interface_block_bytes(context->program, block->held)), 8);
+            uint64_t bytes = _interface_block_bytes(context->program, block->held);
+            _counted_free(context, bytes, block, static_cast<size_t>(bytes), 8);
         }
 
         // An interface slot's block word at `at`, the slot's first, counted as `counting` says (R2, R7): a zero slot's
@@ -1276,7 +1347,7 @@ namespace pyco_script
             {
                 return nullptr;
             }
-            auto *made = static_cast<bytecode::map_header_t *>(core::allocate(context->run_allocator, static_cast<size_t>(bytes), 8));
+            auto *made = static_cast<bytecode::map_header_t *>(_counted_allocate(context, capacity, static_cast<size_t>(bytes), 8));
             if (made == nullptr)
             {
                 return nullptr;
@@ -1761,7 +1832,8 @@ namespace pyco_script
         {
             const bytecode::verified_program_t *verified = context->program;
             bytecode::method_table_t made = bytecode::method_table(bytecode::program(verified), table);
-            auto *block = static_cast<bytecode::interface_block_t *>(core::allocate(context->run_allocator, static_cast<size_t>(_interface_block_bytes(verified, made.held)), 8));
+            uint64_t bytes = _interface_block_bytes(verified, made.held);
+            auto *block = static_cast<bytecode::interface_block_t *>(_counted_allocate(context, bytes, static_cast<size_t>(bytes), 8));
             if (block == nullptr)
             {
                 return false;
@@ -1801,7 +1873,7 @@ namespace pyco_script
             }
             const bytecode::verified_program_t *verified = context->program;
             uint64_t bytes = _interface_block_bytes(verified, held.block->held);
-            auto *copy = static_cast<bytecode::interface_block_t *>(core::allocate(context->run_allocator, static_cast<size_t>(bytes), 8));
+            auto *copy = static_cast<bytecode::interface_block_t *>(_counted_allocate(context, bytes, static_cast<size_t>(bytes), 8));
             if (copy == nullptr)
             {
                 return false;
@@ -1837,7 +1909,7 @@ namespace pyco_script
             {
                 return nullptr;
             }
-            auto *made = static_cast<bytecode::array_header_t *>(core::allocate(context->run_allocator, static_cast<size_t>(bytes), 8));
+            auto *made = static_cast<bytecode::array_header_t *>(_counted_allocate(context, capacity, static_cast<size_t>(bytes), 8));
             if (made == nullptr)
             {
                 return nullptr;
@@ -1846,27 +1918,21 @@ namespace pyco_script
             return made;
         }
 
-        // The capacity a storage grows to that holds `minimum`: doubling, from 4 (R5).
-        static uint64_t _grown(uint64_t capacity, uint64_t minimum)
+        // The most elements of `stride` bytes an array holds, by R1's bounds on its length and its bytes.
+        static uint64_t _most_elements(uint64_t stride)
         {
-            uint64_t grown = capacity < 4 ? 4 : capacity;
-            while (grown < minimum)
-            {
-                // A room past R1's bound is refused before the doubling, so it never passes the bound: a refusal put
-                // back fails here at once, not at a case's time limit (AQ223: AM20 ran to its limit).
-                PYCO_SCRIPT_ASSERT(grown <= bytecode::ARRAY_LENGTH_MAXIMUM, "a storage's room within R1's bound (AQ223)");
-                grown *= 2;
-            }
-            return grown;
+            uint64_t most = stride == 0 ? bytecode::ARRAY_LENGTH_MAXIMUM : (bytecode::ARRAY_BYTES_MAXIMUM - sizeof(bytecode::array_header_t)) / stride;
+            return most > bytecode::ARRAY_LENGTH_MAXIMUM ? bytecode::ARRAY_LENGTH_MAXIMUM : most;
         }
 
-        // The array at `slot`, of `element`s, made its own with room for `room` elements (R1, R5): itself when its
-        // count is 1, it has no owner and its room is enough; grown in place when it is its own; else its elements
-        // copied into a storage of its own, a counted element retained, the old released. Null past R1's limits or at
-        // the allocator's refusal, the slot then as it was. The caller has decided its own traps first (R16). A room
-        // past R1's bound is refused before any growth is reckoned, so `reserve`'s count of up to 2^64 - 1 never
-        // overflows the doubling (005/06-2c).
-        static bytecode::array_header_t *_unique(const context_t *context, uint8_t *slot, uint32_t element, uint64_t room)
+        // The array at `slot`, of `element`s, made its own with room for `room` elements (R1, R5), `reserve`'s room
+        // when `exact`, else grown by doubling (core::array_room, AQ483): itself when its count is 1, it has no owner
+        // and its room is enough; grown in place when it is its own; else its elements copied into a storage of its
+        // own, a counted element retained, the old released. Null past R1's limits or at the allocator's refusal, the
+        // slot then as it was. The caller has decided its own traps first (R16). A room past R1's bound is refused
+        // before any growth is reckoned, so `reserve`'s count of up to 2^64 - 1 never overflows the doubling
+        // (005/06-2c).
+        static bytecode::array_header_t *_unique(const context_t *context, uint8_t *slot, uint32_t element, uint64_t room, bool exact = false)
         {
             if (room > bytecode::ARRAY_LENGTH_MAXIMUM)
             {
@@ -1881,13 +1947,13 @@ namespace pyco_script
                 {
                     return header;
                 }
-                uint64_t capacity = _grown(header->capacity, room);
+                uint64_t capacity = core::array_room(header->capacity, room, _most_elements(stride), exact);
                 uint64_t bytes = sizeof(bytecode::array_header_t) + capacity * stride;
                 if (room > bytecode::ARRAY_LENGTH_MAXIMUM || capacity > bytecode::ARRAY_LENGTH_MAXIMUM || bytes > bytecode::ARRAY_BYTES_MAXIMUM)
                 {
                     return nullptr;
                 }
-                void *grown = core::reallocate(context->run_allocator, header, sizeof(bytecode::array_header_t) + header->capacity * stride, static_cast<size_t>(bytes), 8);
+                void *grown = _counted_reallocate(context, capacity - header->capacity, header, sizeof(bytecode::array_header_t) + header->capacity * stride, static_cast<size_t>(bytes), 8);
                 if (grown == nullptr)
                 {
                     return nullptr;
@@ -1899,7 +1965,8 @@ namespace pyco_script
                 return header;
             }
             uint32_t length = header == nullptr ? 0 : header->length;
-            bytecode::array_header_t *made = _new_storage(context, element, length, _grown(0, room > length ? room : length));
+            uint64_t needed = room > length ? room : length;
+            bytecode::array_header_t *made = _new_storage(context, element, length, core::array_room(exact && header != nullptr ? header->capacity : 0, needed, _most_elements(stride), exact));
             if (made == nullptr)
             {
                 return nullptr;
@@ -2103,7 +2170,7 @@ namespace pyco_script
                 if (header->capacity < length)
                 {
                     uint32_t capacity = core::grown_capacity(header->capacity, length);
-                    void *grown = core::reallocate(context->run_allocator, header, sizeof(bytecode::string_header_t) + header->capacity, sizeof(bytecode::string_header_t) + capacity, 8);
+                    void *grown = _counted_reallocate(context, capacity - header->capacity, header, sizeof(bytecode::string_header_t) + header->capacity, sizeof(bytecode::string_header_t) + capacity, 8);
                     if (grown == nullptr)
                     {
                         return false;
@@ -3766,7 +3833,9 @@ namespace pyco_script
             {
                 return bytecode::trap_t::none;
             }
-            return _unique(context, slot, element, room) == nullptr ? bytecode::trap_t::out_of_memory : bytecode::trap_t::none;
+            // Exactly that room (09; plans/006-abstraction 04 R6, AQ476's edge): a push's growth doubles, `reserve`
+            // takes what it is asked, so a constant's count of it is the count written.
+            return _unique(context, slot, element, room, true) == nullptr ? bytecode::trap_t::out_of_memory : bytecode::trap_t::none;
         }
 
         // ---- the map rows (plans/005-data 07 R1, R2, R4, R8; opcodes.inc) -------------------------------------------
@@ -4341,7 +4410,7 @@ namespace pyco_script
             uint32_t next = context->chunk_count == 0 ? 0 : context->chunk + 1;
             if (next < context->chunk_count && (context->chunks[next].size < needed || context->relocate_at_every_call))
             {
-                core::free(context->allocator, context->chunks[next].bytes, context->chunks[next].size, 8);
+                _counted_free(context, context->chunks[next].size, context->chunks[next].bytes, context->chunks[next].size, 8, true);
                 context->chunks[next] = {};
             }
             if (next >= context->chunk_capacity)
@@ -4361,8 +4430,8 @@ namespace pyco_script
             }
             if (context->chunks[next].bytes == nullptr)
             {
-                uint64_t chunk = context->relocate_at_every_call || needed > VM_MEMORY_CHUNK_SIZE ? needed : VM_MEMORY_CHUNK_SIZE;
-                uint8_t *bytes = static_cast<uint8_t *>(core::allocate(context->allocator, chunk, 8));
+                uint64_t chunk = context->relocate_at_every_call || needed > context->memory_chunk_size ? needed : context->memory_chunk_size;
+                uint8_t *bytes = static_cast<uint8_t *>(_counted_allocate(context, chunk, chunk, 8, true));
                 if (!bytes)
                 {
                     return false;
@@ -4382,7 +4451,7 @@ namespace pyco_script
         {
             if (frame->memory != nullptr && context->chunk < context->chunk_count && context->chunks[context->chunk].bytes == frame->memory)
             {
-                core::free(context->allocator, context->chunks[context->chunk].bytes, context->chunks[context->chunk].size, 8);
+                _counted_free(context, context->chunks[context->chunk].size, context->chunks[context->chunk].bytes, context->chunks[context->chunk].size, 8, true);
                 context->chunks[context->chunk] = {};
                 context->chunk_count = context->chunk;
             }
@@ -4724,6 +4793,10 @@ namespace pyco_script
             }
             size_t old_bytes = size_t(capacity) * sizeof(uint64_t);
             size_t new_bytes = size_t(grown) * sizeof(uint64_t);
+            if (context->counter != nullptr && !_charge(context->counter, grown - capacity, true))
+            {
+                return false;
+            }
             uint64_t *moved = nullptr;
             if (context->relocate_at_every_call)
             {
@@ -4740,6 +4813,10 @@ namespace pyco_script
             }
             if (moved == nullptr)
             {
+                if (context->counter != nullptr)
+                {
+                    _give_back(context->counter, grown - capacity, true);
+                }
                 return false;
             }
             context->registers = moved;
@@ -4747,18 +4824,13 @@ namespace pyco_script
             return true;
         }
 
-        // Room for one more frame record, doubling up to the limit, which the depth, checked first, keeps the count
-        // within; in the test mode a new block at every call. False when the allocator refused, the records unchanged.
-        // Forced inline, as `_hold_registers` is: with a second caller (006/01's `_enter_value`) the inliner left it
-        // out of line, and `call`'s handler gained the call and lost the frame record's register in five hot handlers
-        // (handler_check.py).
-        static PYCO_SCRIPT_INLINE bool _hold_frames(context_t *context)
+        // The frame records grown by one, doubling up to the limit, which the depth, checked first, keeps the count
+        // within; in the test mode a new block at every call. Out of line, as `_next_chunk` is, so a call's handler
+        // holds only `_hold_frames`'s test (handler_check.py), and a constant's run counts the growth here (04 R6).
+        // False when the allocator or the count refused, the records unchanged.
+        PYCO_SCRIPT_NOINLINE static bool _grow_frames(context_t *context)
         {
             uint32_t capacity = context->frame_capacity;
-            if (context->frame_count < capacity && !context->relocate_at_every_call)
-            {
-                return true;
-            }
             uint64_t grown = context->frame_count < capacity ? capacity : uint64_t(capacity) * 2;
             grown = grown > context->recursion_limit ? context->recursion_limit : grown;
             PYCO_SCRIPT_ASSERT(context->frame_count < grown, "the depth, checked first, bounds the frames (09 R2)");
@@ -4768,6 +4840,10 @@ namespace pyco_script
             }
             size_t old_bytes = size_t(capacity) * sizeof(frame_t);
             size_t new_bytes = size_t(grown) * sizeof(frame_t);
+            if (context->counter != nullptr && !_charge(context->counter, grown - capacity, true))
+            {
+                return false;
+            }
             frame_t *moved = nullptr;
             if (context->relocate_at_every_call)
             {
@@ -4784,11 +4860,28 @@ namespace pyco_script
             }
             if (moved == nullptr)
             {
+                if (context->counter != nullptr)
+                {
+                    _give_back(context->counter, grown - capacity, true);
+                }
                 return false;
             }
             context->frames = moved;
             context->frame_capacity = static_cast<uint32_t>(grown);
             return true;
+        }
+
+        // Room for one more frame record (09 R2): the records' room, inline; else their growth, out of line. Forced
+        // inline, as `_hold_registers` is: with a second caller (006/01's `_enter_value`) the inliner left it out of
+        // line, and `call`'s handler gained the call and lost the frame record's register in five hot handlers
+        // (handler_check.py).
+        static PYCO_SCRIPT_INLINE bool _hold_frames(context_t *context)
+        {
+            if (context->frame_count < context->frame_capacity && !context->relocate_at_every_call) [[likely]]
+            {
+                return true;
+            }
+            return _grow_frames(context);
         }
 
         // ---- the interrupt (R9) -------------------------------------------------------------------------------------
@@ -6385,12 +6478,39 @@ namespace pyco_script
                         .trap_at_entry = false,
                         .steps = 0,
                         .deepest = 0};
+            context->memory_chunk_size = options.memory_chunk_size == 0 ? VM_MEMORY_CHUNK_SIZE : options.memory_chunk_size;
+            context->first_register_capacity = capacity;
+            context->first_frame_capacity = frames;
             context->registers = static_cast<uint64_t *>(core::allocate(options.allocator, size_t(capacity) * sizeof(uint64_t), alignof(uint64_t)));
             context->frames = context->registers == nullptr ? nullptr : static_cast<frame_t *>(core::allocate(options.allocator, size_t(frames) * sizeof(frame_t), alignof(frame_t)));
             if (context->frames == nullptr)
             {
                 destroy(context);
                 return false;
+            }
+            if (options.first_chunk)
+            {
+                // The frames' memory's first chunk, part of the first state (AQ476).
+                context->chunks = static_cast<memory_chunk_t *>(core::allocate(options.allocator, sizeof(memory_chunk_t) * 4, alignof(memory_chunk_t)));
+                if (context->chunks == nullptr)
+                {
+                    destroy(context);
+                    return false;
+                }
+                context->chunk_capacity = 4;
+                for (uint32_t index = 0; index < 4; index++)
+                {
+                    context->chunks[index] = {};
+                }
+                uint8_t *bytes = static_cast<uint8_t *>(core::allocate(options.allocator, context->memory_chunk_size, 8));
+                if (bytes == nullptr)
+                {
+                    destroy(context);
+                    return false;
+                }
+                context->chunks[0] = {.bytes = bytes, .size = context->memory_chunk_size};
+                context->chunk_count = 1;
+                context->first_chunks = 1;
             }
             return true;
         }
@@ -6399,6 +6519,54 @@ namespace pyco_script
         {
             context->recursion_limit = _limit(recursion_limit);
             context->step_budget = step_budget;
+        }
+
+        bool shrink(context_t *context)
+        {
+            // The last entry's frames, which its report read, gone with the room that held them.
+            context->frame_count = 0;
+            // Every chunk of the frames' memory past the first state's freed, the array kept.
+            for (uint32_t index = context->first_chunks; index < context->chunk_count; index++)
+            {
+                if (context->chunks[index].bytes != nullptr)
+                {
+                    _counted_free(context, context->chunks[index].size, context->chunks[index].bytes, context->chunks[index].size, 8, true);
+                    context->chunks[index] = {};
+                }
+            }
+            context->chunk_count = context->first_chunks;
+            context->chunk = 0;
+            context->used = 0;
+            // The stacks back to their first room, each a smaller block the allocator may refuse.
+            if (context->register_capacity > context->first_register_capacity)
+            {
+                void *smaller = core::reallocate(context->allocator, context->registers, size_t(context->register_capacity) * sizeof(uint64_t), size_t(context->first_register_capacity) * sizeof(uint64_t), alignof(uint64_t));
+                if (smaller == nullptr)
+                {
+                    return false;
+                }
+                if (context->counter != nullptr)
+                {
+                    _give_back(context->counter, context->register_capacity - context->first_register_capacity, true);
+                }
+                context->registers = static_cast<uint64_t *>(smaller);
+                context->register_capacity = context->first_register_capacity;
+            }
+            if (context->frame_capacity > context->first_frame_capacity)
+            {
+                void *smaller = core::reallocate(context->allocator, context->frames, size_t(context->frame_capacity) * sizeof(frame_t), size_t(context->first_frame_capacity) * sizeof(frame_t), alignof(frame_t));
+                if (smaller == nullptr)
+                {
+                    return false;
+                }
+                if (context->counter != nullptr)
+                {
+                    _give_back(context->counter, context->frame_capacity - context->first_frame_capacity, true);
+                }
+                context->frames = static_cast<frame_t *>(smaller);
+                context->frame_capacity = context->first_frame_capacity;
+            }
+            return true;
         }
 
         // Every chunk of the frames' memory freed, the array kept.

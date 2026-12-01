@@ -5,6 +5,7 @@
 
 #include "api.h"
 
+#include <pyco-script/src/compile_time/compile_time.h>
 #include <pyco-script/src/core/float_environment.h>
 
 #include <string.h>
@@ -113,14 +114,20 @@ namespace pyco_script
         _reading_t reading = {.compiler = compiler, .files = &options.files, .paths = nullptr};
         semantic::resolver_source_t source = {.user_data = &reading, .list = _list, .read = _read, .is_host_module = _is_host_module};
         bool kept = semantic::resolve(source, api::view(options.root), &compiler->registry, &compiler->interner, &compiler->diagnostics, &compiler->program);
-        kept = kept && semantic::check(&compiler->program, &compiler->registry, &compiler->interner, &compiler->diagnostics, &compiler->model, {.required_entry = api::view(options.required_entry)});
+        // A constant's run (plans/006-abstraction 04 R18): the compile's compile-time state, its runner handed to the
+        // check and the state gone once the check returns.
+        compile_time::state_t running = compile_time::state(allocator, &compiler->program, &compiler->registry, 0, compiler->growth);
+        kept = kept && semantic::check(&compiler->program, &compiler->registry, &compiler->interner, &compiler->diagnostics, &compiler->model, {.required_entry = api::view(options.required_entry), .map_seed = 0, .plant_instance_report = false, .runner = compile_time::runner(&running)});
+        compile_time::destroy(&running);
         // An error the list could not keep still counts (`has_errors`, AQ31). The early stop is `out_of_memory`: any
         // refusal the list remembers, a warning's or an addition's, so nothing is built past a list that is short, and
         // the compile is refused below (plans/003 10 R7).
         bool clean = kept && compiler->model.status == semantic::status_t::compiled && !diagnostics::has_errors(&compiler->diagnostics) && !diagnostics::out_of_memory(&compiler->diagnostics);
-        // E9908 is the builder's, and E9909 to E9913 codegen's, each reported before the list is finished.
-        kept = kept && (!clean || ir::build_program(&compiler->model, &compiler->program, &compiler->registry, &compiler->diagnostics, &compiler->ir));
-        clean = clean && kept && !diagnostics::has_errors(&compiler->diagnostics) && !diagnostics::out_of_memory(&compiler->diagnostics);
+        // E9908 is the builder's, and E9909 to E9913 codegen's, each reported before the list is finished. A build that
+        // faulted is ours, never a refusal (AQ469).
+        ir::built_t built = kept && clean ? ir::build_program(&compiler->model, &compiler->program, &compiler->registry, &compiler->diagnostics, &compiler->ir) : ir::built_t::built;
+        kept = kept && built != ir::built_t::refused;
+        clean = clean && kept && built == ir::built_t::built && !diagnostics::has_errors(&compiler->diagnostics) && !diagnostics::out_of_memory(&compiler->diagnostics);
         // Each function verified as built, then optimized, its passes verifying it after each (plans/003 06). At the
         // optimized level each is copied first, as built, so codegen decides every limit on that form, as at O0, and
         // whether a program compiles never depends on the level (005/05 AQ136, D6).
@@ -160,6 +167,11 @@ namespace pyco_script
         if (!kept || compiler->refused || held == ir::verified_t::refused || generated == codegen::generated_t::refused)
         {
             compiled = compiled_t::refused;
+        }
+        else if (built == ir::built_t::faulted)
+        {
+            compiler->fault.bytes.count = 0;
+            compiled = core::append(&compiler->fault, core::text("the IR builder met a model it cannot lower: a gap the checker left (AQ294, AQ469)")) ? compiled_t::faulted : compiled_t::refused;
         }
         else if (held == ir::verified_t::violated || generated == codegen::generated_t::faulted)
         {
@@ -225,9 +237,15 @@ namespace pyco_script
                          .json = {.bytes = {.allocator = allocator}},
                          .fault = {.bytes = {.allocator = allocator}},
                          .unsupported = {},
-                         .refused = false};
+                         .refused = false,
+                         .growth = {}};
         }
         return compiler;
+    }
+
+    void api::grow_tested(compiler_t *compiler, const codegen::grown_options_t &options)
+    {
+        compiler->growth = options;
     }
 
     void destroy(compiler_t *compiler)

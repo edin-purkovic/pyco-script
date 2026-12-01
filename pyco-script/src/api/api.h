@@ -28,6 +28,9 @@ namespace pyco_script
         core::string_builder_t fault;
         core::string_view_t unsupported;
         bool refused; // a copy of a host's path or text was refused
+        // The tests' options of the compile-time program (plans/006-abstraction 04 R19), set by `api::grow_tested`
+        // alone, which the public header does not declare: none for a host.
+        codegen::grown_options_t growth;
     };
 
     // A program: its verified block (bytecode::verified_program_t, the proof the VM takes), whose debug info holds the
@@ -57,6 +60,8 @@ namespace pyco_script
         // index: the one way a program is made, by a compile now and by a loader of a block later (D18). Null when an
         // allocation is refused, the block then destroyed.
         [[nodiscard]] program_t *make_program(const allocator_t *allocator, bytecode::verified_program_t *verified);
+        // The tests' options of the compiler's compile-time programs (04 R19): its later compiles' runs under them.
+        void grow_tested(compiler_t *compiler, const codegen::grown_options_t &options);
 
         inline core::string_view_t view(text_t text)
         {

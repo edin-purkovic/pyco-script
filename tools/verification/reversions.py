@@ -808,7 +808,7 @@ def steady(k, phase, keys):
     return k == 0 or _left(phase, keys)
 
 # Rows a growth case catches, by the cost each puts back: pass 2 runs each of them whatever pass 1 found.
-COST = {"N4", "N5", "N6", "N7", "N9", "N10", "N11", "N12", "N13", "N14", "N15", "N16", "N17", "N18", "N31", "N32", "V6", "V7", "CF8", "EM12", "DV11"}
+COST = {"N4", "N5", "N6", "N7", "N9", "N10", "N11", "N12", "N13", "N14", "N15", "N16", "N17", "N18", "N31", "N32", "V6", "V7", "CF8", "EM12", "DV11", "GR2", "KV1", "KG1"}
 # Rows no test can catch, retired with their reasons (003-06-2).
 RETIRED = {
     "N8": "moot: an import's removal is by marks, not columns, since 05-2b's column marks",
@@ -1304,7 +1304,7 @@ def has_growth(name, preset="debug"):
     full = listed()
     return not full or len(full) != len(listed("--without-growth"))
 
-ROWS_FILE = os.path.join(HERE, "rows", "rows_006_03_2.py")
+ROWS_FILE = os.path.join(HERE, "rows", "rows_006_04_1.py")
 FUZZ_ITERATIONS = 50000
 
 # Some carried rows files read a tree file as they define their rows (07-1's IV, 09-1's sites): they read it by its
@@ -1846,9 +1846,22 @@ def main():
     # Its base's suites run only when it has a row (AQ94: a `rows:` run of two pass-1 catches ran them 7 minutes for
     # none); the build rows and the other presets' rows need its build alone, and each of the latter its own base.
     ROWS.clear()
-    failed = prepare(carry.fixed_root(scratch, "tree"))
-    snapshot("debug")
+    prepare(carry.fixed_root(scratch, "tree"), debug=False)
     define_rows()
+    # AQ471: the tree's debug build is made only when something runs on it: a cost row or a row pass 1 ran and did not
+    # catch (pass 2's candidates), a build row, or a row on another preset; otherwise it told nothing (11 s at 03-2c).
+    def _missed(entry):
+        result = first.get(entry["key"])
+        return result is not None and not result.startswith(("EDIT DID NOT APPLY", "BUILD FAILED", "BUILD DID NOT RELINK", "NOT RUN")) and not caught(result)
+    built_on = [entry for entry in ROWS if in_passes(entry) and (entry["preset"] != "debug" or entry["key"] in COST or _missed(entry))]
+    failed = None
+    made = bool(built_on) or any(build_row_runs(key) for key in BUILD_ROWS)
+    if made:
+        run(["cmake", "--preset", "debug"])
+        failed = build()
+        snapshot("debug")
+    else:
+        say("pass 2 base build: not made, since no row runs on it (AQ471)")
     second = []
     # AQ149: a row pass 1 ran and missed reruns in pass 2 only when its suite has a growth case; otherwise pass 2 would
     # run the same cases on the same code, seed and arguments, and pass 1's result carries by the code rule.
@@ -1872,7 +1885,8 @@ def main():
         say(f"pass 2 base build: passed; base suites, its rows' alone ({', '.join(names)}): {shown}{loaded}")
     else:
         shown = ""
-        say(f"pass 2 base build: {failed or 'passed'}; " + ("base suites not run: pass 2 has no row" if not second else "base suites not run"))
+        if made:
+            say(f"pass 2 base build: {failed or 'passed'}; " + ("base suites not run: pass 2 has no row" if not second else "base suites not run"))
     if failed or caught(shown):
         say("THE BASE DOES NOT PASS, so pass 2 runs no row")
     else:

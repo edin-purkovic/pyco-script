@@ -46,7 +46,7 @@ void reach_tables_are_disjoint(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, disjoint);
     PYCO_SCRIPT_CHECK_EQUAL(context, lexer, 20u);
     PYCO_SCRIPT_CHECK_EQUAL(context, parser, 34u);
-    PYCO_SCRIPT_CHECK_EQUAL(context, checker, 172u); // 006/03-2: E1407; 006/03-1: E1401 to E1404, E1408, E1409, E9923, E9924; 006/02-2: E9922, E0615, E1803; 006/02: E1301, E1302, E1303, E2312; 006/01-2b: E1203; 006/01-2: E1004, E1201, E1202; 005/06-1: E0903, E0907, E0910, E0911, E0912, E1005; 06-2: E0908; 06-2b: E0901, E0902, E0913; 06-2b-b: E0914; 06-2c: E9920 retired; 06-3: E0909, E0915, E1101; 07-1: E0904, E0905, E0906; 07-2: E0916; 07-3: E1102, E1103, E1405, E1406; 08-1: E1501 to E1504
+    PYCO_SCRIPT_CHECK_EQUAL(context, checker, 173u); // 006/04-1: E9903; 006/03-2: E1407; 006/03-1: E1401 to E1404, E1408, E1409, E9923, E9924; 006/02-2: E9922, E0615, E1803; 006/02: E1301, E1302, E1303, E2312; 006/01-2b: E1203; 006/01-2: E1004, E1201, E1202; 005/06-1: E0903, E0907, E0910, E0911, E0912, E1005; 06-2: E0908; 06-2b: E0901, E0902, E0913; 06-2b-b: E0914; 06-2c: E9920 retired; 06-3: E0909, E0915, E1101; 07-1: E0904, E0905, E0906; 07-2: E0916; 07-3: E1102, E1103, E1405, E1406; 08-1: E1501 to E1504
     PYCO_SCRIPT_CHECK(context, spec::phase_of(code_t::e0101) == spec::phase_t::lexer && spec::phase_of(code_t::e0106) == spec::phase_t::parser);
     PYCO_SCRIPT_CHECK(context, spec::phase_of(code_t::e0210) == spec::phase_t::checker && spec::reached(code_t::e0210) && spec::reached(code_t::e2006));
     PYCO_SCRIPT_CHECK(context, spec::reached(code_t::e0201) && spec::reached(code_t::e1713) && spec::reached(code_t::e0416) && spec::reached(code_t::e9902));
@@ -378,6 +378,17 @@ static bool _types_hold_error(const semantic::model_t *model)
     return held;
 }
 
+// Whether a model holds the error type in a node's type or an erroneous declared symbol.
+static bool _model_holds_error(const semantic::model_t *model)
+{
+    bool held = _types_hold_error(model);
+    for (uint32_t symbol = model->first_declared; symbol < model->symbols.count && !held; symbol++)
+    {
+        held = (model->symbols.data[symbol].flags & semantic::SYMBOL_ERRONEOUS) != 0;
+    }
+    return held;
+}
+
 void errors_are_accounted_for(test::context_t *context)
 {
     // A compilation that ends `compiled`, so with no error reported, holds the error type nowhere and no erroneous
@@ -388,7 +399,7 @@ void errors_are_accounted_for(test::context_t *context)
                                   "\n"
                                   "```pyco\nmain :: function() int {\n    return missing   # expect error E0202 at \"missing\"\n}\n```\n"
                                   "\n"
-                                  "```pyco\ntwice :: function(value int) int {\n    return value * 2\n}\n\nDOUBLED :: twice(1)\n\nmain :: function() int {\n    return 0\n}\n```\n";
+                                  "```pyco\ntwice :: function(value int) int {\n    return value * 2\n}\n\npoint :: struct { x int = twice(1) }\n\nmain :: function() int {\n    return 0\n}\n```\n";
     spec::specification_t specification = {};
     PYCO_SCRIPT_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
     PYCO_SCRIPT_REQUIRE(context, specification.problems.count == 0 && specification.examples.count == 3);
@@ -436,14 +447,15 @@ void errors_are_accounted_for(test::context_t *context)
     PYCO_SCRIPT_REQUIRE(context, semantic::intern_results(&compiled.model.types, {.data = parts, .count = 2}, &made));
     PYCO_SCRIPT_CHECK(context, !errors_accounted_for(&compiled.model));
     spec::destroy(&compiled);
-    // An error reported, and `unsupported` (a call at compile time, M4b's stage 04; a function as a value until 006/01
-    // made it one, and a map's literal until 07-1 typed it), each with the error type in the model.
+    // An error reported, and `unsupported` (a call in a field's default until 006/04-2 runs it; a module constant's
+    // call until 04-1 ran it, a function as a value until 006/01 made it one, and a map's literal until 07-1 typed
+    // it), each with the error type or an erroneous symbol in the model.
     for (uint32_t example = 1; example < 3; example++)
     {
         compiled = {.allocator = context->allocator};
         PYCO_SCRIPT_REQUIRE(context, spec::compile(&specification, example, &compiled));
         semantic::status_t status = example == 1 ? semantic::status_t::failed : semantic::status_t::unsupported;
-        PYCO_SCRIPT_CHECK(context, compiled.model.status == status && _types_hold_error(&compiled.model));
+        PYCO_SCRIPT_CHECK(context, compiled.model.status == status && _model_holds_error(&compiled.model));
         PYCO_SCRIPT_CHECK(context, errors_accounted_for(&compiled.model));
         spec::destroy(&compiled);
     }

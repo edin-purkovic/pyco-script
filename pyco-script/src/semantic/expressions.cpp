@@ -154,6 +154,10 @@ namespace pyco_script
         // member's, each by type and mode, the same result, and `mutable` exactly where the member is.
         static bool _meets(_checker_t *checker, symbol_t method, symbol_t member)
         {
+            if (!_signature_needed(checker, method) || !_signature_needed(checker, member))
+            {
+                return true; // in the cycle of the node being checked, its E0210 the report (006/04 R17)
+            }
             const type_table_t *types = &checker->model->types;
             const symbol_row_t &own = _row(checker, method);
             const symbol_row_t &wanted = _row(checker, member);
@@ -364,6 +368,11 @@ namespace pyco_script
             bool reported = false;
             for (uint32_t member = definition + 1; member <= definition + members && !checker->refused; member++)
             {
+                // The member's signature made by need, as a method's is, before a note writes it (AQ474).
+                if (!_signature_needed(checker, {member}))
+                {
+                    continue; // in the cycle of the node being checked, its E0210 the report (006/04 R17)
+                }
                 const symbol_row_t &wanted = _row(checker, {member});
                 symbol_t method = _type_member(checker, given, wanted.name);
                 method = method._value != 0 && _row(checker, method).kind == symbol_kind_t::method ? method : symbol_t{0};
@@ -834,11 +843,18 @@ namespace pyco_script
                 {
                     return ERROR_OPERAND; // a resolution refused may have left this one, or its walk, unfinished (AQ32)
                 }
+                if (declared.state == _resolution_state_t::visiting)
+                {
+                    // Still being visited, so in the cycle of the node being checked (006/04 R14): read quietly as
+                    // not known, its E0210 reported at the cycle's end.
+                    return ERROR_OPERAND;
+                }
                 if (declared.state == _resolution_state_t::unresolved)
                 {
-                    // A constant expression's names were resolved first, by the dependency walk; this is a body's
-                    // use, outside any resolution, whose frames and component would otherwise be open. A resolution
-                    // started from inside another would recurse on the compiler's stack, which K3 rules out.
+                    // A node's names are resolved first, by the dependency walk, before its check (006/04 R15); this
+                    // is a use outside any resolution, whose frames and component would otherwise be open. A
+                    // resolution started from inside another's check by a name would recurse on the compiler's stack,
+                    // which K3 rules out.
                     PYCO_SCRIPT_ASSERT(checker->frames.count == 0 && checker->components.count == 0, "a constant resolved outside another's resolution");
                     _resolve_constant(checker, symbol);
                     if (checker->refused)
@@ -2715,9 +2731,12 @@ namespace pyco_script
                 diagnostics::label(checker->diagnostics, range, core::text("an inline function stands only as an argument of a function type"));
                 return ERROR_OPERAND;
             }
-            const symbol_row_t &enclosing = _row(checker, checker->current->function);
+            // In a body it stands in that body's function; in a module constant's expression, where no body is open, in
+            // the constant, whose made function holds it (04 R4, AQ480).
+            symbol_t holder = context.body != nullptr ? checker->current->function : checker->owner;
+            const symbol_row_t &enclosing = _row(checker, holder);
             symbol_t function = _add_symbol(checker, {.kind = symbol_kind_t::function, .name = enclosing.name, .module = context.module, .file = context.file, .node = node, .name_node = node, .type = TYPE_ERROR,
-                                                       .flags = SYMBOL_INLINE, .target = checker->current->function});
+                                                       .flags = SYMBOL_INLINE, .target = holder});
             if (function._value == 0)
             {
                 _refused(checker);
@@ -2725,6 +2744,14 @@ namespace pyco_script
             }
             _record_symbol(context, node, function);
             _use(checker, function); // its enclosing definition's, so what it uses is reached from there (W0203)
+            // Its holder's inline functions, a chain, so a run's closure finds them without a pass over every symbol
+            // (04 R3 (b)).
+            const uint32_t *first = core::find(&checker->inline_first, holder._value);
+            if (!core::insert(&checker->inline_next, function._value, first != nullptr ? *first : 0u) || !core::insert(&checker->inline_first, holder._value, function._value))
+            {
+                _refused(checker);
+                return ERROR_OPERAND;
+            }
             core::array_t<symbol_t> parameters = {.allocator = checker->allocator};
             core::array_t<type_t> types = {.allocator = checker->allocator};
             core::array_t<parameter_mode_t> modes = {.allocator = checker->allocator};
@@ -2746,7 +2773,18 @@ namespace pyco_script
             return erroneous ? ERROR_OPERAND : _operand_t{.type = _row(checker, function).type, .value = {0}};
         }
 
+        static type_t _resolve_type_form(_checker_t *checker, const _context_t &context, uint32_t node);
+
         type_t _resolve_type(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            _at_t at = checker->at; // where a need met inside stands (006/04 R15)
+            checker->at = {.file = context.file, .node = node, .level = _node(context, node).level};
+            type_t type = _resolve_type_form(checker, context, node);
+            checker->at = at;
+            return type;
+        }
+
+        static type_t _resolve_type_form(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             type_t type = TYPE_ERROR;
             source::range_t range = _range(context, node);
@@ -4309,7 +4347,10 @@ namespace pyco_script
         // nothing else in its frame (K3, AQ427).
         _operand_t _expression(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
         {
+            _at_t at = checker->at; // where a need met inside stands (006/04 R15)
+            checker->at = {.file = context.file, .node = node, .level = _node(context, node).level};
             _operand_t result = _EXPRESSION_FORMS.forms[static_cast<uint32_t>(_kind(context, node))](checker, context, node, expected);
+            checker->at = at;
             _record(context, node, result.type, result.value);
             return result;
         }

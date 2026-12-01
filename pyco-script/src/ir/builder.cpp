@@ -361,201 +361,205 @@ namespace pyco_script
             return (outer.flags & semantic::SYMBOL_GENERIC) != 0 || ((outer.flags & semantic::SYMBOL_INSTANCE) != 0 && semantic::mentions_parameter(&model->types, outer.type));
         }
 
-        static bool _declare_structures(const semantic::model_t *model, program_t *ir)
+        // The string's structure, so every record holding a string finds it: first, when the program uses one.
+        static bool _string_row(program_t *ir)
         {
+            ir->string_type = {TYPE_COUNT + ir->structures.count};
+            return core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 0, .leaves = 1, .kind = structure_kind_t::string, .checker_type = semantic::TYPE_STRING}) &&
+                   core::insert(&ir->_by_structure, semantic::TYPE_STRING._value, ir->string_type._value);
+        }
+
+        // A struct's row, or a payload enum's: each case's payload, a struct of its fields, then the enum, its tag and
+        // their payloads (005/03 R9). An enum without payloads is its underlying integer, with no row.
+        static bool _record_rows(const semantic::model_t *model, program_t *ir, uint32_t symbol)
+        {
+            const semantic::symbol_row_t &row = semantic::symbol(model, {symbol});
             bool kept = true;
-            // The string's structure first, when the program uses one, so every record holding a string finds it.
-            ir->string_type = TYPE_NONE;
-            if (_uses_strings(model))
+            if (row.kind == semantic::symbol_kind_t::structure)
             {
-                ir->string_type = {TYPE_COUNT + ir->structures.count};
-                kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 0, .leaves = 1, .kind = structure_kind_t::string, .checker_type = semantic::TYPE_STRING}) &&
-                       core::insert(&ir->_by_structure, semantic::TYPE_STRING._value, ir->string_type._value);
+                uint32_t index = ir->structures.count;
+                kept = core::push(&ir->structures, structure_t{.symbol = {symbol}, .first_field = 0, .field_count = row.field_count, .leaves = 0, .kind = structure_kind_t::structure}) &&
+                       core::insert(&ir->_by_structure, row.type._value, TYPE_COUNT + index);
             }
-            for (uint32_t symbol = model->first_declared; symbol < model->symbols.count && kept; symbol++)
+            else if (row.kind == semantic::symbol_kind_t::enumeration && semantic::is_enumeration(&model->types, row.type) && semantic::has_payloads(&model->types, row.type))
             {
-                const semantic::symbol_row_t &row = semantic::symbol(model, {symbol});
-                // A generic type's instance in its generic's own code, its arguments a parameter's, is no record: only
-                // the instances a program runs are (plans/006-abstraction 03 R8).
-                if ((row.kind == semantic::symbol_kind_t::structure || row.kind == semantic::symbol_kind_t::enumeration) && semantic::mentions_parameter(&model->types, row.type))
+                // Each case's payload, a struct of its fields, then the enum, its tag and their payloads (005/03
+                // R9).
+                for (uint32_t index = 0; index < row.field_count && kept; index++)
                 {
-                    continue;
-                }
-                if (row.kind == semantic::symbol_kind_t::structure)
-                {
-                    uint32_t index = ir->structures.count;
-                    kept = core::push(&ir->structures, structure_t{.symbol = {symbol}, .first_field = 0, .field_count = row.field_count, .leaves = 0, .kind = structure_kind_t::structure}) &&
-                           core::insert(&ir->_by_structure, row.type._value, TYPE_COUNT + index);
-                }
-                else if (row.kind == semantic::symbol_kind_t::enumeration && semantic::is_enumeration(&model->types, row.type) && semantic::has_payloads(&model->types, row.type))
-                {
-                    // Each case's payload, a struct of its fields, then the enum, its tag and their payloads (005/03
-                    // R9).
-                    for (uint32_t index = 0; index < row.field_count && kept; index++)
-                    {
-                        const semantic::symbol_row_t &member = semantic::symbol(model, {symbol + 1 + index});
-                        kept = core::push(&ir->structures, structure_t{.symbol = {symbol + 1 + index}, .first_field = 0, .field_count = member.field_count, .leaves = 0, .kind = structure_kind_t::payload});
-                    }
-                    uint32_t index = ir->structures.count;
-                    kept = kept && core::push(&ir->structures, structure_t{.symbol = {symbol}, .first_field = 0, .field_count = 1 + row.field_count, .leaves = 0, .kind = structure_kind_t::enumeration}) &&
-                           core::insert(&ir->_by_structure, row.type._value, TYPE_COUNT + index);
-                }
-                else if (row.kind == semantic::symbol_kind_t::function && (row.flags & semantic::SYMBOL_INLINE) != 0 && row.field_count > 0 && !_generic_code(model, {symbol}))
-                {
-                    // An inline function's captures (006/01 R6): a struct of the captured types, in the order of their
-                    // first use, named by the function's symbol.
-                    uint32_t index = ir->structures.count;
-                    kept = core::push(&ir->structures, structure_t{.symbol = {symbol}, .first_field = 0, .field_count = row.field_count, .leaves = 0, .kind = structure_kind_t::structure}) &&
-                           core::insert(&ir->_by_captures, symbol, TYPE_COUNT + index);
-                }
-            }
-            // Each optional and each result of the checker's table, in its order, which interns a type's operands
-            // first, so its values' types are the IR's already: an optional's `some` payload, then itself (R5); a
-            // result's `ok` payload, its success values as a struct, its `failed` payload, its error, then itself, an
-            // enum of the two as R9 lays one out (R5). One whose value the IR has no type for is in no program that
-            // compiled.
-            const semantic::type_table_t *types = &model->types;
-            bool vectors[9] = {}; // the six vectors, `quat`, `mat3` and `mat4`, at TYPE_VEC2 on
-            _vectors_used(model, vectors);
-            core::array_t<bool> function_values = {.allocator = ir->allocator};
-            kept = kept && _function_value_types(types, &function_values);
-            for (uint32_t type = semantic::BUILT_IN_TYPE_COUNT; type < types->rows.count && kept; type++)
-            {
-                // An interface value's (006/02 R1): no fields and two leaves, its block and its table, its members made
-                // below.
-                if (semantic::is_interface(types, {type}))
-                {
-                    uint32_t index = ir->structures.count;
-                    kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 0, .leaves = 2, .kind = structure_kind_t::interface, .checker_type = {type}}) &&
-                           core::insert(&ir->_by_structure, type, TYPE_COUNT + index);
-                    continue;
-                }
-                // A function value's (006/01 R1): no fields and two leaves, its signature made below.
-                if (semantic::kind_of(types, {type}) == semantic::type_kind_t::signature)
-                {
-                    if (function_values.data[type] && _signature_lowers(model, ir, {type}))
-                    {
-                        uint32_t index = ir->structures.count;
-                        kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 0, .leaves = 2, .kind = structure_kind_t::function, .checker_type = {type}}) &&
-                               core::insert(&ir->_by_structure, type, TYPE_COUNT + index);
-                    }
-                    continue;
-                }
-                // A vector (005/08 R2), one the program uses: its components, each a field of its component's type.
-                if (semantic::is_vector(types, {type}))
-                {
-                    if (vectors[type - semantic::TYPE_VEC2._value])
-                    {
-                        uint32_t index = ir->structures.count;
-                        kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = semantic::vector_count(types, {type}), .leaves = 0, .kind = structure_kind_t::vector, .checker_type = {type}}) &&
-                               core::insert(&ir->_by_structure, type, TYPE_COUNT + index);
-                    }
-                    continue;
-                }
-                // A `quat` and a matrix (08-2), one the program uses: four `float` fields; a matrix's columns, each a
-                // field of its column's vector, interned before it.
-                if (semantic::is_quaternion(types, {type}) || semantic::is_matrix(types, {type}))
-                {
-                    if (vectors[type - semantic::TYPE_VEC2._value])
-                    {
-                        bool quaternion = semantic::is_quaternion(types, {type});
-                        uint32_t index = ir->structures.count;
-                        kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = quaternion ? 4 : semantic::matrix_count(types, {type}), .leaves = 0,
-                                                                       .kind = quaternion ? structure_kind_t::quaternion : structure_kind_t::matrix, .checker_type = {type}}) &&
-                               core::insert(&ir->_by_structure, type, TYPE_COUNT + index);
-                    }
-                    continue;
-                }
-                // A dynamic array (005/06 R1): one field, its element, interned before it, and one counted leaf.
-                if (semantic::kind_of(types, {type}) == semantic::type_kind_t::array)
-                {
-                    if (!same(_lowered(model, ir, semantic::array_element(types, {type})), TYPE_NONE))
-                    {
-                        uint32_t index = ir->structures.count;
-                        kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 1, .leaves = 1, .kind = structure_kind_t::array, .checker_type = {type}}) &&
-                               core::insert(&ir->_by_structure, type, TYPE_COUNT + index);
-                    }
-                    continue;
-                }
-                // A map (005/07 R1): two fields, its key and its value, interned before it, and one counted leaf.
-                if (semantic::is_map(types, {type}))
-                {
-                    if (!same(_lowered(model, ir, semantic::map_key(types, {type})), TYPE_NONE) && !same(_lowered(model, ir, semantic::map_value(types, {type})), TYPE_NONE))
-                    {
-                        uint32_t index = ir->structures.count;
-                        kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 2, .leaves = 1, .kind = structure_kind_t::map, .checker_type = {type}}) &&
-                               core::insert(&ir->_by_structure, type, TYPE_COUNT + index);
-                    }
-                    continue;
-                }
-                // A span (005/07 R11, R23): one field, its element, interned before it, two leaves, neither counted.
-                if (semantic::is_span(types, {type}))
-                {
-                    if (!same(_lowered(model, ir, semantic::span_element(types, {type})), TYPE_NONE))
-                    {
-                        uint32_t index = ir->structures.count;
-                        kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 1, .leaves = 2, .kind = structure_kind_t::span, .checker_type = {type}}) &&
-                               core::insert(&ir->_by_structure, type, TYPE_COUNT + index);
-                    }
-                    continue;
-                }
-                // A fixed array (005/06 R2): one field, its element, interned before it, `length` of them inline.
-                if (semantic::is_fixed(types, {type}))
-                {
-                    if (!same(_lowered(model, ir, semantic::fixed_element(types, {type})), TYPE_NONE))
-                    {
-                        uint32_t index = ir->structures.count;
-                        kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 1, .leaves = 0, .kind = structure_kind_t::fixed, .checker_type = {type}, .length = semantic::fixed_length(types, {type})}) &&
-                               core::insert(&ir->_by_structure, type, TYPE_COUNT + index);
-                    }
-                    continue;
-                }
-                if (semantic::kind_of(types, {type}) == semantic::type_kind_t::result)
-                {
-                    semantic::type_t success = semantic::result_success(types, {type});
-                    bool several = semantic::kind_of(types, success) == semantic::type_kind_t::results;
-                    uint32_t values = several ? semantic::result_count(types, success) : 1;
-                    bool known = !same(_lowered(model, ir, semantic::result_error(types, {type})), TYPE_NONE);
-                    for (uint32_t index = 0; index < values && known; index++)
-                    {
-                        known = !same(_lowered(model, ir, several ? semantic::result_at(types, success, index) : success), TYPE_NONE);
-                    }
-                    if (!known)
-                    {
-                        continue;
-                    }
-                    uint32_t index = ir->structures.count + 2;
-                    kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = values, .leaves = 0, .kind = structure_kind_t::payload, .checker_type = {type}, .which = semantic::RESULT_OK}) &&
-                           core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 1, .leaves = 0, .kind = structure_kind_t::payload, .checker_type = {type}, .which = semantic::RESULT_FAILED}) &&
-                           core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 3, .leaves = 0, .kind = structure_kind_t::enumeration, .checker_type = {type}}) &&
-                           core::insert(&ir->_by_structure, type, TYPE_COUNT + index);
-                    continue;
-                }
-                if (semantic::kind_of(types, {type}) != semantic::type_kind_t::optional || same(_lowered(model, ir, semantic::optional_value(types, {type})), TYPE_NONE))
-                {
-                    continue;
-                }
-                uint32_t index = ir->structures.count + 1;
-                kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 1, .leaves = 0, .kind = structure_kind_t::payload, .checker_type = {type}}) &&
-                       core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 2, .leaves = 0, .kind = structure_kind_t::optional, .checker_type = {type}}) &&
-                       core::insert(&ir->_by_structure, type, TYPE_COUNT + index) && core::insert(&ir->_by_optional, semantic::optional_value(types, {type})._value, TYPE_COUNT + index);
-            }
-            // Each held scalar's struct of it alone (006/02 R5), once a scalar type, in the conversions' order: the
-            // receiver a method table's function takes when the value its block holds is no struct. A distinct type of
-            // an interface is held so too, since no block holds an interface's record bare (R21).
-            for (uint32_t at = 0; at < model->conversions.count && kept; at++)
-            {
-                semantic::type_t held = model->conversions.data[at].held;
-                type_t lowered = _lowered(model, ir, held);
-                if ((is_structure(lowered) && !is_interface(ir, lowered)) || same(lowered, TYPE_NONE) || core::find(&ir->_by_wrap, lowered._value) != nullptr)
-                {
-                    continue;
+                    const semantic::symbol_row_t &member = semantic::symbol(model, {symbol + 1 + index});
+                    kept = core::push(&ir->structures, structure_t{.symbol = {symbol + 1 + index}, .first_field = 0, .field_count = member.field_count, .leaves = 0, .kind = structure_kind_t::payload});
                 }
                 uint32_t index = ir->structures.count;
-                kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 1, .leaves = 0, .kind = structure_kind_t::structure, .checker_type = held}) &&
-                       core::insert(&ir->_by_wrap, lowered._value, TYPE_COUNT + index);
+                kept = kept && core::push(&ir->structures, structure_t{.symbol = {symbol}, .first_field = 0, .field_count = 1 + row.field_count, .leaves = 0, .kind = structure_kind_t::enumeration}) &&
+                       core::insert(&ir->_by_structure, row.type._value, TYPE_COUNT + index);
             }
-            for (uint32_t index = 0; index < ir->structures.count && kept; index++)
+            return kept;
+        }
+
+        // An inline function's captures (006/01 R6): a struct of the captured types, in the order of their first use,
+        // named by the function's symbol.
+        static bool _captures_row(const semantic::model_t *model, program_t *ir, uint32_t symbol)
+        {
+            uint32_t index = ir->structures.count;
+            return core::push(&ir->structures, structure_t{.symbol = {symbol}, .first_field = 0, .field_count = semantic::symbol(model, {symbol}).field_count, .leaves = 0, .kind = structure_kind_t::structure}) &&
+                   core::insert(&ir->_by_captures, symbol, TYPE_COUNT + index);
+        }
+
+        // A type's rows, of the checker's table, its operands' made before it: an optional's `some` payload, then
+        // itself (R5); a result's `ok` payload, its success values as a struct, its `failed` payload, its error, then
+        // itself, an enum of the two as R9 lays one out (R5). One whose value the IR has no type for is in no program
+        // that compiled. A function value's only where `function_values` marks it, a vector, a `quat` or a matrix only
+        // where `vectors` does; each null where every type given is one (a growth's, 04 R3 (b)).
+        static bool _type_rows(const semantic::model_t *model, program_t *ir, uint32_t type, const core::array_t<bool> *function_values, const bool *vectors)
+        {
+            const semantic::type_table_t *types = &model->types;
+            bool kept = true;
+            // An interface value's (006/02 R1): no fields and two leaves, its block and its table, its members made
+            // below.
+            if (semantic::is_interface(types, {type}))
+            {
+                uint32_t index = ir->structures.count;
+                kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 0, .leaves = 2, .kind = structure_kind_t::interface, .checker_type = {type}}) &&
+                       core::insert(&ir->_by_structure, type, TYPE_COUNT + index);
+                return kept;
+            }
+            // A function value's (006/01 R1): no fields and two leaves, its signature made below.
+            if (semantic::kind_of(types, {type}) == semantic::type_kind_t::signature)
+            {
+                if ((function_values == nullptr || function_values->data[type]) && _signature_lowers(model, ir, {type}))
+                {
+                    uint32_t index = ir->structures.count;
+                    kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 0, .leaves = 2, .kind = structure_kind_t::function, .checker_type = {type}}) &&
+                           core::insert(&ir->_by_structure, type, TYPE_COUNT + index);
+                }
+                return kept;
+            }
+            // A vector (005/08 R2), one the program uses: its components, each a field of its component's type.
+            if (semantic::is_vector(types, {type}))
+            {
+                if (vectors == nullptr || vectors[type - semantic::TYPE_VEC2._value])
+                {
+                    uint32_t index = ir->structures.count;
+                    kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = semantic::vector_count(types, {type}), .leaves = 0, .kind = structure_kind_t::vector, .checker_type = {type}}) &&
+                           core::insert(&ir->_by_structure, type, TYPE_COUNT + index);
+                }
+                return kept;
+            }
+            // A `quat` and a matrix (08-2), one the program uses: four `float` fields; a matrix's columns, each a
+            // field of its column's vector, interned before it.
+            if (semantic::is_quaternion(types, {type}) || semantic::is_matrix(types, {type}))
+            {
+                if (vectors == nullptr || vectors[type - semantic::TYPE_VEC2._value])
+                {
+                    bool quaternion = semantic::is_quaternion(types, {type});
+                    uint32_t index = ir->structures.count;
+                    kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = quaternion ? 4 : semantic::matrix_count(types, {type}), .leaves = 0,
+                                                                   .kind = quaternion ? structure_kind_t::quaternion : structure_kind_t::matrix, .checker_type = {type}}) &&
+                           core::insert(&ir->_by_structure, type, TYPE_COUNT + index);
+                }
+                return kept;
+            }
+            // A dynamic array (005/06 R1): one field, its element, interned before it, and one counted leaf.
+            if (semantic::kind_of(types, {type}) == semantic::type_kind_t::array)
+            {
+                if (!same(_lowered(model, ir, semantic::array_element(types, {type})), TYPE_NONE))
+                {
+                    uint32_t index = ir->structures.count;
+                    kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 1, .leaves = 1, .kind = structure_kind_t::array, .checker_type = {type}}) &&
+                           core::insert(&ir->_by_structure, type, TYPE_COUNT + index);
+                }
+                return kept;
+            }
+            // A map (005/07 R1): two fields, its key and its value, interned before it, and one counted leaf.
+            if (semantic::is_map(types, {type}))
+            {
+                if (!same(_lowered(model, ir, semantic::map_key(types, {type})), TYPE_NONE) && !same(_lowered(model, ir, semantic::map_value(types, {type})), TYPE_NONE))
+                {
+                    uint32_t index = ir->structures.count;
+                    kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 2, .leaves = 1, .kind = structure_kind_t::map, .checker_type = {type}}) &&
+                           core::insert(&ir->_by_structure, type, TYPE_COUNT + index);
+                }
+                return kept;
+            }
+            // A span (005/07 R11, R23): one field, its element, interned before it, two leaves, neither counted.
+            if (semantic::is_span(types, {type}))
+            {
+                if (!same(_lowered(model, ir, semantic::span_element(types, {type})), TYPE_NONE))
+                {
+                    uint32_t index = ir->structures.count;
+                    kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 1, .leaves = 2, .kind = structure_kind_t::span, .checker_type = {type}}) &&
+                           core::insert(&ir->_by_structure, type, TYPE_COUNT + index);
+                }
+                return kept;
+            }
+            // A fixed array (005/06 R2): one field, its element, interned before it, `length` of them inline.
+            if (semantic::is_fixed(types, {type}))
+            {
+                if (!same(_lowered(model, ir, semantic::fixed_element(types, {type})), TYPE_NONE))
+                {
+                    uint32_t index = ir->structures.count;
+                    kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 1, .leaves = 0, .kind = structure_kind_t::fixed, .checker_type = {type}, .length = semantic::fixed_length(types, {type})}) &&
+                           core::insert(&ir->_by_structure, type, TYPE_COUNT + index);
+                }
+                return kept;
+            }
+            if (semantic::kind_of(types, {type}) == semantic::type_kind_t::result)
+            {
+                semantic::type_t success = semantic::result_success(types, {type});
+                bool several = semantic::kind_of(types, success) == semantic::type_kind_t::results;
+                uint32_t values = several ? semantic::result_count(types, success) : 1;
+                bool known = !same(_lowered(model, ir, semantic::result_error(types, {type})), TYPE_NONE);
+                for (uint32_t index = 0; index < values && known; index++)
+                {
+                    known = !same(_lowered(model, ir, several ? semantic::result_at(types, success, index) : success), TYPE_NONE);
+                }
+                if (!known)
+                {
+                    return kept;
+                }
+                uint32_t index = ir->structures.count + 2;
+                kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = values, .leaves = 0, .kind = structure_kind_t::payload, .checker_type = {type}, .which = semantic::RESULT_OK}) &&
+                       core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 1, .leaves = 0, .kind = structure_kind_t::payload, .checker_type = {type}, .which = semantic::RESULT_FAILED}) &&
+                       core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 3, .leaves = 0, .kind = structure_kind_t::enumeration, .checker_type = {type}}) &&
+                       core::insert(&ir->_by_structure, type, TYPE_COUNT + index);
+                return kept;
+            }
+            if (semantic::kind_of(types, {type}) != semantic::type_kind_t::optional || same(_lowered(model, ir, semantic::optional_value(types, {type})), TYPE_NONE))
+            {
+                return kept;
+            }
+            uint32_t index = ir->structures.count + 1;
+            kept = core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 1, .leaves = 0, .kind = structure_kind_t::payload, .checker_type = {type}}) &&
+                   core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 2, .leaves = 0, .kind = structure_kind_t::optional, .checker_type = {type}}) &&
+                   core::insert(&ir->_by_structure, type, TYPE_COUNT + index) && core::insert(&ir->_by_optional, semantic::optional_value(types, {type})._value, TYPE_COUNT + index);
+            return kept;
+        }
+
+        // A held scalar's struct of it alone (006/02 R5), once a scalar type: the receiver a method table's function
+        // takes when the value its block holds is no struct. A distinct type of an interface is held so too, since no
+        // block holds an interface's record bare (R21).
+        static bool _wrap_row(const semantic::model_t *model, program_t *ir, semantic::type_t held)
+        {
+            type_t lowered = _lowered(model, ir, held);
+            if ((is_structure(lowered) && !is_interface(ir, lowered)) || same(lowered, TYPE_NONE) || core::find(&ir->_by_wrap, lowered._value) != nullptr)
+            {
+                return true;
+            }
+            uint32_t index = ir->structures.count;
+            return core::push(&ir->structures, structure_t{.symbol = {0}, .first_field = 0, .field_count = 1, .leaves = 0, .kind = structure_kind_t::structure, .checker_type = held}) &&
+                   core::insert(&ir->_by_wrap, lowered._value, TYPE_COUNT + index);
+        }
+
+        // The rows from `first` on completed, those before it standing (04 R3 (b)): their fields, then their leaves,
+        // counts and layouts, each struct's after those of the structs it holds, a walk on an explicit stack (K3),
+        // which ends since no struct holds itself (E0603) in a program that compiled; then each function value's
+        // signature and each interface's members.
+        static bool _structures_completed(const semantic::model_t *model, program_t *ir, uint32_t first)
+        {
+            const semantic::type_table_t *types = &model->types;
+            bool kept = true;
+            for (uint32_t index = first; index < ir->structures.count && kept; index++)
             {
                 structure_t &row = ir->structures.data[index];
                 row.first_field = ir->fields.count;
@@ -635,7 +639,11 @@ namespace pyco_script
             core::array_t<bool> counted = {.allocator = ir->allocator};
             core::array_t<bytecode::layout_t> laid = {.allocator = ir->allocator};
             kept = kept && core::resize(&counted, ir->structures.count);
-            for (uint32_t start = 0; start < ir->structures.count && kept; start++)
+            for (uint32_t index = 0; index < first && kept; index++)
+            {
+                counted.data[index] = true; // standing, counted and laid out
+            }
+            for (uint32_t start = first; start < ir->structures.count && kept; start++)
             {
                 kept = counted.data[start] || core::push(&pending, start);
                 while (kept && pending.count > 0)
@@ -741,10 +749,9 @@ namespace pyco_script
             core::destroy(&counted);
             core::destroy(&pending);
             core::destroy(&laid);
-            core::destroy(&function_values);
             // Each function value's signature (006/01 R3, R14), one for each function type, as the checker interns
             // them: two the same type have one.
-            for (uint32_t index = 0; index < ir->structures.count && kept; index++)
+            for (uint32_t index = first; index < ir->structures.count && kept; index++)
             {
                 if (ir->structures.data[index].kind != structure_kind_t::function)
                 {
@@ -756,7 +763,7 @@ namespace pyco_script
             }
             // Each interface's members (006/02 R3), a run of the program's in the interfaces' order: each its
             // signature without the receiver, made here, and `mutable` where it is.
-            for (uint32_t index = 0; index < ir->structures.count && kept; index++)
+            for (uint32_t index = first; index < ir->structures.count && kept; index++)
             {
                 structure_t &row = ir->structures.data[index];
                 if (row.kind != structure_kind_t::interface)
@@ -775,6 +782,47 @@ namespace pyco_script
                 }
             }
             return kept;
+        }
+
+        // The program's structs (005/01 R3), each model struct in symbol order a type from TYPE_COUNT on, then each
+        // record of the checker's table's types, then each held scalar's, completed.
+        static bool _declare_structures(const semantic::model_t *model, program_t *ir)
+        {
+            bool kept = true;
+            ir->string_type = TYPE_NONE;
+            if (_uses_strings(model))
+            {
+                kept = _string_row(ir);
+            }
+            for (uint32_t symbol = model->first_declared; symbol < model->symbols.count && kept; symbol++)
+            {
+                const semantic::symbol_row_t &row = semantic::symbol(model, {symbol});
+                // A generic type's instance in its generic's own code, its arguments a parameter's, is no record: only
+                // the instances a program runs are (plans/006-abstraction 03 R8).
+                if ((row.kind == semantic::symbol_kind_t::structure || row.kind == semantic::symbol_kind_t::enumeration) && !semantic::mentions_parameter(&model->types, row.type))
+                {
+                    kept = _record_rows(model, ir, symbol);
+                }
+                else if (row.kind == semantic::symbol_kind_t::function && (row.flags & semantic::SYMBOL_INLINE) != 0 && row.field_count > 0 && !_generic_code(model, {symbol}))
+                {
+                    kept = _captures_row(model, ir, symbol);
+                }
+            }
+            const semantic::type_table_t *types = &model->types;
+            bool vectors[9] = {}; // the six vectors, `quat`, `mat3` and `mat4`, at TYPE_VEC2 on
+            _vectors_used(model, vectors);
+            core::array_t<bool> function_values = {.allocator = ir->allocator};
+            kept = kept && _function_value_types(types, &function_values);
+            for (uint32_t type = semantic::BUILT_IN_TYPE_COUNT; type < types->rows.count && kept; type++)
+            {
+                kept = _type_rows(model, ir, type, &function_values, vectors);
+            }
+            core::destroy(&function_values);
+            for (uint32_t at = 0; at < model->conversions.count && kept; at++)
+            {
+                kept = _wrap_row(model, ir, model->conversions.data[at].held);
+            }
+            return kept && _structures_completed(model, ir, 0);
         }
 
         // An inline function's own name (006/01 R7): its enclosing function's, own or written, then `.function@` and
@@ -804,20 +852,24 @@ namespace pyco_script
             return kept;
         }
 
-        static bool _inline_name(program_t *ir, const source::registry_t *registry, semantic::symbol_t enclosing, source::range_t word, function_t *function)
+        static bool _inline_name(const semantic::model_t *model, const semantic::program_t *program, program_t *ir, const source::registry_t *registry, semantic::symbol_t enclosing, source::range_t word, function_t *function)
         {
             uint32_t outer = 0;
-            if (!function_of(ir, enclosing, &outer))
+            bool held = semantic::symbol(model, enclosing).kind == semantic::symbol_kind_t::constant;
+            if (!held && !function_of(ir, enclosing, &outer))
             {
                 return true; // the checker gives every inline function the function it is written in
             }
             // An enclosing inline function's own name is in `names`, which the pushes below may move: it is read by
-            // its index at each step.
-            const function_t &enclosing_function = ir->functions.data[outer];
-            bool own = enclosing_function.own_name_length > 0;
-            uint32_t first = enclosing_function.own_name_first;
-            core::string_view_t written = own ? core::string_view_t{} : source::text(registry, enclosing_function.name);
-            uint32_t length = own ? enclosing_function.own_name_length : written.length;
+            // its index at each step. One a constant's expression holds is named by the constant (04 R4, AQ480).
+            const semantic::symbol_row_t &constant = semantic::symbol(model, enclosing);
+            const function_t *enclosing_function = held ? nullptr : &ir->functions.data[outer];
+            bool own = enclosing_function != nullptr && enclosing_function->own_name_length > 0;
+            uint32_t first = own ? enclosing_function->own_name_first : 0;
+            core::string_view_t written = own ? core::string_view_t{}
+                                          : held ? source::text(registry, syntax::range(core::at(&program->files, constant.file), constant.name_node))
+                                                 : source::text(registry, enclosing_function->name);
+            uint32_t length = own ? enclosing_function->own_name_length : written.length;
             source::position_t position = source::position(registry, word.start);
             core::string_builder_t names = {.bytes = ir->names};
             function->own_name_first = names.bytes.count;
@@ -832,9 +884,11 @@ namespace pyco_script
             return kept;
         }
 
-        static bool _declare_tables(const semantic::model_t *model, const source::registry_t *registry, program_t *ir);
+        static bool _table_declared(const semantic::model_t *model, const program_t *ir, const semantic::conversion_t &pair);
+        static bool _declare_table(const semantic::model_t *model, const source::registry_t *registry, program_t *ir, const semantic::conversion_t &pair);
 
-        bool declare(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir, const build_options_t &options)
+        // Every container of the program on its allocator, and every map on the options' seed (V13).
+        static void _begin(program_t *ir, const build_options_t &options)
         {
             ir->entry = -1;
             ir->map_seed = options.map_seed;
@@ -872,23 +926,112 @@ namespace pyco_script
             ir->_by_built_in = {.allocator = ir->allocator, .seed = options.map_seed};
             ir->format_count = 0;
             ir->_separator = UINT32_MAX;
+            ir->equatable.allocator = ir->allocator;
+            ir->_file_modules.allocator = ir->allocator;
+            ir->_path_firsts.allocator = ir->allocator;
+        }
+
+        // A function's declaration, its module's path at `path_first` in `module_paths`: its signature, its names, and
+        // whether a host can call it, unbuilt. False when refused.
+        static bool _declare_function(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir, uint32_t symbol, uint32_t module, uint32_t path_first)
+        {
+            const semantic::type_table_t *types = &model->types;
+            const semantic::symbol_row_t &row = semantic::symbol(model, {symbol});
+            const allocator_t *allocator = ir->allocator;
+            const syntax::tree_t *tree = core::at(&program->files, row.file);
+            // A method is a function whose first parameter is its receiver (005/02 R2), named `type.name`: its
+            // type's name to its own.
+            bool method = row.kind == semantic::symbol_kind_t::method;
+            source::range_t name = syntax::range(tree, row.name_node);
+            if (method)
+            {
+                name.start = syntax::range(tree, syntax::child(tree, row.node, 0)).start;
+            }
+            function_t function = {
+                .symbol = {symbol},
+                .file = row.file,
+                .name = name,
+                .callable = module == 0 && !method && !(row.flags & semantic::SYMBOL_INSTANCE) && !_holds_off_the_host(types, row.type), // a method is never a host's to call (005/02 R1), nor an enum (005/03 R10) or an optional (005/04 R9), nor an instance (14)
+                .module_path_first = path_first,
+                .module_path_length = module == 0 ? 0 : program->modules.data[module].path.length,
+                .signature = {.first_type = ir->types.count, .first_mode = ir->modes.count},
+                .built = false,
+            };
+            _empty_body(&function, allocator, ir->map_seed);
+            bool kept = _signature_run(model, ir, row.type, &function.signature);
+            if ((row.flags & semantic::SYMBOL_INLINE) != 0)
+            {
+                // An inline function (006/01 R7): no host's to call, named at its `function` word by its enclosing
+                // function's name, then `.function@` and that word's line and column.
+                function.callable = false;
+                function.name = syntax::range(core::at(&tree->tokens.tokens, core::at(&tree->nodes, row.node).first_token));
+                kept = kept && _inline_name(model, program, ir, registry, row.target, function.name, &function);
+            }
+            else if ((row.flags & semantic::SYMBOL_INSTANCE) != 0)
+            {
+                kept = kept && _instance_name(model, ir, registry, tree, {symbol}, method, &function);
+            }
+            // Its limits at its name; an instance's, an inline function's in one too, at the call or type that
+            // asked for the instance, the note naming it (plans/006-abstraction 03 AQ453).
+            function.limited_at = function.name;
+            const semantic::symbol_row_t &outer = semantic::symbol(model, _outermost(model, {symbol}));
+            if ((outer.flags & semantic::SYMBOL_INSTANCE) != 0 && kept)
+            {
+                const semantic::file_model_t &table = core::at(&model->instance_tables, outer.first_field - model->files.count);
+                core::string_builder_t note = {.bytes = ir->names};
+                function.limit_note_first = note.bytes.count;
+                kept = core::append(&note, core::text("in its instance `")) && core::append(&note, {.data = model->instance_names.data + table.name_first, .length = table.name_length}) && core::append(&note, core::text("`"));
+                function.limit_note_length = note.bytes.count - function.limit_note_first;
+                ir->names = note.bytes;
+                function.limited_at = table.asked;
+            }
+            uint32_t index = ir->functions.count;
+            if (!kept || !core::push(&ir->functions, function))
+            {
+                _destroy_body(&function);
+                return false;
+            }
+            return core::insert(&ir->_by_symbol, symbol, index); // the program's from its push, destroyed with it
+        }
+
+        // A built-in made a function value (006/01 R18, R22, R24): keyed by its symbol and form; no source of its own
+        // and no host's to call, named as the built-in is written, `math.sqrt`, `strings.join`, `abs`.
+        static bool _declare_built_in_value(const semantic::model_t *model, program_t *ir, const semantic::built_in_value_t &made)
+        {
+            const semantic::symbol_row_t &row = semantic::symbol(model, made.symbol);
+            function_t function = {.symbol = made.symbol, .file = 0, .name = {}, .callable = false, .no_source = true, .built = false};
+            function.made_form = made.form;
+            _empty_body(&function, ir->allocator, ir->map_seed);
+            core::string_builder_t names = {.bytes = ir->names};
+            function.own_name_first = names.bytes.count;
+            const char *module = semantic::is_math_function(row.built_in) ? "math." : semantic::is_strings_function(row.built_in) ? "strings." : "";
+            bool kept = core::append(&names, core::text(module)) && core::append(&names, semantic::built_in_name(row.built_in));
+            function.own_name_length = names.bytes.count - function.own_name_first;
+            ir->names = names.bytes;
+            kept = kept && _signature_run(model, ir, made.form, &function.signature);
+            uint32_t index = ir->functions.count;
+            if (!kept || !core::push(&ir->functions, function))
+            {
+                _destroy_body(&function);
+                return false;
+            }
+            return core::insert(&ir->_by_made, uint64_t{made.symbol._value} << 32 | made.form._value, index);
+        }
+
+        static bool _declare(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir, const build_options_t &options)
+        {
+            _begin(ir, options);
             // Each struct's equality mark, once the structs are all declared, which no function's build adds to
             // (AQ447).
-            ir->equatable.allocator = ir->allocator;
             if (!_declare_structures(model, ir) || !equality_marks(ir, &ir->equatable))
             {
                 return false;
             }
-            const semantic::type_table_t *types = &model->types;
             // Each file's module, and each module's path but the root's in `module_paths`, once: the root is the
             // program's first module (the resolver's order), whose functions a host can call (20).
             core::array_t<uint32_t> module_of = {.allocator = ir->allocator};
             core::array_t<uint32_t> path_first = {.allocator = ir->allocator};
             bool declared_all = core::resize(&module_of, program->files.count) && core::resize(&path_first, program->modules.count);
-            for (uint32_t file = 0; file < module_of.count && declared_all; file++)
-            {
-                module_of.data[file] = 0;
-            }
             for (uint32_t module = 0; module < program->modules.count && declared_all; module++)
             {
                 const semantic::module_t &row = program->modules.data[module];
@@ -911,89 +1054,150 @@ namespace pyco_script
                 {
                     continue;
                 }
-                const allocator_t *allocator = ir->allocator;
-                const syntax::tree_t *tree = core::at(&program->files, row.file);
                 uint32_t module = module_of.data[row.file];
-                // A method is a function whose first parameter is its receiver (005/02 R2), named `type.name`: its
-                // type's name to its own.
-                bool method = row.kind == semantic::symbol_kind_t::method;
-                source::range_t name = syntax::range(tree, row.name_node);
-                if (method)
-                {
-                    name.start = syntax::range(tree, syntax::child(tree, row.node, 0)).start;
-                }
-                function_t function = {
-                    .symbol = {symbol},
-                    .file = row.file,
-                    .name = name,
-                    .callable = module == 0 && !method && !(row.flags & semantic::SYMBOL_INSTANCE) && !_holds_off_the_host(types, row.type), // a method is never a host's to call (005/02 R1), nor an enum (005/03 R10) or an optional (005/04 R9), nor an instance (14)
-                    .module_path_first = module < path_first.count ? path_first.data[module] : 0,
-                    .module_path_length = module == 0 ? 0 : program->modules.data[module].path.length,
-                    .signature = {.first_type = ir->types.count, .first_mode = ir->modes.count},
-                    .built = false,
-                };
-                _empty_body(&function, allocator, ir->map_seed);
-                bool kept = _signature_run(model, ir, row.type, &function.signature);
-                if ((row.flags & semantic::SYMBOL_INLINE) != 0)
-                {
-                    // An inline function (006/01 R7): no host's to call, named at its `function` word by its enclosing
-                    // function's name, then `.function@` and that word's line and column.
-                    function.callable = false;
-                    function.name = syntax::range(core::at(&tree->tokens.tokens, core::at(&tree->nodes, row.node).first_token));
-                    kept = kept && _inline_name(ir, registry, row.target, function.name, &function);
-                }
-                else if ((row.flags & semantic::SYMBOL_INSTANCE) != 0)
-                {
-                    kept = kept && _instance_name(model, ir, registry, tree, {symbol}, method, &function);
-                }
-                // Its limits at its name; an instance's, an inline function's in one too, at the call or type that
-                // asked for the instance, the note naming it (plans/006-abstraction 03 AQ453).
-                function.limited_at = function.name;
-                const semantic::symbol_row_t &outer = semantic::symbol(model, _outermost(model, {symbol}));
-                if ((outer.flags & semantic::SYMBOL_INSTANCE) != 0 && kept)
-                {
-                    const semantic::file_model_t &table = core::at(&model->instance_tables, outer.first_field - model->files.count);
-                    core::string_builder_t note = {.bytes = ir->names};
-                    function.limit_note_first = note.bytes.count;
-                    kept = core::append(&note, core::text("in its instance `")) && core::append(&note, {.data = model->instance_names.data + table.name_first, .length = table.name_length}) && core::append(&note, core::text("`"));
-                    function.limit_note_length = note.bytes.count - function.limit_note_first;
-                    ir->names = note.bytes;
-                    function.limited_at = table.asked;
-                }
-                uint32_t index = ir->functions.count;
-                declared_all = kept && core::push(&ir->functions, function) && core::insert(&ir->_by_symbol, symbol, index);
+                declared_all = _declare_function(model, program, registry, ir, symbol, module, path_first.data[module]);
                 if (declared_all && model->entry._value == symbol)
                 {
-                    ir->entry = static_cast<int32_t>(index);
+                    ir->entry = static_cast<int32_t>(ir->functions.count - 1);
                 }
             }
             core::destroy(&module_of);
             core::destroy(&path_first);
-            // Each built-in made a function value (006/01 R18, R22, R24): after the script's functions, in the order
-            // the checker first met each, keyed by its symbol and form; no source of its own and no host's to call,
-            // named as the built-in is written, `math.sqrt`, `strings.join`, `abs`.
+            // Each built-in made a function value: after the script's functions, in the order the checker first met
+            // each.
             for (uint32_t at = 0; at < model->built_in_values.count && declared_all; at++)
             {
-                const semantic::built_in_value_t &made = model->built_in_values.data[at];
-                const semantic::symbol_row_t &row = semantic::symbol(model, made.symbol);
-                function_t function = {.symbol = made.symbol, .file = 0, .name = {}, .callable = false, .no_source = true, .built = false};
-                function.made_form = made.form;
-                _empty_body(&function, ir->allocator, ir->map_seed);
-                core::string_builder_t names = {.bytes = ir->names};
-                function.own_name_first = names.bytes.count;
-                const char *module = semantic::is_math_function(row.built_in) ? "math." : semantic::is_strings_function(row.built_in) ? "strings." : "";
-                bool kept = core::append(&names, core::text(module)) && core::append(&names, semantic::built_in_name(row.built_in));
-                function.own_name_length = names.bytes.count - function.own_name_first;
-                ir->names = names.bytes;
-                kept = kept && _signature_run(model, ir, made.form, &function.signature);
-                uint32_t index = ir->functions.count;
-                declared_all = kept && core::push(&ir->functions, function) && core::insert(&ir->_by_made, uint64_t{made.symbol._value} << 32 | made.form._value, index);
-                if (!kept || !declared_all)
+                declared_all = _declare_built_in_value(model, ir, model->built_in_values.data[at]);
+            }
+            // Each conversion's method table, in the order the checker first met each pair.
+            for (uint32_t at = 0; at < model->conversions.count && declared_all; at++)
+            {
+                declared_all = _declare_table(model, registry, ir, model->conversions.data[at]);
+            }
+            return declared_all;
+        }
+
+        bool declare(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir, const build_options_t &options)
+        {
+            return _declare(model, program, registry, ir, options);
+        }
+
+        bool begin_growth(const semantic::model_t *model, const semantic::program_t *program, program_t *ir, const build_options_t &options)
+        {
+            _begin(ir, options);
+            // Each file's module, and each module's path's first byte, kept for the growths.
+            bool kept = core::resize(&ir->_file_modules, program->files.count) && core::resize(&ir->_path_firsts, program->modules.count);
+            for (uint32_t module = 0; module < program->modules.count && kept; module++)
+            {
+                const semantic::module_t &row = program->modules.data[module];
+                for (uint32_t file = row.first_file; file < row.first_file + row.file_count; file++)
                 {
-                    _destroy_body(&function);
+                    ir->_file_modules.data[file] = module;
+                }
+                ir->_path_firsts.data[module] = ir->module_paths.count;
+                for (uint32_t at = 0; module > 0 && at < row.path.length && kept; at++)
+                {
+                    kept = core::push(&ir->module_paths, row.path.data[at]);
                 }
             }
-            return declared_all && _declare_tables(model, registry, ir);
+            // The string's structure, which any growth may use, completed.
+            return kept && _string_row(ir) && _structures_completed(model, ir, 0) && equality_marks(ir, &ir->equatable);
+        }
+
+        bool grow(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir, const growth_t &growth)
+        {
+            const semantic::type_table_t *types = &model->types;
+            uint32_t first = ir->structures.count;
+            bool kept = true;
+            // Its records: the structs and payload enums it names, then its inline functions' captures, then a record
+            // for each of its types, then each held scalar's of its conversions; each completed after them.
+            for (uint32_t at = 0; at < growth.records.count && kept; at++)
+            {
+                const semantic::symbol_row_t &row = semantic::symbol(model, growth.records.data[at]);
+                if ((row.kind == semantic::symbol_kind_t::structure || row.kind == semantic::symbol_kind_t::enumeration) && !semantic::mentions_parameter(types, row.type))
+                {
+                    kept = _record_rows(model, ir, growth.records.data[at]._value);
+                }
+            }
+            for (uint32_t at = 0; at < growth.functions.count && kept; at++)
+            {
+                uint32_t symbol = growth.functions.data[at]._value;
+                const semantic::symbol_row_t &row = semantic::symbol(model, {symbol});
+                if (row.kind == semantic::symbol_kind_t::function && (row.flags & semantic::SYMBOL_INLINE) != 0 && row.field_count > 0 && !_generic_code(model, {symbol}))
+                {
+                    kept = _captures_row(model, ir, symbol);
+                }
+            }
+            for (uint32_t at = 0; at < growth.types.count && kept; at++)
+            {
+                semantic::type_t type = growth.types.data[at];
+                PYCO_SCRIPT_ASSERT(at == 0 || growth.types.data[at - 1]._value < type._value, "a growth's types ascending");
+                // A matrix's columns' vector first, should no node have met it.
+                semantic::type_t column = semantic::is_matrix(types, type) ? semantic::matrix_column(types, type) : semantic::type_t{0};
+                if (column._value != 0 && core::find(&ir->_by_structure, column._value) == nullptr)
+                {
+                    kept = _type_rows(model, ir, column._value, nullptr, nullptr);
+                }
+                kept = kept && (core::find(&ir->_by_structure, type._value) != nullptr || _type_rows(model, ir, type._value, nullptr, nullptr));
+            }
+            for (uint32_t at = 0; at < growth.conversions.count && kept; at++)
+            {
+                kept = _wrap_row(model, ir, model->conversions.data[growth.conversions.data[at]].held);
+            }
+            kept = kept && _structures_completed(model, ir, first) && equality_marks(ir, &ir->equatable, first);
+            // Its functions, its built-ins made values and its tables, after every standing one.
+            for (uint32_t at = 0; at < growth.functions.count && kept; at++)
+            {
+                uint32_t symbol = growth.functions.data[at]._value;
+                const semantic::symbol_row_t &row = semantic::symbol(model, {symbol});
+                if ((row.kind == semantic::symbol_kind_t::function || row.kind == semantic::symbol_kind_t::method) && !_generic_code(model, {symbol}))
+                {
+                    uint32_t module = ir->_file_modules.data[row.file];
+                    kept = _declare_function(model, program, registry, ir, symbol, module, ir->_path_firsts.data[module]);
+                    // No host calls the compile-time program, so its name index stays empty and a growth inserts into
+                    // nothing sorted (R19).
+                    if (kept)
+                    {
+                        ir->functions.data[ir->functions.count - 1].callable = false;
+                    }
+                }
+            }
+            for (uint32_t at = 0; at < growth.built_ins.count && kept; at++)
+            {
+                kept = _declare_built_in_value(model, ir, model->built_in_values.data[growth.built_ins.data[at]]);
+            }
+            for (uint32_t at = 0; at < growth.conversions.count && kept; at++)
+            {
+                const semantic::conversion_t &pair = model->conversions.data[growth.conversions.data[at]];
+                kept = !_table_declared(model, ir, pair) || _declare_table(model, registry, ir, pair);
+            }
+            return kept;
+        }
+
+        bool declare_constant(const semantic::model_t *model, const semantic::program_t *program, program_t *ir, semantic::symbol_t constant, semantic::type_t signature, uint32_t *index)
+        {
+            const semantic::symbol_row_t &row = semantic::symbol(model, constant);
+            const syntax::tree_t *tree = core::at(&program->files, row.file);
+            function_t function = {.symbol = constant, .file = row.file, .name = syntax::range(tree, row.name_node), .callable = false, .no_source = false, .built = false};
+            function.constant = constant;
+            // Its limits at the constant's expression, the definition's last child, noting that the program that passed
+            // them is the constant's compile-time program (R3 (b)'s ruling of 2026-12-01): a limit of the made
+            // function's own, or of that program's whole.
+            function.limited_at = syntax::range(tree, syntax::child(tree, row.node, syntax::child_count(tree, row.node) - 1));
+            core::string_builder_t note = {.bytes = ir->names};
+            function.limit_note_first = note.bytes.count;
+            bool kept = core::append(&note, core::text("in the constant's compile-time program"));
+            function.limit_note_length = note.bytes.count - function.limit_note_first;
+            ir->names = note.bytes;
+            _empty_body(&function, ir->allocator, ir->map_seed);
+            kept = kept && _signature_run(model, ir, signature, &function.signature);
+            *index = ir->functions.count;
+            if (!kept || !core::push(&ir->functions, function))
+            {
+                _destroy_body(&function);
+                return false;
+            }
+            return true;
         }
 
         // A held scalar's method made a table's function (006/02 R5, 01 R22, R24): the struct of the scalar alone its
@@ -1094,55 +1298,71 @@ namespace pyco_script
         // in its interface's members' order. A method that takes its receiver by address, a struct's or an enum's with
         // payloads, is its own function; one that takes it by value, a held scalar's, is a made function, once a method
         // (`_declare_adapter`), after the built-ins'.
-        static bool _declare_tables(const semantic::model_t *model, const source::registry_t *registry, program_t *ir)
+        static bool _declare_table(const semantic::model_t *model, const source::registry_t *registry, program_t *ir, const semantic::conversion_t &pair)
         {
-            bool kept = true;
-            for (uint32_t at = 0; at < model->conversions.count && kept; at++)
+            type_t interface = _lowered(model, ir, pair.interface);
+            type_t held = _lowered(model, ir, pair.held);
+            // A scalar and an interface's record are held in their struct of them alone, which a record's table
+            // holds (R5, R21); a struct is held as it is.
+            bool wrapped = !is_structure(held) || is_interface(ir, held);
+            const uint32_t *wrap = wrapped ? core::find(&ir->_by_wrap, held._value) : nullptr;
+            bool kept = is_interface(ir, interface) && (!wrapped || wrap != nullptr);
+            uint32_t members = kept ? structure(ir, interface).member_count : 0;
+            type_t holding = kept && is_structure(held) && wrapped ? type_t{*wrap} : held;
+            method_table_t table = {.interface = interface, .held = holding, .first_function = ir->method_table_functions.count};
+            for (uint32_t member = 0; member < members && kept; member++)
             {
-                const semantic::conversion_t &pair = model->conversions.data[at];
-                type_t interface = _lowered(model, ir, pair.interface);
-                type_t held = _lowered(model, ir, pair.held);
-                // A scalar and an interface's record are held in their struct of them alone, which a record's table
-                // holds (R5, R21); a struct is held as it is.
-                bool wrapped = !is_structure(held) || is_interface(ir, held);
-                const uint32_t *wrap = wrapped ? core::find(&ir->_by_wrap, held._value) : nullptr;
-                kept = is_interface(ir, interface) && (!wrapped || wrap != nullptr);
-                uint32_t members = kept ? structure(ir, interface).member_count : 0;
-                type_t holding = kept && is_structure(held) && wrapped ? type_t{*wrap} : held;
-                method_table_t table = {.interface = interface, .held = holding, .first_function = ir->method_table_functions.count};
-                for (uint32_t member = 0; member < members && kept; member++)
+                const semantic::conversion_method_t entry = model->conversion_methods.data[pair.first_method + member];
+                semantic::symbol_t method = entry.method;
+                uint32_t function = UINT32_MAX;
+                if (entry.built_in != semantic::resolution_t::none)
                 {
-                    const semantic::conversion_method_t entry = model->conversion_methods.data[pair.first_method + member];
-                    semantic::symbol_t method = entry.method;
-                    uint32_t function = UINT32_MAX;
-                    if (entry.built_in != semantic::resolution_t::none)
-                    {
-                        // A built-in type's method (R16), its held record its receiver.
-                        semantic::symbol_t member_symbol = {semantic::interface_symbol(&model->types, pair.interface) + 1 + member};
-                        function = _declare_built_in_adapter(model, ir, pair.held, holding, entry.built_in, interface_member(ir, interface, member), member_symbol);
-                        kept = function != UINT32_MAX;
-                    }
-                    else if (wrap == nullptr)
-                    {
-                        // A method the checker gave that is no function of the program is the checker's defect, never
-                        // a refusal: its entry is left past the functions, so the IR's verifier refuses the table and
-                        // the compile ends `faulted` (AQ467: a generic type's method, not its instance, had ended it
-                        // `refused`).
-                        function = function_of(ir, method, &function) ? function : UINT32_MAX;
-                    }
-                    else
-                    {
-                        const uint32_t *made = core::find(&ir->_by_made, uint64_t{method._value} << 32 | UINT32_MAX);
-                        function = made != nullptr ? *made : _declare_adapter(registry, ir, method, {*wrap}, interface_member(ir, interface, member));
-                        kept = function != UINT32_MAX;
-                    }
-                    kept = kept && core::push(&ir->method_table_functions, function);
+                    // A built-in type's method (R16), its held record its receiver.
+                    semantic::symbol_t member_symbol = {semantic::interface_symbol(&model->types, pair.interface) + 1 + member};
+                    function = _declare_built_in_adapter(model, ir, pair.held, holding, entry.built_in, interface_member(ir, interface, member), member_symbol);
+                    kept = function != UINT32_MAX;
                 }
-                // Keyed by the checker's types, the pair's: two held types of one lowered type, two distinct scalars
-                // of one base each with its own methods, are two tables (AQ442: the second took the first's).
-                kept = kept && core::insert(&ir->_by_table, uint64_t{pair.interface._value} << 32 | pair.held._value, ir->method_tables.count) && core::push(&ir->method_tables, table);
+                else if (wrap == nullptr)
+                {
+                    // A method the checker gave that is no function of the program is the checker's defect, never
+                    // a refusal: its entry is left past the functions, so the IR's verifier refuses the table and
+                    // the compile ends `faulted` (AQ467: a generic type's method, not its instance, had ended it
+                    // `refused`).
+                    function = function_of(ir, method, &function) ? function : UINT32_MAX;
+                }
+                else
+                {
+                    const uint32_t *made = core::find(&ir->_by_made, uint64_t{method._value} << 32 | UINT32_MAX);
+                    function = made != nullptr ? *made : _declare_adapter(registry, ir, method, {*wrap}, interface_member(ir, interface, member));
+                    kept = function != UINT32_MAX;
+                }
+                kept = kept && core::push(&ir->method_table_functions, function);
             }
+            // Keyed by the checker's types, the pair's: two held types of one lowered type, two distinct scalars
+            // of one base each with its own methods, are two tables (AQ442: the second took the first's).
+            kept = kept && core::insert(&ir->_by_table, uint64_t{pair.interface._value} << 32 | pair.held._value, ir->method_tables.count) && core::push(&ir->method_tables, table);
             return kept;
+        }
+
+        // The compile-time program holds a pair's table only when each of its methods is a function of the program's
+        // or a built-in's: a conversion the closure's code makes reaches its pair's methods (04 R14).
+        static bool _table_declared(const semantic::model_t *model, const program_t *ir, const semantic::conversion_t &pair)
+        {
+            if (!is_interface(ir, _lowered(model, ir, pair.interface)) || same(_lowered(model, ir, pair.held), TYPE_NONE))
+            {
+                return false; // a pair of records the run does not reach
+            }
+            const semantic::symbol_row_t &definition = semantic::symbol(model, {semantic::interface_symbol(&model->types, pair.interface)});
+            for (uint32_t member = 0; member < definition.field_count; member++)
+            {
+                const semantic::conversion_method_t entry = model->conversion_methods.data[pair.first_method + member];
+                uint32_t function = 0;
+                if (entry.built_in == semantic::resolution_t::none && !function_of(ir, entry.method, &function))
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         // ---- the builder's state ------------------------------------------------------------------------------------
@@ -1339,6 +1559,7 @@ namespace pyco_script
             const allocator_t *allocator;
             bool refused; // an allocator refused
             bool limited; // E9908: the function's IR passed its limit
+            bool faulted; // a gap the checker left that no lowering takes (AQ469: never read as a refusal)
             uint64_t limit;
             // What E9908 counts: every operand, every argument of an edge to a loop header, and every value an edge to
             // a join records for the variables its construct writes, which is the IR as R4 constructs it, before a join
@@ -1421,12 +1642,19 @@ namespace pyco_script
 
         static bool _stopped(const _builder_t *builder)
         {
-            return builder->refused || builder->limited;
+            return builder->refused || builder->limited || builder->faulted;
         }
 
         static void _refused(_builder_t *builder)
         {
             builder->refused = true;
+        }
+
+        // A fault of ours (AQ469): the checker's model holds what no lowering takes, after its assert; the build ends
+        // `faulted`, never `refused`, which a host reads as its allocator's doing.
+        static void _faulted(_builder_t *builder)
+        {
+            builder->faulted = true;
         }
 
         template <typename T>
@@ -6095,15 +6323,15 @@ namespace pyco_script
         // `T(x)` (03 "Conversions"): nothing for the same type, `convert` where every value fits or rounds, and
         // `convert_checked` where one may not.
         // Whether a postfix's suffix with no type recorded at it is its last, so the postfix's type is the suffix's
-        // (AQ294): one a selector, an index or a call follows is the checker's gap, an assert, and the build refused,
-        // never the following suffix's type, which in release read a vector's tables past their end.
+        // (AQ294): one a selector, an index or a call follows is the checker's gap, an assert, and the build faulted
+        // (AQ469), never the following suffix's type, which in release read a vector's tables past their end.
         static bool _suffix_last(_builder_t *builder, uint32_t node, uint32_t arguments)
         {
             bool last = _child(builder, node, _count(builder, node) - 1) == arguments;
             PYCO_SCRIPT_ASSERT(last, "a suffix another follows has its type recorded at its arguments (AQ294)");
             if (!last)
             {
-                _refused(builder);
+                _faulted(builder);
             }
             return last;
         }
@@ -11857,6 +12085,35 @@ namespace pyco_script
         // A built-in's made function (006/01 R18, R22, R24): its parameters, each by value, a scalar's a variable and a
         // struct's a slot; the built-in's own lowering on them, as its call's (`_built_in_values`), a struct result
         // built straight into its result slot; then its results returned. Every range is empty, since it has no source.
+        // A constant's run's made function (plans/006-abstraction 04 R4): no parameters, its results the constant's
+        // type, its body `return <expression>`, the expression lowered as a return's value is in any body, so what
+        // folds inside it folds as there (R9).
+        static void _build_constant(_builder_t *builder, uint32_t expression)
+        {
+            _parameters(builder, 0);
+            if (_stopped(builder))
+            {
+                return;
+            }
+            uint32_t entry = _new_block(builder, 0, 0);
+            _start(builder, entry);
+            uint32_t base = builder->scratch.count;
+            source::range_t range = _range(builder, expression);
+            uint32_t slot = builder->result_slots.count > 0 ? core::at(&builder->result_slots, 0) : 0;
+            if (slot != 0)
+            {
+                _copy(builder, {.slot = slot, .first = builder->path.count, .count = 0}, _place(builder, expression), range);
+            }
+            else
+            {
+                _push(builder, &builder->scratch, _value(builder, expression));
+            }
+            if (!_stopped(builder))
+            {
+                _return_out(builder, base, range);
+            }
+        }
+
         // A held scalar's method table function is built by `_build_adapter`.
         static void _build_made(_builder_t *builder)
         {
@@ -11933,12 +12190,12 @@ namespace pyco_script
             core::destroy(&places);
         }
 
-        bool build_function(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, diagnostics::list_t *diagnostics, program_t *ir, uint32_t index)
+        built_t build_function(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, diagnostics::list_t *diagnostics, program_t *ir, uint32_t index)
         {
             function_t *function = &core::at(&ir->functions, index);
             if (function->built)
             {
-                return true;
+                return built_t::built;
             }
             const semantic::symbol_row_t &row = semantic::symbol(model, function->symbol);
             const semantic::symbol_row_t &outer = semantic::symbol(model, _outermost(model, function->symbol));
@@ -11955,6 +12212,7 @@ namespace pyco_script
                 .allocator = allocator,
                 .refused = false,
                 .limited = false,
+                .faulted = false,
                 .limit = 0,
                 .counted = 0,
                 .current = NO_BLOCK,
@@ -12019,6 +12277,15 @@ namespace pyco_script
                 builder.limit = FUNCTION_OPERANDS_BASE;
                 _build_made(&builder);
             }
+            else if (function->constant._value != 0)
+            {
+                // A constant's run's (plans/006-abstraction 04 R4): its expression, the definition's last child, its
+                // limit by that expression's bytes as a body's is by its own.
+                uint32_t expression = syntax::child(tree, row.node, syntax::child_count(tree, row.node) - 1);
+                source::range_t extent = syntax::range(tree, expression);
+                builder.limit = FUNCTION_OPERANDS_BASE + static_cast<uint64_t>(FUNCTION_OPERANDS_PER_BYTE) * (extent.end._value - extent.start._value);
+                _build_constant(&builder, expression);
+            }
             else
             {
                 uint32_t count = syntax::child_count(tree, row.node);
@@ -12040,36 +12307,38 @@ namespace pyco_script
             }
             bool refused = builder.refused;
             bool limited = builder.limited;
+            bool faulted = builder.faulted;
             _destroy(&builder);
-            if (refused)
+            if (faulted || refused)
             {
                 _clear(function);
-                return false;
+                return faulted ? built_t::faulted : built_t::refused;
             }
             if (limited)
             {
                 _clear(function);
                 report_limit(diagnostics, ir, function, code_t::e9908);
-                return true;
+                return built_t::built;
             }
             function->built = true;
-            return true;
+            return built_t::built;
         }
 
-        bool build_program(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, diagnostics::list_t *diagnostics, program_t *ir, const build_options_t &options)
+        built_t build_program(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, diagnostics::list_t *diagnostics, program_t *ir, const build_options_t &options)
         {
             if (!declare(model, program, registry, ir, options))
             {
-                return false;
+                return built_t::refused;
             }
             for (uint32_t index = 0; index < ir->functions.count; index++)
             {
-                if (!build_function(model, program, registry, diagnostics, ir, index))
+                built_t built = build_function(model, program, registry, diagnostics, ir, index);
+                if (built != built_t::built)
                 {
-                    return false;
+                    return built;
                 }
             }
-            return true;
+            return built_t::built;
         }
     } // namespace ir
 } // namespace pyco_script

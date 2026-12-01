@@ -90,6 +90,7 @@ static const test::case_t CASES[] = {
     {"optimizing_deciding_ifs_scales_linearly", optimizing_deciding_ifs_scales_linearly, true},
     {"building_and_verifying_compared_structs_scales_linearly", building_and_verifying_compared_structs_scales_linearly, true},
     {"functions_past_e9908_are_not_built", functions_past_e9908_are_not_built},
+    {"a_limit_beneath_a_run_is_reported_once", a_limit_beneath_a_run_is_reported_once},
     {"builder_stack_at_the_nesting_limit", builder_stack_at_the_nesting_limit},
     {"a_function_builds_alone", a_function_builds_alone},
     {"vectors_run_as_15_says", vectors_run_as_15_says},

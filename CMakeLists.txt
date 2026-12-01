@@ -47,9 +47,11 @@ endif()
 # Each module is an object library of its own, so the layering check below can read every module's objects, and the
 # library is all of them. PYCO_SCRIPT_MODULES lists the modules bottom up: a module builds only on those before it
 # (plans/003 V1). bytecode/ and vm/ are the runtime's, below everything of the compiler's, so they build on core and
-# source alone and a runtime-only library can hold them without them (plans/003 07, 09). api/ is the public header's,
-# on every module, and on nothing above it (plans/003 09 R6).
-set(PYCO_SCRIPT_MODULES core source diagnostics bytecode vm syntax semantic ir codegen api)
+# source alone and a runtime-only library can hold them without them (plans/003 07, 09). compile_time/ runs a
+# constant's expression for the checker, through the builder, codegen and the VM (plans/006-abstraction 04 R18): the
+# checker asks through the runner its options carry, so nothing below names it. api/ is the public header's, on every
+# module, and on nothing above it (plans/003 09 R6).
+set(PYCO_SCRIPT_MODULES core source diagnostics bytecode vm syntax semantic ir codegen compile_time api)
 
 # pyco_script_add_module(<module> <sources>): pyco-script/src/<module>/'s object library, built as the library is.
 function(pyco_script_add_module module)
@@ -190,6 +192,8 @@ pyco_script_add_module(codegen
     pyco-script/src/codegen/structures.cpp
     pyco-script/src/codegen/expansion.cpp
     pyco-script/src/codegen/codegen.cpp)
+pyco_script_add_module(compile_time
+    pyco-script/src/compile_time/compile_time.cpp)
 pyco_script_add_module(api
     pyco-script/src/api/compiler.cpp
     pyco-script/src/api/api_calls.cpp)

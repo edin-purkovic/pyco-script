@@ -397,6 +397,7 @@ static const test::case_t CASES[] = {
     {"checker_survives_mutated_examples", checker_survives_mutated_examples},
     {"a_calls_diagnostic_ends_refused_at_any_allocation", a_calls_diagnostic_ends_refused_at_any_allocation},
     {"the_abstraction_chapters_end_refused_at_any_allocation", the_abstraction_chapters_end_refused_at_any_allocation},
+    {"compile_time_runs_end_refused_at_any_allocation", compile_time_runs_end_refused_at_any_allocation},
     {"compilations_are_the_same_under_any_map_seed", compilations_are_the_same_under_any_map_seed},
     {"ir_survives_mutated_programs", ir_survives_mutated_programs},
     {"bytecode_survives_mutated_programs", bytecode_survives_mutated_programs},

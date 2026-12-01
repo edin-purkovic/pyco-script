@@ -87,11 +87,60 @@ namespace pyco_script
             uint32_t below_writable;
         };
 
+        // What a verification held, so the next resumes past it (plans/006-abstraction 04 R3 (b), R19): the header's
+        // sections, each check's count of its entries, and the running end of each section's runs there. All zero for
+        // a verification from nothing.
+        struct _resume_t
+        {
+            _extent_t sections[SECTION_COUNT];
+            uint32_t functions;
+            uint32_t records;
+            uint32_t signatures;
+            uint32_t method_tables;
+            uint32_t memory_constants;
+            uint32_t strings;
+            uint32_t arrays;
+            uint32_t maps;
+            uint32_t text_forms;
+            uint32_t text_formats;
+            uint32_t directory;
+            uint32_t map_floor;
+            uint64_t record_fields;
+            uint64_t memory_bytes;
+            uint64_t constant_references;
+            uint64_t strings_end;
+            uint64_t arrays_end;
+            uint64_t maps_end;
+            uint64_t map_shapes_end;
+            uint64_t text_names;
+            uint64_t text_children;
+            uint64_t names;
+            uint64_t types;
+            uint64_t modes;
+            uint64_t code;
+            uint64_t constants;
+            uint64_t tables;
+            uint64_t entries;
+            uint64_t slots;
+            uint64_t signature_types;
+            uint64_t signature_modes;
+            uint64_t signature_slots;
+            uint64_t table_words;
+            uint64_t table_functions;
+        };
+
         struct _verifier_t
         {
             const program_t *program;
             rejection_t *rejection;
             bool refused;
+            // The compile-time program's block, laid out with room (`verify_options_t::room`), and a verification that
+            // resumes past `from` (`resuming`), the block's own rules held when it was laid out; `resume` what this one
+            // holds, each check's ends as it passes, the next one's `from`.
+            bool room;
+            bool resuming;
+            _resume_t from;
+            _resume_t resume;
             const _header_t *header;
             // The sections, once the block's own rules hold.
             const _function_record_t *records;
@@ -318,19 +367,36 @@ namespace pyco_script
                 return _rejected(verifier, rule_t::section_size, NO_FUNCTION, NO_OFFSET);
             }
             // Exactly the builder's layout of these sizes (R5), so the sections neither overlap nor leave a gap but the
-            // padding to 8, and the block ends where the last does.
+            // padding to 8, and the block ends where the last does. The compile-time program's (`room`, 04 R19): each
+            // section at a multiple of 8 past the previous one's end, its room after it, the block ending at or past
+            // the last's end; a growth's, each at its offset as laid out, no section shrunk, none past the next's
+            // offset.
             block_layout_t layout = {};
-            bool laid_out = lay_out_block(sizes, &layout) && layout.size == program->size;
+            bool laid_out = verifier->room || (lay_out_block(sizes, &layout) && layout.size == program->size);
+            uint64_t previous = sizeof(_header_t);
             for (uint32_t section = 0; section < SECTION_COUNT && laid_out; section++)
             {
-                laid_out = header->sections[section].offset == layout.offsets[section];
+                const _extent_t &extent = header->sections[section];
+                if (verifier->room)
+                {
+                    laid_out = extent.offset % 8 == 0 && extent.offset >= ((previous + 7) & ~uint64_t{7}) && uint64_t{extent.offset} + extent.size <= program->size;
+                    laid_out = laid_out && (!verifier->resuming || (extent.offset == verifier->from.sections[section].offset && extent.size >= verifier->from.sections[section].size));
+                    previous = uint64_t{extent.offset} + extent.size;
+                    layout.offsets[section] = extent.offset;
+                    layout.sizes[section] = extent.size;
+                    continue;
+                }
+                laid_out = extent.offset == layout.offsets[section];
             }
             if (!laid_out)
             {
                 return _rejected(verifier, rule_t::layout, NO_FUNCTION, NO_OFFSET);
             }
+            layout.size = verifier->room ? program->size : layout.size;
+            // Zeros between the sections, and in the room: read whole at a layout, where a growth's room was read
+            // already, its writes only where its sections grew (the equality option reads it whole after each).
             uint32_t at = sizeof(_header_t);
-            for (uint32_t section = 0; section <= SECTION_COUNT; section++)
+            for (uint32_t section = 0; section <= SECTION_COUNT && !verifier->resuming; section++)
             {
                 uint32_t end = section < SECTION_COUNT ? layout.offsets[section] : layout.size;
                 for (; at < end; at++)
@@ -383,6 +449,23 @@ namespace pyco_script
             verifier->text_formats = _view<text_format_t>(verifier, _section_t::text_formats, &verifier->text_format_count);
             verifier->text_names = _view<char>(verifier, _section_t::text_names, &verifier->text_names_size);
             verifier->debug = (header->flags & _HAS_DEBUG) != 0;
+            for (uint32_t section = 0; section < SECTION_COUNT; section++)
+            {
+                verifier->resume.sections[section] = header->sections[section];
+            }
+            return true;
+        }
+
+        // An array of the verifier's state sized to `count`, grown geometrically, since a compile's growths each add a
+        // few (04 R19); its new elements zero. False when refused, `refused` set.
+        template <typename T>
+        static bool _grown_to(_verifier_t *verifier, core::array_t<T> *array, uint32_t count)
+        {
+            if (!core::reserve_grown(array, count) || !core::resize(array, count))
+            {
+                verifier->refused = true;
+                return false;
+            }
             return true;
         }
 
@@ -959,8 +1042,8 @@ namespace pyco_script
         // then its bytes, valid UTF-8 (the one scalar check, its walk linear in the section), the last ending it.
         static bool _check_strings(_verifier_t *verifier)
         {
-            uint64_t end = 0;
-            for (uint32_t index = 0; index < verifier->string_count; index++)
+            uint64_t end = verifier->from.strings_end;
+            for (uint32_t index = verifier->from.strings; index < verifier->string_count; index++)
             {
                 uint64_t first = (end + 7) & ~uint64_t{7};
                 bool held = verifier->string_directory[index] == first && first + sizeof(string_header_t) <= verifier->strings_size;
@@ -986,6 +1069,8 @@ namespace pyco_script
             {
                 return _rejected(verifier, rule_t::string_pool, NO_FUNCTION, NO_OFFSET);
             }
+            verifier->resume.strings = verifier->string_count;
+            verifier->resume.strings_end = end;
             return true;
         }
 
@@ -1153,7 +1238,7 @@ namespace pyco_script
                                              .narrow = nullptr,
                                              .indexed = true,
                                              .string_hashes = verifier->string_hashes.data,
-                                             .string_ranks = verifier->string_ranks.data},
+                                             .string_ranks = verifier->resuming ? nullptr : verifier->string_ranks.data},
                                     .type = key,
                                     .first = verifier->map_bytes + first,
                                     .size = key_size,
@@ -1195,9 +1280,9 @@ namespace pyco_script
             // Every map's directory entry held to the section first, so the keys' order is sized by a length the
             // block's bytes hold (AQ246).
             uint32_t longest = 0;
-            uint32_t floor = 0;
-            uint64_t shape_end = 0;
-            for (uint32_t map = 0; map < verifier->map_count; map++)
+            uint32_t floor = verifier->from.map_floor;
+            uint64_t shape_end = verifier->from.map_shapes_end;
+            for (uint32_t map = verifier->from.maps; map < verifier->map_count; map++)
             {
                 const uint32_t *entry = verifier->map_directory + 5 * map;
                 _map_shape_t shape = _map_shape(verifier, map, shape_end);
@@ -1209,21 +1294,29 @@ namespace pyco_script
                 shape_end = shape.first + shape.size;
                 longest = entry[2] > longest ? entry[2] : longest;
             }
-            // The strings ranked once for every map's keys (AQ247), the order's room the larger of the two sorts'.
-            uint32_t words = verifier->map_count > 0 ? verifier->string_count + 1 : 0;
-            if (!core::resize(&verifier->map_order, longest > words ? longest : words) || !core::resize(&verifier->string_hashes, words) || !core::resize(&verifier->string_ranks, words))
+            // The strings ranked once for every map's keys (AQ247), the order's room the larger of the two sorts'. The
+            // compile-time program keeps every string's hash, a growth's hashed as it comes, and a growth's maps order
+            // their strings by hash, length and bytes, the ranks' order, with no ranks (04 R3 (b)).
+            uint32_t words = verifier->map_count > 0 || verifier->room ? verifier->string_count + 1 : 0;
+            uint32_t ranked = verifier->map_count > 0 && !verifier->resuming ? words : 0;
+            if (!core::resize(&verifier->map_order, longest > ranked ? longest : ranked) || !_grown_to(verifier, &verifier->string_hashes, words) || !core::resize(&verifier->string_ranks, ranked))
             {
                 verifier->refused = true;
                 return false;
             }
-            if (words > 0)
+            if (ranked > 0)
             {
                 map_rank_strings(verifier->program, verifier->string_hashes.data, verifier->string_ranks.data, verifier->map_order.data);
             }
-            uint64_t array_end = 0;
-            uint64_t map_end = 0;
-            uint32_t array = 0;
-            uint32_t map = 0;
+            for (uint32_t word = verifier->resuming ? verifier->from.strings + 1 : 0; ranked == 0 && word < words; word++)
+            {
+                const string_header_t *held = word == 0 ? nullptr : string(verifier->program, word - 1);
+                verifier->string_hashes.data[word] = held == nullptr ? core::hash_bytes(nullptr, 0, 0) : core::hash_bytes(reinterpret_cast<const uint8_t *>(held + 1), held->length, 0);
+            }
+            uint64_t array_end = verifier->from.arrays_end;
+            uint64_t map_end = verifier->from.maps_end;
+            uint32_t array = verifier->from.arrays;
+            uint32_t map = verifier->from.maps;
             while (array < verifier->array_count || map < verifier->map_count)
             {
                 verifier->arrays_named = array;
@@ -1253,6 +1346,12 @@ namespace pyco_script
             }
             verifier->arrays_named = verifier->array_count;
             verifier->maps_named = verifier->map_count;
+            verifier->resume.arrays = verifier->array_count;
+            verifier->resume.maps = verifier->map_count;
+            verifier->resume.arrays_end = array_end;
+            verifier->resume.maps_end = map_end;
+            verifier->resume.map_floor = floor;
+            verifier->resume.map_shapes_end = shape_end;
             return true;
         }
 
@@ -1282,35 +1381,37 @@ namespace pyco_script
         // an enum's payloads included, name a record that is false, by a worklist over the fields' reverse edges, so
         // a chain through later records (an array's element may be one) costs its length once. An interface's fields
         // are its members' words, no types, so it names none. False when refused.
-        static bool _mark_equatable(_verifier_t *verifier)
+        static bool _mark_equatable(_verifier_t *verifier, uint32_t base)
         {
+            // From `base` on, a growth's records (04 R3 (b)): one naming a standing record takes its mark, made.
             const allocator_t *allocator = verifier->hashable.allocator;
+            uint32_t count = verifier->record_count - base;
             core::array_t<uint32_t> first = {.allocator = allocator}; // each record's first dependent in `dependents`
             core::array_t<uint32_t> dependents = {.allocator = allocator};
             core::array_t<uint32_t> queue = {.allocator = allocator};
-            bool kept = core::resize(&verifier->equatable, verifier->record_count) && core::resize(&first, verifier->record_count + 1) && core::reserve(&queue, verifier->record_count);
-            for (uint32_t record = 0; record <= verifier->record_count && kept; record++)
+            bool kept = _grown_to(verifier, &verifier->equatable, verifier->record_count) && core::resize(&first, count + 1) && core::reserve(&queue, count);
+            for (uint32_t record = 0; record <= count && kept; record++)
             {
                 first.data[record] = 0;
             }
             // Counted by the record named, then placed: `first` the run's start of each named record's dependents.
             for (uint32_t pass = 0; pass < 2 && kept; pass++)
             {
-                for (uint32_t record = 0; record < verifier->record_count; record++)
+                for (uint32_t record = 0; record < count; record++)
                 {
-                    if (_is_interface(verifier, record))
+                    if (_is_interface(verifier, base + record))
                     {
                         continue;
                     }
-                    core::view_t<const uint32_t> fields = _fields_of(verifier, record);
+                    core::view_t<const uint32_t> fields = _fields_of(verifier, base + record);
                     for (uint32_t field = 0; field < fields.count; field++)
                     {
                         uint32_t type = fields.data[field];
-                        if (type < RECORD_BASE || type - RECORD_BASE >= verifier->record_count)
+                        if (type < RECORD_BASE || type - RECORD_BASE < base || type - RECORD_BASE >= verifier->record_count)
                         {
                             continue;
                         }
-                        uint32_t named = type - RECORD_BASE;
+                        uint32_t named = type - RECORD_BASE - base;
                         if (pass == 0)
                         {
                             first.data[named + 1]++;
@@ -1323,26 +1424,32 @@ namespace pyco_script
                 }
                 if (pass == 0)
                 {
-                    for (uint32_t record = 0; record < verifier->record_count; record++)
+                    for (uint32_t record = 0; record < count; record++)
                     {
                         first.data[record + 1] += first.data[record];
                     }
-                    kept = core::resize(&dependents, first.data[verifier->record_count]);
+                    kept = core::resize(&dependents, first.data[count]);
                 }
                 else
                 {
                     // Each run's start moved to its end by the placing: shifted back by one record.
-                    for (uint32_t record = verifier->record_count; record > 0; record--)
+                    for (uint32_t record = count; record > 0; record--)
                     {
                         first.data[record] = first.data[record - 1];
                     }
                     first.data[0] = 0;
                 }
             }
-            for (uint32_t record = 0; record < verifier->record_count && kept; record++)
+            for (uint32_t record = 0; record < count && kept; record++)
             {
-                bool own = !_is_interface(verifier, record) && !_is_function_value(verifier, record);
-                verifier->equatable.data[record] = own;
+                bool own = !_is_interface(verifier, base + record) && !_is_function_value(verifier, base + record);
+                core::view_t<const uint32_t> fields = _fields_of(verifier, base + record);
+                for (uint32_t field = 0; field < fields.count && own && !_is_interface(verifier, base + record); field++)
+                {
+                    uint32_t type = fields.data[field];
+                    own = type < RECORD_BASE || type - RECORD_BASE >= base || verifier->equatable.data[type - RECORD_BASE];
+                }
+                verifier->equatable.data[base + record] = own;
                 if (!own)
                 {
                     queue.data[queue.count++] = record;
@@ -1354,9 +1461,9 @@ namespace pyco_script
                 for (uint32_t dependent = first.data[named]; dependent < first.data[named + 1]; dependent++)
                 {
                     uint32_t record = dependents.data[dependent];
-                    if (verifier->equatable.data[record])
+                    if (verifier->equatable.data[base + record])
                     {
-                        verifier->equatable.data[record] = false;
+                        verifier->equatable.data[base + record] = false;
                         queue.data[queue.count++] = record;
                     }
                 }
@@ -1379,14 +1486,16 @@ namespace pyco_script
 
         static bool _check_memory_records(_verifier_t *verifier)
         {
-            if (!core::resize(&verifier->payload_enumerations, verifier->record_count) || !core::resize(&verifier->counted, verifier->record_count) || !core::resize(&verifier->hashable, verifier->record_count) ||
-                !core::resize(&verifier->chain_marks, verifier->record_count))
+            // From the records a verification before held (04 R3 (b)): a growth's records name only earlier ones, and
+            // its fields, constants, strings, arrays and maps run on from where the standing ones end.
+            if (!_grown_to(verifier, &verifier->payload_enumerations, verifier->record_count) || !_grown_to(verifier, &verifier->counted, verifier->record_count) ||
+                !_grown_to(verifier, &verifier->hashable, verifier->record_count) || !_grown_to(verifier, &verifier->chain_marks, verifier->record_count))
             {
-                verifier->refused = true;
                 return false;
             }
-            uint64_t expected = 0;
-            for (uint32_t record = 0; record < verifier->record_count; record++)
+            uint32_t first_record = verifier->from.records;
+            uint64_t expected = verifier->from.record_fields;
+            for (uint32_t record = first_record; record < verifier->record_count; record++)
             {
                 verifier->payload_enumerations.data[record] = NO_RECORD;
                 if (!_next_run(verifier->record_words[_RECORD_WORDS * record], verifier->record_words[_RECORD_WORDS * record + 1], &expected, verifier->record_field_count))
@@ -1527,13 +1636,15 @@ namespace pyco_script
             {
                 return _rejected(verifier, rule_t::record_extent, NO_FUNCTION, NO_OFFSET);
             }
+            verifier->resume.records = verifier->record_count;
+            verifier->resume.record_fields = expected;
             // Every cycle of records passes a struct's, an enum's or an optional's record (06 R25, 07 R12): no source
             // type makes an array or a map of itself with no record between, and such a record would have no value to
             // lay out. From each array or map record the chain of array and map records through their elements and
             // values (a map's key is earlier, so no chain runs through it) is followed once, a mark a record (on the
             // chain being followed, or followed before), so the check is linear in the records: a chain that meets its
             // own mark is a cycle of arrays and maps alone.
-            for (uint32_t record = 0; record < verifier->record_count; record++)
+            for (uint32_t record = first_record; record < verifier->record_count; record++)
             {
                 uint32_t at = record;
                 while (verifier->chain_marks.data[at] == 0 && _record_chain_next(verifier, at) != NO_RECORD)
@@ -1550,19 +1661,20 @@ namespace pyco_script
                     verifier->chain_marks.data[at] = 2; // an array or a map record holding a record, by the mark's rule
                 }
             }
-            if (!_mark_equatable(verifier))
+            if (!_mark_equatable(verifier, first_record))
             {
                 return false;
             }
-            // Scratch sized exactly (R19): a layout a record, an offset a field, and two words a nesting level, which
-            // record_depth bounds.
-            if (!core::resize(&verifier->layouts, verifier->record_count) || !core::resize(&verifier->offsets, verifier->record_field_count) || (verifier->record_count > 0 && !core::reserve(&verifier->walk, 2 * (RECORD_DEPTH_MAXIMUM + 1))))
+            // A layout a record, an offset a field, and two words a nesting level, which record_depth bounds.
+            if (!_grown_to(verifier, &verifier->layouts, verifier->record_count) || !_grown_to(verifier, &verifier->offsets, verifier->record_field_count) ||
+                (verifier->record_count > 0 && !core::reserve(&verifier->walk, 2 * (RECORD_DEPTH_MAXIMUM + 1))))
             {
                 verifier->refused = true;
                 return false;
             }
-            lay_out_records(verifier->program, verifier->layouts.data, verifier->offsets.data);
-            for (uint32_t record = 0; record < verifier->record_count; record++)
+            uint32_t first_field = first_record < verifier->record_count ? verifier->record_words[_RECORD_WORDS * first_record] : verifier->record_field_count;
+            lay_out_records(verifier->program, verifier->layouts.data, verifier->offsets.data + first_field, first_record);
+            for (uint32_t record = first_record; record < verifier->record_count; record++)
             {
                 if (verifier->layouts.data[record].size > MEMORY_BYTES_MAXIMUM)
                 {
@@ -1577,14 +1689,13 @@ namespace pyco_script
             {
                 return false;
             }
-            uint64_t end = 0;
-            uint32_t references_end = 0;
-            if (!core::resize(&verifier->zero_nodes, verifier->memory_constant_count))
+            uint64_t end = verifier->from.memory_bytes;
+            uint32_t references_end = static_cast<uint32_t>(verifier->from.constant_references);
+            if (!_grown_to(verifier, &verifier->zero_nodes, verifier->memory_constant_count))
             {
-                verifier->refused = true;
                 return false;
             }
-            for (uint32_t constant = 0; constant < verifier->memory_constant_count; constant++)
+            for (uint32_t constant = verifier->from.memory_constants; constant < verifier->memory_constant_count; constant++)
             {
                 const uint32_t *entry = verifier->memory_constants + 5 * constant;
                 uint64_t first = (end + 7) & ~uint64_t{7};
@@ -1652,6 +1763,9 @@ namespace pyco_script
             {
                 return _rejected(verifier, rule_t::memory_constant, NO_FUNCTION, NO_OFFSET);
             }
+            verifier->resume.memory_constants = verifier->memory_constant_count;
+            verifier->resume.memory_bytes = end;
+            verifier->resume.constant_references = references_end;
             return true;
         }
 
@@ -1836,14 +1950,14 @@ namespace pyco_script
         // what its value is in a field or a register kept for its users; then the formats.
         static bool _check_text_forms(_verifier_t *verifier)
         {
-            if (!core::resize(&verifier->text_types, verifier->text_form_count))
+            if (!_grown_to(verifier, &verifier->text_types, verifier->text_form_count))
             {
-                verifier->refused = true;
                 return false;
             }
-            uint64_t names = 0;
-            uint64_t children = 0;
-            for (uint32_t index = 0; index < verifier->text_form_count; index++)
+            // From the forms and formats a verification before held (04 R3 (b)): a growth's forms name earlier ones.
+            uint64_t names = verifier->from.text_names;
+            uint64_t children = verifier->from.text_children;
+            for (uint32_t index = verifier->from.text_forms; index < verifier->text_form_count; index++)
             {
                 const text_form_t &form = verifier->text_forms[index];
                 if (static_cast<uint32_t>(form.kind) >= TEXT_KIND_COUNT)
@@ -1891,7 +2005,7 @@ namespace pyco_script
             }
             // An array form's element's type and a map form's value's, held to its record's element or value now that
             // every form's type is known, since the child may be a later form (06 R25, 07 R12).
-            for (uint32_t index = 0; index < verifier->text_form_count; index++)
+            for (uint32_t index = verifier->from.text_forms; index < verifier->text_form_count; index++)
             {
                 const text_form_t &form = verifier->text_forms[index];
                 uint32_t held = form.kind == text_kind_t::map ? 1 : 0;
@@ -1901,13 +2015,17 @@ namespace pyco_script
                     return _rejected(verifier, rule_t::text_form_child, NO_FUNCTION, NO_OFFSET);
                 }
             }
-            for (uint32_t index = 0; index < verifier->text_format_count; index++)
+            for (uint32_t index = verifier->from.text_formats; index < verifier->text_format_count; index++)
             {
                 if (!_check_format(verifier, verifier->text_formats[index]))
                 {
                     return _rejected(verifier, rule_t::text_format, NO_FUNCTION, NO_OFFSET);
                 }
             }
+            verifier->resume.text_forms = verifier->text_form_count;
+            verifier->resume.text_formats = verifier->text_format_count;
+            verifier->resume.text_names = names;
+            verifier->resume.text_children = children;
             return true;
         }
 
@@ -2036,16 +2154,17 @@ namespace pyco_script
 
         static bool _check_records(_verifier_t *verifier)
         {
-            uint64_t name = 0;
-            uint64_t types = 0;
-            uint64_t modes = 0;
-            uint64_t code = 0;
-            uint64_t constants = 0;
-            uint64_t tables = 0;
-            uint64_t entries = 0;
-            uint64_t slots = 0;
+            // From the functions a verification before held (04 R3 (b)), each run on from where theirs end.
+            uint64_t name = verifier->from.names;
+            uint64_t types = verifier->from.types;
+            uint64_t modes = verifier->from.modes;
+            uint64_t code = verifier->from.code;
+            uint64_t constants = verifier->from.constants;
+            uint64_t tables = verifier->from.tables;
+            uint64_t entries = verifier->from.entries;
+            uint64_t slots = verifier->from.slots;
             uint32_t function_count = verifier->header->function_count;
-            for (uint32_t index = 0; index < function_count; index++)
+            for (uint32_t index = verifier->from.functions; index < function_count; index++)
             {
                 const _function_record_t &record = verifier->records[index];
                 if (record.name_length == 0 || !_next_run(record.name_first, record.name_length, &name, verifier->names_count))
@@ -2158,6 +2277,15 @@ namespace pyco_script
             // whole.
             verifier->types_end = types;
             verifier->modes_end = modes;
+            verifier->resume.functions = function_count;
+            verifier->resume.names = name;
+            verifier->resume.types = types;
+            verifier->resume.modes = modes;
+            verifier->resume.code = code;
+            verifier->resume.constants = constants;
+            verifier->resume.tables = tables;
+            verifier->resume.entries = entries;
+            verifier->resume.slots = slots;
             if (code != verifier->code_count)
             {
                 return _rejected(verifier, rule_t::record_code, NO_FUNCTION, NO_OFFSET);
@@ -2190,7 +2318,35 @@ namespace pyco_script
             uint64_t types = verifier->types_end;
             uint64_t modes = verifier->modes_end;
             uint64_t slots = 0;
-            for (uint32_t index = 0; index < verifier->signature_count; index++)
+            if (verifier->from.signatures > 0)
+            {
+                // Past the signatures a verification before held (04 R3 (b)), where theirs end.
+                types = verifier->from.signature_types;
+                modes = verifier->from.signature_modes;
+                slots = verifier->from.signature_slots;
+            }
+            else if (verifier->room && verifier->signature_count > 0)
+            {
+                // The compile-time program's signatures' parts start past the functions' parts' room (04 R19), zeros
+                // between.
+                const uint32_t *entry = verifier->signatures;
+                bool held = entry[0] >= types && entry[0] <= verifier->types_count && entry[4] >= modes && entry[4] <= verifier->modes_count;
+                for (uint64_t at = types; at < entry[0] && held; at++)
+                {
+                    held = verifier->types[at] == 0;
+                }
+                for (uint64_t at = modes; at < entry[4] && held; at++)
+                {
+                    held = verifier->modes[at] == 0;
+                }
+                if (!held)
+                {
+                    return _rejected(verifier, rule_t::signature_types, NO_FUNCTION, NO_OFFSET);
+                }
+                types = entry[0];
+                modes = entry[4];
+            }
+            for (uint32_t index = verifier->from.signatures; index < verifier->signature_count; index++)
             {
                 const uint32_t *entry = verifier->signatures + _SIGNATURE_WORDS * index;
                 uint32_t parameters = entry[1];
@@ -2268,6 +2424,10 @@ namespace pyco_script
             {
                 return _rejected(verifier, rule_t::signature_slots, NO_FUNCTION, NO_OFFSET);
             }
+            verifier->resume.signatures = verifier->signature_count;
+            verifier->resume.signature_types = types;
+            verifier->resume.signature_modes = modes;
+            verifier->resume.signature_slots = slots;
             return true;
         }
 
@@ -2275,8 +2435,8 @@ namespace pyco_script
         // the previous table ended, and the last ending with the section.
         static bool _check_tables(_verifier_t *verifier)
         {
-            uint64_t next = 0;
-            for (uint32_t index = 0; index < verifier->directory_count; index++)
+            uint64_t next = verifier->from.table_words;
+            for (uint32_t index = verifier->from.directory; index < verifier->directory_count; index++)
             {
                 uint32_t first = verifier->directory[index];
                 if (first != next || next + 4 > verifier->tables_count || next + 4 + verifier->tables[first + 2] > verifier->tables_count)
@@ -2289,6 +2449,8 @@ namespace pyco_script
             {
                 return _rejected(verifier, rule_t::table_extent, NO_FUNCTION, NO_OFFSET);
             }
+            verifier->resume.directory = verifier->directory_count;
+            verifier->resume.table_words = next;
             return true;
         }
 
@@ -4579,8 +4741,8 @@ namespace pyco_script
         // table's and nothing more.
         static bool _check_method_tables(_verifier_t *verifier)
         {
-            uint64_t functions = 0;
-            for (uint32_t index = 0; index < verifier->method_table_count; index++)
+            uint64_t functions = verifier->from.table_functions;
+            for (uint32_t index = verifier->from.method_tables; index < verifier->method_table_count; index++)
             {
                 const uint32_t *entry = verifier->method_tables + _METHOD_TABLE_WORDS * index;
                 uint32_t interface_record = entry[0];
@@ -4619,6 +4781,8 @@ namespace pyco_script
             {
                 return _rejected(verifier, rule_t::method_table, NO_FUNCTION, NO_OFFSET);
             }
+            verifier->resume.method_tables = verifier->method_table_count;
+            verifier->resume.table_functions = functions;
             return true;
         }
 
@@ -7541,12 +7705,16 @@ namespace pyco_script
             return verify(allocator, program, rejection, verify_options_t{.audit_pins = false});
         }
 
-        verified_t verify(const allocator_t *allocator, const program_t *program, rejection_t *rejection, const verify_options_t &options)
+        static _verifier_t _make_verifier(const allocator_t *allocator, const program_t *program, rejection_t *rejection, const verify_options_t &options)
         {
-            _verifier_t verifier = {
+            return {
                 .program = program,
                 .rejection = rejection,
                 .refused = false,
+                .room = options.room,
+                .resuming = false,
+                .from = {},
+                .resume = {},
                 .header = nullptr,
                 .records = nullptr,
                 .types = nullptr,
@@ -7651,62 +7819,82 @@ namespace pyco_script
                 .stack = {.allocator = allocator},
                 .dominance = {.allocator = allocator},
             };
-            bool held = _check_block(&verifier) && _check_memory_records(&verifier) && _check_text_forms(&verifier) && _check_records(&verifier) && _check_signatures(&verifier) && _check_method_tables(&verifier) && _check_tables(&verifier) && _check_names(&verifier) && _check_paths(&verifier);
-            for (uint32_t index = 0; held && index < verifier.header->function_count; index++)
+        }
+
+        static void _destroy_verifier(_verifier_t *verifier)
+        {
+            core::destroy(&verifier->text_types);
+            core::destroy(&verifier->layouts);
+            core::destroy(&verifier->counted);
+            core::destroy(&verifier->hashable);
+            core::destroy(&verifier->equatable);
+            core::destroy(&verifier->chain_marks);
+            core::destroy(&verifier->payload_enumerations);
+            core::destroy(&verifier->offsets);
+            core::destroy(&verifier->walk);
+            core::destroy(&verifier->map_order);
+            core::destroy(&verifier->string_hashes);
+            core::destroy(&verifier->string_ranks);
+            core::destroy(&verifier->reference_before);
+            core::destroy(&verifier->zero_nodes);
+            core::destroy(&verifier->field_targets);
+            core::destroy(&verifier->field_target_next);
+            core::destroy(&verifier->field_target_index);
+            core::destroy(&verifier->marks);
+            core::destroy(&verifier->first_successor);
+            core::destroy(&verifier->end_successor);
+            core::destroy(&verifier->successors);
+            core::destroy(&verifier->in_degree);
+            core::destroy(&verifier->work);
+            core::destroy(&verifier->table_named);
+            core::destroy(&verifier->block_first);
+            core::destroy(&verifier->pin_live);
+            core::destroy(&verifier->pin_starts);
+            core::destroy(&verifier->pin_after);
+            core::destroy(&verifier->pin_nodes);
+            core::destroy(&verifier->pin_node_index);
+            core::destroy(&verifier->final_of);
+            core::destroy(&verifier->block_call);
+            core::destroy(&verifier->entering_first);
+            core::destroy(&verifier->entering);
+            core::destroy(&verifier->in_states);
+            core::destroy(&verifier->dirty);
+            core::destroy(&verifier->written);
+            core::destroy(&verifier->node_state);
+            core::destroy(&verifier->node_carried);
+            core::destroy(&verifier->node_flags);
+            core::destroy(&verifier->node_register);
+            core::destroy(&verifier->node_reads);
+            core::destroy(&verifier->users_first);
+            core::destroy(&verifier->users);
+            core::destroy(&verifier->stack);
+            core::destroy(&verifier->dominance);
+        }
+
+        // One verification: the block's rules, then each check from where the verification before held (`from`, zero
+        // from nothing), each new function's code, counts, types and debug info. Its outcome; a rejection spends the
+        // verifier.
+        static verified_t _verify_pass(_verifier_t *verifier)
+        {
+            bool held = _check_block(verifier) && _check_memory_records(verifier) && _check_text_forms(verifier) && _check_records(verifier) && _check_signatures(verifier) && _check_method_tables(verifier) && _check_tables(verifier) &&
+                        _check_names(verifier) && (verifier->resuming || _check_paths(verifier));
+            for (uint32_t index = verifier->from.functions; held && index < verifier->header->function_count; index++)
             {
-                held = _check_code(&verifier, index) && _check_counts(&verifier, index) && _check_types(&verifier, index) && _check_debug(&verifier, index);
+                held = _check_code(verifier, index) && _check_counts(verifier, index) && _check_types(verifier, index) && _check_debug(verifier, index);
             }
-            core::destroy(&verifier.text_types);
-            core::destroy(&verifier.layouts);
-            core::destroy(&verifier.counted);
-            core::destroy(&verifier.hashable);
-            core::destroy(&verifier.equatable);
-            core::destroy(&verifier.chain_marks);
-            core::destroy(&verifier.payload_enumerations);
-            core::destroy(&verifier.offsets);
-            core::destroy(&verifier.walk);
-            core::destroy(&verifier.map_order);
-            core::destroy(&verifier.string_hashes);
-            core::destroy(&verifier.string_ranks);
-            core::destroy(&verifier.reference_before);
-            core::destroy(&verifier.zero_nodes);
-            core::destroy(&verifier.field_targets);
-            core::destroy(&verifier.field_target_next);
-            core::destroy(&verifier.field_target_index);
-            core::destroy(&verifier.marks);
-            core::destroy(&verifier.first_successor);
-            core::destroy(&verifier.end_successor);
-            core::destroy(&verifier.successors);
-            core::destroy(&verifier.in_degree);
-            core::destroy(&verifier.work);
-            core::destroy(&verifier.table_named);
-            core::destroy(&verifier.block_first);
-            core::destroy(&verifier.pin_live);
-            core::destroy(&verifier.pin_starts);
-            core::destroy(&verifier.pin_after);
-            core::destroy(&verifier.pin_nodes);
-            core::destroy(&verifier.pin_node_index);
-            core::destroy(&verifier.final_of);
-            core::destroy(&verifier.block_call);
-            core::destroy(&verifier.entering_first);
-            core::destroy(&verifier.entering);
-            core::destroy(&verifier.in_states);
-            core::destroy(&verifier.dirty);
-            core::destroy(&verifier.written);
-            core::destroy(&verifier.node_state);
-            core::destroy(&verifier.node_carried);
-            core::destroy(&verifier.node_flags);
-            core::destroy(&verifier.node_register);
-            core::destroy(&verifier.node_reads);
-            core::destroy(&verifier.users_first);
-            core::destroy(&verifier.users);
-            core::destroy(&verifier.stack);
-            core::destroy(&verifier.dominance);
-            if (verifier.refused)
+            if (verifier->refused)
             {
                 return verified_t::refused;
             }
             return held ? verified_t::accepted : verified_t::rejected;
+        }
+
+        verified_t verify(const allocator_t *allocator, const program_t *program, rejection_t *rejection, const verify_options_t &options)
+        {
+            _verifier_t verifier = _make_verifier(allocator, program, rejection, options);
+            verified_t outcome = _verify_pass(&verifier);
+            _destroy_verifier(&verifier);
+            return outcome;
         }
 
         // Each string's and array's word a counted record at `bytes` holds, a program's index there, made the address
@@ -7714,7 +7902,17 @@ namespace pyco_script
         // program's own copy's, or 0 for an empty one. An optional's value is walked only when present, since an
         // empty one's is zero (AQ152), and an enum's case's payload by its tag; on a walk of RECORD_DEPTH_MAXIMUM
         // entries (R21), never allocated.
-        static void _translate_words(const verified_program_t *verified, uint32_t record, uint8_t *bytes)
+        // The equality's map from a translated word back to what it names (04 R19's equality): each program string's,
+        // array's and map's address to its index plus 1.
+        struct _named_t
+        {
+            core::hash_map_t<uint64_t, uint32_t> strings;
+            core::hash_map_t<uint64_t, uint32_t> arrays;
+            core::hash_map_t<uint64_t, uint32_t> maps;
+        };
+
+        // With `named`, the walk goes back: each word's address made the index plus 1 it was translated from.
+        static void _translate_words(const verified_program_t *verified, uint32_t record, uint8_t *bytes, const _named_t *named = nullptr)
         {
             const program_t *program = &verified->_program;
             if (!record_counted(verified, record))
@@ -7745,6 +7943,18 @@ namespace pyco_script
                 {
                     uint64_t word = 0;
                     memcpy(&word, bytes + top.offset, sizeof(word));
+                    if (named != nullptr)
+                    {
+                        // Back to its index plus 1, or UINT64_MAX for an address no program constant has.
+                        const uint32_t *found = word == 0                         ? nullptr
+                                                : row.kind == record_kind_t::string ? core::find(&named->strings, word)
+                                                : row.kind == record_kind_t::array  ? core::find(&named->arrays, word)
+                                                                                    : core::find(&named->maps, word);
+                        word = word == 0 ? 0 : found != nullptr ? *found : UINT64_MAX;
+                        memcpy(bytes + top.offset, &word, sizeof(word));
+                        depth--;
+                        continue;
+                    }
                     // 0 the empty one, as a run's word is, else its index plus 1 (rule 1, 06-2b).
                     word = word == 0                         ? 0
                            : row.kind == record_kind_t::string ? reinterpret_cast<uintptr_t>(string(program, static_cast<uint32_t>(word - 1)))
@@ -7820,33 +8030,91 @@ namespace pyco_script
         // their words translated, in index order so an array's earlier arrays are made first. The directory is
         // canonical (array_pool), so the copy is at most the block's arrays and 32 bytes an array more. False when the
         // allocator refused, with nothing kept.
-        static bool _make_arrays(verified_program_t *verified)
+        // A table of the verified program's grown to `count` entries, those below `kept` kept: exact at its first
+        // allocation, a program verified once, and geometrically after it, the compile-time program's growths (04 R19).
+        // False when refused, the table as it was.
+        template <typename T>
+        static bool _table_grown(const allocator_t *allocator, T **table, uint32_t *room, uint32_t kept, uint32_t count)
+        {
+            if (count <= *room)
+            {
+                return true;
+            }
+            uint32_t grown = *room == 0 ? count : core::grown_capacity(*room, count);
+            T *made = grown >= count ? static_cast<T *>(core::allocate(allocator, sizeof(T) * grown, alignof(T))) : nullptr;
+            if (made == nullptr)
+            {
+                return false;
+            }
+            if (kept > 0)
+            {
+                memcpy(static_cast<void *>(made), static_cast<const void *>(*table), sizeof(T) * kept);
+            }
+            if (*room > 0)
+            {
+                core::free(allocator, *table, sizeof(T) * *room, alignof(T));
+            }
+            *table = made;
+            *room = grown;
+            return true;
+        }
+
+        // A growth's arrays' or maps' allocation, apart from every standing one's (04 R3 (b)), kept for `destroy`.
+        static uint8_t *_grown_block(verified_program_t *verified, uint64_t size, uint64_t alignment)
+        {
+            uint8_t *made = static_cast<uint8_t *>(core::allocate(verified->_allocator, static_cast<size_t>(size), static_cast<size_t>(alignment)));
+            if (made == nullptr)
+            {
+                return nullptr;
+            }
+            uint32_t kept = verified->_grown_blocks.count;
+            if (!core::push(&verified->_grown_blocks, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(made))) || !core::push(&verified->_grown_blocks, size) || !core::push(&verified->_grown_blocks, alignment))
+            {
+                verified->_grown_blocks.count = kept;
+                core::free(verified->_allocator, made, static_cast<size_t>(size), static_cast<size_t>(alignment));
+                return nullptr;
+            }
+            return made;
+        }
+
+        // The program's arrays from `first` on (the whole program's from 0): each one's header and elements, its words
+        // translated once the maps are made (`_make_maps`). A growth's go in an allocation of their own.
+        static bool _make_arrays(verified_program_t *verified, uint32_t first)
         {
             const program_t *program = &verified->_program;
             uint32_t count = array_count(program);
-            if (count == 0)
+            if (count == first)
             {
                 return true;
             }
             uint64_t total = 0;
-            for (uint32_t index = 0; index < count; index++)
+            for (uint32_t index = first; index < count; index++)
             {
                 array_constant_t held = array_constant(program, index);
                 total += held.length == 0 ? 0 : sizeof(array_header_t) + ((uint64_t{held.bytes.count} + 7) & ~uint64_t{7});
             }
-            array_header_t **headers = static_cast<array_header_t **>(core::allocate(verified->_allocator, sizeof(array_header_t *) * count, alignof(array_header_t *)));
-            uint8_t *arrays = total > 0 && headers ? static_cast<uint8_t *>(core::allocate(verified->_allocator, static_cast<size_t>(total), alignof(array_header_t))) : nullptr;
-            if (!headers || (total > 0 && !arrays))
+            if (!_table_grown(verified->_allocator, &verified->_array_headers, &verified->_array_room, first, count))
             {
-                core::free(verified->_allocator, headers, sizeof(array_header_t *) * count, alignof(array_header_t *));
                 return false;
             }
-            verified->_array_headers = headers;
-            verified->_arrays = arrays;
-            verified->_array_bytes = total;
+            uint8_t *arrays = nullptr;
+            if (total > 0)
+            {
+                arrays = first == 0 ? static_cast<uint8_t *>(core::allocate(verified->_allocator, static_cast<size_t>(total), alignof(array_header_t))) : _grown_block(verified, total, alignof(array_header_t));
+                if (arrays == nullptr)
+                {
+                    return false;
+                }
+                if (first == 0)
+                {
+                    verified->_arrays = arrays;
+                    verified->_array_bytes = total;
+                }
+            }
             verified->_array_count = count;
+            array_header_t **headers = verified->_array_headers;
             uint64_t at = 0;
-            for (uint32_t index = 0; index < count; index++)
+            for (uint32_t index = first; index < count; index++)
             {
                 array_constant_t held = array_constant(program, index);
                 if (held.length == 0)
@@ -8040,13 +8308,15 @@ namespace pyco_script
 
         // The maps' blocks allocated, then the arrays' words translated and the maps built in the one order they are
         // made in (R22): a map once the arrays its fifth word counts are. False when the allocator refused.
-        static bool _make_maps(verified_program_t *verified)
+        static bool _make_maps(verified_program_t *verified, uint32_t first_array, uint32_t first_map, const uint64_t *hashes)
         {
+            // From the first array and map a growth adds (04 R3 (b)), its strings ordered by `hashes`, the ranks'
+            // order unranked; the whole program's from 0, ranked.
             const program_t *program = &verified->_program;
             uint32_t count = map_count(program);
             uint64_t total = 0;
             uint32_t longest = 0;
-            for (uint32_t index = 0; index < count; index++)
+            for (uint32_t index = first_map; index < count; index++)
             {
                 map_constant_t held = map_constant(program, index);
                 total += held.length == 0 ? 0 : _map_block_size(verified, held);
@@ -8054,37 +8324,47 @@ namespace pyco_script
             }
             // The strings ranked once for every map's keys (AQ247), where a map has a block to build; the order's room
             // the larger of the two sorts'.
-            uint32_t ranked_words = total > 0 ? string_count(program) + 1 : 0;
+            uint32_t ranked_words = total > 0 && hashes == nullptr ? string_count(program) + 1 : 0;
             uint32_t order_room = longest > ranked_words ? longest : ranked_words;
-            uint64_t *words = count > 0 ? static_cast<uint64_t *>(core::allocate(verified->_allocator, sizeof(uint64_t) * count, alignof(uint64_t))) : nullptr;
-            uint8_t *maps = total > 0 && words ? static_cast<uint8_t *>(core::allocate(verified->_allocator, static_cast<size_t>(total), alignof(map_header_t))) : nullptr;
+            bool grown = _table_grown(verified->_allocator, &verified->_map_words, &verified->_map_room, first_map, count);
+            uint8_t *maps = total > 0 && grown ? (first_map == 0 ? static_cast<uint8_t *>(core::allocate(verified->_allocator, static_cast<size_t>(total), alignof(map_header_t))) : _grown_block(verified, total, alignof(map_header_t))) : nullptr;
             uint32_t *order = order_room > 0 && maps ? static_cast<uint32_t *>(core::allocate(verified->_allocator, sizeof(uint32_t) * order_room, alignof(uint32_t))) : nullptr;
             uint64_t *string_hashes = ranked_words > 0 && order ? static_cast<uint64_t *>(core::allocate(verified->_allocator, sizeof(uint64_t) * ranked_words, alignof(uint64_t))) : nullptr;
             uint32_t *string_ranks = ranked_words > 0 && string_hashes ? static_cast<uint32_t *>(core::allocate(verified->_allocator, sizeof(uint32_t) * ranked_words, alignof(uint32_t))) : nullptr;
-            if ((count > 0 && !words) || (total > 0 && !maps) || (order_room > 0 && !order) || (ranked_words > 0 && !string_ranks))
+            if (!grown || (total > 0 && !maps) || (order_room > 0 && !order) || (ranked_words > 0 && !string_ranks))
             {
                 core::free(verified->_allocator, string_hashes, sizeof(uint64_t) * ranked_words, alignof(uint64_t));
                 core::free(verified->_allocator, order, sizeof(uint32_t) * order_room, alignof(uint32_t));
-                core::free(verified->_allocator, maps, static_cast<size_t>(total), alignof(map_header_t));
-                core::free(verified->_allocator, words, sizeof(uint64_t) * count, alignof(uint64_t));
+                if (first_map == 0)
+                {
+                    core::free(verified->_allocator, maps, static_cast<size_t>(total), alignof(map_header_t));
+                }
                 return false;
             }
             if (ranked_words > 0)
             {
                 map_rank_strings(program, string_hashes, string_ranks, order);
             }
-            map_keys_t ranked = {.program = program, .wide = nullptr, .narrow = verified->_offsets, .indexed = true, .string_hashes = string_hashes, .string_ranks = string_ranks};
-            verified->_map_words = words;
-            verified->_maps = maps;
-            verified->_map_bytes = total;
+            map_keys_t ranked = {.program = program,
+                                 .wide = nullptr,
+                                 .narrow = verified->_offsets,
+                                 .indexed = true,
+                                 .string_hashes = hashes != nullptr ? hashes : string_hashes,
+                                 .string_ranks = hashes != nullptr ? nullptr : string_ranks};
+            uint64_t *words = verified->_map_words;
+            if (first_map == 0)
+            {
+                verified->_maps = maps;
+                verified->_map_bytes = total;
+            }
             verified->_map_count = count;
-            for (uint32_t index = 0; index < count; index++)
+            for (uint32_t index = first_map; index < count; index++)
             {
                 words[index] = 0;
             }
             uint64_t at = 0;
-            uint32_t array = 0;
-            uint32_t map = 0;
+            uint32_t array = first_array;
+            uint32_t map = first_map;
             while (array < verified->_array_count || map < count)
             {
                 map_constant_t held = map < count ? map_constant(program, map) : map_constant_t{};
@@ -8115,24 +8395,45 @@ namespace pyco_script
         // block, its components with no node, which no word of it needs translating (005/08 R23), at a multiple of 8
         // from the block's start, which the allocator aligns to 8 (`_check_memory_records`), so at its record's
         // alignment; and null for every other, which the verifier lets no `constant_address` name.
-        static bool _make_cells(verified_program_t *verified)
+        static bool _make_cells(verified_program_t *verified, uint32_t first)
         {
+            // From the first constant a growth adds (04 R3 (b)). A constant's place may be its cell, so when the cells
+            // move to a larger table, which a growth does geometrically, each place there moves with it: nothing holds
+            // a place between runs.
             uint32_t count = verified->_constant_count;
-            if (count == 0)
+            if (count == first)
             {
                 return true;
             }
-            uint64_t *cells = static_cast<uint64_t *>(core::allocate(verified->_allocator, sizeof(uint64_t) * count, alignof(uint64_t)));
-            const uint8_t **places = static_cast<const uint8_t **>(core::allocate(verified->_allocator, sizeof(const uint8_t *) * count, alignof(const uint8_t *)));
-            if (cells == nullptr || places == nullptr)
+            uint32_t room = verified->_constant_room;
+            if (count > room)
             {
-                core::free(verified->_allocator, cells, sizeof(uint64_t) * count, alignof(uint64_t));
-                core::free(verified->_allocator, places, sizeof(const uint8_t *) * count, alignof(const uint8_t *));
-                return false;
+                uint32_t grown = room == 0 ? count : core::grown_capacity(room, count);
+                uint64_t *made_cells = grown >= count ? static_cast<uint64_t *>(core::allocate(verified->_allocator, sizeof(uint64_t) * grown, alignof(uint64_t))) : nullptr;
+                const uint8_t **made_places = made_cells != nullptr ? static_cast<const uint8_t **>(core::allocate(verified->_allocator, sizeof(const uint8_t *) * grown, alignof(const uint8_t *))) : nullptr;
+                if (made_places == nullptr)
+                {
+                    core::free(verified->_allocator, made_cells, sizeof(uint64_t) * grown, alignof(uint64_t));
+                    return false;
+                }
+                for (uint32_t index = 0; index < first; index++)
+                {
+                    made_cells[index] = verified->_constant_cells[index];
+                    bool cell = verified->_constant_places[index] == reinterpret_cast<const uint8_t *>(verified->_constant_cells + index);
+                    made_places[index] = cell ? reinterpret_cast<const uint8_t *>(made_cells + index) : verified->_constant_places[index];
+                }
+                if (room > 0)
+                {
+                    core::free(verified->_allocator, verified->_constant_cells, sizeof(uint64_t) * room, alignof(uint64_t));
+                    core::free(verified->_allocator, verified->_constant_places, sizeof(const uint8_t *) * room, alignof(const uint8_t *));
+                }
+                verified->_constant_cells = made_cells;
+                verified->_constant_places = made_places;
+                verified->_constant_room = grown;
             }
-            verified->_constant_cells = cells;
-            verified->_constant_places = places;
-            for (uint32_t index = 0; index < count; index++)
+            uint64_t *cells = verified->_constant_cells;
+            const uint8_t **places = verified->_constant_places;
+            for (uint32_t index = first; index < count; index++)
             {
                 const uint32_t *entry = verified->_constant_entries + 5 * index;
                 counting_t counting = verified->_counting[entry[0]];
@@ -8157,47 +8458,108 @@ namespace pyco_script
             return verify(allocator, program, rejection, verified, verify_options_t{.audit_pins = false});
         }
 
-        verified_t verify(const allocator_t *allocator, program_t *program, rejection_t *rejection, verified_program_t *verified, const verify_options_t &options)
+        // A table of `room` entries, the first `kept` of `old`'s copied, or null when refused (`count` at most `room`).
+        template <typename T>
+        static T *_made_table(const allocator_t *allocator, const T *old, uint32_t kept, uint32_t room, uint32_t count)
         {
-            *verified = {};
-            verified_t outcome = verify(allocator, static_cast<const program_t *>(program), rejection, options);
-            if (outcome != verified_t::accepted)
+            PYCO_SCRIPT_ASSERT(count <= room && kept <= count, "a table's room for its count");
+            T *made = room > 0 ? static_cast<T *>(core::allocate(allocator, sizeof(T) * room, alignof(T))) : nullptr;
+            if (made != nullptr && kept > 0)
             {
-                return outcome;
+                memcpy(static_cast<void *>(made), static_cast<const void *>(old), sizeof(T) * kept);
             }
-            // The program's own table of its records' layouts (R6), from the program's allocator, which owns its block:
-            // the verifier has held every size below 2^31, so each offset is 32 bits.
+            return made;
+        }
+
+        // The record tables given back, each by the room they share.
+        static void _free_records(verified_program_t *verified)
+        {
+            uint32_t room = verified->_record_room;
+            if (room == 0)
+            {
+                return;
+            }
+            core::free(verified->_allocator, verified->_layouts, sizeof(layout_t) * room, alignof(layout_t));
+            core::free(verified->_allocator, verified->_plain, sizeof(bool) * room, alignof(bool));
+            core::free(verified->_allocator, verified->_counting, sizeof(counting_t) * room, alignof(counting_t));
+            core::free(verified->_allocator, verified->_payload_enumerations, sizeof(uint32_t) * room, alignof(uint32_t));
+            core::free(verified->_allocator, verified->_payload_cases, sizeof(uint32_t) * room, alignof(uint32_t));
+            core::free(verified->_allocator, verified->_fixed_shapes, sizeof(fixed_shape_t) * room, alignof(fixed_shape_t));
+        }
+
+        // What a verified program's tables held before a growth (04 R3 (b)): each table's count, all zero for a
+        // program verified from nothing.
+        struct _derived_t
+        {
+            uint32_t records;
+            uint32_t fields;
+            uint32_t functions;
+            uint32_t constants;
+            uint32_t arrays;
+            uint32_t maps;
+        };
+
+        // The verified program's own tables, from what they held (`from`) to the block's counts (R6): each record's
+        // layout, offsets, shape, marks and payloads, each function's call record, then the arrays, the maps and the
+        // cells as the run reads them. `hashes` the strings' hashes a growth's maps order their keys by, or null for
+        // the ranks. False when refused, the verified program then to be destroyed.
+        static bool _derive(const allocator_t *allocator, verified_program_t *verified, const _derived_t &from, const uint64_t *hashes)
+        {
+            program_t *program = &verified->_program;
             uint32_t records = record_count(program);
-            uint32_t fields = 0;
-            for (uint32_t index = 0; index < records; index++)
-            {
-                fields += record(program, index).fields.count;
-            }
-            layout_t *layouts = records > 0 ? static_cast<layout_t *>(core::allocate(program->allocator, sizeof(layout_t) * records, alignof(layout_t))) : nullptr;
-            bool *plain = records > 0 ? static_cast<bool *>(core::allocate(program->allocator, sizeof(bool) * records, alignof(bool))) : nullptr;
-            counting_t *counting = records > 0 ? static_cast<counting_t *>(core::allocate(program->allocator, sizeof(counting_t) * records, alignof(counting_t))) : nullptr;
-            uint32_t *enumerations = records > 0 ? static_cast<uint32_t *>(core::allocate(program->allocator, sizeof(uint32_t) * records, alignof(uint32_t))) : nullptr;
-            uint32_t *cases = records > 0 ? static_cast<uint32_t *>(core::allocate(program->allocator, sizeof(uint32_t) * records, alignof(uint32_t))) : nullptr;
-            fixed_shape_t *shapes = records > 0 ? static_cast<fixed_shape_t *>(core::allocate(program->allocator, sizeof(fixed_shape_t) * records, alignof(fixed_shape_t))) : nullptr;
-            uint64_t *wide = fields > 0 ? static_cast<uint64_t *>(core::allocate(allocator, sizeof(uint64_t) * fields, alignof(uint64_t))) : nullptr;
-            uint32_t *offsets = fields > 0 ? static_cast<uint32_t *>(core::allocate(program->allocator, sizeof(uint32_t) * fields, alignof(uint32_t))) : nullptr;
+            uint32_t fields = records > 0 ? record(program, records - 1).first + record(program, records - 1).fields.count : 0;
             uint32_t functions = function_count(program);
-            callee_t *callees = functions > 0 ? static_cast<callee_t *>(core::allocate(program->allocator, sizeof(callee_t) * functions, alignof(callee_t))) : nullptr;
-            if ((records > 0 && (!layouts || !plain || !counting || !enumerations || !cases || !shapes)) || (fields > 0 && (!wide || !offsets)) || (functions > 0 && !callees))
+            const allocator_t *owner = verified->_allocator;
+            // The record tables share one room, grown together: each new table made first, then the old ones given
+            // back, so a refusal leaves every table as it was.
+            uint32_t room = verified->_record_room;
+            if (records > room)
             {
-                core::free(program->allocator, shapes, sizeof(fixed_shape_t) * records, alignof(fixed_shape_t));
-                core::free(program->allocator, callees, sizeof(callee_t) * functions, alignof(callee_t));
-                core::free(program->allocator, layouts, sizeof(layout_t) * records, alignof(layout_t));
-                core::free(program->allocator, plain, sizeof(bool) * records, alignof(bool));
-                core::free(program->allocator, counting, sizeof(counting_t) * records, alignof(counting_t));
-                core::free(program->allocator, enumerations, sizeof(uint32_t) * records, alignof(uint32_t));
-                core::free(program->allocator, cases, sizeof(uint32_t) * records, alignof(uint32_t));
-                core::free(allocator, wide, sizeof(uint64_t) * fields, alignof(uint64_t));
-                core::free(program->allocator, offsets, sizeof(uint32_t) * fields, alignof(uint32_t));
-                return verified_t::refused;
+                uint32_t grown = room == 0 ? records : core::grown_capacity(room, records);
+                layout_t *layouts = _made_table(owner, verified->_layouts, from.records, grown, records);
+                bool *plain = layouts ? _made_table(owner, verified->_plain, from.records, grown, records) : nullptr;
+                counting_t *counting = plain ? _made_table(owner, verified->_counting, from.records, grown, records) : nullptr;
+                uint32_t *enumerations = counting ? _made_table(owner, verified->_payload_enumerations, from.records, grown, records) : nullptr;
+                uint32_t *cases = enumerations ? _made_table(owner, verified->_payload_cases, from.records, grown, records) : nullptr;
+                fixed_shape_t *shapes = cases ? _made_table(owner, verified->_fixed_shapes, from.records, grown, records) : nullptr;
+                if (shapes == nullptr)
+                {
+                    core::free(owner, layouts, sizeof(layout_t) * grown, alignof(layout_t));
+                    core::free(owner, plain, sizeof(bool) * grown, alignof(bool));
+                    core::free(owner, counting, sizeof(counting_t) * grown, alignof(counting_t));
+                    core::free(owner, enumerations, sizeof(uint32_t) * grown, alignof(uint32_t));
+                    core::free(owner, cases, sizeof(uint32_t) * grown, alignof(uint32_t));
+                    return false;
+                }
+                _free_records(verified);
+                verified->_layouts = layouts;
+                verified->_plain = plain;
+                verified->_counting = counting;
+                verified->_payload_enumerations = enumerations;
+                verified->_payload_cases = cases;
+                verified->_fixed_shapes = shapes;
+                room = grown;
             }
-            lay_out_records(program, layouts, wide);
-            for (uint32_t index = 0; index < records; index++)
+            verified->_record_room = room;
+            verified->_record_count = records;
+            uint64_t *wide = fields > from.fields ? static_cast<uint64_t *>(core::allocate(allocator, sizeof(uint64_t) * (fields - from.fields), alignof(uint64_t))) : nullptr;
+            if ((fields > from.fields && wide == nullptr) || !_table_grown(owner, &verified->_offsets, &verified->_field_room, from.fields, fields) ||
+                !_table_grown(owner, &verified->_callees, &verified->_function_room, from.functions, functions))
+            {
+                core::free(allocator, wide, sizeof(uint64_t) * (fields - from.fields), alignof(uint64_t));
+                return false;
+            }
+            verified->_field_count = fields;
+            verified->_function_count = functions;
+            layout_t *layouts = verified->_layouts;
+            bool *plain = verified->_plain;
+            counting_t *counting = verified->_counting;
+            uint32_t *enumerations = verified->_payload_enumerations;
+            uint32_t *cases = verified->_payload_cases;
+            fixed_shape_t *shapes = verified->_fixed_shapes;
+            uint32_t *offsets = verified->_offsets;
+            lay_out_records(program, layouts, wide, from.records);
+            for (uint32_t index = from.records; index < records; index++)
             {
                 enumerations[index] = NO_RECORD;
                 cases[index] = 0;
@@ -8208,8 +8570,8 @@ namespace pyco_script
                 uint64_t stride = !fixed ? 0 : (element < TYPE_COUNT ? scalar_layout(static_cast<type_t>(element)).size : layouts[element - RECORD_BASE].size);
                 shapes[index] = {.length = fixed ? row.length : 0, .element = element, .stride = static_cast<uint32_t>(stride)};
             }
-            uint32_t at = 0;
-            for (uint32_t index = 0; index < records; index++)
+            uint32_t at = from.fields;
+            for (uint32_t index = from.records; index < records; index++)
             {
                 // Plain when its fields' bytes are its own, with no gap, and each field is plain: no float, whose
                 // bytes don't tell its equality (-0.0, NaN), and a struct field plain itself (R8). An enum's tag and
@@ -8233,10 +8595,10 @@ namespace pyco_script
                 }
                 uint64_t total = enumeration ? scalar_layout(type_t::uint32).size : (optional ? scalar_layout(type_t::uint8).size : 0);
                 uint64_t largest = 0;
-                bool kept = true;
+                bool all_plain = true;
                 for (uint32_t field = 0; field < row.fields.count; field++, at++)
                 {
-                    offsets[at] = static_cast<uint32_t>(wide[at]);
+                    offsets[at] = static_cast<uint32_t>(wide[at - from.fields]);
                     // An array's element may name a later record (06 R25, AQ228), whose entries this pass has not
                     // written yet; an array is a word, never plain, so nothing of its element is read, as the layout
                     // pass reads nothing of it. An interface's fields are its members' words, no types (006/02 R3): a
@@ -8247,7 +8609,7 @@ namespace pyco_script
                     }
                     uint32_t type = row.fields.data[field];
                     bool scalar = type < TYPE_COUNT;
-                    kept = kept && (scalar ? !is_float(static_cast<type_t>(type)) : plain[type - RECORD_BASE]);
+                    all_plain = all_plain && (scalar ? !is_float(static_cast<type_t>(type)) : plain[type - RECORD_BASE]);
                     uint64_t size = scalar ? scalar_layout(static_cast<type_t>(type)).size : layouts[type - RECORD_BASE].size;
                     // A fixed array's one field stands for its length's elements, packed by its element's size (06 R2).
                     total += enumeration ? 0 : (shape == record_shape_t::fixed ? size * row.length : size);
@@ -8258,64 +8620,45 @@ namespace pyco_script
                         cases[type - RECORD_BASE] = optional ? OPTIONAL_SOME : field;
                     }
                 }
-                bool filled = enumeration ? row.fields.count > 0 && wide[at - 1] == total && total + largest == layouts[index].size : total == layouts[index].size;
+                bool filled = enumeration ? row.fields.count > 0 && wide[at - 1 - from.fields] == total && total + largest == layouts[index].size : total == layouts[index].size;
                 // A span is never plain (07 R23): its bytes are its view's address, length and size, not its elements.
-                plain[index] = kept && row.fields.count > 0 && filled && counting[index] == counting_t::none && record_holds_fields(shape);
+                plain[index] = all_plain && row.fields.count > 0 && filled && counting[index] == counting_t::none && record_holds_fields(shape);
             }
-            core::free(allocator, wide, sizeof(uint64_t) * fields, alignof(uint64_t));
-            for (uint32_t index = 0; index < functions; index++)
+            core::free(allocator, wide, sizeof(uint64_t) * (fields - from.fields), alignof(uint64_t));
+            for (uint32_t index = from.functions; index < functions; index++)
             {
                 function_t shown = function(program, index);
                 const slot_t *counted = shown.slots.data + shown.counted_first;
                 uint32_t place = shown.counted_count > 0 ? counted[0].place : 0;
                 uint64_t end = shown.counted_count > 0 ? counted[shown.counted_count - 1].place + layouts[counted[shown.counted_count - 1].record].size : 0;
-                callees[index] = {.code = shown.code.data,
-                                  .constants = shown.constants.data,
-                                  .frame_size = shown.frame_size,
-                                  .memory_size = shown.memory_size,
-                                  .parameter_count = shown.parameters.count,
-                                  .counted_count = shown.counted_count,
-                                  .counted_slots = counted,
-                                  .counted_place = place,
-                                  .counted_bytes = static_cast<uint32_t>(end - place)};
+                verified->_callees[index] = {.code = shown.code.data,
+                                             .constants = shown.constants.data,
+                                             .frame_size = shown.frame_size,
+                                             .memory_size = shown.memory_size,
+                                             .parameter_count = shown.parameters.count,
+                                             .counted_count = shown.counted_count,
+                                             .counted_slots = counted,
+                                             .counted_place = place,
+                                             .counted_bytes = static_cast<uint32_t>(end - place)};
             }
-            const uint32_t *constant_entries = nullptr;
-            const uint8_t *constant_bytes = nullptr;
-            const uint32_t *constant_references = nullptr;
-            const uint32_t *string_offsets = nullptr;
-            const uint8_t *strings = nullptr;
-            constant_tables(program, &constant_entries, &constant_bytes, &constant_references, &string_offsets, &strings);
-            *verified = {._program = *program,
-                         ._callees = callees,
-                         ._layouts = layouts,
-                         ._offsets = offsets,
-                         ._plain = plain,
-                         ._payload_enumerations = enumerations,
-                         ._payload_cases = cases,
-                         ._counting = counting,
-                         ._fixed_shapes = shapes,
-                         ._arrays = nullptr,
-                         ._array_headers = nullptr,
-                         ._constant_cells = nullptr,
-                         ._constant_places = nullptr,
-                         ._array_bytes = 0,
-                         ._array_count = 0,
-                         ._maps = nullptr,
-                         ._map_words = nullptr,
-                         ._map_bytes = 0,
-                         ._map_count = 0,
-                         ._constant_entries = constant_entries,
-                         ._constant_bytes = constant_bytes,
-                         ._constant_references = constant_references,
-                         ._string_offsets = string_offsets,
-                         ._strings = strings,
-                         ._constant_count = memory_constant_count(program),
-                         ._string_count = string_count(program),
-                         ._allocator = program->allocator,
-                         ._record_count = records,
-                         ._field_count = fields,
-                         ._function_count = functions};
-            if (!_make_arrays(verified) || !_make_maps(verified) || !_make_cells(verified))
+            constant_tables(program, &verified->_constant_entries, &verified->_constant_bytes, &verified->_constant_references, &verified->_string_offsets, &verified->_strings);
+            verified->_constant_count = memory_constant_count(program);
+            verified->_string_count = string_count(program);
+            return _make_arrays(verified, from.arrays) && _make_maps(verified, from.arrays, from.maps, hashes) && _make_cells(verified, from.constants);
+        }
+
+        verified_t verify(const allocator_t *allocator, program_t *program, rejection_t *rejection, verified_program_t *verified, const verify_options_t &options)
+        {
+            *verified = {};
+            verified_t outcome = verify(allocator, static_cast<const program_t *>(program), rejection, options);
+            if (outcome != verified_t::accepted)
+            {
+                return outcome;
+            }
+            // The program's own tables (R6), from the program's allocator, which owns its block: the verifier has held
+            // every size below 2^31, so each offset is 32 bits.
+            *verified = {._program = *program, ._allocator = program->allocator, ._grown_blocks = {.allocator = program->allocator}};
+            if (!_derive(allocator, verified, {}, nullptr))
             {
                 // Refused: everything made here is freed, the block stays the caller's and `verified` is empty.
                 verified->_program = {};
@@ -8324,6 +8667,78 @@ namespace pyco_script
             }
             *program = {};
             return outcome;
+        }
+
+        // The compile-time program's verifier, kept between its growths (04 R3 (b), R19): its state, and the block's
+        // program it reads, the verified program's own.
+        struct resumable_t
+        {
+            _verifier_t verifier;
+            const allocator_t *allocator;
+            _derived_t derived;
+        };
+
+        static _derived_t _derived_counts(const verified_program_t *verified)
+        {
+            return {.records = verified->_record_count,
+                    .fields = verified->_field_count,
+                    .functions = verified->_function_count,
+                    .constants = verified->_constant_count,
+                    .arrays = verified->_array_count,
+                    .maps = verified->_map_count};
+        }
+
+        verified_t verify_resumable(const allocator_t *allocator, program_t *program, rejection_t *rejection, verified_program_t *verified, resumable_t **resumable)
+        {
+            *verified = {};
+            *resumable = static_cast<resumable_t *>(core::allocate(allocator, sizeof(resumable_t), alignof(resumable_t)));
+            if (*resumable == nullptr)
+            {
+                return verified_t::refused;
+            }
+            // Its state reads the verified program's block, which the block moves into first.
+            *verified = {._program = *program, ._allocator = program->allocator, ._grown_blocks = {.allocator = program->allocator}};
+            *program = {};
+            resumable_t *held = *resumable;
+            held->allocator = allocator;
+            held->derived = {};
+            held->verifier = _make_verifier(allocator, &verified->_program, rejection, {.audit_pins = false, .room = true});
+            verified_t outcome = _verify_pass(&held->verifier);
+            if (outcome == verified_t::accepted && !_derive(allocator, verified, {}, nullptr))
+            {
+                outcome = verified_t::refused;
+            }
+            held->derived = _derived_counts(verified);
+            return outcome;
+        }
+
+        verified_t verify_more(resumable_t *resumable, verified_program_t *verified, rejection_t *rejection)
+        {
+            _verifier_t *verifier = &resumable->verifier;
+            verifier->rejection = rejection;
+            verifier->from = verifier->resume;
+            verifier->resuming = true;
+            verified_t outcome = _verify_pass(verifier);
+            if (outcome == verified_t::accepted && !_derive(resumable->allocator, verified, resumable->derived, verifier->string_hashes.data))
+            {
+                outcome = verified_t::refused;
+            }
+            resumable->derived = _derived_counts(verified);
+            return outcome;
+        }
+
+        void destroy(resumable_t *resumable)
+        {
+            if (resumable != nullptr)
+            {
+                _destroy_verifier(&resumable->verifier);
+                core::free(resumable->allocator, resumable, sizeof(resumable_t), alignof(resumable_t));
+            }
+        }
+
+        uint8_t *grown_block(verified_program_t *verified)
+        {
+            return verified->_program.block;
         }
 
         const program_t *program(const verified_program_t *verified)
@@ -8377,49 +8792,165 @@ namespace pyco_script
 
         void destroy(verified_program_t *verified)
         {
-            if (verified->_plain)
+            // Each table by its room, which a program verified once has as its count.
+            _free_records(verified);
+            core::free(verified->_allocator, verified->_constant_cells, sizeof(uint64_t) * verified->_constant_room, alignof(uint64_t));
+            core::free(verified->_allocator, verified->_constant_places, sizeof(const uint8_t *) * verified->_constant_room, alignof(const uint8_t *));
+            core::free(verified->_allocator, verified->_offsets, sizeof(uint32_t) * verified->_field_room, alignof(uint32_t));
+            core::free(verified->_allocator, verified->_callees, sizeof(callee_t) * verified->_function_room, alignof(callee_t));
+            core::free(verified->_allocator, verified->_array_headers, sizeof(array_header_t *) * verified->_array_room, alignof(array_header_t *));
+            core::free(verified->_allocator, verified->_arrays, static_cast<size_t>(verified->_array_bytes), alignof(array_header_t));
+            core::free(verified->_allocator, verified->_map_words, sizeof(uint64_t) * verified->_map_room, alignof(uint64_t));
+            core::free(verified->_allocator, verified->_maps, static_cast<size_t>(verified->_map_bytes), alignof(map_header_t));
+            for (uint32_t at = 0; at + 2 < verified->_grown_blocks.count; at += 3)
             {
-                core::free(verified->_allocator, verified->_plain, sizeof(bool) * verified->_record_count, alignof(bool));
-                core::free(verified->_allocator, verified->_counting, sizeof(counting_t) * verified->_record_count, alignof(counting_t));
-                core::free(verified->_allocator, verified->_payload_enumerations, sizeof(uint32_t) * verified->_record_count, alignof(uint32_t));
-                core::free(verified->_allocator, verified->_payload_cases, sizeof(uint32_t) * verified->_record_count, alignof(uint32_t));
-                core::free(verified->_allocator, verified->_fixed_shapes, sizeof(fixed_shape_t) * verified->_record_count, alignof(fixed_shape_t));
+                core::free(verified->_allocator, reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(verified->_grown_blocks.data[at])), static_cast<size_t>(verified->_grown_blocks.data[at + 1]),
+                           static_cast<size_t>(verified->_grown_blocks.data[at + 2]));
             }
-            if (verified->_constant_cells)
-            {
-                core::free(verified->_allocator, verified->_constant_cells, sizeof(uint64_t) * verified->_constant_count, alignof(uint64_t));
-                core::free(verified->_allocator, verified->_constant_places, sizeof(const uint8_t *) * verified->_constant_count, alignof(const uint8_t *));
-            }
-            if (verified->_layouts)
-            {
-                core::free(verified->_allocator, verified->_layouts, sizeof(layout_t) * verified->_record_count, alignof(layout_t));
-            }
-            if (verified->_offsets)
-            {
-                core::free(verified->_allocator, verified->_offsets, sizeof(uint32_t) * verified->_field_count, alignof(uint32_t));
-            }
-            if (verified->_callees)
-            {
-                core::free(verified->_allocator, verified->_callees, sizeof(callee_t) * verified->_function_count, alignof(callee_t));
-            }
-            if (verified->_array_headers)
-            {
-                core::free(verified->_allocator, verified->_array_headers, sizeof(array_header_t *) * verified->_array_count, alignof(array_header_t *));
-            }
-            if (verified->_arrays)
-            {
-                core::free(verified->_allocator, verified->_arrays, static_cast<size_t>(verified->_array_bytes), alignof(array_header_t));
-            }
-            if (verified->_map_words)
-            {
-                core::free(verified->_allocator, verified->_map_words, sizeof(uint64_t) * verified->_map_count, alignof(uint64_t));
-            }
-            if (verified->_maps)
-            {
-                core::free(verified->_allocator, verified->_maps, static_cast<size_t>(verified->_map_bytes), alignof(map_header_t));
-            }
+            core::destroy(&verified->_grown_blocks);
             destroy(&verified->_program);
             *verified = {};
+        }
+
+        // ---- the compile-time program's equality (plans/006-abstraction 04 R19) -------------------------------------
+
+        static bool _named_made(const verified_program_t *verified, _named_t *named)
+        {
+            bool kept = true;
+            for (uint32_t index = 0; index < verified->_string_count && kept; index++)
+            {
+                kept = core::insert(&named->strings, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(string(&verified->_program, index))), index + 1);
+            }
+            for (uint32_t index = 0; index < verified->_array_count && kept; index++)
+            {
+                kept = verified->_array_headers[index] == nullptr || core::insert(&named->arrays, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(verified->_array_headers[index])), index + 1);
+            }
+            for (uint32_t index = 0; index < verified->_map_count && kept; index++)
+            {
+                kept = verified->_map_words[index] == 0 || core::insert(&named->maps, verified->_map_words[index], index + 1);
+            }
+            return kept;
+        }
+
+        // Two runs of `count` values of `type` alike, each record's words named back first, in `scratch`.
+        static bool _values_alike(const verified_program_t *whole, const _named_t *whole_named, const uint8_t *one, const verified_program_t *grown, const _named_t *grown_named, const uint8_t *other, uint32_t type, uint64_t count,
+                                  core::array_t<uint8_t> *scratch)
+        {
+            uint64_t size = type < TYPE_COUNT ? scalar_layout(static_cast<type_t>(type)).size : whole->_layouts[type - RECORD_BASE].size;
+            if (count * size == 0)
+            {
+                return true;
+            }
+            if (!core::resize(scratch, static_cast<uint32_t>(2 * count * size)))
+            {
+                return false;
+            }
+            memcpy(scratch->data, one, static_cast<size_t>(count * size));
+            memcpy(scratch->data + count * size, other, static_cast<size_t>(count * size));
+            for (uint64_t at = 0; type >= RECORD_BASE && at < count; at++)
+            {
+                _translate_words(whole, type - RECORD_BASE, scratch->data + at * size, whole_named);
+                _translate_words(grown, type - RECORD_BASE, scratch->data + (count + at) * size, grown_named);
+            }
+            return memcmp(scratch->data, scratch->data + count * size, static_cast<size_t>(count * size)) == 0;
+        }
+
+        static bool _unlike(core::string_builder_t *message, const char *what, uint32_t index)
+        {
+            PYCO_SCRIPT_UNUSED(core::append(message, core::text("the grown program's ")) && core::append(message, core::text(what)) && core::append(message, core::text(" ")) && core::append_unsigned(message, index) &&
+                               core::append(message, core::text(" is not the program's verified from nothing")));
+            return false;
+        }
+
+        bool verified_alike(const verified_program_t *whole, const verified_program_t *grown, core::string_builder_t *message)
+        {
+            if (whole->_program.block != grown->_program.block || whole->_record_count != grown->_record_count || whole->_field_count != grown->_field_count || whole->_function_count != grown->_function_count ||
+                whole->_constant_count != grown->_constant_count || whole->_string_count != grown->_string_count || whole->_array_count != grown->_array_count || whole->_map_count != grown->_map_count)
+            {
+                return _unlike(message, "count of a table", 0);
+            }
+            for (uint32_t index = 0; index < whole->_record_count; index++)
+            {
+                const layout_t &one = whole->_layouts[index];
+                const layout_t &other = grown->_layouts[index];
+                const fixed_shape_t &shape = whole->_fixed_shapes[index];
+                const fixed_shape_t &grown_shape = grown->_fixed_shapes[index];
+                if (one.size != other.size || one.alignment != other.alignment || one.depth != other.depth || whole->_plain[index] != grown->_plain[index] || whole->_counting[index] != grown->_counting[index] ||
+                    whole->_payload_enumerations[index] != grown->_payload_enumerations[index] || whole->_payload_cases[index] != grown->_payload_cases[index] || shape.length != grown_shape.length ||
+                    shape.element != grown_shape.element || shape.stride != grown_shape.stride)
+                {
+                    return _unlike(message, "record", index);
+                }
+            }
+            for (uint32_t index = 0; index < whole->_field_count; index++)
+            {
+                if (whole->_offsets[index] != grown->_offsets[index])
+                {
+                    return _unlike(message, "field", index);
+                }
+            }
+            for (uint32_t index = 0; index < whole->_function_count; index++)
+            {
+                const callee_t &one = whole->_callees[index];
+                const callee_t &other = grown->_callees[index];
+                if (one.code != other.code || one.constants != other.constants || one.frame_size != other.frame_size || one.memory_size != other.memory_size || one.parameter_count != other.parameter_count ||
+                    one.counted_count != other.counted_count || one.counted_slots != other.counted_slots || one.counted_place != other.counted_place || one.counted_bytes != other.counted_bytes)
+                {
+                    return _unlike(message, "function", index);
+                }
+            }
+            const allocator_t *allocator = whole->_allocator;
+            _named_t whole_named = {.strings = {.allocator = allocator, .seed = 0}, .arrays = {.allocator = allocator, .seed = 0}, .maps = {.allocator = allocator, .seed = 0}};
+            _named_t grown_named = {.strings = {.allocator = allocator, .seed = 0}, .arrays = {.allocator = allocator, .seed = 0}, .maps = {.allocator = allocator, .seed = 0}};
+            core::array_t<uint8_t> scratch = {.allocator = allocator};
+            bool alike = _named_made(whole, &whole_named) && _named_made(grown, &grown_named);
+            for (uint32_t index = 0; index < whole->_array_count && alike; index++)
+            {
+                const array_header_t *one = whole->_array_headers[index];
+                const array_header_t *other = grown->_array_headers[index];
+                alike = (one == nullptr) == (other == nullptr);
+                alike = alike && (one == nullptr || (one->count == other->count && one->length == other->length && one->capacity == other->capacity && one->element == other->element && one->owner == other->owner &&
+                                                     _values_alike(whole, &whole_named, one->elements, grown, &grown_named, other->elements, one->element, one->length, &scratch)));
+                alike = alike || _unlike(message, "array", index);
+            }
+            for (uint32_t index = 0; index < whole->_map_count && alike; index++)
+            {
+                // Its header, then each entry's stored hash, key and value, then its index, where the key order placed
+                // each entry: the grown program's strings ordered by hash, length and bytes, the ranks' order (D).
+                const map_header_t *one = reinterpret_cast<const map_header_t *>(static_cast<uintptr_t>(whole->_map_words[index]));
+                const map_header_t *other = reinterpret_cast<const map_header_t *>(static_cast<uintptr_t>(grown->_map_words[index]));
+                alike = (one == nullptr) == (other == nullptr);
+                alike = alike && (one == nullptr || memcmp(one, other, sizeof(map_header_t)) == 0);
+                for (uint32_t entry = 0; one != nullptr && entry < one->length && alike; entry++)
+                {
+                    const uint8_t *first = reinterpret_cast<const uint8_t *>(one + 1) + uint64_t{entry} * one->entry_bytes;
+                    const uint8_t *second = reinterpret_cast<const uint8_t *>(other + 1) + uint64_t{entry} * one->entry_bytes;
+                    alike = memcmp(first, second, MAP_KEY_OFFSET) == 0 && _values_alike(whole, &whole_named, first + MAP_KEY_OFFSET, grown, &grown_named, second + MAP_KEY_OFFSET, one->key, 1, &scratch) &&
+                            _values_alike(whole, &whole_named, first + one->value_offset, grown, &grown_named, second + one->value_offset, one->value, 1, &scratch);
+                }
+                uint64_t index_at = one != nullptr ? uint64_t{one->capacity} * one->entry_bytes : 0;
+                alike = alike && (one == nullptr || memcmp(reinterpret_cast<const uint8_t *>(one + 1) + index_at, reinterpret_cast<const uint8_t *>(other + 1) + index_at, sizeof(uint64_t) << one->index_bits) == 0);
+                alike = alike || _unlike(message, "map", index);
+            }
+            for (uint32_t index = 0; index < whole->_constant_count && alike; index++)
+            {
+                // Its cell, named back, and its place: none, its own cell, or the same bytes of the block.
+                uint32_t held = whole->_constant_entries[5 * index];
+                bool cell = whole->_constant_places[index] == reinterpret_cast<const uint8_t *>(whole->_constant_cells + index);
+                bool grown_cell = grown->_constant_places[index] == reinterpret_cast<const uint8_t *>(grown->_constant_cells + index);
+                alike = cell == grown_cell && (cell || whole->_constant_places[index] == grown->_constant_places[index]) &&
+                        _values_alike(whole, &whole_named, reinterpret_cast<const uint8_t *>(whole->_constant_cells + index), grown, &grown_named, reinterpret_cast<const uint8_t *>(grown->_constant_cells + index),
+                                      cell ? RECORD_BASE + held : static_cast<uint32_t>(type_t::uint64), 1, &scratch);
+                alike = alike || _unlike(message, "struct constant", index);
+            }
+            core::destroy(&whole_named.strings);
+            core::destroy(&whole_named.arrays);
+            core::destroy(&whole_named.maps);
+            core::destroy(&grown_named.strings);
+            core::destroy(&grown_named.arrays);
+            core::destroy(&grown_named.maps);
+            core::destroy(&scratch);
+            return alike;
         }
     } // namespace bytecode
 } // namespace pyco_script

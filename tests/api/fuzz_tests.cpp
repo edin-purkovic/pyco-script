@@ -332,6 +332,10 @@ void api_operations_fuzzed(test::context_t *context)
             {
                 compilers[slot] = create_compiler({.allocator = context->allocator});
                 sound = compilers[slot] != nullptr;
+                if (sound)
+                {
+                    api::grow_tested(compilers[slot], {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0}); // the compile-time program's equality (006/04 R19)
+                }
                 if (!sound)
                 {
                     printf("the API fuzz, seed %llu, iteration %u: create_compiler gave none\n", static_cast<unsigned long long>(seed), iteration);

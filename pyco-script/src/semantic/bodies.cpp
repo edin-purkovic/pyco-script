@@ -2250,7 +2250,18 @@ namespace pyco_script
         // `if` and an endless `while` that end, and a block that does; nothing else does (04, 05 R4). A `match`, M4's,
         // may end it, and a statement the parser could not read may have, so neither makes the code after it a
         // mistake: what can't be judged claims nothing (V3).
+        static bool _statement_form(_checker_t *checker, const _context_t &context, uint32_t node);
+
         static bool _statement(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            _at_t at = checker->at; // where a need met inside stands (006/04 R15)
+            checker->at = {.file = context.file, .node = node, .level = _node(context, node).level};
+            bool kept = _statement_form(checker, context, node);
+            checker->at = at;
+            return kept;
+        }
+
+        static bool _statement_form(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             switch (_kind(context, node))
             {
@@ -2347,23 +2358,93 @@ namespace pyco_script
 
         // A function's body: its parameters in its own scope, visible everywhere in it (02), then its block, every use
         // in it the function's.
-        static void _check_body(_checker_t *checker, symbol_t function)
+        // The body state at `depth` (006/01 R8, 006/04 R14), made once and reused, emptied for a body of `function`
+        // inside `parent` (null for a function's own body) at the cost of what it last held, not of its capacity, so
+        // one large body costs the bodies after it nothing (003-05-2's AL2 sweep); null when it could not be made.
+        _body_t *_body_at(_checker_t *checker, uint32_t depth, symbol_t function, _body_t *parent)
         {
-            const symbol_row_t row = _row(checker, function);
-            // A body's maps are emptied at the cost of what the last one held, not of their capacity, so one large body
-            // costs the bodies after it nothing (003-05-2's AL2 sweep).
-            _body_t *body = &checker->body;
-            checker->current = body;
+            if (depth > 0 && depth - 1 == checker->bodies.count)
+            {
+                _body_t *made = static_cast<_body_t *>(core::allocate(checker->allocator, sizeof(_body_t), alignof(_body_t)));
+                uint64_t seed = checker->body.names.seed;
+                const allocator_t *allocator = checker->allocator;
+                if (made == nullptr)
+                {
+                    _refused(checker);
+                    return nullptr;
+                }
+                *made = {.function = {0},
+                         .depth = depth,
+                         .parent = nullptr,
+                         .names = {.allocator = allocator, .seed = seed},
+                         .declared = {.allocator = allocator},
+                         .blocks = {.allocator = allocator},
+                         .loops = {.allocator = allocator},
+                         .fixed_walks = {.allocator = allocator},
+                         .loop_holds = {.allocator = allocator},
+                         .loop_steps = {.allocator = allocator},
+                         .path_checked = 0,
+                         .defers = 0,
+                         .undefined = {.allocator = allocator, .seed = seed},
+                         .dead = false,
+                         .writing_target = false,
+                         .map_insert = false,
+                         .indexed = {.allocator = allocator, .seed = seed},
+                         .declarations = {.allocator = allocator, .seed = seed},
+                         .captures = {.allocator = allocator}};
+                if (!core::push(&checker->bodies, made))
+                {
+                    core::free(checker->allocator, made, sizeof(_body_t), alignof(_body_t));
+                    _refused(checker);
+                    return nullptr;
+                }
+            }
+            _body_t *body = depth == 0 ? &checker->body : checker->bodies.data[depth - 1];
             core::reset(&body->names);
             core::clear(&body->declared);
             core::clear(&body->blocks);
             core::clear(&body->loops);
+            core::clear(&body->fixed_walks);
+            core::clear(&body->loop_holds);
+            core::clear(&body->loop_steps);
             core::reset(&body->undefined);
             core::reset(&body->indexed);
             core::reset(&body->declarations);
+            core::clear(&body->captures);
             body->defers = 0;
             body->dead = false;
+            body->writing_target = false;
+            body->writing_use = false;
+            body->map_insert = false;
+            body->span_argument = 0;
+            body->path_checked = 0;
             body->function = function;
+            body->parent = parent;
+            return body;
+        }
+
+        // A function's body. A check opened while another's waits on a constant (006/04 R14: a body node visited by
+        // the constants' walk) takes the state past the waiting one's innermost, and the checker's state a body's check
+        // sets is kept and given back, so the waiting check goes on as it was.
+        // A body's check that reported an error since `errors`, noted for the runs (R1): a closure holding the function
+        // is in error.
+        static void _body_errors_noted(_checker_t *checker, symbol_t function, uint32_t errors)
+        {
+            if (diagnostics::errors_reported(checker->diagnostics) > errors && !core::insert(&checker->bodies_in_error, function._value, true))
+            {
+                _refused(checker);
+            }
+        }
+
+        static void _check_body(_checker_t *checker, symbol_t function)
+        {
+            const symbol_row_t row = _row(checker, function);
+            _body_t *outer = checker->current;
+            _body_t *body = _body_at(checker, checker->body_checks == 0 ? 0 : outer->depth + 1, function, nullptr);
+            if (body == nullptr)
+            {
+                return;
+            }
             _context_t context = _context(checker, row.file);
             context.body = body;
             uint32_t count = syntax::child_count(context.tree, row.node);
@@ -2382,81 +2463,48 @@ namespace pyco_script
                     _refused(checker);
                 }
             }
+            symbol_t owner = checker->owner;
+            uint32_t binding_test = checker->binding_test;
+            bool span_parameter = checker->span_parameter;
+            bool key_result_open = checker->key_result_open;
+            checker->current = body;
             checker->owner = function;
+            checker->binding_test = 0;
+            checker->span_parameter = false;
+            checker->key_result_open = false;
+            checker->body_checks++;
+            uint32_t errors = diagnostics::errors_reported(checker->diagnostics);
             if (_block(checker, context, block) && !checker->refused)
             {
                 _falls_off(checker, context, function, block);
             }
-            checker->owner = {0};
+            _body_errors_noted(checker, function, errors);
+            checker->body_checks--;
+            checker->current = outer;
+            checker->owner = owner;
+            checker->binding_test = binding_test;
+            checker->span_parameter = span_parameter;
+            checker->key_result_open = key_result_open;
         }
 
         void _check_inline_body(_checker_t *checker, const _context_t &context, symbol_t function, core::view_t<const symbol_t> parameters)
         {
             _body_t *outer = checker->current;
-            uint32_t depth = 0;
-            for (const _body_t *around = outer; around->parent != nullptr; around = around->parent)
+            // In a module constant's expression no body is open (AQ480): its body is a top one of its own, with no
+            // enclosing names to shadow or capture, past any body waiting on the constant (R14).
+            bool top = context.body == nullptr;
+            _body_t *body = _body_at(checker, top && checker->body_checks == 0 ? 0 : outer->depth + 1, function, top ? nullptr : outer);
+            if (body == nullptr)
             {
-                depth++;
+                return;
             }
-            // Each depth's body is made once and reused, as the function's own is.
-            if (depth == checker->inline_bodies.count)
-            {
-                _body_t *made = static_cast<_body_t *>(core::allocate(checker->allocator, sizeof(_body_t), alignof(_body_t)));
-                uint64_t seed = checker->body.names.seed;
-                const allocator_t *allocator = checker->allocator;
-                if (made == nullptr)
-                {
-                    _refused(checker);
-                    return;
-                }
-                *made = {.function = {0},
-                         .parent = nullptr,
-                         .names = {.allocator = allocator, .seed = seed},
-                         .declared = {.allocator = allocator},
-                         .blocks = {.allocator = allocator},
-                         .loops = {.allocator = allocator},
-                         .fixed_walks = {.allocator = allocator},
-                         .loop_holds = {.allocator = allocator},
-                         .loop_steps = {.allocator = allocator},
-                         .path_checked = 0,
-                         .defers = 0,
-                         .undefined = {.allocator = allocator, .seed = seed},
-                         .dead = false,
-                         .writing_target = false,
-                         .map_insert = false,
-                         .indexed = {.allocator = allocator, .seed = seed},
-                         .declarations = {.allocator = allocator, .seed = seed},
-                         .captures = {.allocator = allocator}};
-                if (!core::push(&checker->inline_bodies, made))
-                {
-                    core::free(checker->allocator, made, sizeof(_body_t), alignof(_body_t));
-                    _refused(checker);
-                    return;
-                }
-            }
-            _body_t *body = checker->inline_bodies.data[depth];
-            core::reset(&body->names);
-            core::clear(&body->declared);
-            core::clear(&body->blocks);
-            core::clear(&body->loops);
-            core::reset(&body->undefined);
-            core::reset(&body->indexed);
-            core::reset(&body->declarations);
-            core::clear(&body->captures);
-            body->defers = 0;
-            body->dead = false;
-            body->writing_target = false;
-            body->map_insert = false;
-            body->path_checked = 0;
-            body->function = function;
-            body->parent = outer;
             for (uint32_t index = 0; index < parameters.count; index++)
             {
                 symbol_t parameter = parameters.data[index];
                 // A parameter named as an enclosing body's variable shadows it (D12, 02; plans/006-abstraction 01 R7):
                 // E0201, found by the enclosing bodies' names alone, so no capture is made of what it names.
                 const symbol_row_t &declared = _row(checker, parameter);
-                for (const _body_t *enclosing = outer; enclosing != nullptr; enclosing = enclosing->parent)
+                for (const _body_t *enclosing = top ? nullptr : outer; enclosing != nullptr; enclosing = enclosing->parent)
                 {
                     const symbol_t *visible = core::find(&enclosing->names, declared.name);
                     if (visible != nullptr)
@@ -2479,13 +2527,16 @@ namespace pyco_script
             uint32_t block = syntax::child(context.tree, row.node, count - 1);
             _context_t inner = context;
             inner.body = body;
+            inner.requires_constant = false; // a function's body, even one a constant's expression holds (AQ480)
             symbol_t owner = checker->owner;
             checker->current = body;
             checker->owner = function;
+            uint32_t errors = diagnostics::errors_reported(checker->diagnostics);
             if (_kind(inner, block) == syntax::node_kind_t::block && _block(checker, inner, block) && !checker->refused)
             {
                 _falls_off(checker, inner, function, block);
             }
+            _body_errors_noted(checker, function, errors);
             checker->current = outer;
             checker->owner = owner;
             // Its captures, the model's from here, in the order of their first use (R6).
@@ -2519,6 +2570,138 @@ namespace pyco_script
             return first;
         }
 
+        // A table's arrays and maps given back, one never moved to the model.
+        static void _destroy_table(file_model_t *table)
+        {
+            core::destroy(&table->symbols);
+            core::destroy(&table->types);
+            core::destroy(&table->values);
+            core::destroy(&table->resolutions);
+            core::destroy(&table->prefixes);
+            core::destroy(&table->wraps);
+            core::destroy(&table->conversions);
+        }
+
+        // An instance's table at its place, its index in the queue (03 R3), boxed while the check runs: an instance is
+        // checked when the walk first needs it (006/04 R14) or in queue order at phase 13, so one may be checked inside
+        // another's check, and a table a context holds must never move. The boxes' table grows geometrically, one an
+        // instance (AQ487: an exact resize at each copied it whole, quadratic where the allocator moves the block).
+        // Null when it could not be kept.
+        static file_model_t *_instance_table_at(_checker_t *checker, uint32_t index, const file_model_t &table)
+        {
+            uint32_t count = checker->instance_boxes.count;
+            if (count <= index && (!core::reserve_grown(&checker->instance_boxes, uint64_t{index} + 1) || !core::resize(&checker->instance_boxes, index + 1)))
+            {
+                return nullptr;
+            }
+            for (uint32_t place = count; place < index; place++)
+            {
+                checker->instance_boxes.data[place] = nullptr;
+            }
+            file_model_t *box = static_cast<file_model_t *>(core::allocate(checker->allocator, sizeof(file_model_t), alignof(file_model_t)));
+            if (box == nullptr)
+            {
+                return nullptr;
+            }
+            *box = table;
+            checker->instance_boxes.data[index] = box;
+            return box;
+        }
+
+        bool _instance_tables_lent(_checker_t *checker)
+        {
+            model_t *model = checker->model;
+            uint32_t count = checker->instance_boxes.count;
+            if (!core::resize(&model->instance_tables, count))
+            {
+                return false;
+            }
+            for (uint32_t index = 0; index < count; index++)
+            {
+                file_model_t *box = checker->instance_boxes.data[index];
+                model->instance_tables.data[index] = box != nullptr ? *box : file_model_t{.first_node = 0, .file = 0};
+            }
+            return true;
+        }
+
+        void _instance_tables_taken_back(_checker_t *checker)
+        {
+            checker->model->instance_tables.count = 0; // shallow: the boxes own their arrays
+        }
+
+        void _instance_tables_moved(_checker_t *checker)
+        {
+            model_t *model = checker->model;
+            uint32_t count = checker->instance_boxes.count;
+            bool kept = core::resize(&model->instance_tables, count);
+            for (uint32_t index = 0; index < count; index++)
+            {
+                file_model_t *box = checker->instance_boxes.data[index];
+                if (kept)
+                {
+                    model->instance_tables.data[index] = box != nullptr ? *box : file_model_t{.first_node = 0, .file = 0};
+                }
+                else if (box != nullptr)
+                {
+                    _destroy_table(box);
+                }
+                if (box != nullptr)
+                {
+                    core::free(checker->allocator, box, sizeof(file_model_t), alignof(file_model_t));
+                }
+            }
+            core::destroy(&checker->instance_boxes);
+            if (!kept)
+            {
+                _refused(checker);
+            }
+        }
+
+        bool _instance_state_kept(_checker_t *checker, _instance_state_t *kept)
+        {
+            kept->binding = checker->binding;
+            kept->depth = checker->instance_depth;
+            kept->origin = checker->instance_origin;
+            kept->index = checker->instance_index;
+            kept->limited = checker->instance_limited;
+            kept->table = checker->instance_table;
+            kept->reported = checker->reported;
+            for (uint32_t place = 0; place < checker->bound.count; place++)
+            {
+                if (!core::push(&kept->bound, checker->bound.data[place]))
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        void _instance_state_given_back(_checker_t *checker, _instance_state_t *kept)
+        {
+            checker->binding = kept->binding;
+            checker->instance_depth = kept->depth;
+            checker->instance_origin = kept->origin;
+            checker->instance_index = kept->index;
+            checker->instance_limited = kept->limited;
+            checker->instance_table = kept->table;
+            checker->reported = kept->reported;
+            core::clear(&checker->bound);
+            for (uint32_t place = 0; place < kept->bound.count; place++)
+            {
+                PYCO_SCRIPT_UNUSED(core::push(&checker->bound, kept->bound.data[place])); // within the capacity it had
+            }
+            core::destroy(&kept->bound);
+        }
+
+        // A body phase 13 checks, an open check at level 0, so a walk a need in it opens starts past where it stands
+        // (006/04 R15).
+        static void _check_top_body(_checker_t *checker, symbol_t function)
+        {
+            checker->checks_open++;
+            _check_body(checker, function);
+            checker->checks_open--;
+        }
+
         // An instance's check (14, plans/006-abstraction 03 R3): its table, the generic's definition's nodes alone;
         // its generic's parameters bound to its arguments; its signature made again, its parameters' rows its own; its
         // body checked by the same routine. A report made meanwhile is not shown: it ends the compile `faulted`
@@ -2535,7 +2718,7 @@ namespace pyco_script
                 // A generic type's instance (03 R8): its rows are made with it, and it has no body; its table, empty,
                 // keeps every function instance's at its place.
                 file_model_t none = {.first_node = 0, .file = generic.file};
-                if (!core::push(&model->instance_tables, none))
+                if (_instance_table_at(checker, index, none) == nullptr)
                 {
                     _refused(checker);
                 }
@@ -2571,13 +2754,22 @@ namespace pyco_script
                                  .asked = instance.asked,
                                  .name_first = name_first,
                                  .name_length = model->instance_names.count - name_first};
-            PYCO_SCRIPT_ASSERT(model->instance_tables.count == index, "an instance's table at its place");
-            if (!core::push(&model->instance_tables, made))
+            file_model_t *table = _instance_table_at(checker, index, made);
+            if (table == nullptr)
             {
+                _destroy_table(&made);
                 _refused(checker);
                 return;
             }
-            file_model_t *table = &core::at(&model->instance_tables, index);
+            // The instance state of a check this one's need interrupted (006/04 R14: an instance is a node of the
+            // walk, checked at its visit), kept and given back as it was.
+            _instance_state_t outer = {.bound = {.allocator = checker->allocator}};
+            if (!_instance_state_kept(checker, &outer))
+            {
+                core::destroy(&outer.bound);
+                _refused(checker);
+                return;
+            }
             core::clear(&checker->bound);
             bool kept = core::resize(&table->symbols, nodes) && core::resize(&table->types, nodes) && core::resize(&table->values, nodes) && core::resize(&table->resolutions, nodes);
             for (uint32_t argument = 0; argument < generic.field_count && kept; argument++)
@@ -2586,6 +2778,7 @@ namespace pyco_script
             }
             if (!kept)
             {
+                _instance_state_given_back(checker, &outer);
                 _refused(checker);
                 return;
             }
@@ -2604,7 +2797,7 @@ namespace pyco_script
             _signature(checker, instance.function, &parameters, &types, &modes);
             if (!checker->refused && _has_body(checker, instance.function))
             {
-                _check_body(checker, instance.function);
+                _check_top_body(checker, instance.function);
             }
             if (index == 0 && checker->options->plant_instance_report)
             {
@@ -2624,12 +2817,37 @@ namespace pyco_script
                 _refused(checker);
             }
             checker->diagnostics = checker->reported;
-            checker->reported = nullptr;
             diagnostics::destroy(&reports);
-            checker->instance_table = nullptr;
-            checker->instance_depth = 0;
-            checker->instance_origin = {};
-            checker->binding = {0};
+            _instance_state_given_back(checker, &outer);
+        }
+
+        // Whether phase 13 is still to check a function's body: one the constants' walk reached is checked at its
+        // visit (006/04 R14); one checked here is marked so, so a walk at a later need never checks it again.
+        static bool _body_owed(_checker_t *checker, symbol_t function)
+        {
+            _declared_t &declared = core::at(&checker->body_declared, function._value);
+            if (declared.state != _resolution_state_t::unresolved)
+            {
+                return false;
+            }
+            declared.state = _resolution_state_t::resolved;
+            declared.checked = true;
+            return true;
+        }
+
+        void _check_body_node(_checker_t *checker, symbol_t function)
+        {
+            const symbol_row_t &row = _row(checker, function);
+            if (row.flags & SYMBOL_INSTANCE)
+            {
+                // An instance, a node of its own (R14): its signature and body checked as phase 13's queue would.
+                _check_instance(checker, row.first_field - checker->model->files.count);
+                return;
+            }
+            if (_has_body(checker, function))
+            {
+                _check_body(checker, function);
+            }
         }
 
         void _check_bodies(_checker_t *checker)
@@ -2654,9 +2872,9 @@ namespace pyco_script
                     {
                         _constraints_agree(checker, function); // 14, plans/006-abstraction 03 R6
                     }
-                    if (function._value != 0 && _has_body(checker, function))
+                    if (function._value != 0 && _has_body(checker, function) && _body_owed(checker, function))
                     {
-                        _check_body(checker, function);
+                        _check_top_body(checker, function);
                     }
                 }
             }
@@ -2664,16 +2882,19 @@ namespace pyco_script
             for (uint32_t index = 0; index < checker->misplaced.count && !checker->refused; index++)
             {
                 symbol_t function = core::at(&checker->misplaced, index);
-                if (_has_body(checker, function))
+                if (_has_body(checker, function) && _body_owed(checker, function))
                 {
-                    _check_body(checker, function);
+                    _check_top_body(checker, function);
                 }
             }
             // The instances (plans/006-abstraction 03 R3), in the order they were first asked for, each of which may
             // ask for more: checked from this queue, so each body starts at a top-level body's depth (AQ427).
             for (uint32_t index = 0; index < checker->instances.count && !checker->refused; index++)
             {
-                _check_instance(checker, index);
+                if (_body_owed(checker, checker->instances.data[index].function))
+                {
+                    _check_instance(checker, index); // one the walk reached is checked already (R14)
+                }
             }
         }
     } // namespace semantic

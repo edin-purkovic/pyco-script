@@ -844,6 +844,185 @@ namespace pyco_script
             }
         }
 
+        // A type instance's completion's states (AQ472), by its place in `instances`.
+        constexpr uint8_t _PENDING = 0;
+        constexpr uint8_t _TYPING = 1; // its fields being typed, in its scope
+        constexpr uint8_t _TYPED = 2;  // its fields typed: its defaults and layout once what they asked for is complete
+        constexpr uint8_t _COMPLETE = 3;
+        constexpr uint8_t _WAITING = 4; // typed, what its fields reach pushed above it once (AQ475), made next it is met
+        // Its defaults and layout being made, at its drain's top: complete to every reader, its own layout's first
+        // (`_instance_layout` keeps its own state for a record that holds itself).
+        constexpr uint8_t _FINISHING = 5;
+
+        // A new instance's completion pushed, its state pending.
+        static bool _completion_owed(_checker_t *checker, uint32_t place)
+        {
+            // The states grown geometrically, one an instance (AQ487: an exact resize at each copied the table each
+            // time, quadratic where the allocator moves the block, as sanitize's does).
+            uint32_t count = checker->instance_completed.count;
+            if ((count <= place && (!core::reserve_grown(&checker->instance_completed, uint64_t{place} + 1) || !core::resize(&checker->instance_completed, place + 1))) ||
+                !core::push(&checker->instance_completions, place))
+            {
+                _refused(checker);
+                return false;
+            }
+            for (uint32_t at = count; at <= place; at++)
+            {
+                checker->instance_completed.data[at] = at == place ? _PENDING : _COMPLETE;
+            }
+            return true;
+        }
+
+        // Its fields' types, from the definition with the parameters bound, as an instance's check is (R3): each an
+        // instance it asks for pushed above it, not made here.
+        static void _type_instance_fields(_checker_t *checker, uint32_t place)
+        {
+            symbol_t made = checker->instances.data[place].function;
+            _instance_scope_t scope = {};
+            if (!_enter_type_instance(checker, place, &scope))
+            {
+                return;
+            }
+            // Its own fields alone, a struct's after it, an enum's cases' payloads' from their first: an instance
+            // made after it, deferred to the drain (AQ472), has its fields after these, typed in its own scope, never
+            // in this one (AQ475: the range ran to the table's end, and typed a later instance's field at a parameter
+            // this scope does not bind, as resolved).
+            const symbol_row_t row = _row(checker, made);
+            bool enumeration = row.kind == symbol_kind_t::enumeration;
+            uint32_t groups = enumeration ? row.field_count : 1;
+            for (uint32_t group = 0; group < groups && !checker->refused; group++)
+            {
+                const symbol_row_t holder = enumeration ? _row(checker, {made._value + 1 + group}) : row;
+                uint32_t first = enumeration ? holder.first_field : made._value + 1;
+                for (uint32_t field = first; field < first + holder.field_count && !checker->refused; field++)
+                {
+                    if (_row(checker, {field}).kind == symbol_kind_t::field && _row(checker, {field}).target._value != 0)
+                    {
+                        PYCO_SCRIPT_UNUSED(_field_type_walked(checker, {field}));
+                    }
+                }
+            }
+            _leave_type_instance(checker, &scope);
+        }
+
+        // The instances `made`'s fields reach by value, through structs, payloads, optionals and fixed arrays (never an
+        // array's or a map's element, a word in it), not yet complete, each pushed above it on the drain's stack
+        // (AQ475): an instance asked for as a type argument is made before the instance that takes it, and so stands
+        // below it, where its defaults and layout, which `made`'s read, would wait. One whose fields are being typed
+        // is the cycle's (AQ473), passed. Whether any was pushed; false when refused, too.
+        static bool _reached_pushed(_checker_t *checker, symbol_t made)
+        {
+            const type_table_t *types = &checker->model->types;
+            core::array_t<uint32_t> pending = {.allocator = checker->allocator};
+            core::hash_map_t<uint32_t, bool> met = {.allocator = checker->allocator, .seed = checker->options->map_seed};
+            uint32_t floor = checker->instance_completions.count;
+            const symbol_row_t &row = _row(checker, made);
+            bool kept = core::push(&pending, (row.kind == symbol_kind_t::enumeration ? _enumeration_type(checker, made) : row.type)._value);
+            while (kept && pending.count > 0)
+            {
+                type_t at = {pending.data[--pending.count]};
+                if (at._value < BUILT_IN_TYPE_COUNT || at._value >= types->rows.count || core::find(&met, at._value) != nullptr)
+                {
+                    continue;
+                }
+                kept = core::insert(&met, at._value, true);
+                const type_row_t &type_row = core::at(&types->rows, at._value);
+                const uint32_t *operands = types->operands.data + type_row.first;
+                if (type_row.kind == type_kind_t::structure || type_row.kind == type_kind_t::enumeration)
+                {
+                    symbol_t definition = {operands[0]};
+                    // Its place in `instances`, the map's value less 1.
+                    const uint32_t *found = core::find(&checker->instance_places, definition._value);
+                    uint32_t place = found != nullptr ? *found - 1 : UINT32_MAX;
+                    uint8_t state = place < checker->instance_completed.count ? checker->instance_completed.data[place] : _COMPLETE;
+                    state = state == _FINISHING ? _COMPLETE : state;
+                    if (definition._value != made._value && (state == _PENDING || state == _TYPED))
+                    {
+                        kept = core::push(&checker->instance_completions, place);
+                        continue; // what it reaches, its own drain's
+                    }
+                    if ((state == _TYPING || state == _WAITING) && definition._value != made._value)
+                    {
+                        continue; // the cycle's (AQ473), or one by value, containment's
+                    }
+                    const symbol_row_t &defined = _row(checker, definition);
+                    for (uint32_t member = 0; member < defined.field_count && kept; member++)
+                    {
+                        const symbol_row_t &named = _row(checker, {definition._value + 1 + member});
+                        kept = type_row.kind == type_kind_t::enumeration || core::push(&pending, named.type._value);
+                        for (uint32_t field = 0; type_row.kind == type_kind_t::enumeration && field < named.field_count && kept; field++)
+                        {
+                            kept = core::push(&pending, _row(checker, {named.first_field + field}).type._value);
+                        }
+                    }
+                }
+                else if (type_row.kind == type_kind_t::optional || type_row.kind == type_kind_t::fixed || type_row.kind == type_kind_t::result || type_row.kind == type_kind_t::results)
+                {
+                    // By value: an optional's value, a fixed array's element (then its count), a result's.
+                    for (uint32_t operand = 0; operand < (type_row.kind == type_kind_t::fixed ? 1 : type_row.count) && kept; operand++)
+                    {
+                        kept = core::push(&pending, operands[operand]);
+                    }
+                }
+                else if (type_row.kind == type_kind_t::distinct)
+                {
+                    kept = core::push(&pending, operands[1]);
+                }
+            }
+            core::destroy(&pending);
+            core::destroy(&met);
+            if (!kept)
+            {
+                _refused(checker);
+            }
+            return checker->instance_completions.count > floor;
+        }
+
+        // The completions above `floor` made, in post-order, on this stack rather than the compiler's (AQ472, K3): the
+        // top's fields typed, which may push more above it; then, with what its fields reach by value complete (pushed
+        // above it first when one stands below, AQ475), its defaults, the definition's and its types', and its layout.
+        // A place met complete, pushed twice by a need, is passed.
+        static void _drain_completions(_checker_t *checker, uint32_t floor)
+        {
+            checker->instance_draining++;
+            while (checker->instance_completions.count > floor && !checker->refused)
+            {
+                uint32_t place = checker->instance_completions.data[checker->instance_completions.count - 1];
+                uint8_t &state = checker->instance_completed.data[place];
+                if (state == _COMPLETE || state == _FINISHING)
+                {
+                    checker->instance_completions.count--; // met again, its own making further down
+                }
+                else if (state == _PENDING)
+                {
+                    checker->instance_completed.data[place] = _TYPING;
+                    _type_instance_fields(checker, place);
+                    checker->instance_completed.data[place] = _TYPED;
+                }
+                else
+                {
+                    PYCO_SCRIPT_ASSERT(state == _TYPED || state == _WAITING, "an instance being typed is never the top of its own drain");
+                    symbol_t made = checker->instances.data[place].function;
+                    if (state == _TYPED)
+                    {
+                        // What its defaults and layout read, made first, once: met again, it is made whatever came back
+                        // (a cycle by value is containment's error).
+                        checker->instance_completed.data[place] = _WAITING;
+                        if (_reached_pushed(checker, made))
+                        {
+                            continue;
+                        }
+                    }
+                    checker->instance_completed.data[place] = _FINISHING;
+                    _instance_defaults(checker, made);
+                    _lay_out_instance(checker, made);
+                    checker->instance_completed.data[place] = _COMPLETE;
+                    checker->instance_completions.count--;
+                }
+            }
+            checker->instance_draining--;
+        }
+
         bool _type_instance(_checker_t *checker, source::range_t asked, symbol_t generic, core::view_t<const type_t> arguments, type_t *type)
         {
             *type = TYPE_ERROR;
@@ -908,28 +1087,113 @@ namespace pyco_script
                 _refused(checker);
                 return false;
             }
-            // Its types, its fields', from the definition with the parameters bound, as an instance's check is (R3);
-            // then its defaults, the definition's and its types'.
-            _instance_scope_t scope = {};
-            if (!_enter_type_instance(checker, checker->instances.count - 1, &scope))
+            uint32_t place = checker->instances.count - 1;
+            type_t made_type = own_row.kind == symbol_kind_t::enumeration ? _enumeration_type(checker, made) : _row(checker, made).type;
+            // Its completion owed (AQ472): made now when no drain is open, else by the open one, in post-order, so the
+            // instances its fields ask for are complete before its defaults and layout, and no chain of them nests.
+            if (!_completion_owed(checker, place))
             {
                 return false;
             }
-            type_t made_type = own_row.kind == symbol_kind_t::enumeration ? _enumeration_type(checker, made) : _row(checker, made).type;
-            uint32_t first = own_row.kind == symbol_kind_t::enumeration ? _row(checker, made).first_field : made._value + 1;
-            uint32_t end = checker->model->symbols.count;
-            for (uint32_t field = first; field < end && !checker->refused; field++)
+            if (checker->instance_draining == 0 || !checker->deferring_instances)
             {
-                if (_row(checker, {field}).kind == symbol_kind_t::field && _row(checker, {field}).target._value != 0)
-                {
-                    PYCO_SCRIPT_UNUSED(_field_type_walked(checker, {field}));
-                }
+                // Made now, its chain on the drain's stack: no drain open, or a reader outside an instance's field's
+                // type, which reads what it asked for at once (condition a).
+                _drain_completions(checker, checker->instance_completions.count - 1);
             }
-            _leave_type_instance(checker, &scope);
-            _instance_defaults(checker, made);
-            _lay_out_instance(checker, made);
             *type = made_type;
             return !same(made_type, TYPE_ERROR);
+        }
+
+        bool _instance_completed(_checker_t *checker, symbol_t instance)
+        {
+            // Its place in `instances`, the map's value less 1 (AQ475: read as the place itself, the next instance's
+            // state was read).
+            const uint32_t *found = core::find(&checker->instance_places, instance._value);
+            if (found == nullptr || *found - 1 >= checker->instance_completed.count)
+            {
+                return true; // no type instance of a generic, or one complete before any drain kept a state
+            }
+            uint32_t place = *found - 1;
+            uint8_t state = checker->instance_completed.data[place];
+            if (state == _COMPLETE || state == _FINISHING)
+            {
+                return true;
+            }
+            if (state == _TYPING || state == _WAITING)
+            {
+                return false; // its own fields being typed, or it waiting on what it reaches, further down: a cycle's
+            }
+            // A drain of its own from it (condition d): what its completion asks for is pushed above it and made first.
+            uint32_t floor = checker->instance_completions.count;
+            if (!core::push(&checker->instance_completions, place))
+            {
+                _refused(checker);
+                return false;
+            }
+            _drain_completions(checker, floor);
+            return checker->instance_completed.data[place] == _COMPLETE;
+        }
+
+        bool _instances_completed(_checker_t *checker, type_t type)
+        {
+            const type_table_t *types = &checker->model->types;
+            core::array_t<uint32_t> pending = {.allocator = checker->allocator};
+            core::hash_map_t<uint32_t, bool> met = {.allocator = checker->allocator, .seed = checker->options->map_seed};
+            bool completed = true;
+            bool kept = core::push(&pending, type._value);
+            while (kept && completed && pending.count > 0)
+            {
+                type_t at = {pending.data[--pending.count]};
+                if (at._value < BUILT_IN_TYPE_COUNT || at._value >= types->rows.count || core::find(&met, at._value) != nullptr)
+                {
+                    continue;
+                }
+                kept = core::insert(&met, at._value, true);
+                const type_row_t &row = core::at(&types->rows, at._value);
+                const uint32_t *operands = types->operands.data + row.first;
+                if (row.kind == type_kind_t::structure || row.kind == type_kind_t::enumeration)
+                {
+                    // An instance completed by need (condition a), then what its fields' and payloads' types reach.
+                    symbol_t definition = {operands[0]};
+                    completed = _instance_completed(checker, definition);
+                    const symbol_row_t &defined = _row(checker, definition);
+                    for (uint32_t member = 0; member < defined.field_count && completed && kept; member++)
+                    {
+                        const symbol_row_t &named = _row(checker, {definition._value + 1 + member});
+                        kept = core::push(&pending, named.type._value);
+                        for (uint32_t field = 0; row.kind == type_kind_t::enumeration && field < named.field_count && kept; field++)
+                        {
+                            kept = core::push(&pending, _row(checker, {named.first_field + field}).type._value);
+                        }
+                    }
+                }
+                else if (row.kind == type_kind_t::fixed || row.kind == type_kind_t::vector)
+                {
+                    // Its element or component alone: operand 1 is a count, never a type (AQ484: read as one, a count
+                    // that was some instance's type number answered "not complete", and a constraint passed quietly).
+                    kept = core::push(&pending, operands[0]);
+                }
+                else if (row.kind != type_kind_t::signature && row.kind != type_kind_t::interface && row.kind != type_kind_t::parameter && row.kind != type_kind_t::distinct)
+                {
+                    // An optional, a result, several results, an array, a map, a span: each operand a type.
+                    for (uint32_t operand = 0; operand < row.count && kept; operand++)
+                    {
+                        kept = core::push(&pending, operands[operand]);
+                    }
+                }
+                else if (row.kind == type_kind_t::distinct)
+                {
+                    kept = core::push(&pending, operands[1]);
+                }
+            }
+            core::destroy(&pending);
+            core::destroy(&met);
+            if (!kept)
+            {
+                _refused(checker);
+            }
+            return kept && completed;
         }
 
         symbol_t _instance_member(_checker_t *checker, type_t type, symbol_t member, source::range_t asked)
@@ -945,6 +1209,14 @@ namespace pyco_script
             {
                 return member;
             }
+            // Its instance is made from the generic method's signature, made by need as any (006/04 R17, AQ474): read
+            // in a field's type, the signatures' phase is still to come. One in the cycle being checked is given back
+            // as it is, its E0210 the report.
+            if (!_signature_needed(checker, member))
+            {
+                return member;
+            }
+            arguments = _instance_arguments(checker, record); // read again: the need may have moved the run
             // Copied: the instance's record moves the run they are in.
             core::array_t<type_t> held = {.allocator = checker->allocator};
             symbol_t instance = {0};

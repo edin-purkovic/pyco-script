@@ -327,3 +327,98 @@ void the_block_is_bounded(test::context_t *context)
     sizes[5] = 1ull << 31;
     PYCO_SCRIPT_CHECK(context, !bytecode::lay_out_block(sizes, &layout));
 }
+
+// A function of the compile-time program's into `builder`: no host's to call, returning `value` (R19).
+static bool _grown_function(bytecode::builder_t *builder, uint32_t value)
+{
+    uint32_t constant = 0;
+    return bytecode::begin_function(builder, core::text("made"), {.start = {1}, .end = {1}}, {}, {}, {INT32, 1}, 0, false) == bytecode::built_t::kept && bytecode::add_constant(builder, value, &constant) &&
+           bytecode::emit(builder, {.opcode = opcode_t::load_constant, .a = 0, .b = static_cast<uint8_t>(type_t::int32), .c = 0, .d = 0, .word = constant}, {}) == bytecode::built_t::kept &&
+           bytecode::emit(builder, {.opcode = opcode_t::return_values, .a = 0, .b = 1, .c = 0, .d = 0, .word = 0}, {}) == bytecode::built_t::kept && bytecode::end_function(builder, 1, 0) == bytecode::built_t::kept;
+}
+
+void the_block_with_room_is_the_compile_time_programs_alone(test::context_t *context)
+{
+    // plans/006-abstraction 04 R19: the compile-time program's block, laid out with room, is refused where a host's
+    // block is verified (`layout`), and verified only by the resumable verification; a growth writes into its room and
+    // changes no standing byte, `verify_more` holds what it adds and stays equal to a verification from nothing; past
+    // its room, `extend` refuses and the block is laid out anew.
+    bytecode::builder_t builder = bytecode::make_builder(context->allocator, false, nullptr, 0, 0, 0);
+    PYCO_SCRIPT_REQUIRE(context, _grown_function(&builder, 7) && _grown_function(&builder, 8));
+    bytecode::program_t laid = {};
+    bytecode::block_room_t room = {};
+    PYCO_SCRIPT_REQUIRE(context, bytecode::finish_room(&builder, &laid, &room) == bytecode::built_t::kept);
+    bytecode::rejection_t rejection = {};
+    PYCO_SCRIPT_CHECK(context, bytecode::verify(context->allocator, &laid, &rejection) == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::layout);
+    bytecode::verified_program_t verified = {};
+    bytecode::resumable_t *resumable = nullptr;
+    PYCO_SCRIPT_REQUIRE(context, bytecode::verify_resumable(context->allocator, &laid, &rejection, &verified, &resumable) == bytecode::verified_t::accepted);
+    uint32_t size = bytecode::program(&verified)->size;
+    core::array_t<uint8_t> before = {.allocator = context->allocator};
+    PYCO_SCRIPT_REQUIRE(context, core::resize(&before, size));
+    memcpy(before.data, bytecode::grown_block(&verified), size);
+    // Grown in place until a section's room runs out: each growth's standing bytes as they were, its verification
+    // equal to one from nothing.
+    uint32_t growths = 0;
+    bytecode::extended_t extended = bytecode::extended_t::kept;
+    while (extended == bytecode::extended_t::kept && growths < 64)
+    {
+        PYCO_SCRIPT_REQUIRE(context, _grown_function(&builder, 9 + growths));
+        extended = bytecode::extend(&builder, bytecode::grown_block(&verified), &room);
+        if (extended != bytecode::extended_t::kept)
+        {
+            break;
+        }
+        growths++;
+        PYCO_SCRIPT_CHECK(context, bytecode::verify_more(resumable, &verified, &rejection) == bytecode::verified_t::accepted && bytecode::function_count(bytecode::program(&verified)) == 2 + growths);
+        PYCO_SCRIPT_CHECK(context, memcmp(before.data, bytecode::grown_block(&verified), sizeof(uint32_t) * 3) == 0); // the header's magic, version, flags
+        bytecode::function_t first = bytecode::function(bytecode::program(&verified), 0);
+        PYCO_SCRIPT_CHECK(context, first.constants.count == 1 && first.constants.data[0] == 7);
+        bytecode::verified_program_t whole = {};
+        bytecode::resumable_t *again = nullptr;
+        bytecode::program_t view = {.allocator = context->allocator, .block = bytecode::grown_block(&verified), .size = size};
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        PYCO_SCRIPT_CHECK(context, bytecode::verify_resumable(context->allocator, &view, &rejection, &whole, &again) == bytecode::verified_t::accepted && bytecode::verified_alike(&whole, &verified, &message));
+        bytecode::destroy(again);
+        whole._program = {};
+        bytecode::destroy(&whole);
+        core::destroy(&message.bytes);
+    }
+    PYCO_SCRIPT_CHECK(context, extended == bytecode::extended_t::no_room && growths > 0);
+    // Anew, the room grown with the block.
+    bytecode::program_t anew = {};
+    bytecode::block_room_t grown = {};
+    PYCO_SCRIPT_CHECK(context, bytecode::finish_room(&builder, &anew, &grown) == bytecode::built_t::kept && anew.size > size);
+    bytecode::verified_program_t again_verified = {};
+    bytecode::resumable_t *again_resumable = nullptr;
+    PYCO_SCRIPT_CHECK(context, bytecode::verify_resumable(context->allocator, &anew, &rejection, &again_verified, &again_resumable) == bytecode::verified_t::accepted &&
+                                   bytecode::function_count(bytecode::program(&again_verified)) == builder.functions.count);
+    bytecode::destroy(again_resumable);
+    bytecode::destroy(&again_verified);
+    bytecode::destroy(&anew);
+    bytecode::destroy(resumable);
+    bytecode::destroy(&verified);
+    core::destroy(&before);
+    bytecode::destroy(&laid);
+    bytecode::destroy(&builder);
+    // A growth's function is held as the whole verification holds one (R3: a skipped check for an added function is
+    // put back by a row): its code broken after `extend` wrote it, `verify_more` rejects it, by the rule a whole
+    // verification gives.
+    bytecode::builder_t broken = bytecode::make_builder(context->allocator, false, nullptr, 0, 0, 0);
+    PYCO_SCRIPT_REQUIRE(context, _grown_function(&broken, 1));
+    bytecode::program_t first_laid = {};
+    bytecode::block_room_t first_room = {};
+    PYCO_SCRIPT_REQUIRE(context, bytecode::finish_room(&broken, &first_laid, &first_room) == bytecode::built_t::kept);
+    bytecode::verified_program_t held = {};
+    bytecode::resumable_t *held_resumable = nullptr;
+    PYCO_SCRIPT_REQUIRE(context, bytecode::verify_resumable(context->allocator, &first_laid, &rejection, &held, &held_resumable) == bytecode::verified_t::accepted);
+    PYCO_SCRIPT_REQUIRE(context, _grown_function(&broken, 2) && bytecode::extend(&broken, bytecode::grown_block(&held), &first_room) == bytecode::extended_t::kept);
+    bytecode::function_t added = bytecode::function(bytecode::program(&held), 1);
+    const_cast<uint32_t *>(added.code.data)[0] = 0xFFFFFFFFu; // no instruction's word
+    bytecode::rejection_t added_rejection = {};
+    PYCO_SCRIPT_CHECK(context, bytecode::verify_more(held_resumable, &held, &added_rejection) == bytecode::verified_t::rejected && added_rejection.function == 1);
+    bytecode::destroy(held_resumable);
+    bytecode::destroy(&held);
+    bytecode::destroy(&first_laid);
+    bytecode::destroy(&broken);
+}

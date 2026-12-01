@@ -78,15 +78,16 @@ void the_math_functions_take_their_shapes(test::context_t *context)
 
 void math_values_and_constant_calls_end_unsupported(test::context_t *context)
 {
-    // A `math` call in a constant expression (18, V15) ends the compilation `unsupported`; every function of 09's
-    // halves is built (09-4), and `math.sqrt` is a value since 006/01 (R18, its cases in function_value_tests.cpp).
+    // A `math` call in a field's default (18, V15, 04-2's place) ends the compilation `unsupported`, a module
+    // constant's running since 006/04-1 (compile_time_tests.cpp); every function of 09's halves is built (09-4), and
+    // `math.sqrt` is a value since 006/01 (R18, its cases in function_value_tests.cpp).
     struct case_t
     {
         const char *text;
         const char *feature;
     };
     const case_t CASES[] = {
-        {"import math\n\nROOT :: math.sqrt(2.0)\n\nmain :: function() float {\n    return ROOT\n}\n", "compile_time_calls"},
+        {"import math\n\npoint :: struct { root float = math.sqrt(2.0) }\n\nmain :: function() float {\n    return point{}.root\n}\n", "compile_time_calls"},
     };
     for (const case_t &one : CASES)
     {

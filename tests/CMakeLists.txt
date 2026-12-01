@@ -122,7 +122,7 @@ add_test(NAME pyco-script-core-vectors-nan-seed-b COMMAND pyco-script-core-tests
 pyco_script_add_suite(source)
 pyco_script_add_suite(diagnostics)
 pyco_script_add_suite(syntax parser_tests.cpp)
-pyco_script_add_suite(semantic checker_tests.cpp programs.cpp accounting.cpp conversion_tests.cpp module_tests.cpp body_tests.cpp scale_tests.cpp struct_tests.cpp method_tests.cpp type_definition_tests.cpp enum_tests.cpp optional_tests.cpp string_tests.cpp array_tests.cpp map_tests.cpp span_tests.cpp vector_tests.cpp math_tests.cpp strings_module_tests.cpp function_value_tests.cpp interface_tests.cpp generic_tests.cpp)
+pyco_script_add_suite(semantic checker_tests.cpp programs.cpp accounting.cpp conversion_tests.cpp module_tests.cpp body_tests.cpp scale_tests.cpp struct_tests.cpp method_tests.cpp type_definition_tests.cpp enum_tests.cpp optional_tests.cpp string_tests.cpp array_tests.cpp map_tests.cpp span_tests.cpp vector_tests.cpp math_tests.cpp strings_module_tests.cpp function_value_tests.cpp interface_tests.cpp generic_tests.cpp compile_time_tests.cpp)
 pyco_script_add_suite(bytecode programs.cpp pairs.cpp table_tests.cpp encoding_tests.cpp program_tests.cpp disassembler_tests.cpp evaluator_tests.cpp verifier_tests.cpp layout_tests.cpp span_tests.cpp function_tests.cpp interface_tests.cpp LIBRARIES pyco-script-evaluator)
 pyco_script_add_suite(ir programs.cpp dump_tests.cpp structure_tests.cpp conversion_tests.cpp optional_tests.cpp string_tests.cpp array_tests.cpp map_tests.cpp vector_tests.cpp interpreter_tests.cpp verifier_tests.cpp pass_tests.cpp table_tests.cpp capability_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp LIBRARIES pyco-script-interpreter)
 pyco_script_add_suite(codegen programs.cpp ../ir/programs.cpp ../bytecode/pairs.cpp differential_tests.cpp vector_tests.cpp math_tests.cpp strings_tests.cpp dispatch_tests.cpp constant_tests.cpp golden_tests.cpp selection_tests.cpp check_tests.cpp allocation_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp function_value_tests.cpp interface_tests.cpp generic_tests.cpp LIBRARIES pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
@@ -618,6 +618,32 @@ add_executable(pyco-script-config-override-check config/override_check.cpp)
 target_include_directories(pyco-script-config-override-check PRIVATE "${PROJECT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/config/override")
 pyco_script_configure_target(pyco-script-config-override-check)
 add_test(NAME pyco-script-config-override-check COMMAND pyco-script-config-override-check)
+
+# The memory limit's edge under a second host's configuration (plans/006-abstraction 04 R6, AQ476): the library's
+# objects, its VM's built against config/override's VM sizes, which the VM alone reads, and a constant's run held to the
+# same edge there as the semantic suite holds under the library's own.
+add_library(pyco-script-vm-override OBJECT "${PROJECT_SOURCE_DIR}/pyco-script/src/vm/vm.cpp")
+target_include_directories(pyco-script-vm-override PRIVATE "${PROJECT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/config/override")
+pyco_script_configure_target(pyco-script-vm-override)
+# Built as the library's VM is, its dispatch and its own options the VM target's.
+target_compile_definitions(pyco-script-vm-override PRIVATE $<TARGET_PROPERTY:pyco-script-vm,COMPILE_DEFINITIONS>)
+target_compile_options(pyco-script-vm-override PRIVATE $<TARGET_PROPERTY:pyco-script-vm,COMPILE_OPTIONS>)
+set(PYCO_SCRIPT_OVERRIDE_OBJECTS "$<TARGET_OBJECTS:pyco-script-vm-override>")
+foreach(module IN LISTS PYCO_SCRIPT_MODULES)
+    if(NOT module STREQUAL "vm")
+        list(APPEND PYCO_SCRIPT_OVERRIDE_OBJECTS "$<TARGET_OBJECTS:pyco-script-${module}>")
+    endif()
+endforeach()
+add_executable(pyco-script-config-override-edge config/override_edge.cpp ${PYCO_SCRIPT_OVERRIDE_OBJECTS})
+target_include_directories(pyco-script-config-override-edge PRIVATE "${PROJECT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/config/override")
+pyco_script_configure_target(pyco-script-config-override-edge)
+add_test(NAME pyco-script-config-override-edge
+    COMMAND "${CMAKE_COMMAND}"
+        "-DBINARY=$<TARGET_FILE:pyco-script-config-override-edge>"
+        -DEXPECTED_EXIT=0
+        "-DEXPECTED_OUTPUT_1=pyco-script-config-override-edge: the memory limit's edge under a second host's configuration: held"
+        "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
 
 # The coverage run (plans/003 10 R5), in the coverage preset alone: its tool, which sums the VM's count per row that
 # each process writes at exit and names the rows never dispatched, and `pyco-script-coverage`, which runs every fuzz on

@@ -48,6 +48,7 @@ void renames_reach_other_modules(pyco_script::test::context_t *context);
 void long_import_chains_resolve_on_their_own_stack(pyco_script::test::context_t *context);
 void resolver_refusal_is_reported(pyco_script::test::context_t *context);
 void checker_stack_at_the_nesting_limit(pyco_script::test::context_t *context);
+void nested_checks_share_the_nesting_limit(pyco_script::test::context_t *context);
 
 // body_tests.cpp: function bodies (plans/003 05): their statements, scopes, calls, fixes and what M3 lacks in them,
 // their flow, the warnings, renames and scalars' default values.
@@ -226,3 +227,15 @@ void methods_scale_linearly(pyco_script::test::context_t *context);
 void interface_conversions_scale_linearly(pyco_script::test::context_t *context);
 void generic_instances_scale_linearly(pyco_script::test::context_t *context);
 void instance_chains_scale_linearly(pyco_script::test::context_t *context);
+void constant_runs_scale_linearly(pyco_script::test::context_t *context);
+
+// compile_time_tests.cpp
+void early_checks_are_judged_as_late_ones(pyco_script::test::context_t *context);
+void an_instance_in_a_cycle_is_e0210(pyco_script::test::context_t *context);
+void module_constants_run_their_calls(pyco_script::test::context_t *context);
+void a_growth_not_whole_spends_the_compile_time_program(pyco_script::test::context_t *context);
+void a_member_past_the_figure_in_a_growth_is_e9913(pyco_script::test::context_t *context);
+void a_constants_expression_meets_a_functions_limits(pyco_script::test::context_t *context);
+void runs_end_at_their_limits(pyco_script::test::context_t *context);
+void instances_are_complete_where_they_are_read(pyco_script::test::context_t *context);
+void exported_constants_are_places(pyco_script::test::context_t *context);

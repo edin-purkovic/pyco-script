@@ -1453,6 +1453,271 @@ namespace pyco_script
             return block ? built_t::kept : built_t::refused;
         }
 
+        template <typename T>
+        static core::view_t<const uint8_t> _bytes_of(const core::array_t<T> &array)
+        {
+            return {.data = reinterpret_cast<const uint8_t *>(array.data), .count = static_cast<uint32_t>(sizeof(T) * array.count)};
+        }
+
+        // A section's entries in the builder, as `finish` copies them, for each section but those `finish_room` and
+        // `extend` write by rules of their own: the types and the modes (two parts each), the name index (empty), the
+        // paths (written once) and the signatures (their first type and mode counted from their parts).
+        static core::view_t<const uint8_t> _section_entries(const builder_t *builder, _section_t section)
+        {
+            switch (section)
+            {
+            case _section_t::functions:
+                return _bytes_of(builder->functions);
+            case _section_t::constants:
+                return _bytes_of(builder->constants);
+            case _section_t::code:
+                return _bytes_of(builder->code);
+            case _section_t::table_directory:
+                return _bytes_of(builder->table_directory);
+            case _section_t::tables:
+                return _bytes_of(builder->tables);
+            case _section_t::names:
+                return _bytes_of(builder->names);
+            case _section_t::debug:
+                return _bytes_of(builder->entries);
+            case _section_t::records:
+                return _bytes_of(builder->records);
+            case _section_t::record_fields:
+                return _bytes_of(builder->record_fields);
+            case _section_t::slots:
+                return _bytes_of(builder->slots);
+            case _section_t::memory_constants:
+                return _bytes_of(builder->memory_constants);
+            case _section_t::memory_bytes:
+                return _bytes_of(builder->memory_bytes);
+            case _section_t::string_directory:
+                return _bytes_of(builder->string_directory);
+            case _section_t::strings:
+                return _bytes_of(builder->strings);
+            case _section_t::text_forms:
+                return _bytes_of(builder->text_forms);
+            case _section_t::text_children:
+                return _bytes_of(builder->text_children);
+            case _section_t::text_formats:
+                return _bytes_of(builder->text_formats);
+            case _section_t::text_names:
+                return _bytes_of(builder->text_names);
+            case _section_t::array_directory:
+                return _bytes_of(builder->array_directory);
+            case _section_t::array_bytes:
+                return _bytes_of(builder->array_bytes);
+            case _section_t::constant_references:
+                return _bytes_of(builder->constant_references);
+            case _section_t::map_directory:
+                return _bytes_of(builder->map_directory);
+            case _section_t::map_bytes:
+                return _bytes_of(builder->map_bytes);
+            case _section_t::signature_slots:
+                return _bytes_of(builder->signature_slots);
+            case _section_t::method_tables:
+                return _bytes_of(builder->method_tables);
+            case _section_t::method_table_functions:
+                return _bytes_of(builder->method_table_functions);
+            case _section_t::types:
+            case _section_t::modes:
+            case _section_t::name_index:
+            case _section_t::paths:
+            case _section_t::signatures:
+            case _section_t::count:
+                break;
+            }
+            return {};
+        }
+
+        // A section's size in the header: its entries' bytes, the arrays' and the maps' to the multiple of 8 past the
+        // last one's, as `finish` lays them out.
+        static uint64_t _entries_size(_section_t section, uint64_t bytes)
+        {
+            return section == _section_t::array_bytes || section == _section_t::map_bytes ? (bytes + 7) & ~uint64_t{7} : bytes;
+        }
+
+        // A part's room: as many bytes again as it holds, at least 64, a multiple of 8.
+        static uint64_t _room_for(uint64_t bytes)
+        {
+            uint64_t room = 2 * bytes < 64 ? 64 : 2 * bytes;
+            return (room + 7) & ~uint64_t{7};
+        }
+
+        // The signatures' entries from `first` on written at `at`, each one's first type and first mode counted from
+        // its part's start.
+        static void _write_signatures(const builder_t *builder, uint32_t *at, uint32_t first, uint32_t types_split, uint32_t modes_split)
+        {
+            for (uint32_t word = first * _SIGNATURE_WORDS; word < builder->signatures.count; word++)
+            {
+                uint32_t place = word % _SIGNATURE_WORDS;
+                at[word] = builder->signatures.data[word] + (place == 0 ? types_split : place == 4 ? modes_split : 0);
+            }
+        }
+
+        built_t finish_room(const builder_t *builder, program_t *program, block_room_t *room)
+        {
+            PYCO_SCRIPT_ASSERT(!builder->_open, "every function ended");
+            PYCO_SCRIPT_ASSERT(builder->callable.count == 0, "no function of the compile-time program is a host's to call");
+            *program = {.allocator = builder->allocator, .block = nullptr, .size = 0};
+            *room = {};
+            if (builder->_limited)
+            {
+                return built_t::limited;
+            }
+            core::array_t<uint8_t> paths = {.allocator = builder->allocator};
+            if (builder->debug && !_write_paths(builder, &paths))
+            {
+                core::destroy(&paths);
+                return built_t::refused;
+            }
+            room->types_split = static_cast<uint32_t>(_room_for(builder->types.count));
+            room->modes_split = static_cast<uint32_t>(_room_for(builder->modes.count));
+            uint64_t sizes[SECTION_COUNT] = {};
+            uint64_t capacities[SECTION_COUNT] = {};
+            for (uint32_t section = 0; section < SECTION_COUNT; section++)
+            {
+                _section_t named = static_cast<_section_t>(section);
+                uint64_t bytes = _section_entries(builder, named).count;
+                switch (named)
+                {
+                case _section_t::types:
+                    bytes = builder->signatures.count > 0 ? uint64_t{room->types_split} + builder->signature_types.count : builder->types.count;
+                    capacities[section] = room->types_split + _room_for(builder->signature_types.count);
+                    break;
+                case _section_t::modes:
+                    bytes = builder->signatures.count > 0 ? uint64_t{room->modes_split} + builder->signature_modes.count : builder->modes.count;
+                    capacities[section] = room->modes_split + _room_for(builder->signature_modes.count);
+                    break;
+                case _section_t::signatures:
+                    bytes = uint64_t{builder->signatures.count} * sizeof(uint32_t);
+                    capacities[section] = _room_for(bytes);
+                    break;
+                case _section_t::paths:
+                    bytes = paths.count;
+                    capacities[section] = bytes; // written once, the registry's files
+                    break;
+                case _section_t::name_index:
+                    capacities[section] = 0;
+                    break;
+                default:
+                    bytes = _entries_size(named, bytes);
+                    capacities[section] = _room_for(bytes);
+                    break;
+                }
+                sizes[section] = bytes;
+            }
+            block_layout_t layout = {};
+            if (!lay_out_block(capacities, &layout) || layout.size > program_bytes_maximum(builder))
+            {
+                core::destroy(&paths);
+                return built_t::limited;
+            }
+            uint8_t *block = static_cast<uint8_t *>(core::allocate(builder->allocator, layout.size, 8));
+            if (block == nullptr)
+            {
+                core::destroy(&paths);
+                return built_t::refused;
+            }
+            memset(block, 0, layout.size);
+            _header_t header = {.magic = _MAGIC, .version = _VERSION, .flags = builder->debug ? _HAS_DEBUG : 0, .function_count = builder->functions.count, .sections = {}};
+            for (uint32_t section = 0; section < SECTION_COUNT; section++)
+            {
+                header.sections[section] = {.offset = layout.offsets[section], .size = static_cast<uint32_t>(sizes[section])};
+                room->capacities[section] = capacities[section];
+                core::view_t<const uint8_t> entries = _section_entries(builder, static_cast<_section_t>(section));
+                _copy(block, {.offset = layout.offsets[section], .size = entries.count}, entries.data);
+            }
+            memcpy(block, &header, sizeof(header));
+            uint32_t types = header.sections[static_cast<uint32_t>(_section_t::types)].offset;
+            uint32_t modes = header.sections[static_cast<uint32_t>(_section_t::modes)].offset;
+            _copy(block, {.offset = types, .size = builder->types.count}, builder->types.data);
+            _copy(block, {.offset = types + room->types_split, .size = builder->signature_types.count}, builder->signature_types.data);
+            _copy(block, {.offset = modes, .size = builder->modes.count}, builder->modes.data);
+            _copy(block, {.offset = modes + room->modes_split, .size = builder->signature_modes.count}, builder->signature_modes.data);
+            _copy(block, header.sections[static_cast<uint32_t>(_section_t::paths)], paths.data);
+            _write_signatures(builder, reinterpret_cast<uint32_t *>(block + header.sections[static_cast<uint32_t>(_section_t::signatures)].offset), 0, room->types_split, room->modes_split);
+            room->function_types = builder->types.count;
+            room->function_modes = builder->modes.count;
+            room->array_bytes = builder->array_bytes.count;
+            room->map_bytes = builder->map_bytes.count;
+            core::destroy(&paths);
+            *program = {.allocator = builder->allocator, .block = block, .size = layout.size};
+            return built_t::kept;
+        }
+
+        extended_t extend(const builder_t *builder, uint8_t *block, block_room_t *room)
+        {
+            PYCO_SCRIPT_ASSERT(!builder->_open, "every function ended");
+            PYCO_SCRIPT_ASSERT(builder->callable.count == 0, "no function of the compile-time program is a host's to call");
+            if (builder->_limited)
+            {
+                return extended_t::limited;
+            }
+            _header_t *header = reinterpret_cast<_header_t *>(block);
+            uint64_t sizes[SECTION_COUNT] = {};
+            bool fits = builder->types.count <= room->types_split && builder->modes.count <= room->modes_split;
+            for (uint32_t section = 0; section < SECTION_COUNT && fits; section++)
+            {
+                _section_t named = static_cast<_section_t>(section);
+                uint64_t bytes = _entries_size(named, _section_entries(builder, named).count);
+                switch (named)
+                {
+                case _section_t::types:
+                    bytes = builder->signatures.count > 0 ? uint64_t{room->types_split} + builder->signature_types.count : builder->types.count;
+                    break;
+                case _section_t::modes:
+                    bytes = builder->signatures.count > 0 ? uint64_t{room->modes_split} + builder->signature_modes.count : builder->modes.count;
+                    break;
+                case _section_t::signatures:
+                    bytes = uint64_t{builder->signatures.count} * sizeof(uint32_t);
+                    break;
+                case _section_t::paths:
+                case _section_t::name_index:
+                    bytes = header->sections[section].size;
+                    break;
+                default:
+                    break;
+                }
+                fits = bytes <= room->capacities[section];
+                sizes[section] = bytes;
+            }
+            if (!fits)
+            {
+                return extended_t::no_room;
+            }
+            // Each section's new entries after its standing ones, which stay as they are.
+            for (uint32_t section = 0; section < SECTION_COUNT; section++)
+            {
+                _section_t named = static_cast<_section_t>(section);
+                core::view_t<const uint8_t> entries = _section_entries(builder, named);
+                uint32_t written = named == _section_t::array_bytes ? room->array_bytes : named == _section_t::map_bytes ? room->map_bytes : header->sections[section].size;
+                if (entries.count > written)
+                {
+                    memcpy(block + header->sections[section].offset + written, entries.data + written, entries.count - written);
+                }
+            }
+            uint32_t types = header->sections[static_cast<uint32_t>(_section_t::types)].offset;
+            uint32_t modes = header->sections[static_cast<uint32_t>(_section_t::modes)].offset;
+            uint32_t signature_types = header->sections[static_cast<uint32_t>(_section_t::types)].size > room->types_split ? header->sections[static_cast<uint32_t>(_section_t::types)].size - room->types_split : 0;
+            uint32_t signature_modes = header->sections[static_cast<uint32_t>(_section_t::modes)].size > room->modes_split ? header->sections[static_cast<uint32_t>(_section_t::modes)].size - room->modes_split : 0;
+            _copy(block, {.offset = types + room->function_types, .size = builder->types.count - room->function_types}, builder->types.data + room->function_types);
+            _copy(block, {.offset = types + room->types_split + signature_types, .size = builder->signature_types.count - signature_types}, builder->signature_types.data + signature_types);
+            _copy(block, {.offset = modes + room->function_modes, .size = builder->modes.count - room->function_modes}, builder->modes.data + room->function_modes);
+            _copy(block, {.offset = modes + room->modes_split + signature_modes, .size = builder->signature_modes.count - signature_modes}, builder->signature_modes.data + signature_modes);
+            uint32_t signatures = header->sections[static_cast<uint32_t>(_section_t::signatures)].size / (_SIGNATURE_WORDS * sizeof(uint32_t));
+            _write_signatures(builder, reinterpret_cast<uint32_t *>(block + header->sections[static_cast<uint32_t>(_section_t::signatures)].offset), signatures, room->types_split, room->modes_split);
+            for (uint32_t section = 0; section < SECTION_COUNT; section++)
+            {
+                header->sections[section].size = static_cast<uint32_t>(sizes[section]);
+            }
+            header->function_count = builder->functions.count;
+            room->function_types = builder->types.count;
+            room->function_modes = builder->modes.count;
+            room->array_bytes = builder->array_bytes.count;
+            room->map_bytes = builder->map_bytes.count;
+            return extended_t::kept;
+        }
+
         void destroy(builder_t *builder)
         {
             core::destroy(&builder->functions);

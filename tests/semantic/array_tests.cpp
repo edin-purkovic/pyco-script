@@ -615,18 +615,20 @@ void cycles_through_composed_types_are_e0210(test::context_t *context)
          "E0210 main.pyco:1 `cells`\n  label main.pyco:7 `N` in the cycle\n"},
         // AQ280: a value of a type made with no literal, by each form of 18 that names a type in a constant's
         // expression: an enum's case (with no payload, with one, and through a constant), a conversion to an alias
-        // and to a distinct type, and a type argument. A script call names no type; its case ends `unsupported`
-        // (compile-time calls), so its empty listing holds nothing about a cycle. Once a script call is constant, its
-        // result's type and its body's types join the walk (AQ283).
+        // and to a distinct type, and a type argument. A script call's function is a node of the walk (plans/
+        // 006-abstraction 04 R14, R17): its signature's `?holder` needs `holder`'s layout, and so its field's length,
+        // `N`, which calls it: E0210 (AQ283), the call itself still `unsupported` until 04-1's run.
         {"an enum's case", "wrap :: enum { empty, full(inside holder) }\n\nN :: if wrap.empty == wrap.empty then 1 else 2\n", AT_FIVE},
         {"an enum's case with a payload", "wrap :: enum { empty, count(n int), full(inside holder) }\n\nN :: if wrap.count(1) == wrap.empty then 1 else 2\n", AT_FIVE},
         {"a constant holding a case", "wrap :: enum { empty, full(inside holder) }\n\nKEPT :: wrap.empty\n\nN :: if KEPT == KEPT then 1 else 2\n",
          "E0210 main.pyco:1 `cells`\n  label main.pyco:5 `KEPT` in the cycle\n  label main.pyco:7 `N` in the cycle\n"},
         {"a conversion to an alias", "maybe :: ?holder\n\nN :: if maybe(none) == none then 1 else 2\n", AT_FIVE},
         {"a conversion to a distinct type", "maybe :: distinct ?holder\n\nN :: if maybe(none) == maybe(none) then 1 else 2\n", AT_FIVE},
+        // The call's instance is a node of the cycle too (plans/006-abstraction 04 R14), placed at its generic.
         {"a type argument", "empty :: function[T]() ?T {\n    return none\n}\n\nN :: if empty[holder]() == none then 1 else 2\n",
-         "E0210 main.pyco:1 `cells`\n  label main.pyco:7 `N` in the cycle\n"},
-        {"a script call's result", "empty :: function() ?holder {\n    return none\n}\n\nN :: if empty() == none then 1 else 2\n", ""},
+         "E0210 main.pyco:1 `cells`\n  label main.pyco:3 `empty` in the cycle\n  label main.pyco:7 `N` in the cycle\n"},
+        {"a script call's result", "empty :: function() ?holder {\n    return none\n}\n\nN :: if empty() == none then 1 else 2\n",
+         "E0210 main.pyco:1 `cells`\n  label main.pyco:3 `empty` in the cycle\n  label main.pyco:7 `N` in the cycle\n"},
         {"no cycle: a case of an array's payload", "wrap :: enum { empty, many(items []holder) }\n\nN :: if wrap.empty == wrap.empty then 1 else 2\n", ""},
         {"no cycle: an index's constant", "ITEMS :: [3, 4]\n\nAT :: 1\n\nN :: ITEMS[AT]\n", "W0203 main.pyco:1 `holder`\n"},
     };
@@ -640,12 +642,12 @@ void cycles_through_composed_types_are_e0210(test::context_t *context)
         core::destroy(&text.bytes);
     }
     // AQ280: a type argument to another module's function; that module's own types need no constant of this one (17's
-    // imports are acyclic), so only its brackets are walked.
+    // imports are acyclic), so its brackets are walked, and the call's instance joins the cycle (04 R14).
     const program_case_t QUALIFIED = {
         .name = "a type argument to another module's function",
         .files = {{"main.pyco", "import shapes\n\nholder :: struct { cells [N]int, size int = 4 }\n\nN :: if shapes.empty[holder]() == none then 1 else 2\n\nmain :: function() int {\n    return N\n}\n"},
                   {"shapes.pyco", "export empty :: function[T]() ?T {\n    return none\n}\n"}},
         .count = 2,
-        .listing = "E0210 main.pyco:3 `cells`\n  label main.pyco:5 `N` in the cycle\n"};
+        .listing = "E0210 main.pyco:3 `cells`\n  label main.pyco:5 `N` in the cycle\n  label shapes.pyco:1 `empty` in the cycle\n"};
     run_programs(context, &QUALIFIED, 1, "main", __FILE__, __LINE__);
 }

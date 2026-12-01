@@ -28,10 +28,6 @@
 18-compile-time-evaluation.md#calls-at-compile-time 5123b3f09a4faa43 host_modules
 18-compile-time-evaluation.md#calls-at-compile-time 7c0021087c676abb host_modules
 18-compile-time-evaluation.md#calls-at-compile-time 3c40f1612ca3d252 host_modules
-18-compile-time-evaluation.md#calls-at-compile-time 4901f88395c580ee compile_time_calls
-18-compile-time-evaluation.md#what-a-constant-can-hold 05d3065aff9d17b0 compile_time_calls
-18-compile-time-evaluation.md#traps-and-limits c79b6a10c85abe44 compile_time_calls
-18-compile-time-evaluation.md#traps-and-limits d1f66fbce8e25941 compile_time_calls
 19-annotations.md#where-annotations-go 3434c473241e0ece host_modules
 19-annotations.md#where-annotations-go 4f691ec7d1d5ce5d annotations
 19-annotations.md#where-annotations-go a9d1777e03a5c57d annotations

@@ -467,6 +467,11 @@ namespace pyco_script
             };
         }
 
+        uint32_t errors_reported(const list_t *list)
+        {
+            return list->_errors;
+        }
+
         bool has_errors(const list_t *list)
         {
             if (list->_errors > 0)

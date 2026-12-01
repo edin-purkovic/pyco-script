@@ -2005,6 +2005,12 @@ namespace pyco_script
                 diagnostics::note(checker->diagnostics, core::text("a type argument may be stored, and a span or a function value can't be"));
                 return false;
             }
+            // What each constraint reads of the argument, its instances' fields, defaults and methods, made first
+            // (AQ475); one in a cycle is the cycle's E0210, quietly met here.
+            if (row.constraints != 0 && !is_parameter(types, argument) && !_instances_completed(checker, argument))
+            {
+                return !checker->refused;
+            }
             for (uint32_t bit = 0; bit < CONSTRAINT_COUNT; bit++)
             {
                 uint32_t needed = 1u << bit;
@@ -2905,6 +2911,10 @@ namespace pyco_script
                     *next = callee + 2;
                     return ERROR_OPERAND;
                 }
+                if (core::at(&checker->declared, found._value).state == _resolution_state_t::visiting)
+                {
+                    return ERROR_OPERAND; // in the cycle of the node being checked, read quietly (006/04 R14)
+                }
                 if (core::at(&checker->declared, found._value).state == _resolution_state_t::unresolved)
                 {
                     // A constant expression's cases were resolved first, by the dependency walk, as its constants are;
@@ -3290,14 +3300,17 @@ namespace pyco_script
             }
             // Made once a program for each form (R22), in the order the checker first meets them.
             uint64_t key = uint64_t{symbol._value} << 32 | form._value;
-            if (core::find(&checker->built_in_values, key) == nullptr)
+            const uint32_t *made = core::find(&checker->built_in_values, key);
+            uint32_t place = made != nullptr ? *made : checker->model->built_in_values.count;
+            if (made == nullptr)
             {
-                if (!core::insert(&checker->built_in_values, key, checker->model->built_in_values.count) || !core::push(&checker->model->built_in_values, built_in_value_t{.symbol = symbol, .form = form}))
+                if (!core::insert(&checker->built_in_values, key, place) || !core::push(&checker->model->built_in_values, built_in_value_t{.symbol = symbol, .form = form}))
                 {
                     _refused(checker);
                     return ERROR_OPERAND;
                 }
             }
+            _owned(checker, checker->owner, _owned_t::built_in_value, place); // a run of its code sends it (04 R3 (b))
             _record_symbol(context, node, symbol);
             return {.type = form, .value = {0}};
         }
@@ -3456,10 +3469,14 @@ namespace pyco_script
                 *next = at;
                 return _built_in_function_value(checker, context, node, function, target, expected);
             }
-            if (context.requires_constant)
+            if (context.requires_constant && !checker->run_capable)
             {
                 _unsupported(checker, feature_t::compile_time_calls, context.file, _through(context, node, at));
                 return ERROR_OPERAND;
+            }
+            if (context.requires_constant)
+            {
+                _run_owed(checker, context.file, _through(context, node, at)); // a module constant's runs (04 R9)
             }
             *next = at + 1;
             return _strings_call(checker, context, built_in, target, syntax::child(context.tree, node, at), _through(context, node, at));
@@ -3563,20 +3580,19 @@ namespace pyco_script
             }
             if (row.kind == symbol_kind_t::function)
             {
-                if (suffix_kind == syntax::node_kind_t::arguments && !context.requires_constant)
+                // A call, in a body or in a constant expression, where it runs at compile time (18, V15, plans/
+                // 006-abstraction 04 R4): checked as a body's call either way.
+                if (suffix_kind == syntax::node_kind_t::arguments)
                 {
                     return _callee_form_t::script_call;
                 }
                 // A generic's type arguments written, then its arguments (14, plans/006-abstraction 03 R5).
-                if ((row.flags & SYMBOL_GENERIC) && suffix_kind == syntax::node_kind_t::bracket && count > callee + 1 && _kind(context, syntax::child(context.tree, node, callee + 1)) == syntax::node_kind_t::arguments &&
-                    !context.requires_constant)
+                if ((row.flags & SYMBOL_GENERIC) && suffix_kind == syntax::node_kind_t::bracket && count > callee + 1 && _kind(context, syntax::child(context.tree, node, callee + 1)) == syntax::node_kind_t::arguments)
                 {
                     return _callee_form_t::script_call;
                 }
-                // A call in a constant expression runs at compile time (18, V15): M3's evaluator has none. A bracket
-                // is a generic function's type arguments (14), its instance a value when no call follows (03 R17), and
-                // a call when one does. Any other suffix follows the function as a value (12), which has no member and
-                // no element.
+                // A bracket is a generic function's type arguments (14), its instance a value when no call follows (03
+                // R17). Any other suffix follows the function as a value (12), which has no member and no element.
                 bool called = count > callee + 1 && _kind(context, syntax::child(context.tree, node, callee + 1)) == syntax::node_kind_t::arguments;
                 if ((suffix_kind != syntax::node_kind_t::arguments && suffix_kind != syntax::node_kind_t::bracket) || ((row.flags & SYMBOL_GENERIC) && suffix_kind == syntax::node_kind_t::bracket && !called))
                 {
@@ -3689,6 +3705,18 @@ namespace pyco_script
         PYCO_SCRIPT_NOINLINE static _operand_t _script_call_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *next)
         {
             _function_named(checker, context, callee);
+            if (context.requires_constant)
+            {
+                // A call in a constant expression: a module constant's value is its run's (18, plans/006-abstraction
+                // 04 R4, R9), the whole expression run, so nothing in it is folded for it; at any other place 04-2's.
+                uint32_t call = syntax::child_count(context.tree, node) > callee.callee + 1 && _kind(context, syntax::child(context.tree, node, callee.callee)) == syntax::node_kind_t::bracket ? callee.callee + 1 : callee.callee;
+                if (!checker->run_capable)
+                {
+                    _unsupported(checker, feature_t::compile_time_calls, context.file, _through(context, node, call));
+                    return ERROR_OPERAND;
+                }
+                _run_owed(checker, context.file, _through(context, node, call));
+            }
             if (_row(checker, callee.symbol).flags & SYMBOL_GENERIC)
             {
                 return _generic_call(checker, context, node, callee.symbol, callee.callee, callee.callee_node, next); // 14, 03 R5
@@ -3734,19 +3762,9 @@ namespace pyco_script
         PYCO_SCRIPT_NOINLINE static _operand_t _script_unsupported_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *next)
         {
             _function_named(checker, context, callee);
-            uint32_t count = syntax::child_count(context.tree, node);
             uint32_t suffix = syntax::child(context.tree, node, callee.callee);
-            syntax::node_kind_t suffix_kind = _kind(context, suffix);
             bool generic = _written_generic(checker, callee.symbol);
-            bool called = suffix_kind == syntax::node_kind_t::arguments ||
-                          (generic && count > callee.callee + 1 && _kind(context, syntax::child(context.tree, node, callee.callee + 1)) == syntax::node_kind_t::arguments);
-            // A call in a constant expression is stage 04's, a generic's with its type arguments too (18, 14).
-            if (called)
-            {
-                uint32_t call = suffix_kind == syntax::node_kind_t::arguments ? callee.callee : callee.callee + 1;
-                _unsupported(checker, feature_t::compile_time_calls, context.file, _through(context, node, call));
-                return ERROR_OPERAND;
-            }
+            // A call is `script_call`'s, in a constant too (04 R4): here a bracket with no call after it.
             if (generic)
             {
                 // A generic's instance as a value in a constant a type needs, before its signature is made: as any
@@ -3827,12 +3845,19 @@ namespace pyco_script
             return _must(checker, context, syntax::child(context.tree, node, callee.callee), _through(context, node, callee.callee));
         }
 
-        // A `math` call in a constant expression runs at compile time (18), as a script function's does: M4b's (V15).
-        PYCO_SCRIPT_NOINLINE static _operand_t _constant_math_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *)
+        // A `math` call in a constant expression runs at compile time (18), as a script function's does (04 R9): a
+        // module constant's owes its run and is checked as any call of it; at any other place 04-2's.
+        PYCO_SCRIPT_NOINLINE static _operand_t _constant_math_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *next)
         {
             _function_named(checker, context, callee);
-            _unsupported(checker, feature_t::compile_time_calls, context.file, _through(context, node, callee.callee));
-            return ERROR_OPERAND;
+            if (!checker->run_capable)
+            {
+                _unsupported(checker, feature_t::compile_time_calls, context.file, _through(context, node, callee.callee));
+                return ERROR_OPERAND;
+            }
+            _run_owed(checker, context.file, _through(context, node, callee.callee));
+            *next = callee.callee + 1;
+            return _built_in_call(checker, context, _row(checker, callee.symbol).built_in, syntax::child(context.tree, node, callee.callee), _through(context, node, callee.callee));
         }
 
         PYCO_SCRIPT_NOINLINE static _operand_t _built_in_call_callee(_checker_t *checker, const _context_t &context, uint32_t node, const _callee_t &callee, type_t, uint32_t *next)
@@ -4016,6 +4041,25 @@ namespace pyco_script
         {
             uint32_t suffix = syntax::child(context.tree, node, index);
             uint32_t arguments = syntax::child(context.tree, node, index + 1);
+            if (!_signature_needed(checker, method))
+            {
+                // A method or a member found by its receiver's type, its signature made by need (006/04 R15, R17),
+                // still being made in this node's cycle: quietly in error, the cycle's E0210 the report.
+                _suffix_parts(checker, context, node, index + 1);
+                return ERROR_OPERAND;
+            }
+            if (context.requires_constant)
+            {
+                // A method's call in a constant expression runs at compile time (18, 04 R4): a module constant's owes
+                // its run; at any other place 04-2's.
+                if (!checker->run_capable)
+                {
+                    _unsupported(checker, feature_t::compile_time_calls, context.file, _through(context, node, index + 1));
+                    _suffix_parts(checker, context, node, index + 1);
+                    return ERROR_OPERAND;
+                }
+                _run_owed(checker, context.file, _through(context, node, index + 1));
+            }
             _record_symbol(context, suffix, method);
             _record_resolution(context, arguments, resolution_t::method_call);
             _use(checker, method);
@@ -5847,9 +5891,14 @@ namespace pyco_script
             return _type_postfix(checker, context, node, _row(checker, callee.symbol).type, callee.callee, callee.callee_node, next);
         }
 
+        // A module's export before a suffix, `shapes.TABLE[2]`: its type and value recorded at its selector, where the
+        // builder reads the place of a prefix that ends there (AQ478: none was, so an index of an exported constant
+        // array in a body read no place).
         PYCO_SCRIPT_NOINLINE static _operand_t _qualified_callee(_checker_t *checker, const _context_t &context, uint32_t, const _callee_t &callee, type_t, uint32_t *)
         {
-            return _symbol_operand(checker, context, callee.callee_node, callee.symbol);
+            _operand_t operand = _symbol_operand(checker, context, callee.callee_node, callee.symbol);
+            _record(context, callee.callee_node, operand.type, operand.value);
+            return operand;
         }
 
         // `counter.zero()`: a function of a type, which this version has not (06, 02 R1). E0607, without its fix:

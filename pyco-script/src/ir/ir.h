@@ -475,6 +475,10 @@ namespace pyco_script
             // A method table's made function for a built-in type's method (006/02 R16): the method's resolution, its
             // operation lowered as its call's is, on the receiver's place and the member's parameters; else none.
             semantic::resolution_t built_in_method;
+            // A constant's run's made function (plans/006-abstraction 04 R4, 01 R24): the constant whose expression it
+            // returns, its one body that expression's lowering, as `return <expression>` in a function of no
+            // parameters; no source name of its own and never callable. 0 for any other function.
+            semantic::symbol_t constant;
             signature_t signature;
             bool built;                        // false until built, and for a function E9908 stopped
             core::array_t<value_row_t> values; // [0] is none
@@ -702,7 +706,8 @@ namespace pyco_script
             core::array_t<function_t> functions;
             core::array_t<structure_t> structures;              // TYPE_COUNT + index is its type
             // Each struct's `equality_marks`, by its index: made once at the declaration, after which no build adds a
-            // struct, read by the builder and every function's check, and held by `verify_program` (AQ447).
+            // struct, read by the builder and every function's check, and held by `verify_program` (AQ447). The
+            // compile-time program's grow, each growth's made for its own structs (plans/006-abstraction 04 R3 (b)).
             core::array_t<bool> equatable;
             core::array_t<type_t> fields;                       // the structs' fields' types
             core::array_t<uint32_t> field_leaves;               // the scalars before each field in its struct
@@ -756,6 +761,11 @@ namespace pyco_script
             core::hash_map_t<uint64_t, uint32_t> _by_built_in;
             int32_t entry;                                      // the model's entry's index, or -1
             uint64_t map_seed;                                  // every map built into it, as `declare` was given (V13)
+            // The compile-time program's, made at its `begin_growth` (plans/006-abstraction 04 R3 (b)): each file's
+            // module, and each module's path's first byte in `module_paths`, so a growth names a function's module
+            // without a pass over the program.
+            core::array_t<uint32_t> _file_modules;
+            core::array_t<uint32_t> _path_firsts;
         };
 
         // ---- building (builder.cpp) ---------------------------------------------------------------------------------
@@ -778,12 +788,63 @@ namespace pyco_script
         // Lists every function of a compiled model, with its signature, and builds none. False when the allocator
         // refuses.
         [[nodiscard]] bool declare(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir, const build_options_t &options = {});
+        // The compile-time program (plans/006-abstraction 04 R4, R18, R3 (b), R19), one a compile, which grows: each
+        // run declares what its closure adds, each function and record once. `begin_growth` makes it empty but for the
+        // string's structure, which any growth may use; each `grow` then declares, as `declare` does but of the
+        // growth's alone and in its order: the structs and enums `records` names (each typed whole: a struct the check
+        // is still typing is none of them) and the inline functions' captures; a record for each of `types`, given
+        // ascending, as `declare` makes one for a type of the checker's table (an interface's, a function value's for
+        // any signature that lowers, a vector, a `quat` or a matrix met, an array, a map, a span, a fixed array, a
+        // result and an optional), and each conversion's held scalar's struct; their fields, layouts, signatures and
+        // members and their equality marks; the functions `functions` names (each checked, the inline functions under
+        // them among them); the built-ins made function values that `built_ins` names, by their index in the model's
+        // `built_in_values`; and the method tables of `conversions`, by their pair's index in the model's
+        // `conversions`, whose records and functions are all declared. A growth's records, functions and tables are
+        // after every standing one, and no standing one changes. False when the allocator refuses.
+        struct growth_t
+        {
+            core::view_t<const semantic::symbol_t> functions;
+            core::view_t<const semantic::symbol_t> records;
+            core::view_t<const semantic::type_t> types;
+            core::view_t<const uint32_t> conversions;
+            core::view_t<const uint32_t> built_ins;
+        };
+        [[nodiscard]] bool begin_growth(const semantic::model_t *model, const semantic::program_t *program, program_t *ir, const build_options_t &options = {});
+        [[nodiscard]] bool grow(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, program_t *ir, const growth_t &growth);
+        // A program's counts, before a growth: what the growth adds is past them, and `verify_grown` holds it.
+        struct grown_t
+        {
+            uint32_t functions;
+            uint32_t structures;
+            uint32_t members;
+            uint32_t method_tables;
+            uint32_t method_table_functions;
+            uint32_t constants;
+            uint32_t arrays;
+            uint32_t maps;
+            uint64_t leaves;
+        };
+        grown_t counts(const program_t *program);
+        // A constant's run's made function declared in `ir` (plans/006-abstraction 04 R4): its symbol the constant's,
+        // named at the constant's name, its signature `signature`, the checker's `function() T` for the constant's
+        // type, its index in `*index`; false when refused. Built by `build_function` as any other.
+        [[nodiscard]] bool declare_constant(const semantic::model_t *model, const semantic::program_t *program, program_t *ir, semantic::symbol_t constant, semantic::type_t signature, uint32_t *index);
+        // How a build ended (AQ469): built, a limit it passed reported and the function left unbuilt among them; an
+        // allocator refused; or a fault of ours, a model holding what no lowering takes, which a compile ends
+        // `faulted`, never `refused`.
+        enum class built_t : uint32_t
+        {
+            built = 0,
+            refused,
+            faulted,
+        };
+
         // Builds the function at `index` of a declared program from the model (R4), and reports E9908 at its name into
         // `diagnostics` when its IR would pass the limit, leaving it unbuilt. Its builder recurses over the tree's
-        // nesting alone (R11). False when an allocator refuses.
-        [[nodiscard]] bool build_function(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, diagnostics::list_t *diagnostics, program_t *ir, uint32_t index);
-        // Declares the program, then builds every function in order.
-        [[nodiscard]] bool build_program(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, diagnostics::list_t *diagnostics, program_t *ir, const build_options_t &options = {});
+        // nesting alone (R11).
+        [[nodiscard]] built_t build_function(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, diagnostics::list_t *diagnostics, program_t *ir, uint32_t index);
+        // Declares the program, then builds every function in order, until one ends otherwise than built.
+        [[nodiscard]] built_t build_program(const semantic::model_t *model, const semantic::program_t *program, const source::registry_t *registry, diagnostics::list_t *diagnostics, program_t *ir, const build_options_t &options = {});
         void destroy(program_t *program);
         // The index of a function symbol's function; false when it has none.
         bool function_of(const program_t *program, semantic::symbol_t symbol, uint32_t *index);
@@ -832,8 +893,10 @@ namespace pyco_script
         // Each struct's mark in `marks`, by its index: whether an equality may compare a value of it, false for an
         // interface value's and a function value's and for every struct that holds one by any path an equality's walk
         // takes, an array's element and a map's key and value included (006/02 R20, AQ435). A worklist over the
-        // fields' reverse edges, linear in the structs and their fields. False when refused.
-        [[nodiscard]] bool equality_marks(const program_t *program, core::array_t<bool> *marks);
+        // fields' reverse edges, linear in the structs and their fields. From `first` on, those before it standing in
+        // `marks` as made, since a struct names only those before it or of its own growth (04 R3 (b)). False when
+        // refused.
+        [[nodiscard]] bool equality_marks(const program_t *program, core::array_t<bool> *marks, uint32_t first = 0);
         // An interface value's (006/02 R1, R3): its structure's kind, and its member at `member`, below its count.
         bool is_interface(const program_t *program, type_t type);
         const interface_member_t &interface_member(const program_t *program, type_t type, uint32_t member);
@@ -962,6 +1025,10 @@ namespace pyco_script
         // a constant copied n times is held once (AQ180 (c)); a function's `copy_constant` is held by `verify` to name
         // a constant of its access's type.
         [[nodiscard]] verified_t verify_program(const program_t *program, core::string_builder_t *message);
+        // The same of what a growth added past `before` (plans/006-abstraction 04 R3 (b)), what stands held already:
+        // each table, struct constant, equality mark and leaf past its count, each run starting where the standing
+        // ones end. From counts of zero it is `verify_program`.
+        [[nodiscard]] verified_t verify_grown(const program_t *program, const grown_t &before, core::string_builder_t *message);
 
         // How an instruction's access touches its place, for an element's pin (005/06 R43). `copies` is the class the
         // bytecode's `retained_of` must give the row the form selects (AQ214), which a case holds by walking compiled

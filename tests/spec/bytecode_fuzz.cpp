@@ -5826,11 +5826,13 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         _mutation_t mutation = static_cast<_mutation_t>(test::below(&random, static_cast<uint32_t>(_mutation_t::count)));
         bool tabling = mutation == _mutation_t::table_word || mutation == _mutation_t::table_use || mutation == _mutation_t::directory_entry;
         bool memory = mutation == _mutation_t::memory_section || mutation == _mutation_t::memory_operand || test::below(&random, 4) == 0;
-        // A structured mutation's kind first, then a block where it is made (AQ123). Its kinds are taken in turn, each
-        // drawing of it the next, so a run that draws it as often as it has kinds makes each: a kind drawn from the
-        // same generator right after the mutation was not, and with an array's sixth kind (06 R41) one of the six went
-        // undrawn in 57 drawings of a run (seed 9728082269926566998).
-        uint32_t turn = drawings[static_cast<uint32_t>(mutation)]++;
+        // A structured mutation's kind first, then a block where it is made (AQ123). Its kinds are taken in turn, a
+        // kind's turn passing once it is made (below), so a run that draws the mutation often enough makes each: a kind
+        // drawn from the same generator right after the mutation was not, and with an array's sixth kind (06 R41) one
+        // of the six went undrawn in 57 drawings of a run (seed 9728082269926566998); a turn passed at every drawing,
+        // made or not, left a map's fifth kind unmade where its blocks fell back each time it came (AQ488: seeds
+        // 4841935643621043597 and 7390383591944035830, 2 of 100).
+        uint32_t turn = drawings[static_cast<uint32_t>(mutation)];
         uint32_t kind_drawn = mutation == _mutation_t::enumeration ? turn % _ENUM_KINDS
                               : mutation == _mutation_t::optional  ? turn % _OPTIONAL_KINDS
                               : mutation == _mutation_t::string    ? turn % _STRING_KINDS
@@ -5882,6 +5884,11 @@ void bytecode_survives_mutated_programs(test::context_t *context)
         change.interface_kind = mutation == _mutation_t::interface && aimed ? kind_drawn + 1 : 0;
         PYCO_SCRIPT_REQUIRE(context, _mutate_copy(&chosen.program, mutation, &copy, &random, &change));
         applied[static_cast<uint32_t>(change.mutation)]++;
+        // The kind's turn passes once it is made, or where no block holds it (not aimed), so each kind is the case's
+        // own to reach, whatever its seed (AQ488).
+        bool kind_made = change.mutation == mutation && (change.enum_kind | change.optional_kind | change.string_kind | change.text_kind | change.array_kind | change.element_kind | change.map_kind | change.span_kind |
+                                                         change.vector_kind | change.function_kind | change.interface_kind) != 0;
+        drawings[static_cast<uint32_t>(mutation)] += kind_made || !aimed ? 1 : 0;
         trapping_pairs += change.trapping_pairs;
         enum_kinds[change.enum_kind > 0 ? change.enum_kind - 1 : 0] += change.mutation == _mutation_t::enumeration && change.enum_kind > 0 ? 1 : 0;
         optional_kinds[change.optional_kind > 0 ? change.optional_kind - 1 : 0] += change.mutation == _mutation_t::optional && change.optional_kind > 0 ? 1 : 0;

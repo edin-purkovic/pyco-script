@@ -1752,10 +1752,19 @@ namespace pyco_script
             return true;
         }
 
+        // The most elements of `stride` bytes an array holds, by R1's bounds on its length and its bytes.
+        static uint64_t _most_elements(uint64_t stride)
+        {
+            uint64_t most = stride == 0 ? bytecode::ARRAY_LENGTH_MAXIMUM : (bytecode::ARRAY_BYTES_MAXIMUM - sizeof(bytecode::array_header_t)) / stride;
+            return most > bytecode::ARRAY_LENGTH_MAXIMUM ? bytecode::ARRAY_LENGTH_MAXIMUM : most;
+        }
+
         // The array at `slot` made its own with room for `room` elements, as the VM's `_unique` makes it (R5): itself
-        // when its count is 1 and it has no owner, grown by doubling from 4 when its room is short; else a new array of
-        // its elements, a counted one retained, the old released. Null past R1's limits (`*limited`) or when refused.
-        static _array_t *_own_array(_machine_t *machine, uint8_t *slot, uint32_t element, uint64_t room, bool *limited)
+        // when its count is 1 and it has no owner, grown when its room is short; else a new array of its elements, a
+        // counted one retained, the old released; its room by the one rule the VM calls (core::array_room, AQ485):
+        // doubling from 4, or `reserving`, the room asked or twice the present room when that is more. Null past R1's
+        // limits (`*limited`) or when refused.
+        static _array_t *_own_array(_machine_t *machine, uint8_t *slot, uint32_t element, uint64_t room, bool *limited, bool reserving = false)
         {
             // A room past R1's bound refused before the doubling, which `reserve`'s count could overflow (005/06-2c).
             *limited = room > bytecode::ARRAY_LENGTH_MAXIMUM;
@@ -1777,13 +1786,7 @@ namespace pyco_script
                 {
                     return array;
                 }
-                uint64_t capacity = array->capacity < 4 ? 4 : array->capacity;
-                while (capacity < room)
-                {
-                    // Refused before the doubling past R1's bound, so a refusal put back fails at once (AQ223).
-                    PYCO_SCRIPT_ASSERT(capacity <= bytecode::ARRAY_LENGTH_MAXIMUM, "a storage's room within R1's bound (AQ223)");
-                    capacity *= 2;
-                }
+                uint64_t capacity = core::array_room(array->capacity, room, _most_elements(stride), reserving);
                 if (room > bytecode::ARRAY_LENGTH_MAXIMUM || capacity > bytecode::ARRAY_LENGTH_MAXIMUM || sizeof(bytecode::array_header_t) + capacity * stride > bytecode::ARRAY_BYTES_MAXIMUM)
                 {
                     *limited = true;
@@ -1800,14 +1803,8 @@ namespace pyco_script
             }
             uint32_t length = _length_of(array);
             uint64_t wanted = room > length ? room : length;
-            uint64_t capacity = 4;
-            while (capacity < wanted)
-            {
-                // A shared array's room, refused above as an owned one's is, so a refusal put back fails here at once
-                // too (AQ242: AM22 spun this loop to its case's limit).
-                PYCO_SCRIPT_ASSERT(capacity <= bytecode::ARRAY_LENGTH_MAXIMUM, "a storage's room within R1's bound (AQ223)");
-                capacity *= 2;
-            }
+            // A shared array's room, refused above as an owned one's is (AQ242).
+            uint64_t capacity = core::array_room(reserving && array != nullptr ? array->capacity : 0, wanted, _most_elements(stride), reserving);
             if (length > bytecode::ARRAY_LENGTH_MAXIMUM || capacity > bytecode::ARRAY_LENGTH_MAXIMUM || sizeof(bytecode::array_header_t) + capacity * stride > bytecode::ARRAY_BYTES_MAXIMUM)
             {
                 *limited = true;
@@ -5081,7 +5078,7 @@ namespace pyco_script
             if (!fixed && room > 0)
             {
                 bool limited = false;
-                _array_t *own = _own_array(machine, array_place.bytes, element, room, &limited);
+                _array_t *own = _own_array(machine, array_place.bytes, element, room, &limited, method == _method_t::reserve);
                 if (own == nullptr)
                 {
                     if (limited)

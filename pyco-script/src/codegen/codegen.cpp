@@ -215,6 +215,7 @@ namespace pyco_script
                     .map_indices = {.allocator = allocator},
                     .string_indices = {.allocator = allocator},
                     .records_past = false,
+                    .member_signatures_maximum = bytecode::MEMBER_SIGNATURES_MAXIMUM,
                     .record_stack = {.allocator = allocator},
                     .record_fills = {.allocator = allocator},
                     .record_words = {.allocator = allocator},
@@ -631,6 +632,38 @@ namespace pyco_script
             return finished == bytecode::built_t::kept ? generated_t::generated : (finished == bytecode::built_t::limited ? generated_t::limited : generated_t::refused);
         }
 
+        // Every program codegen makes is verified (plans/003 08 R6), once, into the proof the VM takes (09 R6): a
+        // rejection is codegen's own fault.
+        static generated_t _verified(const allocator_t *allocator, bytecode::program_t *built, bytecode::verified_program_t *program, core::string_builder_t *message)
+        {
+            bytecode::rejection_t rejection = {};
+            bytecode::verified_t verified = bytecode::verify(allocator, built, &rejection, program);
+            if (verified == bytecode::verified_t::refused)
+            {
+                return generated_t::refused;
+            }
+            if (verified == bytecode::verified_t::rejected)
+            {
+                core::clear(message);
+                bool written = core::append(message, core::text("the bytecode verifier rejects "));
+                if (rejection.function == bytecode::NO_FUNCTION)
+                {
+                    written = written && core::append(message, core::text("the block"));
+                }
+                else
+                {
+                    written = written && core::append(message, core::text("function ")) && core::append_unsigned(message, rejection.function);
+                }
+                if (rejection.offset != bytecode::NO_OFFSET)
+                {
+                    written = written && core::append(message, core::text(" at offset ")) && core::append_unsigned(message, rejection.offset);
+                }
+                PYCO_SCRIPT_UNUSED(written && core::append(message, core::text(": ")) && core::append(message, bytecode::rule_text(rejection.rule)));
+                return generated_t::faulted;
+            }
+            return generated_t::generated;
+        }
+
         generated_t generate(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, diagnostics::list_t *diagnostics, bytecode::verified_program_t *program, core::string_builder_t *message,
                              const options_t &options)
         {
@@ -748,33 +781,7 @@ namespace pyco_script
             }
             if (generated == generated_t::generated)
             {
-                // Every program codegen makes is verified (plans/003 08 R6), once, into the proof the VM takes (09 R6):
-                // a rejection is codegen's own fault.
-                bytecode::rejection_t rejection = {};
-                bytecode::verified_t verified = bytecode::verify(allocator, &built, &rejection, program);
-                if (verified == bytecode::verified_t::refused)
-                {
-                    generated = generated_t::refused;
-                }
-                else if (verified == bytecode::verified_t::rejected)
-                {
-                    core::clear(message);
-                    bool written = core::append(message, core::text("the bytecode verifier rejects "));
-                    if (rejection.function == bytecode::NO_FUNCTION)
-                    {
-                        written = written && core::append(message, core::text("the block"));
-                    }
-                    else
-                    {
-                        written = written && core::append(message, core::text("function ")) && core::append_unsigned(message, rejection.function);
-                    }
-                    if (rejection.offset != bytecode::NO_OFFSET)
-                    {
-                        written = written && core::append(message, core::text(" at offset ")) && core::append_unsigned(message, rejection.offset);
-                    }
-                    PYCO_SCRIPT_UNUSED(written && core::append(message, core::text(": ")) && core::append(message, bytecode::rule_text(rejection.rule)));
-                    generated = generated_t::faulted;
-                }
+                generated = _verified(allocator, &built, program, message);
             }
             _end_generation(&real, allocator);
             if (plain_level)
@@ -789,6 +796,215 @@ namespace pyco_script
             bytecode::destroy(&built);
             bytecode::destroy(&plain_built);
             return generated;
+        }
+
+        // The compile-time program's generation (04 R3 (b)): its one generation, the IR's structs whose interfaces it
+        // has made, and the program: its block's room, its verified form and the verifier's state kept for the next
+        // growth (R19).
+        struct open_generation_t
+        {
+            _generation_t generation;
+            const allocator_t *allocator;
+            const source::registry_t *registry;
+            uint32_t structures;
+            bool spent; // a growth ended it
+            grown_options_t options;
+            bytecode::block_room_t room;
+            bytecode::verified_program_t verified;
+            bytecode::resumable_t *resumable;
+            uint32_t laid_out;
+            uint32_t extended;
+            uint32_t growths; // begun, the plant's count
+        };
+
+        generated_t open_generation(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, const options_t &options, const grown_options_t &grown, open_generation_t **generation)
+        {
+            PYCO_SCRIPT_ASSERT(options.unoptimized.count == 0, "the compile-time program is generated at O0");
+            *generation = static_cast<open_generation_t *>(core::allocate(allocator, sizeof(open_generation_t), alignof(open_generation_t)));
+            if (*generation == nullptr)
+            {
+                return generated_t::refused;
+            }
+            **generation = {.generation = {}, .allocator = allocator, .registry = registry, .structures = 0, .spent = false, .options = grown, .room = {}, .verified = {}, .resumable = nullptr, .laid_out = 0, .extended = 0, .growths = 0};
+            if (!_begin_generation(&(*generation)->generation, allocator, ir, registry, nullptr, options))
+            {
+                close_generation(*generation);
+                *generation = nullptr;
+                return generated_t::refused;
+            }
+            if (grown.member_signatures_maximum > 0 && grown.member_signatures_maximum < bytecode::MEMBER_SIGNATURES_MAXIMUM)
+            {
+                (*generation)->generation.state.member_signatures_maximum = grown.member_signatures_maximum;
+            }
+            return generated_t::generated;
+        }
+
+        // A rejection's text, as `_verified` gives it.
+        static generated_t _rejected(const bytecode::rejection_t &rejection, core::string_builder_t *message)
+        {
+            core::clear(message);
+            bool written = core::append(message, core::text("the bytecode verifier rejects the compile-time program's "));
+            written = written && (rejection.function == bytecode::NO_FUNCTION ? core::append(message, core::text("block")) : core::append(message, core::text("function ")) && core::append_unsigned(message, rejection.function));
+            written = written && (rejection.offset == bytecode::NO_OFFSET || (core::append(message, core::text(" at offset ")) && core::append_unsigned(message, rejection.offset)));
+            PYCO_SCRIPT_UNUSED(written && core::append(message, core::text(": ")) && core::append(message, bytecode::rule_text(rejection.rule)));
+            return generated_t::faulted;
+        }
+
+        // The block, grown by what the builder added: written into its room and what it adds verified (`verify_more`),
+        // or, when the room runs out, in the test mode, or at the first growth, laid out anew and verified from
+        // nothing.
+        static generated_t _grown_program(open_generation_t *open, diagnostics::list_t *diagnostics, const ir::function_t *entry, core::string_builder_t *message)
+        {
+            bytecode::rejection_t rejection = {};
+            bytecode::extended_t extended = open->resumable != nullptr && !open->options.anew_every_growth ? bytecode::extend(&open->generation.builder, bytecode::grown_block(&open->verified), &open->room) : bytecode::extended_t::no_room;
+            if (extended == bytecode::extended_t::limited)
+            {
+                ir::report_limit(diagnostics, open->generation.state.ir, entry, diagnostics::code_t::e9913);
+                return generated_t::limited;
+            }
+            bytecode::verified_t verified = bytecode::verified_t::accepted;
+            if (extended == bytecode::extended_t::kept)
+            {
+                open->extended++;
+                verified = bytecode::verify_more(open->resumable, &open->verified, &rejection);
+            }
+            else
+            {
+                // Anew: nothing of the old block is kept, nor anything that pointed into it (R19).
+                bytecode::destroy(open->resumable);
+                open->resumable = nullptr;
+                bytecode::destroy(&open->verified);
+                open->verified = {};
+                bytecode::program_t built = {.allocator = open->allocator, .block = nullptr, .size = 0};
+                bytecode::built_t finished = bytecode::finish_room(&open->generation.builder, &built, &open->room);
+                if (finished != bytecode::built_t::kept)
+                {
+                    if (finished == bytecode::built_t::limited)
+                    {
+                        ir::report_limit(diagnostics, open->generation.state.ir, entry, diagnostics::code_t::e9913);
+                    }
+                    return finished == bytecode::built_t::limited ? generated_t::limited : generated_t::refused;
+                }
+                open->laid_out++;
+                verified = bytecode::verify_resumable(open->allocator, &built, &rejection, &open->verified, &open->resumable);
+                bytecode::destroy(&built);
+            }
+            if (verified != bytecode::verified_t::accepted)
+            {
+                return verified == bytecode::verified_t::refused ? generated_t::refused : _rejected(rejection, message);
+            }
+            if (!open->options.equal_after_growth)
+            {
+                return generated_t::generated;
+            }
+            // The equality (R19): the block verified from nothing, with the room's rules, every table compared.
+            bytecode::verified_program_t whole = {};
+            bytecode::resumable_t *again = nullptr;
+            bytecode::program_t view = {.allocator = open->allocator, .block = bytecode::grown_block(&open->verified), .size = bytecode::program(&open->verified)->size};
+            bytecode::rejection_t whole_rejection = {};
+            bytecode::verified_t whole_verified = bytecode::verify_resumable(open->allocator, &view, &whole_rejection, &whole, &again);
+            bool alike = whole_verified == bytecode::verified_t::accepted && bytecode::verified_alike(&whole, &open->verified, message);
+            if (whole_verified == bytecode::verified_t::rejected)
+            {
+                PYCO_SCRIPT_UNUSED(_rejected(whole_rejection, message));
+            }
+            bytecode::destroy(again);
+            // The block is the grown program's: taken back before the whole one is destroyed.
+            whole._program = {};
+            bytecode::destroy(&whole);
+            if (whole_verified == bytecode::verified_t::refused)
+            {
+                return generated_t::refused;
+            }
+            return alike ? generated_t::generated : generated_t::faulted;
+        }
+
+        generated_t generate_grown(open_generation_t *open, diagnostics::list_t *diagnostics, const bytecode::verified_program_t **program, core::string_builder_t *message)
+        {
+            *program = nullptr;
+            PYCO_SCRIPT_ASSERT(!open->spent, "a spent generation grows no more");
+            _generation_t *generation = &open->generation;
+            _function_state_t *state = &generation->state;
+            const ir::program_t *ir = state->ir;
+            state->message = message;
+            uint32_t first = generation->builder.functions.count; // the IR's functions generated, in its order
+            open->spent = true;
+            open->growths++;
+            if (open->options.fault_at_growth == open->growths)
+            {
+                PYCO_SCRIPT_UNUSED(core::append(message, core::text("the tests' planted fault of a growth")));
+                return generated_t::faulted;
+            }
+            for (uint32_t index = first; index < ir->functions.count; index++)
+            {
+                if (!ir->functions.data[index].built)
+                {
+                    PYCO_SCRIPT_UNUSED(core::append(message, core::text("function ")) && core::append_unsigned(message, index) && core::append(message, core::text(" is not built")));
+                    return generated_t::faulted;
+                }
+            }
+            // Bytecode holds every capability (005/03 C7): a program's capabilities lack none of its, so no growth's
+            // functions are read for them (the whole program's check is `generate`'s). A target declaring fewer does
+            // not compile until a growth's check is written (R3's list).
+            static_assert(ir::CAPABILITIES_BYTECODE == (1u << ir::CAPABILITY_COUNT) - 1, "bytecode declares every capability");
+            // A limit of the program's whole at the constant's expression, noting it is the constant's compile-time
+            // program's: the made function's `limited_at` and note, the entry's.
+            PYCO_SCRIPT_ASSERT(ir->entry >= 0 && static_cast<uint32_t>(ir->entry) < ir->functions.count, "the made function is the compile-time program's entry");
+            const ir::function_t *entry = &ir->functions.data[ir->entry];
+            if (ir->text_types.count > bytecode::TEXT_FORMS_MAXIMUM || ir->format_count > bytecode::TEXT_FORMS_MAXIMUM)
+            {
+                ir::report_limit(diagnostics, ir, entry, diagnostics::code_t::e9913);
+                return generated_t::limited;
+            }
+            // The tables of what the growth added, each made on first use.
+            if (!_fill_grown(&state->structure_records, ir->structures.count, _NONE) || !_fill_grown(&state->structure_layouts, ir->structures.count, bytecode::layout_t{}) ||
+                !_fill_grown(&state->field_offsets, ir->fields.count, uint64_t{0}) || !_fill_grown(&state->constant_indices, ir->constants.count, _NONE) || !_fill_grown(&state->array_indices, ir->arrays.count, _NONE) ||
+                !_fill_grown(&state->map_indices, ir->maps.count, _NONE) || !_fill_grown(&state->string_indices, ir->strings.count, _NONE) || !_fill_grown(&state->text_forms, ir->text_types.count, _NONE) ||
+                !_fill_grown(&state->method_tables, ir->method_tables.count, _NONE))
+            {
+                return generated_t::refused;
+            }
+            generated_t generated = generated_t::generated;
+            if (!_intern_interfaces(state, open->structures))
+            {
+                generated = state->records_past ? generated_t::limited : (state->faulted ? generated_t::faulted : generated_t::refused);
+                if (generated == generated_t::limited)
+                {
+                    ir::report_limit(diagnostics, ir, entry, diagnostics::code_t::e9913);
+                }
+            }
+            open->structures = ir->structures.count;
+            for (uint32_t index = first; index < ir->functions.count && generated == generated_t::generated; index++)
+            {
+                _function_result_t result = _one_function(generation, &ir->functions.data[index], index, open->registry, diagnostics);
+                generated = result == _function_result_t::kept ? generated_t::generated : (result == _function_result_t::refused ? generated_t::refused : (result == _function_result_t::limited ? generated_t::limited : generated_t::faulted));
+            }
+            if (generated == generated_t::generated)
+            {
+                generated = _grown_program(open, diagnostics, entry, message);
+            }
+            open->spent = generated != generated_t::generated;
+            state->message = nullptr;
+            *program = generated == generated_t::generated ? &open->verified : nullptr;
+            return generated;
+        }
+
+        void growths(const open_generation_t *generation, uint32_t *laid_out, uint32_t *extended)
+        {
+            *laid_out = generation->laid_out;
+            *extended = generation->extended;
+        }
+
+        void close_generation(open_generation_t *generation)
+        {
+            if (generation != nullptr)
+            {
+                const allocator_t *allocator = generation->allocator;
+                bytecode::destroy(generation->resumable);
+                bytecode::destroy(&generation->verified);
+                _end_generation(&generation->generation, allocator);
+                core::free(allocator, generation, sizeof(open_generation_t), alignof(open_generation_t));
+            }
         }
     } // namespace codegen
 } // namespace pyco_script

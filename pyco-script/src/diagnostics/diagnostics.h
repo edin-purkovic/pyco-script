@@ -152,6 +152,9 @@ namespace pyco_script
         diagnostic_t diagnostic(const list_t *list, uint32_t index); // after finish
         // Whether an error was reported, kept or refused (AQ31), or a warning `finish` made one is kept.
         bool has_errors(const list_t *list);
+        // Every error reported so far, kept or refused (AQ31), whatever `finish` makes of a warning: a count a reader
+        // compares before and after a part of the work, to know whether that part reported one.
+        uint32_t errors_reported(const list_t *list);
         bool out_of_memory(const list_t *list); // an allocation was refused, so diagnostics may be missing
         void destroy(list_t *list);
 

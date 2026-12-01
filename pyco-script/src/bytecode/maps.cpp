@@ -52,6 +52,7 @@ namespace pyco_script
             core::view_t<const uint8_t> bytes;
             bool ranked; // an indexed string's, its hash under seed 0 in `bits` and its rank in `rank`
             uint32_t rank;
+            bool hashed; // an indexed string's with no ranks, its hash under seed 0 in `bits` and its bytes
         };
 
         // A string word's part: indexed with the strings ranked, its hash and rank looked up, its bytes never read.
@@ -61,9 +62,15 @@ namespace pyco_script
             {
                 uint64_t word = 0;
                 memcpy(&word, at, sizeof(word));
-                return {.text = true, .bits = keys.string_hashes[word], .bytes = {.data = nullptr, .count = 0}, .ranked = true, .rank = keys.string_ranks[word]};
+                return {.text = true, .bits = keys.string_hashes[word], .bytes = {.data = nullptr, .count = 0}, .ranked = true, .rank = keys.string_ranks[word], .hashed = false};
             }
-            return {.text = true, .bits = 0, .bytes = _text_view(keys, at), .ranked = false, .rank = 0};
+            if (keys.indexed && keys.string_hashes != nullptr)
+            {
+                uint64_t word = 0;
+                memcpy(&word, at, sizeof(word));
+                return {.text = true, .bits = keys.string_hashes[word], .bytes = _text_view(keys, at), .ranked = false, .rank = 0, .hashed = true};
+            }
+            return {.text = true, .bits = 0, .bytes = _text_view(keys, at), .ranked = false, .rank = 0, .hashed = false};
         }
 
         struct _open_t
@@ -100,7 +107,7 @@ namespace pyco_script
                     memcpy(&tag, top.at, sizeof(tag));
                     PYCO_SCRIPT_ASSERT(tag < row.fields.count, "an enum's tag one of its cases");
                     top.next = 1;
-                    *part = {.text = false, .bits = tag, .bytes = {.data = nullptr, .count = 0}, .ranked = false, .rank = 0};
+                    *part = {.text = false, .bits = tag, .bytes = {.data = nullptr, .count = 0}, .ranked = false, .rank = 0, .hashed = false};
                     uint32_t payload = row.fields.data[tag];
                     if (payload >= RECORD_BASE)
                     {
@@ -122,7 +129,7 @@ namespace pyco_script
                 const uint8_t *at = top.at + _field_offset(keys, row, field);
                 if (type < TYPE_COUNT)
                 {
-                    *part = {.text = false, .bits = _scalar_bits(type, at), .bytes = {.data = nullptr, .count = 0}, .ranked = false, .rank = 0};
+                    *part = {.text = false, .bits = _scalar_bits(type, at), .bytes = {.data = nullptr, .count = 0}, .ranked = false, .rank = 0, .hashed = false};
                     return true;
                 }
                 PYCO_SCRIPT_ASSERT(*depth < RECORD_DEPTH_MAXIMUM + 1, "a key's walk within its nesting");
@@ -133,7 +140,7 @@ namespace pyco_script
 
         static uint64_t _part_hash(const _part_t &part, uint64_t seed)
         {
-            if (part.ranked)
+            if (part.ranked || part.hashed)
             {
                 PYCO_SCRIPT_ASSERT(seed == 0, "the ranked strings' hashes are seed 0's, the program's maps'");
                 return part.bits;
@@ -284,7 +291,7 @@ namespace pyco_script
         }
 
         // Two parts' order: a scalar's bits as unsigned, before any string; two ranked strings' by their ranks (AQ247);
-        // another string's by its length, then its bytes.
+        // two hashed ones' by their hashes first; another string's by its length, then its bytes.
         static int32_t _part_order(const _part_t &one, const _part_t &other)
         {
             if (one.text != other.text)
@@ -298,6 +305,11 @@ namespace pyco_script
             if (one.ranked && other.ranked)
             {
                 return one.rank < other.rank ? -1 : one.rank > other.rank ? 1 : 0;
+            }
+            // The ranks' order, unranked (04 R3 (b)): by hash, then length, then bytes, as `map_rank_strings` ranks.
+            if (one.hashed && other.hashed && one.bits != other.bits)
+            {
+                return one.bits < other.bits ? -1 : 1;
             }
             if (one.bytes.count != other.bytes.count)
             {

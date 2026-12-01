@@ -1079,66 +1079,44 @@ namespace pyco_script
                 _text(disassembly, core::text("record "));
                 _unsigned(disassembly, index);
                 _text(disassembly, core::text(":"));
-                if (row.kind == record_kind_t::enumeration)
+                // Each kind by its word (AQ470's rule: a table an enum's value indexes held to its count), a struct's
+                // none: `enum of`, `optional of` its payload (005/04 R5), `map of` its key then its value (005/07),
+                // `span of` (R23), `vector of` (005/08 R2), `quaternion of` and `matrix of` its columns (08-2),
+                // `interface of` its members' signatures (006/02 R1, R3); a fixed array's length and a function
+                // value's signature after its word (005/06 R2, 006/01 R1). A kind past them as a number, as a slot's
+                // is (AQ68).
+                static const char *const KIND_WORDS[] = {"", " enum of", " optional of", " string", " array of", " fixed ", " map of", " span of", " vector of", " quaternion of", " matrix of", " function of signature ", " interface of"};
+                static_assert(PYCO_SCRIPT_COUNT_OF(KIND_WORDS) == RECORD_KIND_COUNT, "a word for each record kind");
+                uint32_t kind = static_cast<uint32_t>(row.kind);
+                if (kind < RECORD_KIND_COUNT)
                 {
-                    _text(disassembly, core::text(" enum of"));
+                    _text(disassembly, core::text(KIND_WORDS[kind]));
+                    if (row.kind == record_kind_t::fixed || row.kind == record_kind_t::function)
+                    {
+                        _unsigned(disassembly, row.length);
+                    }
+                    if (row.kind == record_kind_t::fixed)
+                    {
+                        _text(disassembly, core::text(" of"));
+                    }
                 }
-                else if (row.kind == record_kind_t::string)
-                {
-                    _text(disassembly, core::text(" string"));
-                }
-                else if (row.kind == record_kind_t::array)
-                {
-                    _text(disassembly, core::text(" array of"));
-                }
-                else if (row.kind == record_kind_t::map)
-                {
-                    // `record 6: map of string, int32` (005/07): its key, then its value.
-                    _text(disassembly, core::text(" map of"));
-                }
-                else if (row.kind == record_kind_t::span)
-                {
-                    // `record 7: span of int32` (005/07 R23).
-                    _text(disassembly, core::text(" span of"));
-                }
-                else if (row.kind == record_kind_t::vector)
-                {
-                    // `record 2: vector of float32, float32, float32` (005/08 R2).
-                    _text(disassembly, core::text(" vector of"));
-                }
-                else if (row.kind == record_kind_t::quaternion)
-                {
-                    // `record 3: quaternion of float32, float32, float32, float32` (08-2).
-                    _text(disassembly, core::text(" quaternion of"));
-                }
-                else if (row.kind == record_kind_t::matrix)
-                {
-                    // `record 4: matrix of record 2, record 2, record 2` (08-2): its columns.
-                    _text(disassembly, core::text(" matrix of"));
-                }
-                else if (row.kind == record_kind_t::function)
-                {
-                    // `record 5: function of signature 0` (006/01 R1): no fields, its signature in its length word.
-                    _text(disassembly, core::text(" function of signature "));
-                    _unsigned(disassembly, row.length);
-                }
-                else if (row.kind == record_kind_t::fixed)
-                {
-                    // `record 4: fixed 16 of int32` (005/06 R2).
-                    _text(disassembly, core::text(" fixed "));
-                    _unsigned(disassembly, row.length);
-                    _text(disassembly, core::text(" of"));
-                }
-                else if (row.kind != record_kind_t::structure)
+                else
                 {
                     _text(disassembly, core::text(" kind "));
-                    _unsigned(disassembly, static_cast<uint32_t>(row.kind));
+                    _unsigned(disassembly, kind);
                     _text(disassembly, core::text(","));
                 }
                 for (uint32_t field = 0; field < fields.count; field++)
                 {
                     _text(disassembly, core::text(field == 0 ? " " : ", "));
                     uint32_t type = fields.data[field];
+                    if (row.kind == record_kind_t::interface)
+                    {
+                        // A member word: its signature's index, `mutable` for a member that changes its value (R6).
+                        _text(disassembly, core::text((type & MEMBER_MUTABLE) != 0 ? "mutable signature " : "signature "));
+                        _unsigned(disassembly, type & ~MEMBER_MUTABLE);
+                        continue;
+                    }
                     if (type < TYPE_COUNT)
                     {
                         _text(disassembly, type_name(static_cast<type_t>(type)));

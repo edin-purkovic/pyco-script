@@ -3307,10 +3307,10 @@ namespace pyco_script
         // member; each table of an interface, its held type a scalar or a struct that is no span, no function value
         // and no interface, its functions where the previous table's end, one a member, each the member's entry
         // (`_entry_fits`), the runs together every function.
-        static bool _tables_hold(const program_t *program, core::string_builder_t *message)
+        static bool _tables_hold(const program_t *program, const grown_t &before, core::string_builder_t *message)
         {
-            uint64_t members = 0;
-            for (uint32_t index = 0; index < program->structures.count; index++)
+            uint64_t members = before.members;
+            for (uint32_t index = before.structures; index < program->structures.count; index++)
             {
                 const structure_t &row = program->structures.data[index];
                 if (row.kind != structure_kind_t::interface)
@@ -3337,8 +3337,8 @@ namespace pyco_script
                 PYCO_SCRIPT_UNUSED(written);
                 return false;
             }
-            uint64_t functions = 0;
-            for (uint32_t index = 0; index < program->method_tables.count; index++)
+            uint64_t functions = before.method_table_functions;
+            for (uint32_t index = before.method_tables; index < program->method_tables.count; index++)
             {
                 const method_table_t &table = program->method_tables.data[index];
                 const structure_t *kind = is_structure(table.held) && table.held._value - TYPE_COUNT < program->structures.count ? &structure(program, table.held) : nullptr;
@@ -3371,20 +3371,34 @@ namespace pyco_script
 
         verified_t verify_program(const program_t *program, core::string_builder_t *message)
         {
-            if (!_tables_hold(program, message))
+            return verify_grown(program, {}, message);
+        }
+
+        verified_t verify_grown(const program_t *program, const grown_t &before, core::string_builder_t *message)
+        {
+            PYCO_SCRIPT_ASSERT(before.structures <= program->structures.count && before.constants <= program->constants.count && before.arrays <= program->arrays.count && before.maps <= program->maps.count &&
+                                   before.leaves <= program->leaves.count && before.members <= program->members.count && before.method_tables <= program->method_tables.count &&
+                                   before.method_table_functions <= program->method_table_functions.count && before.structures <= program->equatable.count,
+                               "a growth adds to the program's tables");
+            if (!_tables_hold(program, before, message))
             {
                 return verified_t::violated;
             }
             // The equality marks every function's check reads, made once at the declaration (AQ447): each struct's as
-            // `equality_marks` makes it now.
+            // `equality_marks` makes it now, the standing ones' as held.
             core::array_t<bool> marks = {.allocator = program->allocator};
-            if (!equality_marks(program, &marks))
+            bool made = core::resize(&marks, before.structures);
+            for (uint32_t index = 0; index < before.structures && made; index++)
+            {
+                marks.data[index] = program->equatable.data[index];
+            }
+            if (!made || !equality_marks(program, &marks, before.structures))
             {
                 core::destroy(&marks);
                 return verified_t::refused;
             }
             bool alike = marks.count == program->equatable.count;
-            for (uint32_t index = 0; index < marks.count && alike; index++)
+            for (uint32_t index = before.structures; index < marks.count && alike; index++)
             {
                 alike = marks.data[index] == program->equatable.data[index];
             }
@@ -3394,7 +3408,7 @@ namespace pyco_script
                 PYCO_SCRIPT_UNUSED(core::append(message, core::text("the program's equality marks are not each struct's as its fields give it")));
                 return verified_t::violated;
             }
-            for (uint32_t constant = 0; constant < program->constants.count; constant++)
+            for (uint32_t constant = before.constants; constant < program->constants.count; constant++)
             {
                 if (!_node_holds(program, constant))
                 {
@@ -3410,7 +3424,7 @@ namespace pyco_script
             // into another's (a `world` of two leaves where its type has 4,097 passed before, the run reading the
             // leaves after them), and no leaf is no one's. At one first leaf a run of no leaves goes first (an array of
             // empty structs made inside the constant that names it), then constants, arrays and maps in that order.
-            for (uint32_t map = 0; map < program->maps.count; map++)
+            for (uint32_t map = before.maps; map < program->maps.count; map++)
             {
                 if (!is_map(program, program->maps.data[map].map) || program->maps.data[map].length == 0)
                 {
@@ -3419,8 +3433,8 @@ namespace pyco_script
                     return verified_t::violated;
                 }
             }
-            uint64_t next = 0;
-            uint32_t heads[3] = {0, 0, 0}; // the next constant, array and map
+            uint64_t next = before.leaves;
+            uint32_t heads[3] = {before.constants, before.arrays, before.maps}; // the next constant, array and map
             uint32_t totals[3] = {program->constants.count, program->arrays.count, program->maps.count};
             static const char *const KINDS[3] = {"struct constant ", "array ", "map "};
             while (heads[0] < totals[0] || heads[1] < totals[1] || heads[2] < totals[2])
@@ -3455,8 +3469,8 @@ namespace pyco_script
                         first = row.first_leaf;
                         count = uint64_t{row.length} * ((is_structure(key) ? leaf_count(program, key) : 1) + (is_structure(value) ? leaf_count(program, value) : 1));
                     }
-                    bool before = chosen == 3 || first < chosen_first || (first == chosen_first && count == 0 && chosen_count != 0);
-                    if (before)
+                    bool earlier = chosen == 3 || first < chosen_first || (first == chosen_first && count == 0 && chosen_count != 0);
+                    if (earlier)
                     {
                         chosen = kind;
                         chosen_first = first;

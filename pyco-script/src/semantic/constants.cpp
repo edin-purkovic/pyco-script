@@ -46,20 +46,44 @@ namespace pyco_script
         }
 
         // A node of the walk (R34): a value node is its symbol; a type node its symbol with _TYPE_NODE, its state in
-        // `type_declared`.
+        // `type_declared`; a function's signature its symbol with _SIGNATURE_NODE, its state in `signature_declared`
+        // (006/04 R1); its body its symbol with _BODY_NODE, both bits, its state in `body_declared` (R14). None but the
+        // value node is a value: a cycle of them alone is no constant's.
+        static uint32_t _node_kind(symbol_t node)
+        {
+            return node._value & _BODY_NODE;
+        }
+
         static bool _is_type_node(symbol_t node)
         {
-            return (node._value & _TYPE_NODE) != 0;
+            return _node_kind(node) == _TYPE_NODE;
+        }
+
+        static bool _is_signature_node(symbol_t node)
+        {
+            return _node_kind(node) == _SIGNATURE_NODE;
+        }
+
+        static bool _is_body_node(symbol_t node)
+        {
+            return _node_kind(node) == _BODY_NODE;
+        }
+
+        static bool _is_value_node(symbol_t node)
+        {
+            return _node_kind(node) == 0;
         }
 
         static symbol_t _node_symbol(symbol_t node)
         {
-            return {node._value & ~_TYPE_NODE};
+            return {node._value & ~_BODY_NODE};
         }
 
         static _declared_t &_node_declared(_checker_t *checker, symbol_t node)
         {
-            return _is_type_node(node) ? core::at(&checker->type_declared, node._value & ~_TYPE_NODE) : core::at(&checker->declared, node._value);
+            uint32_t symbol = _node_symbol(node)._value;
+            core::array_t<_declared_t> *states = _is_type_node(node) ? &checker->type_declared : _is_signature_node(node) ? &checker->signature_declared : _is_body_node(node) ? &checker->body_declared : &checker->declared;
+            return core::at(states, symbol);
         }
 
         // What an alias or a distinct type names at the end of its chain, by its syntax (R34), so the walk's gathering
@@ -122,6 +146,13 @@ namespace pyco_script
             if (member && !core::push(&checker->dependencies, symbol))
             {
                 _refused(checker);
+            }
+            if (kind == symbol_kind_t::function && !(_row(checker, symbol).flags & SYMBOL_ERRONEOUS))
+            {
+                // A function named, called or as a value (006/04 R14, R15): its signature and its body, which a name
+                // gives exactly (the shadowing ban), so they are visited on the walk's stack before the check.
+                _push_dependency(checker, {symbol._value | _SIGNATURE_NODE});
+                _push_dependency(checker, {symbol._value | _BODY_NODE});
             }
         }
 
@@ -214,7 +245,7 @@ namespace pyco_script
             };
             core::array_t<pending_t> pending = {.allocator = checker->allocator};
             uint32_t symbols = static_cast<uint32_t>(checker->model->symbols.count);
-            if (checker->shape_marks.count < symbols && !core::resize(&checker->shape_marks, symbols))
+            if (checker->shape_marks.count < symbols && (!core::reserve_grown(&checker->shape_marks, symbols) || !core::resize(&checker->shape_marks, symbols)))
             {
                 _refused(checker);
                 return;
@@ -473,7 +504,38 @@ namespace pyco_script
             const symbol_row_t &row = _row(checker, _node_symbol(constant));
             _context_t context = _context(checker, row.file);
             uint32_t first = checker->dependencies.count;
-            if (_is_type_node(constant))
+            if (_is_body_node(constant))
+            {
+                // A function's body (006/04 R14, R15): its signature, and what its block names, by its syntax, as a
+                // constant's expression's; what its check resolves besides is found by the check, at its visit.
+                // An instance's signature is made by its own check, its generic's parameters bound (R14).
+                if (!(row.flags & SYMBOL_INSTANCE))
+                {
+                    _push_dependency(checker, {_node_symbol(constant)._value | _SIGNATURE_NODE});
+                }
+                uint32_t count = syntax::child_count(context.tree, row.node);
+                uint32_t block = count > 0 ? syntax::child(context.tree, row.node, count - 1) : 0;
+                if (block != 0 && _kind(context, block) == syntax::node_kind_t::block)
+                {
+                    _gather(checker, context, block);
+                }
+            }
+            else if (_is_signature_node(constant))
+            {
+                // A function's signature (006/04 R1): the constants its parameters' and results' types name, and the
+                // aliases and distinct types they name, by their syntax, as a type node's; its name, its head's type
+                // parameters and its body name none of them.
+                for (uint32_t index = 0; index < syntax::child_count(context.tree, row.node); index++)
+                {
+                    uint32_t part = syntax::child(context.tree, row.node, index);
+                    syntax::node_kind_t kind = _kind(context, part);
+                    if (kind != syntax::node_kind_t::name && kind != syntax::node_kind_t::type_parameters && kind != syntax::node_kind_t::block && kind != syntax::node_kind_t::annotation)
+                    {
+                        _gather(checker, context, part);
+                    }
+                }
+            }
+            else if (_is_type_node(constant))
             {
                 // A type node (R34): the constants its lengths name and the aliases and distinct types it names, by
                 // its syntax, a field's type or an alias's target or a distinct type's base.
@@ -594,11 +656,30 @@ namespace pyco_script
             if (!same(operand.type, TYPE_ERROR) && operand.value._value == 0)
             {
                 // An interface value, or one held in the value, has no constant form (18, AQ436): E1803, its note
-                // naming the place; any other value that is not constant E0209.
-                if (!_interface_held(checker, operand.type, code_t::e1803, _range(context, right), core::text("constant form")))
+                // naming the place, before any run (04 R4); any other value that is not constant E0209, unless the
+                // expression calls, when its value is its run's.
+                if (_interface_held(checker, operand.type, code_t::e1803, _range(context, right), core::text("constant form")))
                 {
-                    diagnostics::report(checker->diagnostics, code_t::e0209, _range(context, right));
+                    return ERROR_OPERAND;
                 }
+                // Nor a result (`T or E`, U4): its author unwraps it, by `??` or `must`; E1803 too, before any run.
+                if (is_result(&checker->model->types, operand.type))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e1803, _range(context, right));
+                    core::string_builder_t *note = _scratch(checker);
+                    if (!core::append(note, core::text("`")) || !append_type_name(note, &checker->model->types, operand.type) ||
+                        !core::append(note, core::text("` is a result, which a constant does not hold: unwrap it with `??` or `must`")))
+                    {
+                        _refused(checker);
+                    }
+                    diagnostics::note(checker->diagnostics, core::view(note));
+                    return ERROR_OPERAND;
+                }
+                if (checker->run_owed)
+                {
+                    return operand;
+                }
+                diagnostics::report(checker->diagnostics, code_t::e0209, _range(context, right));
                 return ERROR_OPERAND;
             }
             return operand;
@@ -1267,13 +1348,38 @@ namespace pyco_script
             resolved.flags |= resolved.value._value == 0 ? SYMBOL_ERRONEOUS : 0u;
         }
 
-        // Checks one constant's expression, every constant it names already resolved or erroneous, and every use in it
-        // the constant's, even when a body's use started its resolution.
+        // Checks one node at its visit (006/04 R16), every node its syntax names already resolved, or still being
+        // visited in its own cycle, which it reads quietly as not known; every use in it the node's, even when a body's
+        // use started its resolution.
         static void _check_constant(_checker_t *checker, symbol_t constant)
         {
             if (_is_type_node(constant))
             {
                 _resolve_node_type(checker, _node_symbol(constant));
+                return;
+            }
+            if (_is_signature_node(constant))
+            {
+                // Made once (006/04 R1); in an E0210 cycle its function is put in error at the component's end.
+                core::array_t<symbol_t> parameters = {.allocator = checker->allocator};
+                core::array_t<type_t> types = {.allocator = checker->allocator};
+                core::array_t<parameter_mode_t> modes = {.allocator = checker->allocator};
+                if (_row(checker, _node_symbol(constant)).kind == symbol_kind_t::member)
+                {
+                    _member_signature(checker, _node_symbol(constant), &types, &modes); // an interface's (R17)
+                }
+                else
+                {
+                    _signature(checker, _node_symbol(constant), &parameters, &types, &modes);
+                }
+                core::destroy(&parameters);
+                core::destroy(&types);
+                core::destroy(&modes);
+                return;
+            }
+            if (_is_body_node(constant))
+            {
+                _check_body_node(checker, _node_symbol(constant));
                 return;
             }
             if (_row(checker, constant).kind == symbol_kind_t::field)
@@ -1294,8 +1400,26 @@ namespace pyco_script
             _context_t context = _context(checker, row.file);
             context.requires_constant = true;
             symbol_t owner = checker->owner;
+            bool run_owed = checker->run_owed;
+            uint32_t run_file = checker->run_file;
+            source::range_t run_range = checker->run_range;
+            bool run_capable = checker->run_capable;
             checker->owner = constant;
+            checker->run_owed = false;
+            checker->run_capable = true;
             _operand_t operand = _constant_value(checker, context, row.node);
+            checker->run_capable = run_capable;
+            if (checker->run_owed && !same(operand.type, TYPE_ERROR))
+            {
+                // Its value is its run's, at its component's end (04 R4, R16).
+                _declared_t &declared = core::at(&checker->declared, constant._value);
+                declared.run_owed = true;
+                declared.run_file = checker->run_file;
+                declared.run_range = checker->run_range;
+            }
+            checker->run_owed = run_owed;
+            checker->run_file = run_file;
+            checker->run_range = run_range;
             checker->owner = owner;
             symbol_row_t &resolved = _row(checker, constant);
             if (resolved.flags & SYMBOL_ERRONEOUS)
@@ -1310,16 +1434,698 @@ namespace pyco_script
             }
         }
 
-        // Program order: by symbol, a field's type node before its value node (R34).
-        static bool _earlier(const symbol_t &first, const symbol_t &second, void *user_data)
+        // The deepest nesting level of a node's definition (R15), the parser's count: the most of its subtree's nodes,
+        // which stand from its first leaf to itself, since a node's children are made before it.
+        static uint32_t _deepest_level(_checker_t *checker, symbol_t node)
         {
-            PYCO_SCRIPT_UNUSED(user_data); // ids alone order symbols
-            uint32_t left = _node_symbol(first)._value;
-            uint32_t right = _node_symbol(second)._value;
-            return left < right || (left == right && _is_type_node(first) && !_is_type_node(second));
+            const symbol_row_t &row = _row(checker, _node_symbol(node));
+            const syntax::tree_t *tree = core::at(&checker->program->files, row.file);
+            uint32_t first = row.node;
+            while (syntax::child_count(tree, first) > 0)
+            {
+                first = syntax::child(tree, first, 0);
+            }
+            uint32_t deepest = 0;
+            for (uint32_t index = first; index <= row.node; index++)
+            {
+                uint32_t level = tree->nodes.data[index].level;
+                deepest = level > deepest ? level : deepest;
+            }
+            return deepest;
         }
 
-        // A finished component: its members off Tarjan's stack, E0210 when it holds a cycle, then each checked.
+        // The innermost value node the walk is resolving, the constant being computed, or 0.
+        static symbol_t _computing(_checker_t *checker)
+        {
+            for (uint32_t index = checker->frames.count; index > 0; index--)
+            {
+                symbol_t node = core::at(&checker->frames, index - 1).symbol;
+                if (_is_value_node(node))
+                {
+                    return node;
+                }
+            }
+            return {0};
+        }
+
+        // A walk's need (R15): the check it opens starts at `start` levels, the place that needed it `need`.
+        struct _need_t
+        {
+            uint32_t start;
+            _at_t need;
+            bool reported;
+        };
+
+        // A node's check at its visit (R16). One a need opened starts at the need's levels, and is refused with E9925
+        // at the need's place when its deepest node would pass E9907's 256 (R15), its symbol in error quietly after.
+        // A node other than a body checked while a body's check waits on a need takes a body state of its own past
+        // the waiting one's, so its uses read none of the waiting body's.
+        static void _check_node(_checker_t *checker, symbol_t node, _need_t *need)
+        {
+            // A body's or a value's check is what a need nests (R15); a type node's or a signature's resolution is
+            // bounded by its own limits, E9923's chain of instances among them, and starts no level of its own.
+            bool counted = _is_value_node(node) || _is_body_node(node);
+            if (counted && need->start > 0 && need->start + _deepest_level(checker, node) > syntax::NESTING_MAXIMUM_DEPTH)
+            {
+                if (!need->reported)
+                {
+                    need->reported = true;
+                    // The user's list, as R12's limits are, whether the need is in an instance's code or not.
+                    diagnostics::list_t *list = checker->reported != nullptr ? checker->reported : checker->diagnostics;
+                    diagnostics::report(list, code_t::e9925, _range(_context(checker, need->need.file), need->need.node));
+                    symbol_t computing = _computing(checker);
+                    if (computing._value != 0)
+                    {
+                        const symbol_row_t &constant = _row(checker, computing);
+                        core::string_builder_t *note = _scratch(checker);
+                        if (!core::append(note, core::text("while computing `")) || !core::append(note, core::text_of(checker->interner, constant.name)) || !core::append(note, core::text("`")))
+                        {
+                            _refused(checker);
+                        }
+                        diagnostics::note(list, core::view(note));
+                    }
+                }
+                symbol_row_t &row = _row(checker, _node_symbol(node));
+                row.flags |= SYMBOL_ERRONEOUS;
+                row.type = _is_value_node(node) || _is_body_node(node) || _is_signature_node(node) ? TYPE_ERROR : row.type;
+                return;
+            }
+            if (_is_value_node(node) || _is_body_node(node))
+            {
+                _methods_needed(checker); // a check that may call before the methods' phase finds them (R17)
+            }
+            // A node checked inside an instance's check that is no part of an instance, a constant or another record's
+            // member, is checked as outside it: its reports are the user's, and no type parameter is bound in it
+            // (R14). A type instance's own members are checked in its scope, as they were.
+            // A member's record is its target, a payload field's its case's target: one or two steps up.
+            symbol_t record = _node_symbol(node);
+            for (uint32_t step = 0; step < 2 && (_row(checker, record).kind == symbol_kind_t::field || _row(checker, record).kind == symbol_kind_t::enum_case); step++)
+            {
+                record = _row(checker, record).target;
+            }
+            bool in_instance = record._value != 0 && (_row(checker, record).flags & SYMBOL_INSTANCE);
+            bool apart = !in_instance && (checker->binding._value != 0 || checker->reported != nullptr);
+            _instance_state_t instance = {.bound = {.allocator = checker->allocator}};
+            if (apart && !_instance_state_kept(checker, &instance))
+            {
+                core::destroy(&instance.bound);
+                _refused(checker);
+                return;
+            }
+            diagnostics::list_t *diagnostics = checker->diagnostics;
+            if (apart)
+            {
+                checker->diagnostics = checker->reported != nullptr ? checker->reported : checker->diagnostics;
+                checker->reported = nullptr;
+                checker->binding = {0};
+                core::clear(&checker->bound);
+                checker->instance_depth = 0;
+                checker->instance_origin = {};
+                checker->instance_limited = false;
+                checker->instance_table = nullptr;
+            }
+            uint32_t base = checker->check_base;
+            _at_t at = checker->at;
+            bool checking_type = checker->checking_type;
+            bool deferring = checker->deferring_instances;
+            checker->deferring_instances = _is_type_node(node) && in_instance; // AQ472: an instance's field's type
+            checker->check_base = counted ? need->start : checker->check_base;
+            checker->at = counted ? _at_t{} : checker->at;
+            checker->checking_type = _is_type_node(node);
+            checker->checks_open++;
+            if (_is_body_node(node) || checker->body_checks == 0)
+            {
+                _check_constant(checker, node);
+            }
+            else
+            {
+                _body_t *outer = checker->current;
+                _body_t *own = _body_at(checker, outer->depth + 1, {0}, nullptr);
+                if (own != nullptr)
+                {
+                    checker->current = own;
+                    _check_constant(checker, node);
+                    checker->current = outer;
+                }
+            }
+            checker->checks_open--;
+            checker->deferring_instances = deferring;
+            checker->checking_type = checking_type;
+            checker->check_base = base;
+            checker->at = at;
+            if (apart)
+            {
+                checker->diagnostics = diagnostics;
+                _instance_state_given_back(checker, &instance);
+            }
+        }
+
+        // A node's place in program order (V13): its symbol's, an instance's member at its generic's own instance's
+        // member (AQ473), since an instance's symbols are made after every declared one, wherever it was asked for.
+        static uint32_t _program_place(_checker_t *checker, symbol_t node)
+        {
+            symbol_t symbol = _node_symbol(node);
+            const symbol_row_t &row = _row(checker, symbol);
+            if ((row.kind == symbol_kind_t::function || row.kind == symbol_kind_t::method) && (row.flags & SYMBOL_INSTANCE) && row.target._value != 0)
+            {
+                return row.target._value; // a function's instance at its generic
+            }
+            if (row.kind != symbol_kind_t::field && row.kind != symbol_kind_t::enum_case)
+            {
+                return symbol._value;
+            }
+            symbol_t record = row.target;
+            bool payload = record._value != 0 && _row(checker, record).kind == symbol_kind_t::enum_case;
+            record = payload ? _row(checker, record).target : record;
+            if (record._value == 0 || !(_row(checker, record).flags & SYMBOL_INSTANCE))
+            {
+                return symbol._value;
+            }
+            symbol_t own = _own_instance_of(checker, _row(checker, record).target);
+            if (own._value == 0 || own._value == record._value)
+            {
+                return symbol._value;
+            }
+            // A field or a case stands at its offset from its record, as its own instance's does; a payload's field,
+            // laid out apart, at its own instance's record.
+            return payload ? own._value : own._value + (symbol._value - record._value);
+        }
+
+        // Program order: by place, a field's type node before its value node (R34).
+        static bool _earlier(const symbol_t &first, const symbol_t &second, void *user_data)
+        {
+            _checker_t *checker = static_cast<_checker_t *>(user_data);
+            uint32_t left = _program_place(checker, first);
+            uint32_t right = _program_place(checker, second);
+            return left < right || (left == right && !_is_value_node(first) && _is_value_node(second));
+        }
+
+        // What a constant's run adds to the compile-time program (R3 (b), R19): its new functions, records, types and
+        // conversions, and the sets that say so, counted sent once the runner keeps them.
+        struct _growth_t
+        {
+            core::array_t<symbol_t> functions;
+            core::array_t<symbol_t> records;
+            core::array_t<type_t> types;
+            core::array_t<uint32_t> conversions;
+            core::array_t<uint32_t> built_ins;
+            core::hash_map_t<uint32_t, bool> met;   // its functions
+            core::hash_map_t<uint32_t, bool> seen;  // its types
+            core::hash_map_t<uint64_t, bool> items; // its conversions and built-in values, by `_owned_t` and index
+        };
+
+        // The functions a constant's run adds (R14, R18, R3 (b)): the body nodes the walk found from its value node,
+        // each checked, by their found edges, and the inline functions each holds and the constant's expression holds
+        // (the builder's own functions, AQ480), by each holder's chain. The walk stops at a function an earlier run
+        // sent, whose closure went with it, so its cost is what is new.
+        static bool _run_closure(_checker_t *checker, symbol_t constant, _growth_t *growth)
+        {
+            core::array_t<symbol_t> pending = {.allocator = checker->allocator};
+            bool kept = core::push(&pending, constant);
+            while (kept && pending.count > 0)
+            {
+                symbol_t node = pending.data[--pending.count];
+                const _declared_t &declared = _node_declared(checker, node);
+                for (uint32_t at = 0; at < declared.dependency_count && kept; at++)
+                {
+                    symbol_t edge = core::at(&checker->dependencies, declared.first_dependency + at);
+                    uint32_t function = _node_symbol(edge)._value;
+                    if (!_is_body_node(edge) || core::find(&checker->run_sent, function) != nullptr || core::find(&growth->met, function) != nullptr)
+                    {
+                        continue;
+                    }
+                    kept = core::insert(&growth->met, function, true) && core::push(&growth->functions, symbol_t{function}) && core::push(&pending, edge);
+                }
+            }
+            core::destroy(&pending);
+            // Each holder's inline functions, the constant's first and then each new function's, those it adds held
+            // in turn: an inline function is its own function in the IR, under the function it stands in (006/01 R7).
+            for (uint32_t at = 0; at <= growth->functions.count && kept; at++)
+            {
+                symbol_t holder = at == 0 ? constant : growth->functions.data[at - 1];
+                const uint32_t *first = core::find(&checker->inline_first, holder._value);
+                for (uint32_t inner = first != nullptr ? *first : 0; inner != 0 && kept; inner = *core::find(&checker->inline_next, inner))
+                {
+                    kept = core::insert(&growth->met, inner, true) && core::push(&growth->functions, symbol_t{inner});
+                }
+            }
+            return kept;
+        }
+
+        // A run's reach (`_closure_reached`): the types met, those whose operands are still to be read, and the nodes
+        // of a function's tree still to be read.
+        struct _reach_t
+        {
+            const core::hash_map_t<uint32_t, bool> *sent; // the types earlier runs met
+            _growth_t *growth;
+            core::array_t<uint32_t> pending;
+            core::array_t<uint32_t> nodes;
+            bool sound;
+            bool kept;
+        };
+
+        static void _meet(_reach_t *reach, const type_table_t *types, type_t type)
+        {
+            reach->sound = reach->sound && !same(type, TYPE_ERROR);
+            if (reach->kept && type._value >= BUILT_IN_TYPE_COUNT && type._value < types->rows.count && core::find(reach->sent, type._value) == nullptr && core::find(&reach->growth->seen, type._value) == nullptr)
+            {
+                reach->kept = core::insert(&reach->growth->seen, type._value, true) && core::push(&reach->pending, type._value) && core::push(&reach->growth->types, type);
+            }
+        }
+
+        static bool _ascending(const type_t &first, const type_t &second, void *)
+        {
+            return first._value < second._value;
+        }
+
+        // A run's closure (R1, R4, R18, R3 (b)): whether what it adds holds no error, and the structs, enums and
+        // interfaces it reaches, each by its definition's symbol in `records`, the types it meets in `types`, and the
+        // conversions its new functions make, each what no earlier run sent. Its types are those of every node of its
+        // new functions (an instance's read in its table) and of the constant's definition, their signatures and
+        // captures, closed over fields, cases' payloads, members and every operand; a type an earlier run met was
+        // closed over then. It holds an error when a function of it is erroneous, a node or a member is typed in
+        // error, which every error the check reported and every construct beyond the subset leaves there, or a record
+        // it reaches is erroneous or not typed whole (an instance E9923 cut off): the constant is then in error
+        // quietly, the error's own report where it stands, since the builder takes a compiled program's code alone
+        // (AQ89). What an earlier run sent held none, or it was not kept. False when refused, or when it holds an
+        // error.
+        static bool _closure_reached(_checker_t *checker, symbol_t constant, _growth_t *growth)
+        {
+            const model_t *model = checker->model;
+            const type_table_t *types = &model->types;
+            core::array_t<symbol_t> *records = &growth->records;
+            _reach_t reach = {.sent = &checker->run_types, .growth = growth, .pending = {.allocator = checker->allocator}, .nodes = {.allocator = checker->allocator}, .sound = true, .kept = true};
+            for (uint32_t at = 0; at <= growth->functions.count && reach.sound && reach.kept; at++)
+            {
+                symbol_t function = at < growth->functions.count ? growth->functions.data[at] : constant;
+                const symbol_row_t &row = _row(checker, function);
+                reach.sound = !(row.flags & SYMBOL_ERRONEOUS) && core::find(&checker->bodies_in_error, function._value) == nullptr;
+                _meet(&reach, types, row.type);
+                if (row.kind == symbol_kind_t::function && (row.flags & SYMBOL_INLINE))
+                {
+                    for (uint32_t capture = 0; capture < row.field_count; capture++)
+                    {
+                        _meet(&reach, types, _row(checker, core::at(&model->captures, row.first_field + capture)).type);
+                    }
+                }
+                symbol_t outer = function;
+                while (_row(checker, outer).flags & SYMBOL_INLINE)
+                {
+                    outer = _row(checker, outer).target;
+                }
+                uint32_t file = (_row(checker, outer).flags & SYMBOL_INSTANCE) ? _row(checker, outer).first_field : row.file;
+                const syntax::tree_t *tree = _context(checker, row.file).tree;
+                reach.kept = reach.kept && core::push(&reach.nodes, row.node);
+                while (reach.kept && reach.sound && reach.nodes.count > 0)
+                {
+                    uint32_t node = reach.nodes.data[--reach.nodes.count];
+                    _meet(&reach, types, type_of(model, file, node));
+                    for (uint32_t child = 0; child < syntax::child_count(tree, node) && reach.kept; child++)
+                    {
+                        reach.kept = core::push(&reach.nodes, syntax::child(tree, node, child));
+                    }
+                }
+                reach.nodes.count = 0;
+                // The conversions and built-in values its code makes that no run sent (R14: a pair's methods are its
+                // edges).
+                for (uint32_t kind = 0; kind < 2; kind++)
+                {
+                    const core::hash_map_t<uint32_t, bool> *sent = kind == 0 ? &checker->run_pairs : &checker->run_built_ins;
+                    core::array_t<uint32_t> *added = kind == 0 ? &growth->conversions : &growth->built_ins;
+                    const uint32_t *chain = core::find(&checker->owned_first, uint64_t{function._value} << 1 | kind);
+                    for (uint32_t place = chain != nullptr ? *chain : 0; place != 0 && reach.kept; place = checker->owned_items.data[place])
+                    {
+                        uint32_t item = checker->owned_items.data[place - 1];
+                        uint64_t key = uint64_t{kind} << 32 | item;
+                        if (core::find(sent, item) == nullptr && core::find(&growth->items, key) == nullptr)
+                        {
+                            reach.kept = core::insert(&growth->items, key, true) && core::push(added, item);
+                        }
+                    }
+                }
+            }
+            while (reach.kept && reach.sound && reach.pending.count > 0)
+            {
+                type_t type = {reach.pending.data[--reach.pending.count]};
+                const type_row_t &row = core::at(&types->rows, type._value);
+                const uint32_t *operands = types->operands.data + row.first;
+                switch (row.kind)
+                {
+                case type_kind_t::structure:
+                case type_kind_t::enumeration:
+                case type_kind_t::interface:
+                {
+                    // Its definition, then its fields' types, each case's payload's, or each member's signature, every
+                    // one typed.
+                    symbol_t definition = {operands[0]};
+                    const symbol_row_t &defined = _row(checker, definition);
+                    reach.sound = !(defined.flags & SYMBOL_ERRONEOUS);
+                    reach.kept = reach.kept && core::push(records, definition);
+                    for (uint32_t member = 0; member < defined.field_count && reach.sound && reach.kept; member++)
+                    {
+                        const symbol_row_t &named = _row(checker, {definition._value + 1 + member});
+                        bool typed = !(named.flags & SYMBOL_ERRONEOUS) && !same(named.type, TYPE_NONE);
+                        reach.sound = typed || row.kind == type_kind_t::enumeration; // a case's own type is its enum's
+                        _meet(&reach, types, named.type);
+                        for (uint32_t field = 0; row.kind == type_kind_t::enumeration && field < named.field_count && reach.sound; field++)
+                        {
+                            const symbol_row_t &payload = _row(checker, {named.first_field + field});
+                            reach.sound = !(payload.flags & SYMBOL_ERRONEOUS) && !same(payload.type, TYPE_NONE);
+                            _meet(&reach, types, payload.type);
+                        }
+                    }
+                    if (row.kind == type_kind_t::enumeration)
+                    {
+                        _meet(&reach, types, {operands[1]});
+                    }
+                    break;
+                }
+                case type_kind_t::signature:
+                    // Each parameter's type and mode, then its result.
+                    for (uint32_t operand = 0; operand + 1 < row.count; operand += 2)
+                    {
+                        _meet(&reach, types, {operands[operand]});
+                    }
+                    _meet(&reach, types, {operands[row.count - 1]});
+                    break;
+                case type_kind_t::distinct:
+                    _meet(&reach, types, {operands[1]});
+                    break;
+                case type_kind_t::fixed:
+                case type_kind_t::vector:
+                    _meet(&reach, types, {operands[0]}); // its element or component, then a count
+                    break;
+                case type_kind_t::parameter:
+                    break; // a generic's own code, which no run reaches
+                default:
+                    // An optional, a result, several results, an array, a map, a span: every operand a type.
+                    for (uint32_t operand = 0; operand < row.count; operand++)
+                    {
+                        _meet(&reach, types, {operands[operand]});
+                    }
+                    break;
+                }
+            }
+            core::destroy(&reach.pending);
+            core::destroy(&reach.nodes);
+            // Ascending, so each type's operands, interned before it, come first.
+            reach.kept = reach.kept && core::stable_sort<type_t>({.data = growth->types.data, .count = growth->types.count}, _ascending, nullptr, checker->allocator);
+            if (!reach.kept)
+            {
+                _refused(checker);
+            }
+            return reach.kept && reach.sound;
+        }
+
+        // What a kept run added, counted sent (R3 (b)): no later run sends it again.
+        static void _growth_kept(_checker_t *checker, const _growth_t &growth)
+        {
+            bool kept = true;
+            for (uint32_t at = 0; at < growth.functions.count && kept; at++)
+            {
+                kept = core::insert(&checker->run_sent, growth.functions.data[at]._value, true);
+            }
+            for (uint32_t at = 0; at < growth.types.count && kept; at++)
+            {
+                kept = core::insert(&checker->run_types, growth.types.data[at]._value, true);
+            }
+            for (uint32_t at = 0; at < growth.conversions.count && kept; at++)
+            {
+                kept = core::insert(&checker->run_pairs, growth.conversions.data[at], true);
+            }
+            for (uint32_t at = 0; at < growth.built_ins.count && kept; at++)
+            {
+                kept = core::insert(&checker->run_built_ins, growth.built_ins.data[at], true);
+            }
+            if (!kept)
+            {
+                _refused(checker);
+            }
+        }
+
+        // The model's value of a run's (R4's way back, R18 (1)): the tree held to the type it expects, its kind, its
+        // count and a case's or an optional's presence, a mismatch a fault of ours behind an assert (false, `*faulted`
+        // set). A struct, a payload enum's case, an optional, an array, a fixed array, a map and a vector, `quat` or
+        // matrix are made as a literal of them is; a distinct type's value is its representation's (005/02 R4). Its
+        // recursion is the tree's nesting, which the walk out bounds at E9907's 256 levels (R18 (2)). False when
+        // refused too.
+        static bool _run_value(_checker_t *checker, type_t type, const run_values_t &values, uint32_t node, value_t *value, bool *faulted)
+        {
+            const type_table_t *types = &checker->model->types;
+            const run_value_t &made = core::at(&values.nodes, node);
+            type_t held = lowered(types, type);
+            *value = {0};
+            if (same(held, TYPE_STRING))
+            {
+                *faulted = made.kind != run_kind_t::string;
+                PYCO_SCRIPT_ASSERT(!*faulted, "a string comes back as a string");
+                *value = *faulted ? value_t{0} : _string_value(checker, {.data = reinterpret_cast<const char *>(values.bytes.data + made.first), .length = made.count});
+                return value->_value != 0;
+            }
+            if (!(is_enumeration(types, held) && has_payloads(types, held)) && is_scalar(types, held))
+            {
+                // A scalar's value is its lowered type's, a distinct type's its representation's and an enum's its
+                // underlying integer's, as a fold makes it (AQ479).
+                *faulted = made.kind != run_kind_t::scalar;
+                PYCO_SCRIPT_ASSERT(!*faulted, "a scalar comes back as a scalar");
+                *value = *faulted ? value_t{0} : _typed_value(checker, held, made.bits);
+                return value->_value != 0;
+            }
+            held = representation(types, held);
+            // Each member's type, and the members' first value before them (a case's tag), by the kind expected.
+            core::array_t<value_t> members = {.allocator = checker->allocator};
+            run_kind_t expected = run_kind_t::record;
+            uint32_t count = 0;
+            symbol_t first_field = {0};
+            if (is_optional(types, held))
+            {
+                expected = run_kind_t::optional;
+                count = made.count;
+                *faulted = made.kind != expected || made.count > 1;
+            }
+            else if (is_structure(types, held))
+            {
+                symbol_t structure = _structure_of(checker, held);
+                count = _row(checker, structure).field_count;
+                first_field = {structure._value + 1};
+            }
+            else if (is_enumeration(types, held))
+            {
+                expected = run_kind_t::variant;
+                symbol_t enumeration = {enumeration_symbol(types, held)};
+                *faulted = made.kind != expected || made.bits >= _row(checker, enumeration).field_count;
+                const symbol_row_t &taken = _row(checker, {enumeration._value + 1 + static_cast<uint32_t>(*faulted ? 0 : made.bits)});
+                count = taken.field_count;
+                first_field = {taken.first_field};
+                if (!*faulted && !core::push(&members, taken.value))
+                {
+                    _refused(checker);
+                    core::destroy(&members);
+                    return false;
+                }
+            }
+            else if (is_array(types, held) || is_fixed(types, held))
+            {
+                expected = run_kind_t::array;
+                count = is_fixed(types, held) ? fixed_length(types, held) : made.count;
+            }
+            else if (is_map(types, held))
+            {
+                expected = run_kind_t::map;
+                count = 2 * made.count;
+                *faulted = made.kind != expected;
+            }
+            else if (is_vector(types, held) || is_quaternion(types, held) || is_matrix(types, held))
+            {
+                count = is_vector(types, held) ? vector_count(types, held) : is_quaternion(types, held) ? 4 : matrix_count(types, held);
+            }
+            else
+            {
+                // A result, a function value, an interface value: each refused by its type before any run (R4).
+                *faulted = true;
+            }
+            *faulted = *faulted || made.kind != expected || (expected != run_kind_t::map && made.count != count);
+            PYCO_SCRIPT_ASSERT(!*faulted, "a run's value comes back as its type is (04 R18 (1))");
+            bool kept = !*faulted;
+            for (uint32_t index = 0; index < count && kept; index++)
+            {
+                type_t member = TYPE_NONE;
+                if (expected == run_kind_t::optional)
+                {
+                    member = optional_value(types, held);
+                }
+                else if (expected == run_kind_t::array)
+                {
+                    member = is_fixed(types, held) ? fixed_element(types, held) : array_element(types, held);
+                }
+                else if (expected == run_kind_t::map)
+                {
+                    member = index % 2 == 0 ? map_key(types, held) : map_value(types, held);
+                }
+                else if (first_field._value != 0)
+                {
+                    member = _row(checker, {first_field._value + index}).type;
+                }
+                else
+                {
+                    member = is_vector(types, held) ? vector_component(types, held) : is_quaternion(types, held) ? TYPE_FLOAT32 : matrix_column(types, held);
+                }
+                value_t made_member = {0};
+                kept = _run_value(checker, member, values, made.first + index, &made_member, faulted) && core::push(&members, made_member);
+            }
+            if (kept)
+            {
+                if (expected == run_kind_t::optional)
+                {
+                    value_t some = count == 1 ? members.data[0] : value_t{0};
+                    const value_t present[] = {some, _typed_value(checker, TYPE_BOOL, 1)};
+                    *value = count == 0 ? _none_value(checker, held) : _structure_value(checker, held, {.data = present, .count = 2});
+                }
+                else if (expected == run_kind_t::array)
+                {
+                    *value = _array_value(checker, held, {.data = members.data, .count = members.count});
+                }
+                else if (expected == run_kind_t::map)
+                {
+                    *value = _map_value(checker, held, {.data = members.data, .count = members.count});
+                }
+                else
+                {
+                    *value = _structure_value(checker, held, {.data = members.data, .count = members.count});
+                }
+            }
+            else if (!*faulted)
+            {
+                _refused(checker);
+            }
+            core::destroy(&members);
+            return value->_value != 0;
+        }
+
+        // A constant's run (R4, R18): its request (its made function's signature, its closure and the compile's memory
+        // so far), the instances' tables lent to the model for it, and its end: its value, E1802 for a trap, E9903 for
+        // a limit at the constant's expression, once a compile, the compile refused, a fault of ours, or the constant
+        // in error quietly (R1).
+        static void _run_constant(_checker_t *checker, symbol_t constant)
+        {
+            symbol_row_t &row = _row(checker, constant);
+            if (row.flags & SYMBOL_ERRONEOUS)
+            {
+                return;
+            }
+            const runner_t &runner = checker->options->runner;
+            type_t signature = TYPE_ERROR;
+            const allocator_t *allocator = checker->allocator;
+            uint64_t seed = checker->options->map_seed;
+            _growth_t growth = {.functions = {.allocator = allocator}, .records = {.allocator = allocator}, .types = {.allocator = allocator}, .conversions = {.allocator = allocator},
+                                .built_ins = {.allocator = allocator}, .met = {.allocator = allocator, .seed = seed}, .seen = {.allocator = allocator, .seed = seed},
+                                .items = {.allocator = allocator, .seed = seed}};
+            run_values_t values = {.nodes = {.allocator = checker->allocator}, .bytes = {.allocator = checker->allocator}};
+            run_report_t report = {};
+            // Every driver of the check passes a runner (R18): a check with none is no mode of the language, and a run
+            // owed there is a fault of ours, with no diagnostic.
+            PYCO_SCRIPT_ASSERT(runner.run != nullptr, "every driver of the check passes a runner (04 R18)");
+            run_end_t end = run_end_t::faulted;
+            if (runner.run != nullptr)
+            {
+                if (!intern_signature(&checker->model->types, {}, {}, row.type, &signature) || !_run_closure(checker, constant, &growth) || !_instance_tables_lent(checker))
+                {
+                    end = run_end_t::refused;
+                }
+                else if (checker->fold_limited || !_closure_reached(checker, constant, &growth))
+                {
+                    // Past a limit's E9903, once a compile, nothing is made (18): the constant in error quietly, as one
+                    // whose closure holds an error is.
+                    end = checker->refused ? run_end_t::refused : run_end_t::erroneous;
+                }
+                else
+                {
+                    end = runner.run(runner.user_data, checker->model,
+                                     {.constant = constant,
+                                      .signature = signature,
+                                      .functions = {.data = growth.functions.data, .count = growth.functions.count},
+                                      .records = {.data = growth.records.data, .count = growth.records.count},
+                                      .types = {.data = growth.types.data, .count = growth.types.count},
+                                      .conversions = {.data = growth.conversions.data, .count = growth.conversions.count},
+                                      .built_ins = {.data = growth.built_ins.data, .count = growth.built_ins.count},
+                                      .memory = checker->folded_bytes,
+                                      .diagnostics = checker->diagnostics},
+                                     &values, &report);
+                    if (end == run_end_t::ran || end == run_end_t::trapped || end == run_end_t::limited)
+                    {
+                        _growth_kept(checker, growth); // the runner kept what it added (R3 (b))
+                    }
+                }
+                _instance_tables_taken_back(checker);
+            }
+            const symbol_row_t &defined = _row(checker, constant);
+            _context_t context = _context(checker, defined.file);
+            source::range_t expression = _range(context, _value_node(context, defined.node));
+            bool faulted = false;
+            value_t value = {0};
+            if (end == run_end_t::ran && !_run_value(checker, defined.type, values, 0, &value, &faulted))
+            {
+                end = faulted ? run_end_t::faulted : run_end_t::refused;
+            }
+            if (end == run_end_t::ran)
+            {
+                _row(checker, constant).value = value;
+                // Its value held from here on, in the compile's memory (U1), the run's own storage given back.
+                PYCO_SCRIPT_ASSERT(report.memory >= checker->folded_bytes, "a run's value adds to the compile's memory");
+                checker->folded_bytes = report.memory;
+            }
+            else
+            {
+                if (end == run_end_t::trapped)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e1802, report.at.end._value != 0 ? report.at : expression, bytecode::trap_name(static_cast<bytecode::trap_t>(report.trap)));
+                }
+                else if (end == run_end_t::limited)
+                {
+                    // Once a compile, by the folds' own rule, at the constant's expression (18, R18).
+                    static const char *const LIMITS[] = {"step limit", "depth limit", "memory limit", "nesting limit"};
+                    static_assert(PYCO_SCRIPT_COUNT_OF(LIMITS) == static_cast<uint32_t>(run_limit_t::nesting) + 1, "a name for each of 18's limits a run passes");
+                    checker->fold_limited = true;
+                    core::string_builder_t *what = _scratch(checker);
+                    bool written = core::append(what, core::text("a constant's computation passes compile-time evaluation's ")) && core::append(what, core::text(LIMITS[static_cast<uint32_t>(report.limit)]));
+                    if (!written)
+                    {
+                        _refused(checker);
+                    }
+                    _limit_passed(checker, code_t::e9903, expression, core::text(LIMITS[static_cast<uint32_t>(report.limit)]), core::view(what));
+                }
+                else if (end == run_end_t::refused)
+                {
+                    _refused(checker);
+                }
+                else if (end == run_end_t::faulted)
+                {
+                    checker->run_faulted = true;
+                }
+                else
+                {
+                    // Quiet (`erroneous`): the closure's error is reported where it stands, its construct is the
+                    // compile's feature (R1), or the run reported a limit beneath it (R18).
+                    PYCO_SCRIPT_ASSERT(end == run_end_t::erroneous, "every end of a run named");
+                }
+                symbol_row_t &failed = _row(checker, constant);
+                failed.flags |= SYMBOL_ERRONEOUS;
+                failed.type = TYPE_ERROR;
+            }
+            core::destroy(&growth.functions);
+            core::destroy(&growth.records);
+            core::destroy(&growth.types);
+            core::destroy(&growth.conversions);
+            core::destroy(&growth.built_ins);
+            core::destroy(&growth.met);
+            core::destroy(&growth.seen);
+            core::destroy(&growth.items);
+            core::destroy(&values.nodes);
+            core::destroy(&values.bytes);
+        }
+
+        // A finished component: its members off Tarjan's stack, each checked at its visit, and E0210 when it holds a
+        // cycle through a value.
         static void _finish_component(_checker_t *checker, symbol_t root)
         {
             uint32_t start = checker->components.count;
@@ -1338,12 +2144,12 @@ namespace pyco_script
                 _declared_t &declared = _node_declared(checker, core::at(&checker->components, index));
                 declared.on_stack = false;
                 declared.state = _resolution_state_t::resolved;
-                values = values || !_is_type_node(core::at(&checker->components, index));
+                values = values || _is_value_node(core::at(&checker->components, index));
             }
             // In id order, which is path and source order, so the report and the checks come out the same however the
             // walk reached the component (V13).
             core::view_t<symbol_t> component = {.data = checker->components.data + start, .count = members};
-            if (members > 1 && !core::stable_sort(component, _earlier, nullptr, checker->allocator))
+            if (members > 1 && !core::stable_sort(component, _earlier, checker, checker->allocator))
             {
                 _refused(checker);
             }
@@ -1351,8 +2157,11 @@ namespace pyco_script
             // An enum is a member only for its cases: the report is at the first constant, default or case, and the
             // enum itself stays as it is, its other cases' uses its own (005/03 R1). Type nodes alone are an alias
             // cycle, which `_definition_type` reports as E1601 when its members are checked (R34).
+            // A function's signature or body is no constant either (006/04 R14): the report is at the cycle's first
+            // value, `LIMIT :: twice()` at `LIMIT` though `twice` stands before it, and the function is labelled.
             uint32_t first = 0;
-            while (first < members && !_is_type_node(component.data[first]) && _row(checker, component.data[first]).kind == symbol_kind_t::enumeration)
+            while (first < members && (_is_signature_node(component.data[first]) || _is_body_node(component.data[first]) ||
+                                       (_is_value_node(component.data[first]) && _row(checker, component.data[first]).kind == symbol_kind_t::enumeration)))
             {
                 first++;
             }
@@ -1370,22 +2179,23 @@ namespace pyco_script
                     _refused(checker);
                 }
                 diagnostics::report(checker->diagnostics, code_t::e0210, range, qualified ? core::view(named) : _text(checker, range));
-                for (uint32_t index = first + 1; index < members; index++)
+                for (uint32_t index = 0; index < members; index++)
                 {
-                    // A field's type node and its value node label one place once.
+                    // A field's type node and its value node label one place once, and so do a function's signature
+                    // and body.
                     symbol_t node = component.data[index];
                     const symbol_row_t &other = _row(checker, _node_symbol(node));
-                    bool repeated = _node_symbol(node)._value == _node_symbol(component.data[index - 1])._value;
-                    if ((_is_type_node(node) || other.kind != symbol_kind_t::enumeration) && !repeated && _node_symbol(node)._value != _node_symbol(component.data[first])._value)
+                    bool repeated = index > 0 && _node_symbol(node)._value == _node_symbol(component.data[index - 1])._value;
+                    if ((!_is_value_node(node) || other.kind != symbol_kind_t::enumeration) && !repeated && _node_symbol(node)._value != _node_symbol(component.data[first])._value)
                     {
                         diagnostics::label(checker->diagnostics, _range(_context(checker, other.file), other.name_node), core::text("in the cycle"));
                     }
                 }
-                for (uint32_t index = first; index < members; index++)
+                for (uint32_t index = 0; index < members; index++)
                 {
                     symbol_t node = component.data[index];
                     symbol_row_t &member = _row(checker, _node_symbol(node));
-                    if (_is_type_node(node) || member.kind != symbol_kind_t::enumeration)
+                    if (!_is_value_node(node) || member.kind != symbol_kind_t::enumeration)
                     {
                         member.flags |= SYMBOL_ERRONEOUS;
                         member.type = member.kind == symbol_kind_t::enum_case ? member.type : TYPE_ERROR;
@@ -1397,22 +2207,70 @@ namespace pyco_script
                     }
                 }
             }
-            for (uint32_t index = 0; index < members; index++)
+            for (uint32_t index = 0; index < members && !checker->refused; index++)
             {
-                // Read from the stack each time: checking a member never pushes to it, since its dependencies are done.
-                _check_constant(checker, core::at(&checker->components, start + index));
+                // A constant whose value is its run's, out of any cycle (R4, R16), run at its component's end, in
+                // program order; one in a cycle has its E0210 and no run.
+                symbol_t node = component.data[index];
+                if (_is_value_node(node) && core::at(&checker->declared, node._value).run_owed)
+                {
+                    _run_constant(checker, node);
+                }
             }
-            checker->components.count = start;
+            checker->components.count = start; // each member was checked at its visit (R16)
+        }
+
+        void _run_owed(_checker_t *checker, uint32_t file, source::range_t range)
+        {
+            if (!checker->run_owed)
+            {
+                checker->run_owed = true;
+                checker->run_file = file;
+                checker->run_range = range;
+            }
+        }
+
+        bool _signature_needed(_checker_t *checker, symbol_t function)
+        {
+            const symbol_row_t &row = _row(checker, function);
+            bool signed_kind = row.kind == symbol_kind_t::function || row.kind == symbol_kind_t::method || row.kind == symbol_kind_t::member;
+            // An instance's, an inline function's and one in error have none of their own to make by need.
+            if (!signed_kind || (row.flags & (SYMBOL_INSTANCE | SYMBOL_INLINE | SYMBOL_ERRONEOUS)) || checker->refused)
+            {
+                return true;
+            }
+            symbol_t node = {function._value | _SIGNATURE_NODE};
+            if (_node_declared(checker, node).state == _resolution_state_t::unresolved)
+            {
+                _resolve_constant(checker, node);
+            }
+            return _node_declared(checker, node).checked && !checker->refused;
+        }
+
+        void _found(_checker_t *checker, symbol_t node)
+        {
+            if (checker->finding && !core::push(&checker->found, node))
+            {
+                _refused(checker);
+            }
         }
 
         void _resolve_constant(_checker_t *checker, symbol_t constant)
         {
+            // Asked for with a check open, it is a need: its node is an edge of the node being checked, met resolved,
+            // still being visited in its cycle, or walked now (R14, R17: a signature, a type node a layout reached).
+            if (checker->checks_open > 0)
+            {
+                _found(checker, constant);
+            }
             if (_node_declared(checker, constant).state != _resolution_state_t::unresolved)
             {
                 return;
             }
             uint32_t base = checker->frames.count;
             uint32_t components = checker->components.count;
+            // Entered with a check open, this walk is a need's (R15): its checks start past where that check stands.
+            _need_t need = {.start = checker->checks_open > 0 ? checker->check_base + checker->at.level + _NEED_FRAMES : 0, .need = checker->at, .reported = false};
             _visit(checker, constant);
             while (checker->frames.count > base && !checker->refused)
             {
@@ -1430,9 +2288,33 @@ namespace pyco_script
                     }
                     else if (other.on_stack)
                     {
-                        declared.lowlink = other.index < declared.lowlink ? other.index : declared.lowlink;
+                        // Its lowlink, not its index: a node a nested walk left open, its frame gone, still reaches
+                        // what its lowlink names (R15).
+                        declared.lowlink = other.lowlink < declared.lowlink ? other.lowlink : declared.lowlink;
                         declared.self_dependent = declared.self_dependent || dependency._value == current._value;
                     }
+                    continue;
+                }
+                if (!declared.checked)
+                {
+                    // Its syntax's edges visited (006/04 R16): its check, then the edges the check resolved, in their
+                    // place (a nested walk's own may have been pushed meanwhile).
+                    declared.checked = true;
+                    uint32_t mark = checker->found.count;
+                    bool finding = checker->finding;
+                    checker->finding = true;
+                    _check_node(checker, current, &need);
+                    checker->finding = finding;
+                    uint32_t first_found = checker->dependencies.count;
+                    for (uint32_t index = mark; index < checker->found.count && !checker->refused; index++)
+                    {
+                        _push_dependency(checker, core::at(&checker->found, index));
+                    }
+                    checker->found.count = mark;
+                    _declared_t &checked = _node_declared(checker, current);
+                    checked.first_dependency = first_found;
+                    checked.dependency_count = checker->dependencies.count - first_found;
+                    core::at(&checker->frames, checker->frames.count - 1).next = 0;
                     continue;
                 }
                 checker->frames.count--;

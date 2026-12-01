@@ -7,6 +7,7 @@
 #include "programs.h"
 
 #include <stdio.h>
+#include <string.h>
 
 using namespace pyco_script;
 using code_t = diagnostics::code_t;
@@ -368,8 +369,8 @@ void imports_reach_constants_across_modules(test::context_t *context)
 void unsupported_modules_end_the_compilation(test::context_t *context)
 {
     // An import of a host module (M5) ends the compilation `unsupported`, the names it binds quiet, and so does a
-    // `strings` call in a constant expression (V15's compile-time call); the status names the first in path and source
-    // order, an import before the definitions below it.
+    // `strings` call in a field's default (V15's compile-time call at 04-2's place; a module constant's runs since
+    // 006/04-1); the status names the first in path and source order, an import before the definitions below it.
     struct case_t
     {
         program_file_t files[3];
@@ -378,7 +379,7 @@ void unsupported_modules_end_the_compilation(test::context_t *context)
     };
     const case_t CASES[] = {
         {{{"main.pyco", "import test\n\nX :: test.value\n"}}, 1, "host_modules"},
-        {{{"main.pyco", "import strings\n\nX :: strings.parse_int[int](\"1\")\n"}}, 1, "compile_time_calls"},
+        {{{"main.pyco", "import strings\n\npoint :: struct { x int = strings.parse_int[int](\"1\") ?? 0 }\n"}}, 1, "compile_time_calls"},
         {{{"main.pyco", "import test\n\npoint :: struct { x int }\n"}}, 1, "host_modules"},
         {{{"main.pyco", "import shapes\n\npending :: async[int]\n"}, {"shapes.pyco", "import math\n"}}, 2, "coroutines"},
     };
@@ -971,4 +972,201 @@ void checker_stack_at_the_nesting_limit(test::context_t *context)
     printf("pyco-script-semantic-tests: a compilation's stack at the nesting limit is at most %zu bytes, %.1f%% of %zu, for `%s`, %zu bytes a level (between %u and %u levels)\n", most,
            100.0 * static_cast<double>(most) / _STACK_BOUND, _STACK_BOUND, deepest->prefix, level, quarter, half);
     PYCO_SCRIPT_CHECK(context, most > 0 && most <= _STACK_MOST);
+}
+
+// A chain of `links` checks each opened by a need inside the one before (plans/006-abstraction 04 R15): a field's
+// length the walk reaches calls `f0`, whose body, `depth` levels down, calls `t1{}.m()`, a method its receiver's type
+// decides, so its signature is made by need, nested, before the methods' phase; its result `[M1]int` needs `M1`, which
+// calls `f1`, whose body is checked inside that need, and so on. What syntax names is not nested (R15 (1)): only the
+// signatures are.
+static void _write_need_chain(char *text, size_t size, uint32_t links, uint32_t depth, bool instances = false)
+{
+    // With `instances`, the last body asks for E9923's chain of 64 instances, each instance's field's type resolved
+    // through a nested walk that no level counts, since E9923 bounds it (R15's second reading).
+    uint32_t at = static_cast<uint32_t>(snprintf(text, size, "holder :: struct { cells [N]int }\nN :: f0()\n%s", instances ? "wide[T] :: struct { value T, next []wide[[]T] }\n" : ""));
+    for (uint32_t link = 0; link <= links && at + 4096 < size; link++)
+    {
+        if (link > 0)
+        {
+            at += static_cast<uint32_t>(snprintf(text + at, size - at, "t%u :: struct { y int }\nt%u.m :: function() [M%u]int {\nreturn [M%u]int{}\n}\nM%u :: f%u()\n", link, link, link, link, link, link));
+        }
+        at += static_cast<uint32_t>(snprintf(text + at, size - at, "f%u :: function() int {\n", link));
+        for (uint32_t level = 0; level < depth && (link < links || instances); level++)
+        {
+            at += static_cast<uint32_t>(snprintf(text + at, size - at, "if true {\n"));
+        }
+        if (link < links)
+        {
+            at += static_cast<uint32_t>(snprintf(text + at, size - at, "_held := t%u{}.m()\n", link + 1));
+        }
+        else if (instances)
+        {
+            at += static_cast<uint32_t>(snprintf(text + at, size - at, "_wide := wide[int]{ .value = 1 }\n"));
+        }
+        for (uint32_t level = 0; level < depth && (link < links || instances); level++)
+        {
+            at += static_cast<uint32_t>(snprintf(text + at, size - at, "}\n"));
+        }
+        at += static_cast<uint32_t>(snprintf(text + at, size - at, "return 0\n}\n"));
+    }
+    snprintf(text + at, size - at, "main :: function() int {\n    return holder{}.cells.length()\n}\n");
+}
+
+// Whether `text` compiles with `code` among its reports.
+static bool _reports_code(test::context_t *context, const char *text, const char *code)
+{
+    const program_file_t files[] = {{"main.pyco", text}};
+    compiled_program_t compiled = {};
+    compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+    core::string_builder_t listing = {.bytes = {.allocator = context->allocator}};
+    bool listed = program_listing(&compiled, &listing);
+    size_t length = strlen(code);
+    bool found = false;
+    for (uint32_t at = 0; listed && at + length <= listing.bytes.count && !found; at++)
+    {
+        found = memcmp(listing.bytes.data + at, code, length) == 0;
+    }
+    core::destroy(&listing.bytes);
+    destroy_program(&compiled);
+    return found;
+}
+
+void nested_checks_share_the_nesting_limit(test::context_t *context)
+{
+    // R15 (K3's case, nested): checks opened by needs inside one another share E9907's 256 levels, each starting at its
+    // need's level and the walk's frames between, so a chain of them at the limit, shallow links or deep ones, stays
+    // within 90% of 512 KiB on every build; one past it is E9925, reported before its stack is spent. What a link's
+    // walk frames cost in levels is printed, against the one figure the checker counts (_NEED_FRAMES, 16).
+    static char text[262144];
+    size_t most = 0;
+    const uint32_t SHAPES[][2] = {{12, 0}, {6, 20}, {2, 100}, {40, 0}, {8, 40}};
+    for (const auto &shape : SHAPES)
+    {
+        _write_need_chain(text, sizeof(text), shape[0], shape[1]);
+        size_t used = _stack_used(context, text);
+        PYCO_SCRIPT_CHECK(context, used > 0);
+        most = used > most ? used : most;
+    }
+    // E9923's chain beneath the deepest chain of checks that fits: its 64 nested walks within the bound too.
+    _write_need_chain(text, sizeof(text), 0, 0, true);
+    size_t alone = _stack_used(context, text);
+    _write_need_chain(text, sizeof(text), 0, 240, true);
+    size_t deep = _stack_used(context, text);
+    most = deep > most ? deep : most;
+    most = alone > most ? alone : most;
+    printf("pyco-script-semantic-tests: E9923's chain in a body 240 levels deep: %zu bytes, %.1f%% of %zu\n", deep, 100.0 * static_cast<double>(deep) / _STACK_BOUND, _STACK_BOUND);
+    // E9923's chain asked for by a field's type 240 levels deep, its struct before the generic, so the field-types
+    // phase meets the concrete chain before the generic's own instance (AQ472's question).
+    uint32_t written = static_cast<uint32_t>(snprintf(text, sizeof(text), "holder :: struct { f "));
+    for (uint32_t level = 0; level < 240; level++)
+    {
+        written += static_cast<uint32_t>(snprintf(text + written, sizeof(text) - written, "[]"));
+    }
+    snprintf(text + written, sizeof(text) - written, "wide[int] }\nwide[T] :: struct { value T, next []wide[[]T] }\nmain :: function() int {\n    return 0\n}\n");
+    size_t typed = _stack_used(context, text);
+    most = typed > most ? typed : most;
+    printf("pyco-script-semantic-tests: E9923's chain under a field's type 240 levels deep: %zu bytes, %.1f%% of %zu\n", typed, 100.0 * static_cast<double>(typed) / _STACK_BOUND, _STACK_BOUND);
+    // A finite chain no report stops (AQ472's text): `links` generics, each holding the next at its own argument, the
+    // last holding it, their own instances typed with T at the field-types phase; the first instance at `int` asked for
+    // 240 levels down in a body phase 13 checks, so each link is made beneath it.
+    for (uint32_t links = 63; links <= 64; links++)
+    {
+        written = 0;
+        for (uint32_t link = 1; link < links; link++)
+        {
+            written += static_cast<uint32_t>(snprintf(text + written, sizeof(text) - written, "g%u[T] :: struct { next g%u[T] }\n", link, link + 1));
+        }
+        written += static_cast<uint32_t>(snprintf(text + written, sizeof(text) - written, "g%u[T] :: struct { value T }\nmain :: function() int {\n", links));
+        for (uint32_t level = 0; level < 240; level++)
+        {
+            written += static_cast<uint32_t>(snprintf(text + written, sizeof(text) - written, "if true {\n"));
+        }
+        written += static_cast<uint32_t>(snprintf(text + written, sizeof(text) - written, "_held := g1[int]{}\n"));
+        for (uint32_t level = 0; level < 240; level++)
+        {
+            written += static_cast<uint32_t>(snprintf(text + written, sizeof(text) - written, "}\n"));
+        }
+        snprintf(text + written, sizeof(text) - written, "return 0\n}\n");
+        size_t finite = _stack_used(context, text);
+        most = finite > most ? finite : most;
+        printf("pyco-script-semantic-tests: a finite chain of %u generics asked 240 levels down at phase 13: %zu bytes, %.1f%% of %zu; E9923 %s\n", links, finite,
+               100.0 * static_cast<double>(finite) / _STACK_BOUND, _STACK_BOUND, _reports_code(context, text, "E9923") ? "reported" : "not reported");
+    }
+    // A completion by need beneath deep nesting (AQ472's condition d): a body the walk checks early, 240 levels down,
+    // asks for `outer[int]`, whose field's length `M` reads the default of `p1[int]`, which holds `p2[int]` by value,
+    // and so on 64 deep: each completed on the drain's stack, never a link of native recursion.
+    written = static_cast<uint32_t>(snprintf(text, sizeof(text), "holder :: struct { cells [N]int }\nN :: f0()\nf0 :: function() int {\n"));
+    for (uint32_t level = 0; level < 240; level++)
+    {
+        written += static_cast<uint32_t>(snprintf(text + written, sizeof(text) - written, "if true {\n"));
+    }
+    written += static_cast<uint32_t>(snprintf(text + written, sizeof(text) - written, "_x := outer[int]{}\n"));
+    for (uint32_t level = 0; level < 240; level++)
+    {
+        written += static_cast<uint32_t>(snprintf(text + written, sizeof(text) - written, "}\n"));
+    }
+    written += static_cast<uint32_t>(snprintf(text + written, sizeof(text) - written, "return 0\n}\nouter[T] :: struct { cells [M]T }\nM :: p1[int]{}.size\n"));
+    for (uint32_t link = 1; link < 64; link++)
+    {
+        written += static_cast<uint32_t>(snprintf(text + written, sizeof(text) - written, "p%u[T] :: struct { next p%u[T], size int = 1 }\n", link, link + 1));
+    }
+    snprintf(text + written, sizeof(text) - written, "p64[T] :: struct { value T, size int = 1 }\nmain :: function() int {\n    return holder{}.cells.length()\n}\n");
+    size_t needed = _stack_used(context, text);
+    most = needed > most ? needed : most;
+    printf("pyco-script-semantic-tests: 64 instances by value completed by need beneath a body 240 levels deep: %zu bytes, %.1f%% of %zu\n", needed,
+           100.0 * static_cast<double>(needed) / _STACK_BOUND, _STACK_BOUND);
+    _write_need_chain(text, sizeof(text), 12, 0, true);
+    size_t chained = _stack_used(context, text);
+    PYCO_SCRIPT_CHECK(context, chained > 0);
+    most = chained > most ? chained : most;
+    // A link's cost: twice the links, shallow, against the once.
+    _write_need_chain(text, sizeof(text), 6, 0);
+    size_t six = _stack_used(context, text);
+    _write_need_chain(text, sizeof(text), 12, 0);
+    size_t twelve = _stack_used(context, text);
+    size_t link = twelve > six ? (twelve - six) / 6 : 0;
+    printf("pyco-script-semantic-tests: nested checks at the nesting limit take at most %zu bytes, %.1f%% of %zu; a shallow link %zu bytes; E9923's chain beneath them %zu bytes, alone %zu\n", most,
+           100.0 * static_cast<double>(most) / _STACK_BOUND, _STACK_BOUND, link, chained, alone);
+    PYCO_SCRIPT_CHECK(context, most > 0 && most <= _STACK_MOST);
+    // K3 with a run (plans/006-abstraction 04 R18): a constant's run at a need opened 100 levels down, its closure's
+    // one function's body 120 levels deep within it, so the two share the limit (R15), checked, declared, built,
+    // verified, generated and run there; and a run's value nested at the bound, 255 levels, read back and through every
+    // later walk (the checker's folds, the builder's constant, codegen's, the bytecode verifier's), each within the
+    // same bound.
+    written = static_cast<uint32_t>(snprintf(text, sizeof(text), "holder :: struct { cells [N]int }\nN :: f0()\nf0 :: function() int {\n"));
+    for (uint32_t level = 0; level < 100; level++)
+    {
+        written += static_cast<uint32_t>(snprintf(text + written, sizeof(text) - written, "if true {\n"));
+    }
+    written += static_cast<uint32_t>(snprintf(text + written, sizeof(text) - written, "_held := t1{}.m()\n"));
+    for (uint32_t level = 0; level < 100; level++)
+    {
+        written += static_cast<uint32_t>(snprintf(text + written, sizeof(text) - written, "}\n"));
+    }
+    written += static_cast<uint32_t>(snprintf(text + written, sizeof(text) - written, "return 0\n}\nt1 :: struct { y int }\nt1.m :: function() [M1]int {\nreturn [M1]int{}\n}\nM1 :: deep()\ndeep :: function() int {\n"));
+    for (uint32_t level = 0; level < 120; level++)
+    {
+        written += static_cast<uint32_t>(snprintf(text + written, sizeof(text) - written, "if true {\n"));
+    }
+    written += static_cast<uint32_t>(snprintf(text + written, sizeof(text) - written, "return 2\n"));
+    for (uint32_t level = 0; level < 120; level++)
+    {
+        written += static_cast<uint32_t>(snprintf(text + written, sizeof(text) - written, "}\n"));
+    }
+    snprintf(text + written, sizeof(text) - written, "return 0\n}\nmain :: function() int {\n    return holder{}.cells.length()\n}\n");
+    size_t ran = _stack_used(context, text);
+    PYCO_SCRIPT_CHECK(context, ran > 0 && ran <= _STACK_MOST && !_reports_code(context, text, "E99"));
+    snprintf(text, sizeof(text),
+             "node :: struct { kids []node }\n\ngrow :: function(times int) node {\n    made := node{}\n    for _ in 0 ..< times {\n        made = node{ .kids = [made] }\n    }\n    return made\n}\n\nTREE :: grow(127)\n\n"
+             "main :: function() int {\n    return TREE.kids.length()\n}\n");
+    size_t valued = _stack_used(context, text);
+    PYCO_SCRIPT_CHECK(context, valued > 0 && valued <= _STACK_MOST && !_reports_code(context, text, "E99"));
+    printf("pyco-script-semantic-tests: a run at a need 100 levels down, its function's body 120 levels deep: %zu bytes, %.1f%% of %zu; a run's value 255 levels deep read through every walk: %zu bytes, "
+           "%.1f%%\n",
+           ran, 100.0 * static_cast<double>(ran) / _STACK_BOUND, _STACK_BOUND, valued, 100.0 * static_cast<double>(valued) / _STACK_BOUND);
+    // Twelve shallow links fit 256 levels at 16 a link's frames; forty do not.
+    _write_need_chain(text, sizeof(text), 12, 0);
+    PYCO_SCRIPT_CHECK(context, !_reports_code(context, text, "E9925"));
+    _write_need_chain(text, sizeof(text), 40, 0);
+    PYCO_SCRIPT_CHECK(context, _reports_code(context, text, "E9925"));
 }

@@ -782,6 +782,107 @@ namespace pyco_script
             source::range_t feature_range;
         };
 
+        // ---- a constant's run (plans/006-abstraction 04 R4, R18) ---------------------------------------------------
+
+        // A run's value as the run gives it back, in a form the checker and the run share: a tree of nodes, each node's
+        // children a run of `nodes` after it is written, a string's bytes a run of `bytes`. The checker holds the tree
+        // to the type it expects (kind, count, presence) as it makes the model's value from it, and a mismatch is a
+        // fault of ours (R18 (1)).
+        enum class run_kind_t : uint8_t
+        {
+            scalar,   // `bits`, the type's canonical bits
+            string,   // `count` bytes from `first` in `bytes`
+            record,   // a struct's fields, `count` nodes from `first`, in field order
+            array,    // a dynamic or fixed array's elements, `count` nodes from `first`
+            map,      // a map's entries in its order, each its key then its value, 2 * `count` nodes from `first` (R4)
+            optional, // present when `count` is 1, its value the node at `first`
+            variant,  // an enum's case, `bits` its tag (the case's index), its payload's fields `count` nodes from `first`
+        };
+
+        struct run_value_t
+        {
+            run_kind_t kind;
+            uint64_t bits;
+            uint32_t first;
+            uint32_t count;
+        };
+
+        struct run_values_t
+        {
+            core::array_t<run_value_t> nodes; // [0] the value
+            core::array_t<uint8_t> bytes;
+        };
+
+        // How a run ended (R4, R5): its value made; a trap, the run's E1802; a limit of the language's, E9903 (its
+        // `limit` named); the compile's allocator refusing (the compile `refused`); a fault of ours (`faulted`); or the
+        // constant in error quietly (`erroneous`): a builder's or codegen's limit the run reported beneath it, or the
+        // checker's own end for a closure that holds an error (R1).
+        enum class run_end_t : uint8_t
+        {
+            ran,
+            trapped,
+            limited,
+            refused,
+            faulted,
+            erroneous,
+        };
+
+        // What a run is asked: the constant, its made function's signature (`function() T`, the checker's), what its
+        // closure adds to the compile's compile-time program (R3 (b), R19), and the compile's memory so far in 18's
+        // terms, every constant's held (U1: memory is what is alive at once), which the run's count starts from. What
+        // it adds is what no earlier run of the compile sent, so each function is sent once and the checker's part of
+        // a run does not grow with the program: the functions its closure reaches (the walk's body nodes from it, R14,
+        // and the inline functions each holds), each checked; the structs, enums and interfaces their types name, each
+        // typed whole, by its definition's symbol; the types the closure meets, ascending, so each one's operands come
+        // before it; and the conversions and built-in values its new functions make, by their index in the model's
+        // `conversions` and `built_in_values`.
+        // A function sent before was sent with its closure, which is whole. The runner keeps what a run adds when the
+        // run ends `ran`, `trapped` or `limited`; the checker then counts it sent.
+        // A limit of the builder's or codegen's met beneath the run (E9908 to E9913, E9916, E9917) is the one the
+        // program's own build would meet, reported into `diagnostics` at its own place as that build reports it, at
+        // the walk's time; the compile then has its error, and that build never runs, so it is reported once (R3,
+        // R18's one reporter).
+        struct run_request_t
+        {
+            symbol_t constant;
+            type_t signature;
+            core::view_t<const symbol_t> functions;
+            core::view_t<const symbol_t> records;
+            core::view_t<const type_t> types;
+            core::view_t<const uint32_t> conversions;
+            core::view_t<const uint32_t> built_ins;
+            uint64_t memory;
+            diagnostics::list_t *diagnostics;
+        };
+
+        // 18's limits a run can pass (R7, R18): its steps, its calls' depth, the compile's memory, and its value's
+        // nesting on the way back.
+        enum class run_limit_t : uint8_t
+        {
+            steps,
+            depth,
+            memory,
+            nesting,
+        };
+
+        // What a run tells besides its value: a trap's code and its place (R8), or the limit it passed; and the
+        // compile's memory once its value is held, the run's own storage given back.
+        struct run_report_t
+        {
+            uint32_t trap;         // a trap's `trap_t`, as the run's VM gives it
+            run_limit_t limit;     // when it ended `limited`
+            source::range_t at;    // a trap's place
+            uint64_t memory;       // when it ran
+        };
+
+        // The run, which the check asks for each constant owed one (R18): a module above every compiler module
+        // (`compile_time`) makes it, and it only reads the model. Null `run`: no run at all.
+        struct runner_t
+        {
+            void *user_data;
+            run_end_t (*run)(void *user_data, const model_t *model, const run_request_t &request, run_values_t *value, run_report_t *report);
+        };
+
         // What the host asks of a compilation. M3's one registration is a required entry point (20 "Entry points", K5):
         // a function of the root module with this name, no parameters and any results, which the example runner gives
         // as `main`. A missing one is E2006, and one of another signature E2007. M5 grows this into the host's
@@ -794,6 +895,8 @@ namespace pyco_script
             // a generic checked once may, so the compile must end `faulted` with nothing shown. Never set but by a
             // test.
             bool plant_instance_report;
+            // A constant's run (plans/006-abstraction 04 R18): every driver of `check` passes one.
+            runner_t runner;
         };
 
         // Checks `program`, whose trees' names are in `interner`, into `model`, reporting into `diagnostics`. It reads

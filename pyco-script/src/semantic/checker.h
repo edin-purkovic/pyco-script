@@ -87,6 +87,13 @@ namespace pyco_script
             bool on_stack;
             bool self_dependent;
             _resolution_state_t type_state; // an alias's or a distinct type's, resolved on demand (005/02 R4, R5)
+            bool run_owed; // a constant whose value is its run's, once its component ends (04 R4, R16)
+            uint32_t run_file;
+            source::range_t run_range; // its first call's place
+            // A value or body node's check, made at its visit once its syntax's edges are visited, before the edges
+            // the check resolved are (006/04 R14, R16); a type or signature node finds none, and is checked at its
+            // component's end as before.
+            bool checked;
         };
 
         struct _module_scope_t
@@ -102,6 +109,20 @@ namespace pyco_script
         };
 
         // One frame of the resolution's stack: a constant, and the next of its dependencies to visit.
+        // Where a check stands (plans/006-abstraction 04 R15): the node being checked, its file, and its nesting level
+        // (grammar.md "Nesting", as the parser counted it), kept by the checker's expression, statement and type
+        // entries, so a need met there knows its level exactly.
+        struct _at_t
+        {
+            uint32_t file;
+            uint32_t node;
+            uint32_t level;
+        };
+
+        // The walk's own frames between a need and the check it opens, in levels of nesting (R15): one figure on every
+        // preset, set from the worst preset's measure and held by K3's case on each (the auditor's condition).
+        constexpr uint32_t _NEED_FRAMES = 16;
+
         struct _resolution_frame_t
         {
             symbol_t symbol;
@@ -166,6 +187,7 @@ namespace pyco_script
         struct _body_t
         {
             symbol_t function;
+            uint32_t depth; // its place among the body states: 0 the checker's `body`, else `bodies` at depth - 1
             // The body around this one when this is an inline function's (12, plans/006-abstraction 01 R8), whose
             // names a lookup reaches past its own, each a capture; null for a function's own body.
             _body_t *parent;
@@ -271,6 +293,19 @@ namespace pyco_script
             source::range_t origin;
         };
 
+        // The state an instance's check sets (03 R3, AQ453), kept by a check that may interrupt another's.
+        struct _instance_state_t
+        {
+            symbol_t binding;
+            core::array_t<type_t> bound;
+            uint32_t depth;
+            source::range_t origin;
+            uint32_t index;
+            bool limited;
+            file_model_t *table;
+            diagnostics::list_t *reported;
+        };
+
         struct _checker_t
         {
             const program_t *program;
@@ -307,18 +342,63 @@ namespace pyco_script
             // Per symbol, its type node's (005/06 R34): a field's type, an alias's target, a distinct type's base, a
             // node of the constants' walk beside the value nodes, named by its symbol with _TYPE_NODE set.
             core::array_t<_declared_t> type_declared;
+            core::array_t<_declared_t> signature_declared; // each function's signature node's (006/04 R1)
+            core::array_t<_declared_t> body_declared;      // each function's body node's (006/04 R1, R14)
             core::array_t<symbol_t> dependencies;
             core::array_t<_resolution_frame_t> frames;
             core::array_t<symbol_t> components; // Tarjan's stack
+            // The edges the checks being made at their visits resolved (006/04 R14): a method by its owner, a pair's
+            // methods, an instance; each check's a run from where it began, the innermost's last.
+            core::array_t<symbol_t> found;
+            bool finding; // the innermost check open is a node's at its visit, whose edges `found` keeps
+            // The constant being checked calls (18, plans/006-abstraction 04 R4, R9): its value is its run's, and the
+            // first call's place, where the run is reported until the run is built.
+            bool run_owed;
+            uint32_t run_file;
+            source::range_t run_range;
+            // A module constant's own expression is being checked, the one place 04-1 runs (its other places, a
+            // default, a case's value, a local constant and a length, are 04-2's): elsewhere a call is `unsupported`.
+            bool run_capable;
+            bool run_faulted; // a run ended with a fault of ours (04 R18): the compile ends `faulted`
+            // What the compile's runs have sent the runner (plans/006-abstraction 04 R3 (b), R19): each function, each
+            // type a reach met, each conversion's pair and each built-in value, so a run sends only what is new, and
+            // the checker's part of a run does not grow with the program.
+            core::hash_map_t<uint32_t, bool> run_sent;
+            core::hash_map_t<uint32_t, bool> run_types;
+            core::hash_map_t<uint32_t, bool> run_pairs;
+            core::hash_map_t<uint32_t, bool> run_built_ins;
+            // Each function whose body's check reported an error (R1, AQ89): a run's closure holding one ends its
+            // constant in error quietly, as a node typed in error does, since the builder takes a compiled body alone
+            // and an error such as E0316 leaves no error type behind.
+            core::hash_map_t<uint32_t, bool> bodies_in_error;
+            // Each function's inline functions as they are made, a chain: the enclosing's first, each one's next (a
+            // symbol, 0 for none), so a run finds a function's own without a pass over every symbol.
+            core::hash_map_t<uint32_t, uint32_t> inline_first;
+            core::hash_map_t<uint32_t, uint32_t> inline_next;
+            // What each definition's code makes that a run of it sends (`_owned`): the conversions' pairs and the
+            // built-in values, a chain of (item, next) in `owned_items` for each owner and kind, its head in
+            // `owned_first` (1 plus a place, 0 for none), each item once an owner (`owned_seen`).
+            core::hash_map_t<uint64_t, uint32_t> owned_first;
+            core::array_t<uint32_t> owned_items;
+            core::hash_map_t<uint64_t, bool> owned_seen;
+            // A check nested at a need shares E9907's levels (R15): where the innermost check stands, the level it
+            // started at (0 for one no need opened), and how many checks are open, so a walk entered with one open is a
+            // need's, its checks starting at `check_base` + `at.level` + _NEED_FRAMES.
+            _at_t at;
+            uint32_t check_base;
+            uint32_t checks_open;
             uint32_t visits;
             core::array_t<_float_detail_t> floats; // per value
             core::array_t<_computation_t> computations;
             core::string_builder_t text;           // scratch for diagnostics' arguments, notes and fixes
             _body_t body;                          // a function's body being checked, reused for each
-            // The body being checked (006/01 R8): `body`, or an inline function's inside it, each of `inline_bodies`
-            // by its depth, reused, so a nested body's state is its own and the enclosing one's waits as it was.
+            // The body being checked (006/01 R8): `body`, or one of `bodies`, the states past it by depth, each made
+            // once and reused. An inline function's is the one past its enclosing body's; a function's body checked
+            // while another's check waits on a constant (006/04 R1, R14: a body node of the constants' walk) the one
+            // past the waiting check's innermost. So each body's state is its own, and a waiting one's kept as it was.
             _body_t *current;
-            core::array_t<_body_t *> inline_bodies;
+            core::array_t<_body_t *> bodies;
+            uint32_t body_checks; // the function bodies whose checks are open, the innermost `current`'s (R14)
             // Each built-in value's place in the model's `built_in_values`, by its symbol and form (R22).
             core::hash_map_t<uint64_t, uint32_t> built_in_values;
             // Each conversion's pair's place in the model's `conversions`, by its held type and its interface (02 R3).
@@ -340,7 +420,21 @@ namespace pyco_script
             core::array_t<uint32_t> instance_same_hash;            // each instance's previous with its hash, plus 1
             core::hash_map_t<uint32_t, uint32_t> instance_places;  // a type instance's symbol to its place in `instances`, plus 1
             core::array_t<uint8_t> instance_laid;                  // by symbol: a type instance laid out (2), being laid out (1)
+            // The type instances whose completion is owed (plans/006-abstraction 04 AQ472): each a place in
+            // `instances`, drained in post-order by the outermost `_type_instance`, so a chain of them costs no stack;
+            // each place's state in `instance_completed` (`_completion_t`), and how many drains are open.
+            core::array_t<uint32_t> instance_completions;
+            core::array_t<uint8_t> instance_completed;
+            uint32_t instance_draining;
+            // An instance's field's type node is being checked: an instance it asks for is pushed for the open drain,
+            // not made at once (AQ472). Any other check makes the instance it asks for complete before reading it.
+            bool deferring_instances;
             bool instances_laid_out;                               // containment has laid out the records, so an instance is laid out as it is made (AQ468)
+            // Before containment's end, a check other than a type node's lays a record out by need (006/04 R17): each
+            // field typed through the walk, so the type nodes it reaches are the checking node's edges; `checking_type`
+            // while a type node is checked, whose field or alias containment judges at its own end, as before.
+            bool checking_type;
+            uint32_t laying_depth; // the by-need layouts open, bounded past E9918's depth
             uint64_t instance_bytes;                               // E9924's charge so far
             uint64_t instance_budget;                              // E9924's bound for this program
             uint32_t instance_depth;
@@ -349,6 +443,10 @@ namespace pyco_script
             uint32_t instance_index;         // the one being checked, in `instances`
             bool instance_limited;           // it passed a limit of the language, reported at its call (AQ453)
             file_model_t *instance_table;
+            // Each instance's table by its index while the check runs, each boxed so it never moves while a context
+            // holds it, since one instance may be checked inside another's (006/04 R14); moved to the model's
+            // `instance_tables` at the check's end.
+            core::array_t<file_model_t *> instance_boxes;
             diagnostics::list_t *reported;
             bool instance_failed;
             type_t no_results;                     // a call that returns nothing, interned once it is needed
@@ -402,6 +500,7 @@ namespace pyco_script
             // long string named by many keys is read once (005/07 AQ250).
             core::hash_map_t<uint64_t, uint64_t> key_string_hashes;
             bool keys_at_once; // set once the queue is checked: every key written later is checked where it is written
+            bool methods_collected; // the methods' collection made, at its phase or at the first check before it (006/04 R17)
             // Compile-time evaluation's limits on folding (18, R38, AQ182): the bytes of strings and the elements of
             // arrays every constant expression has made, and the pairs of elements its comparisons have compared,
             // summed over the compile; and whether E9903 is reported, once a compile, after which no fold makes more.
@@ -524,6 +623,49 @@ namespace pyco_script
         type_t _field_type_walked(_checker_t *checker, symbol_t field);
         // A type node of the walk (R34): a symbol's, with this bit set; the value nodes are the symbols themselves.
         constexpr uint32_t _TYPE_NODE = 1u << 31;
+        // A function's signature as a node of the walk (006/04 R1): made once, by need, after the constants its
+        // parameters' and results' types name.
+        constexpr uint32_t _SIGNATURE_NODE = 1u << 30;
+        // A function's body as a node of the walk (006/04 R1, R14): checked once, by need, its edges what its check
+        // resolved. Both bits, so a node's kind is its top two bits and every symbol's id stays below 2^30, as the
+        // signature node's needs already.
+        constexpr uint32_t _BODY_NODE = _TYPE_NODE | _SIGNATURE_NODE;
+        // The body state at `depth` (006/01 R8, 006/04 R14), made once and reused, emptied for a body of `function`
+        // inside `parent`; null when it could not be made.
+        _body_t *_body_at(_checker_t *checker, uint32_t depth, symbol_t function, _body_t *parent);
+        // An interface member's signature (13, plans/006-abstraction 02 R8), made once, as its signature node's check.
+        void _member_signature(_checker_t *checker, symbol_t member, core::array_t<type_t> *types, core::array_t<parameter_mode_t> *modes);
+        // A function's, a method's or an interface member's signature, made by need where a check reads it (006/04
+        // R15, R17): resolved nested when no walk has made it. False while it is not made, its node in the cycle of
+        // the node being checked, where its reader is quietly in error.
+        bool _signature_needed(_checker_t *checker, symbol_t function);
+        // The methods collected, once (006/04 R17): at their phase, or at the first check a walk makes before it, so a
+        // body checked early finds its receivers' methods.
+        void _methods_needed(_checker_t *checker);
+        // The instance state kept, `kept->bound` a copy; false when it could not be. And given back, `kept` destroyed.
+        bool _instance_state_kept(_checker_t *checker, _instance_state_t *kept);
+        void _instance_state_given_back(_checker_t *checker, _instance_state_t *kept);
+        // A type instance's completion (AQ472): its fields typed in its scope, then its defaults and its layout, made
+        // first by need where a reader asks for them during another's (a drain of its own). False when it is being
+        // typed further down the stack, the cycle's (AQ473), and its reader is quietly in error.
+        bool _instance_completed(_checker_t *checker, symbol_t instance);
+        // Every type instance a type reaches completed by need, through its fields, payloads and operands (AQ472's
+        // condition a, AQ475): what a constraint, a default or a layout reads of it is made before it is read. False
+        // when one is in a cycle, its own fields being typed beneath (AQ473's E0210 the report), or when refused.
+        bool _instances_completed(_checker_t *checker, type_t type);
+        // The instances' tables lent to the model for a run (04 R18), shallow, their boxes the truth; and taken back
+        // after it, the model's list emptied without freeing what the boxes own. False when the allocator refused.
+        bool _instance_tables_lent(_checker_t *checker);
+        void _instance_tables_taken_back(_checker_t *checker);
+        // The instances' tables moved from their boxes to the model, in their order, at the check's end (R14).
+        void _instance_tables_moved(_checker_t *checker);
+        // A function's body as a node of the walk (006/04 R14): checked once, at its visit, unless phase 13 has.
+        void _check_body_node(_checker_t *checker, symbol_t function);
+        // A call met in a constant expression (04 R4, R9): the constant's value is its run's, the first call's place
+        // kept for its report.
+        void _run_owed(_checker_t *checker, uint32_t file, source::range_t range);
+        // An edge a check made at a node's visit resolved (006/04 R14), visited after the check; none elsewhere.
+        void _found(_checker_t *checker, symbol_t node);
         // The type node's resolution, run by the walk once its dependencies are resolved.
         void _resolve_node_type(_checker_t *checker, symbol_t symbol);
         uint32_t _field_type_node(_checker_t *checker, const _context_t &context, uint32_t field);
@@ -587,6 +729,14 @@ namespace pyco_script
         void _unbuilt(_checker_t *checker, feature_t feature, uint32_t file, source::range_t range);
         // A node's value converted to an interface (02 R19), `held` its own type, and the pair's methods kept once.
         void _record_conversion(_checker_t *checker, const _context_t &context, uint32_t node, _operand_t held, type_t interface);
+        // What a definition's code makes that a run sends with it (04 R3 (b)): a conversion's pair, by its index in the
+        // model's `conversions`, or a built-in value, by its index in the model's `built_in_values`.
+        enum class _owned_t : uint32_t
+        {
+            conversion = 0,
+            built_in_value = 1,
+        };
+        void _owned(_checker_t *checker, symbol_t owner, _owned_t kind, uint32_t item);
         // What a value where an interface is expected became (13, plans/006-abstraction 02 R19).
         enum class _converted_t : uint32_t
         {

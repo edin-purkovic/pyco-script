@@ -140,7 +140,9 @@ namespace pyco_script
         {
             uint8_t _kind; // a node_kind_t, kept in one byte
             uint8_t flags; // NODE_*
-            uint16_t _reserved;
+            // Its nesting level (grammar.md "Nesting"), the parser's count where it made it: at most
+            // NESTING_MAXIMUM_DEPTH. A check nested at a need starts from it (plans/006-abstraction 04 R15).
+            uint16_t level;
             uint32_t first_token;
             uint32_t last_token;
             uint32_t first;  // a child, or where a list starts in the tree's `extra`

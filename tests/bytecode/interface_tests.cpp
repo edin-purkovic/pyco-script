@@ -145,6 +145,21 @@ namespace
             printf("%s: not built\n", held.name);
             return false;
         }
+        // The interface record by its word and its members' signatures (006/03's open item, AQ470's rule), not its
+        // kind's number.
+        if (held.memory == &MEMORY)
+        {
+            core::string_builder_t shown = {.bytes = {.allocator = context->allocator}};
+            uint32_t at = 0;
+            bool named = bytecode::disassemble(&program, nullptr, &shown) && core::find(core::view(&shown), core::text("record 1: interface of signature 0, mutable signature 1\n"), &at);
+            core::destroy(&shown.bytes);
+            if (!named)
+            {
+                printf("%s: the interface record not named by its word\n", held.name);
+                bytecode::destroy(&program);
+                return false;
+            }
+        }
         uint32_t offset = 0;
         const instruction_t *code = held.function_code != nullptr ? held.function_code : held.code;
         for (uint32_t at = 0; !held.accepted && at < held.row; at++)

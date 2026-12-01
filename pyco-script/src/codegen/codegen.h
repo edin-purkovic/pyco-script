@@ -49,6 +49,29 @@ namespace pyco_script
         [[nodiscard]] generated_t generate(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, diagnostics::list_t *diagnostics, bytecode::verified_program_t *program, core::string_builder_t *message,
                                            const options_t &options = {});
 
+        // The compile-time program's generation (plans/006-abstraction 04 R3 (b), R19), kept open over a compile's
+        // growths of one IR program, which must not move: `generate_grown` generates the functions the IR has added
+        // since, each once, into the one builder, with the records, constants, strings, arrays, maps, text forms and
+        // tables they use, an interface's as it comes; then writes them into the program's block, laid out with room
+        // (bytecode::finish_room), in its room (bytecode::extend), verifying what they add (bytecode::verify_more), or,
+        // when a section's room runs out, lays the whole block out anew with room grown with its size and verifies it
+        // from nothing; a limit of the program's whole reported at the IR's entry. `*program` is then the verified
+        // program, the generation's own, valid until its next growth. On anything but `generated` the generation is
+        // spent. Its options are `generate`'s at O0, and `grown_options_t`'s for the tests.
+        struct grown_options_t
+        {
+            bool anew_every_growth;  // a test mode: the block laid out anew at every growth, as no growth needs
+            bool equal_after_growth; // every growth's verification held equal to one from nothing, every table compared
+            uint32_t member_signatures_maximum; // 0, or a test's bound below the member call's figure for a growth's
+            uint32_t fault_at_growth;           // 0, or a test's plant: that growth (1 the first) ends `faulted`
+        };
+        struct open_generation_t;
+        [[nodiscard]] generated_t open_generation(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, const options_t &options, const grown_options_t &grown, open_generation_t **generation);
+        [[nodiscard]] generated_t generate_grown(open_generation_t *generation, diagnostics::list_t *diagnostics, const bytecode::verified_program_t **program, core::string_builder_t *message);
+        // Growths of the program's block so far: laid out anew, and written into its room (the growth cases' counts).
+        void growths(const open_generation_t *generation, uint32_t *laid_out, uint32_t *extended);
+        void close_generation(open_generation_t *generation);
+
         // Upper bounds, from its IR alone, of what codegen's form of a function needs, its tests expanded (005/05
         // AQ136): its registers at once, its code's words, and its share of the program's bytes; and the program's own
         // bytes beside its functions'. Codegen allocates a plain form's registers only when their bound passes the

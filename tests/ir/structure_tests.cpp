@@ -66,6 +66,9 @@ void structs_run_as_values(test::context_t *context)
         const char *expected;
     };
     const row_t ROWS[] = {
+        // 006/02 R10: a struct holding an interface value has no default, so a literal of it writes each field it
+        // leaves out with that field's own default, a scalar's stored (AQ494: read as a struct value, an assert).
+        {"a holder's fields left out", "shape :: interface {\n    area :: function() int\n}\n\nsquare :: struct { side int }\n\nsquare.area :: function() int {\n    return this.side * this.side\n}\n\nholder :: struct { s shape, n int = 3, m int }\n\nmain :: function() int {\n    held := holder { .s = square { .side = 2 } }\n    return held.n * 100 + held.m * 10 + held.s.area()\n}\n", "returned 304"},
         // 11 "Value semantics": a copy is its own value, to any depth.
         {"a copy changed", "inner :: struct { x int }\nouter :: struct { held inner, z int }\n\nmain :: function() (int, int, outer) {\n    first := outer { .z = 1 }\n    second := first\n    second.held.x = 9\n    return first.held.x, second.held.x, second\n}\n",
          "returned 0, 9, outer { inner { 9 }, 1 }"},

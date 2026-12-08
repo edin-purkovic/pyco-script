@@ -97,31 +97,14 @@ void the_strings_type_arguments_take_their_forms(test::context_t *context)
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }
 
-void strings_values_end_unsupported(test::context_t *context)
+void strings_calls_run_in_a_default(test::context_t *context)
 {
-    // A call in a field's default (18, V15, 04-2's place), a parser's included, ends the compilation `unsupported`, as
-    // `math`'s does, a module constant's running since 006/04-1; a `strings` function is a value since 006/01 (R18,
-    // its cases in function_value_tests.cpp).
-    struct case_t
-    {
-        const char *text;
-        const char *feature;
+    // A call in a field's default runs at compile time (18, V15, plans/006-abstraction 04-2), a parser's included, as
+    // `math`'s does and a module constant's has since 006/04-1: the default's value is the call's. A `strings`
+    // function is a value since 006/01 (R18, its cases in function_value_tests.cpp).
+    static const program_case_t PROGRAMS[] = {
+        _one("a default's repeat", "import strings\n\nline :: struct { wide string = strings.repeat(\"a\", 2) }\n\nmain :: function() int {\n    return [line{}.wide.length()]int{}.length()\n}\n", ""),
+        _one("a default's parser", "import strings\n\nline :: struct { limit int = strings.parse_int[int](\"42\") ?? 0 }\n\nmain :: function() int {\n    return [line{}.limit - 40]int{}.length()\n}\n", ""),
     };
-    const case_t CASES[] = {
-        {"import strings\n\nline :: struct { wide string = strings.repeat(\"a\", 2) }\n\nmain :: function() string {\n    return line{}.wide\n}\n", "compile_time_calls"},
-        {"import strings\n\nline :: struct { limit int = strings.parse_int[int](\"42\") ?? 0 }\n\nmain :: function() int {\n    return line{}.limit\n}\n", "compile_time_calls"},
-    };
-    for (const case_t &one : CASES)
-    {
-        const program_file_t files[] = {{"main.pyco", one.text}};
-        compiled_program_t compiled = {};
-        compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
-        bool right = compiled.model.status == semantic::status_t::unsupported && same_text(semantic::feature_name(compiled.model.feature), one.feature);
-        if (!right)
-        {
-            printf("    `%s` ends %s, not unsupported %s\n", one.text, compiled.model.status == semantic::status_t::unsupported ? semantic::feature_name(compiled.model.feature).data : "otherwise", one.feature);
-            test::fail_at(context, __FILE__, __LINE__, one.text);
-        }
-        destroy_program(&compiled);
-    }
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }

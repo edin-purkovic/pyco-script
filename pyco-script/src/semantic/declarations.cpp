@@ -127,8 +127,62 @@ namespace pyco_script
             return capture;
         }
 
+        // A constant expression's arm's binding read in an inline function inside the arm (R23, 12): captured by it and
+        // by each inline function between, as an enclosing body's variable is (`_body_lookup`), down from `home`, the
+        // body the binding was declared in; a capture made already is the body's name.
+        static symbol_t _arm_capture(_checker_t *checker, _body_t *body, const _body_t *home, symbol_t binding)
+        {
+            core::name_t name = _row(checker, binding).name;
+            const symbol_t *found = core::find(&body->names, name);
+            if (found)
+            {
+                return *found;
+            }
+            symbol_t outer = body->parent == home || body->parent == nullptr ? binding : _arm_capture(checker, body->parent, home, binding);
+            if (outer._value == 0 || checker->refused)
+            {
+                return outer;
+            }
+            const symbol_row_t variable = _row(checker, outer);
+            const symbol_row_t &inline_function = _row(checker, body->function);
+            symbol_t capture = _add_symbol(checker, {.kind = symbol_kind_t::capture, .name = name, .module = variable.module, .file = variable.file, .node = inline_function.node, .name_node = variable.name_node,
+                                                      .type = variable.type, .flags = variable.flags & SYMBOL_ERRONEOUS, .mode = parameter_mode_t::value, .target = outer});
+            if (capture._value == 0 || !core::insert(&body->names, name, capture) || !core::push(&body->captures, capture))
+            {
+                _refused(checker);
+                return {0};
+            }
+            _row(checker, outer).uses++; // a capture is a read of its variable (R6)
+            return capture;
+        }
+
         symbol_t _lookup(_checker_t *checker, const _context_t &context, core::name_t name)
         {
+            // An open arm's binding in this check's constant expression (R23), its innermost scope but for an inline
+            // function's own names inside the arm. One the run alone knows is captured there; one with a value is
+            // read as the constant it is.
+            for (uint32_t index = checker->arm_bindings.count; index > 0; index--)
+            {
+                const _arm_binding_t &held = checker->arm_bindings.data[index - 1];
+                if (held.level != checker->checks_open)
+                {
+                    break; // an outer check's arms, entered before this one opened
+                }
+                if (_row(checker, held.symbol).name._value != name._value)
+                {
+                    continue;
+                }
+                if (context.body == held.body)
+                {
+                    return held.symbol;
+                }
+                symbol_t own = context.body != nullptr ? _body_lookup(checker, context.body, name) : symbol_t{0};
+                if (own._value != 0)
+                {
+                    return own;
+                }
+                return _row(checker, held.symbol).value._value != 0 || context.body == nullptr ? held.symbol : _arm_capture(checker, context.body, held.body, held.symbol);
+            }
             symbol_t held = context.body ? _body_lookup(checker, context.body, name) : symbol_t{0};
             if (held._value != 0)
             {
@@ -142,6 +196,9 @@ namespace pyco_script
                 {
                     if (_row(checker, {parameter}).name._value == name._value)
                     {
+                        // Found for the generic's own constant being checked, in the generic's own check (U5, R21).
+                        bool watched = checker->parameters_watched._value == context.generic._value && checker->binding._value == 0;
+                        checker->parameter_named = watched && checker->parameter_named._value == 0 ? symbol_t{parameter} : checker->parameter_named;
                         return {parameter};
                     }
                 }
@@ -823,8 +880,14 @@ namespace pyco_script
             bool definition = row.kind == symbol_kind_t::constant || row.kind == symbol_kind_t::function || row.kind == symbol_kind_t::structure || row.kind == symbol_kind_t::method ||
                               row.kind == symbol_kind_t::alias || row.kind == symbol_kind_t::distinct_type || row.kind == symbol_kind_t::enumeration || row.kind == symbol_kind_t::interface_type ||
                               row.kind == symbol_kind_t::generic_type;
-            // A generic type's instance's fields and defaults are its generic's, which its uses reach (03 R8, W0203).
+            // A body's own constant's uses are its body's definition's (Q10), a field's default's its struct's and a
+            // case's value's its enum's (006/04 Q10): each owns what its run sends, and its definition is what a reach
+            // from the entry meets (W0203).
             symbol_t from = checker->owner;
+            symbol_kind_t owner_kind = from._value != 0 ? _row(checker, from).kind : symbol_kind_t::constant;
+            bool member = owner_kind == symbol_kind_t::local_constant || owner_kind == symbol_kind_t::field || owner_kind == symbol_kind_t::enum_case || owner_kind == symbol_kind_t::length;
+            from = member ? _row(checker, from).target : from;
+            // A generic type's instance's fields and defaults are its generic's, which its uses reach (03 R8, W0203).
             if (from._value != 0 && (_row(checker, from).flags & SYMBOL_INSTANCE) && _row(checker, _row(checker, from).target).kind == symbol_kind_t::generic_type)
             {
                 from = _row(checker, from).target;
@@ -2719,27 +2782,85 @@ namespace pyco_script
         // element (each at least a byte), so a length beyond it is held there and reported by the size.
         constexpr uint64_t _LENGTH_HELD_MOST = uint64_t{1} << 31;
 
+        // Whether a length's expression holds a call, by its syntax: an arguments suffix anywhere in its subtree, which
+        // stands from its first leaf to itself, since a node's children are made before it. A conversion's counts too,
+        // and folds at its check.
+        static bool _holds_call(const _context_t &context, uint32_t node)
+        {
+            uint32_t first = node;
+            while (syntax::child_count(context.tree, first) > 0)
+            {
+                first = syntax::child(context.tree, first, 0);
+            }
+            for (uint32_t index = first; index <= node; index++)
+            {
+                if (_kind(context, index) == syntax::node_kind_t::arguments)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // A length that calls (18, 04-2): its node of the walk, one a (file, node), made at its first reading and
+        // resolved nested there in the type's context (R15), as a body's constant is; a type resolved again, an
+        // instance's among them, reads the same node, computed once (R21). 0 when refused.
+        static symbol_t _length_symbol(_checker_t *checker, const _context_t &context, uint32_t length_node)
+        {
+            uint64_t key = (uint64_t{context.file} << 32) | length_node;
+            const symbol_t *found = core::find(&checker->lengths, key);
+            symbol_t length = found != nullptr ? *found : symbol_t{0};
+            if (length._value == 0)
+            {
+                length = _add_symbol(checker, {.kind = symbol_kind_t::length, .name = {0}, .module = context.module, .file = context.file, .node = length_node, .name_node = length_node, .type = TYPE_ERROR,
+                                               .target = checker->owner});
+                if (length._value == 0 || !core::insert(&checker->lengths, key, length))
+                {
+                    _refused(checker);
+                    return {0};
+                }
+            }
+            // Asked for again, a need's edge or a node already resolved (`_resolve_constant`); first, resolved now.
+            const _context_t *outer = checker->local_context;
+            checker->local_context = &context;
+            _resolve_constant(checker, length);
+            checker->local_context = outer;
+            return checker->refused ? symbol_t{0} : length;
+        }
+
         type_t _fixed_type(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             type_t element = _resolve_type(checker, context, syntax::child(context.tree, node, 1));
             uint32_t length_node = syntax::child(context.tree, node, 0);
             _context_t constant = context;
             constant.requires_constant = true;
-            // A length is needed to type what holds it, so a call in it can't wait for a run at its constant's end: it
-            // is 04-2's place (plans/006-abstraction 04), `unsupported` until then.
-            bool run_capable = checker->run_capable;
-            checker->run_capable = false;
-            _operand_t length = _expression(checker, constant, length_node, TYPE_NONE);
-            checker->run_capable = run_capable;
-            if (same(length.type, TYPE_ERROR) || length.value._value == 0)
+            // A length that calls is a node of the walk (04-2), its value its run's: in error, or still open in a cycle
+            // whose E0210 follows, it gives the error type quietly. Any other folds where it stands.
+            _operand_t length = ERROR_OPERAND;
+            if (_holds_call(context, length_node))
             {
-                return TYPE_ERROR; // reported: in error, or no constant (18)
+                symbol_t made = _length_symbol(checker, context, length_node);
+                const symbol_row_t *row = made._value != 0 ? &_row(checker, made) : nullptr;
+                length = row != nullptr && !(row->flags & SYMBOL_ERRONEOUS) ? _operand_t{.type = row->type, .value = row->value} : ERROR_OPERAND;
+            }
+            else
+            {
+                length = _expression(checker, constant, length_node, TYPE_NONE);
             }
             // Any integer type, an untyped constant as it stands: a distinct type's or an enum's is no integer here
             // (16, R34), asked before the predicates, which take neither.
             const type_table_t *types = &checker->model->types;
             bool untyped = same(length.type, TYPE_UNTYPED_INTEGER);
             bool integer = untyped || (!is_distinct(types, length.type) && !is_enumeration(types, length.type) && is_integer(types, length.type));
+            if (!same(length.type, TYPE_ERROR) && !integer && _holds_call(context, length_node))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0913, _range(context, length_node)); // a call's of no integer type
+                return TYPE_ERROR;
+            }
+            if (same(length.type, TYPE_ERROR) || length.value._value == 0)
+            {
+                return TYPE_ERROR; // reported: in error, or no constant (18), or a length's run that did not end
+            }
             const constant_t &value = _constant(checker, length.value);
             bool negative = integer && (untyped ? value.integer.negative && !core::is_zero(value.integer) : is_signed(types, length.type) && static_cast<int64_t>(value.bits) < 0);
             if (!integer || negative)
@@ -4510,6 +4631,15 @@ namespace pyco_script
             {
                 around = _row(checker, around).target;
             }
+            // Held by a body's constant or a length, the definition it is written in; by a default or a case's value,
+            // its record's, a generic type's own instance's (006/04 Q10, R21), so a type parameter it names is its
+            // generic's.
+            while (around._value != 0 && (_row(checker, around).kind == symbol_kind_t::local_constant || _row(checker, around).kind == symbol_kind_t::length))
+            {
+                around = _row(checker, around).target;
+            }
+            symbol_kind_t holder = around._value != 0 ? _row(checker, around).kind : symbol_kind_t::none;
+            around = holder == symbol_kind_t::field || holder == symbol_kind_t::enum_case ? _owner_record(checker, around) : around;
             const symbol_row_t &row = _row(checker, around);
             return (row.flags & SYMBOL_GENERIC) ? around : (row.flags & SYMBOL_INSTANCE) ? row.target : symbol_t{0};
         }
@@ -5343,6 +5473,7 @@ namespace pyco_script
             model->string_bytes.allocator = model->allocator;
             model->files.allocator = model->allocator;
             model->instance_tables.allocator = model->allocator;
+            model->instance_boxes = nullptr;
             model->instance_names.allocator = model->allocator;
             // The model's maps take the check's seed while they are empty (V13, plans/003 10 R8).
             uint64_t seed = checker->options->map_seed;
@@ -5465,6 +5596,7 @@ namespace pyco_script
             core::destroy(&checker->built_in_values);
             core::destroy(&checker->conversions);
             core::destroy(&checker->misplaced);
+            core::destroy(&checker->arm_bindings);
             core::destroy(&checker->bound);
             core::destroy(&checker->instances);
             core::destroy(&checker->instance_arguments);
@@ -5488,6 +5620,7 @@ namespace pyco_script
             core::destroy(&checker->held_fields);
             core::destroy(&checker->held_last);
             core::destroy(&checker->members);
+            core::destroy(&checker->lengths);
             core::destroy(&checker->method_items);
             core::destroy(&checker->last_method);
             core::destroy(&checker->earlier_method);
@@ -5535,6 +5668,10 @@ namespace pyco_script
                 .components = {.allocator = allocator},
                 .found = {.allocator = allocator},
                 .finding = false,
+                .opening_at_root = false,
+                .local_context = nullptr,
+                .parameters_watched = {0},
+                .parameter_named = {0},
                 .run_owed = false,
                 .run_capable = false,
                 .run_faulted = false,
@@ -5581,6 +5718,7 @@ namespace pyco_script
                 .built_in_values = {.allocator = allocator, .seed = options.map_seed},
                 .conversions = {.allocator = allocator, .seed = options.map_seed},
                 .misplaced = {.allocator = allocator},
+                .arm_bindings = {.allocator = allocator},
                 .binding = {0},
                 .bound = {.allocator = allocator},
                 .held_needs = 0,
@@ -5622,6 +5760,7 @@ namespace pyco_script
                 .held = {.allocator = allocator},
                 .held_fields = {.allocator = allocator},
                 .held_last = {.allocator = allocator, .seed = options.map_seed},
+                .lengths = {.allocator = allocator, .seed = options.map_seed},
                 .members = {.allocator = allocator, .seed = options.map_seed},
                 .method_items = {.allocator = allocator},
                 .last_method = {.allocator = allocator, .seed = options.map_seed},

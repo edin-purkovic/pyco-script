@@ -7037,14 +7037,16 @@ namespace pyco_script
             {
                 last = next;
             }
-            // Remembered along the chain; a refused growth refuses the verification, as every refusal does.
+            // Remembered along the chain; a refused growth refuses the verification, as every refusal does. Grown
+            // geometrically: a function's calls reach places further on, one call at a time, and a resize exactly to
+            // each copied the table again, quadratic in a function's calls where the allocator moves the block.
             uint32_t needed = target + 1;
             for (uint32_t at = target; at != UINT32_MAX; at = _chain_next(verifier, record, at))
             {
                 needed = at + 1 > needed ? at + 1 : needed;
             }
             uint32_t had = verifier->final_of.count;
-            if (needed > had && !core::resize(&verifier->final_of, needed))
+            if (needed > had && (!core::reserve_grown(&verifier->final_of, needed) || !core::resize(&verifier->final_of, needed)))
             {
                 verifier->refused = true;
                 return last;

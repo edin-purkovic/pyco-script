@@ -114,24 +114,29 @@ namespace pyco_script
             }
         }
 
-        static symbol_t _declare(_checker_t *checker, const _context_t &context, uint32_t name_node, const symbol_row_t &row, uint32_t define)
+        // A symbol made already given its name in the body: its name checked, recorded at its node, and taken in the
+        // body's scope.
+        static symbol_t _named_in_body(_checker_t *checker, const _context_t &context, uint32_t name_node, symbol_t symbol, uint32_t define)
         {
+            const symbol_row_t &row = _row(checker, symbol);
             _check_name(checker, context, name_node, row.kind == symbol_kind_t::local_constant && !(row.flags & SYMBOL_TYPE));
             _member_local(checker, context, name_node, row);
-            symbol_t symbol = _add_symbol(checker, row);
-            if (symbol._value == 0)
-            {
-                return symbol;
-            }
             _record_symbol(context, name_node, symbol);
             // Refused against a name outside the body, the local still takes the name in it, so its uses read the
             // local; against an enclosing local or a parameter, that one keeps the name (V3).
             bool free = _free_in_body(checker, context, name_node, define);
-            if ((free || !core::find(&context.body->names, row.name)) && (!core::insert(&context.body->names, row.name, symbol) || !core::push(&context.body->declared, symbol)))
+            core::name_t name = _row(checker, symbol).name;
+            if ((free || !core::find(&context.body->names, name)) && (!core::insert(&context.body->names, name, symbol) || !core::push(&context.body->declared, symbol)))
             {
                 _refused(checker);
             }
             return symbol;
+        }
+
+        static symbol_t _declare(_checker_t *checker, const _context_t &context, uint32_t name_node, const symbol_row_t &row, uint32_t define)
+        {
+            symbol_t symbol = _add_symbol(checker, row);
+            return symbol._value == 0 ? symbol : _named_in_body(checker, context, name_node, symbol, define);
         }
 
         static symbol_row_t _local_row(const _context_t &context, symbol_kind_t kind, uint32_t node, uint32_t name_node, _operand_t operand)
@@ -512,6 +517,21 @@ namespace pyco_script
             _declare(checker, context, name_node, row, 0);
         }
 
+        // The value of a generic's own constant, for an instance's check (R21): the symbol its generic's check made
+        // at the name, that body checked before the instance's (`_check_instance`). One in error there, or not yet
+        // made since that body's check is open below this one (E0210 when a run reached it), is in error here,
+        // quietly: the generic's check reports it.
+        static _operand_t _generic_constant(_checker_t *checker, const _context_t &context, uint32_t name_node)
+        {
+            symbol_t made = core::at(&core::at(&checker->model->files, context.file).symbols, name_node);
+            if (made._value == 0 || checker->refused)
+            {
+                return ERROR_OPERAND;
+            }
+            const symbol_row_t &row = _row(checker, made);
+            return row.flags & SYMBOL_ERRONEOUS ? ERROR_OPERAND : _operand_t{.type = row.type, .value = row.value};
+        }
+
         PYCO_SCRIPT_NOINLINE static void _local_constant(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             uint32_t name_node = syntax::child(context.tree, node, 0);
@@ -523,8 +543,30 @@ namespace pyco_script
             }
             _context_t constant = context;
             constant.requires_constant = true;
-            _operand_t value = _constant_value(checker, constant, node);
-            _declare(checker, context, name_node, _local_row(context, symbol_kind_t::local_constant, node, name_node, value), 0);
+            if (checker->binding._value != 0)
+            {
+                // In an instance's check: its generic's constant, computed once at the generic, its value read here
+                // with nothing folded, run or charged (U5, R21).
+                _declare(checker, context, name_node, _local_row(context, symbol_kind_t::local_constant, node, name_node, _generic_constant(checker, context, name_node)), 0);
+                return;
+            }
+            // A node of the walk, resolved nested at its place (Q10, R15, R16): made first, in error until its value
+            // is set, its name not yet the body's, so its expression meets no name of its own; its expression's
+            // names visited, then its check in this body's context, then its edges, and at its component's end its
+            // run, or E0210 by the one rule where its run would reach a body still open (R20). Named after it.
+            symbol_row_t row = _local_row(context, symbol_kind_t::local_constant, node, name_node, ERROR_OPERAND);
+            row.flags &= ~SYMBOL_ERRONEOUS; // its check sets its value, or marks it in error
+            row.target = checker->owner;    // the definition it is written in, whose uses its own are (W0203)
+            symbol_t symbol = _add_symbol(checker, row);
+            if (symbol._value == 0)
+            {
+                return;
+            }
+            const _context_t *outer = checker->local_context;
+            checker->local_context = &constant;
+            _resolve_constant(checker, symbol);
+            checker->local_context = outer;
+            _named_in_body(checker, context, name_node, symbol, 0);
         }
 
         // ---- assignment ---------------------------------------------------------------------------------------------
@@ -1295,11 +1337,56 @@ namespace pyco_script
             return runs;
         }
 
+        // How a pattern's names are declared: in the open block, as a body's are, or in a constant expression's arm
+        // (R23), each a typed constant, `subject` the match's constant value and `taken` the pattern of the arm's that
+        // it matched (0 when none, or the subject is no constant).
+        struct _binder_t
+        {
+            bool constant;
+            value_t subject;
+            uint32_t taken;
+        };
+
+        // A binding of a constant expression's arm (R23): a typed constant, no local, checked as a body's binding is
+        // (its name's case, E0201, E0614 in a method) and taken in the arm alone, through `arm_bindings` at this
+        // check's level. A name the ban refuses still declares, so its uses read it (V3).
+        static void _declare_binding(_checker_t *checker, const _context_t &context, uint32_t binding, symbol_row_t row, const _binder_t &binder)
+        {
+            if (!binder.constant)
+            {
+                PYCO_SCRIPT_UNUSED(_declare(checker, context, binding, row, 0));
+                return;
+            }
+            row.flags |= SYMBOL_CONSTANT_BINDING;
+            symbol_t symbol = _add_symbol(checker, row);
+            if (symbol._value == 0)
+            {
+                return;
+            }
+            _check_name(checker, context, binding, false);
+            _member_local(checker, context, binding, row);
+            _record_symbol(context, binding, symbol);
+            PYCO_SCRIPT_UNUSED(_free_in_body(checker, context, binding, 0));
+            if (!core::push(&checker->arm_bindings, _arm_binding_t{.symbol = symbol, .level = checker->checks_open, .body = context.body}))
+            {
+                _refused(checker);
+            }
+        }
+
+        // The part of a constant subject a taken case pattern's binding at `index` names (R23): a case's payload field,
+        // or a result's success or error value, each the record's member past its tag (005/03 R9, 005/04 R5).
+        static value_t _bound_part(_checker_t *checker, value_t subject, uint32_t index)
+        {
+            const constant_t &held = _constant(checker, subject);
+            return core::at(&checker->model->members, static_cast<uint32_t>(held.bits) + 1 + index);
+        }
+
         // A pattern's names (005/03 R5), each a binding of its case's payload field at its place: read-only, of the
-        // field's type, declared in the open block as a local is (E0201, and E0614 in a method, with no fix). A `_`
-        // binds nothing. When the pattern is in error (E0705, a case in error, its subject's error) each is declared in
-        // error, so its uses are quiet.
-        static void _bind(_checker_t *checker, const _context_t &context, uint32_t pattern)
+        // field's type, declared in the open block as a local is (E0201, and E0614 in a method, with no fix), or in a
+        // constant expression as a typed constant of the arm (`_declare_binding`). A `_` binds nothing. When the
+        // pattern is in error (E0705, a case in error, its subject's error) each is declared in error, so its uses are
+        // quiet.
+        static void _bind(_checker_t *checker, const _context_t &context, uint32_t pattern, const _binder_t &binder)
         {
             if (_kind(context, pattern) == syntax::node_kind_t::alternatives)
             {
@@ -1307,7 +1394,7 @@ namespace pyco_script
                 // the builder writes one variable from whichever matched, and a name the first lacks (E0712's) is
                 // declared in error, so its uses are quiet (005/04 R15).
                 uint32_t first = syntax::child(context.tree, pattern, 0);
-                _bind(checker, context, first);
+                _bind(checker, context, first, binder);
                 core::hash_map_t<uint32_t, symbol_t> names = {.allocator = checker->allocator, .seed = checker->options->map_seed};
                 bool kept = true;
                 for (uint32_t index = 0; _kind(context, first) == syntax::node_kind_t::case_pattern && index < syntax::child_count(context.tree, first) && kept; index++)
@@ -1333,9 +1420,20 @@ namespace pyco_script
                             continue;
                         }
                         symbol_row_t row = _local_row(context, symbol_kind_t::binding, binding, binding, {.type = TYPE_ERROR, .value = {0}});
-                        _declare(checker, context, binding, row, 0);
+                        _declare_binding(checker, context, binding, row, binder);
                         symbol_t made = core::at(&context.side->symbols, _place(context, binding));
                         kept = made._value == 0 || core::insert(&names, _name(context, binding)._value, made);
+                    }
+                }
+                // A constant subject matched by another alternative than the first: each name its part there.
+                uint32_t taken = binder.taken;
+                for (uint32_t index = 0; taken != 0 && taken != first && _kind(context, taken) == syntax::node_kind_t::case_pattern && index < syntax::child_count(context.tree, taken) && kept; index++)
+                {
+                    uint32_t binding = syntax::child(context.tree, taken, index);
+                    const symbol_t *declared = _kind(context, binding) == syntax::node_kind_t::name ? core::find(&names, _name(context, binding)._value) : nullptr;
+                    if (declared && !(_row(checker, *declared).flags & SYMBOL_ERRONEOUS))
+                    {
+                        _row(checker, *declared).value = _bound_part(checker, binder.subject, index);
                     }
                 }
                 if (!kept)
@@ -1358,9 +1456,10 @@ namespace pyco_script
                 symbol_t field = sound ? symbol_t{_row(checker, found).first_field + index} : symbol_t{0};
                 type_t of_result = found._value == 0 ? _result_field(checker, context, pattern, index) : TYPE_NONE; // R3
                 type_t type = !same(of_result, TYPE_NONE) ? of_result : (sound ? _row(checker, field).type : TYPE_ERROR);
-                symbol_row_t row = _local_row(context, symbol_kind_t::binding, binding, binding, {.type = type, .value = {0}});
+                bool part = binder.constant && binder.taken == pattern && !same(type, TYPE_ERROR);
+                symbol_row_t row = _local_row(context, symbol_kind_t::binding, binding, binding, {.type = type, .value = part ? _bound_part(checker, binder.subject, index) : value_t{0}});
                 row.target = field;
-                _declare(checker, context, binding, row, 0);
+                _declare_binding(checker, context, binding, row, binder);
             }
         }
 
@@ -1389,27 +1488,40 @@ namespace pyco_script
             {
                 return true;
             }
-            _bind(checker, context, syntax::child(context.tree, test, 1));
+            _bind(checker, context, syntax::child(context.tree, test, 1), {.constant = false, .subject = {0}, .taken = 0});
             bool runs = _statements(checker, context, block);
             _close_block(checker, context);
             return runs;
         }
 
-        void _open_arm(_checker_t *checker, const _context_t &context, uint32_t arm)
+        uint32_t _open_arm(_checker_t *checker, const _context_t &context, uint32_t arm, value_t subject, uint32_t taken)
         {
+            uint32_t mark = checker->arm_bindings.count;
+            if (context.requires_constant)
+            {
+                // A constant expression's (R23), a module's or a body's: its bindings typed constants of the arm.
+                _bind(checker, context, syntax::child(context.tree, arm, 0), {.constant = true, .subject = subject, .taken = subject._value != 0 ? taken : 0});
+                return mark;
+            }
             if (context.body == nullptr)
             {
-                return; // a constant's match, whose arms declare nothing
+                return mark;
             }
             _open_block(checker, context, arm);
             if (!checker->refused)
             {
-                _bind(checker, context, syntax::child(context.tree, arm, 0));
+                _bind(checker, context, syntax::child(context.tree, arm, 0), {.constant = false, .subject = {0}, .taken = 0});
             }
+            return mark;
         }
 
-        void _close_arm(_checker_t *checker, const _context_t &context)
+        void _close_arm(_checker_t *checker, const _context_t &context, uint32_t mark)
         {
+            if (context.requires_constant)
+            {
+                checker->arm_bindings.count = mark; // the arm's bindings, the innermost (R23)
+                return;
+            }
             if (context.body != nullptr)
             {
                 _close_block(checker, context);
@@ -1436,10 +1548,10 @@ namespace pyco_script
                 }
                 _match_pattern(checker, context, &match, index, syntax::child(context.tree, arm, 0));
                 uint32_t result = syntax::child(context.tree, arm, 1);
-                _open_arm(checker, context, arm);
+                uint32_t mark = _open_arm(checker, context, arm, {0}, 0);
                 bool block = _kind(context, result) == syntax::node_kind_t::block;
                 runs = (checker->refused || (block ? _block(checker, context, result) : _statement(checker, context, result))) || runs;
-                _close_arm(checker, context);
+                _close_arm(checker, context, mark);
             }
             bool whole = _match_close(checker, context, &match, TYPE_NONE, true, true);
             return whole && runs;
@@ -2608,25 +2720,14 @@ namespace pyco_script
             return box;
         }
 
-        bool _instance_tables_lent(_checker_t *checker)
+        void _instance_tables_lent(_checker_t *checker)
         {
-            model_t *model = checker->model;
-            uint32_t count = checker->instance_boxes.count;
-            if (!core::resize(&model->instance_tables, count))
-            {
-                return false;
-            }
-            for (uint32_t index = 0; index < count; index++)
-            {
-                file_model_t *box = checker->instance_boxes.data[index];
-                model->instance_tables.data[index] = box != nullptr ? *box : file_model_t{.first_node = 0, .file = 0};
-            }
-            return true;
+            checker->model->instance_boxes = &checker->instance_boxes;
         }
 
         void _instance_tables_taken_back(_checker_t *checker)
         {
-            checker->model->instance_tables.count = 0; // shallow: the boxes own their arrays
+            checker->model->instance_boxes = nullptr;
         }
 
         void _instance_tables_moved(_checker_t *checker)
@@ -2723,6 +2824,16 @@ namespace pyco_script
                     _refused(checker);
                 }
                 return;
+            }
+            // Its generic's own body first, by need when no walk has checked it yet (R15, R20): what that check folds
+            // and its constants are the generic's, which this check takes (R21, R22).
+            if (generic.kind == symbol_kind_t::function || generic.kind == symbol_kind_t::method)
+            {
+                _resolve_constant(checker, {instance.generic._value | _BODY_NODE});
+                if (checker->refused)
+                {
+                    return;
+                }
             }
             const syntax::tree_t *tree = core::at(&checker->program->files, generic.file);
             uint32_t first = _first_node(tree, generic.node);
@@ -2821,8 +2932,24 @@ namespace pyco_script
             _instance_state_given_back(checker, &outer);
         }
 
-        // Whether phase 13 is still to check a function's body: one the constants' walk reached is checked at its
-        // visit (006/04 R14); one checked here is marked so, so a walk at a later need never checks it again.
+        // A body phase 13 opens, the walk's root loop in the queue's order (006/04 R16, R20, AQ482): a node on the
+        // walk's stack from before its check to its end, so a need inside its check that reaches it again meets it
+        // there, an edge back, and its component's end reports E0210 by the one rule; never resolved before its check
+        // has ended. It gathers nothing first. One a need resolved already is skipped. A function's, a method's, or a
+        // function instance's, whose row names its table since it was made.
+        static void _body_opened(_checker_t *checker, symbol_t function)
+        {
+            if (core::at(&checker->body_declared, function._value).state != _resolution_state_t::unresolved)
+            {
+                return;
+            }
+            checker->opening_at_root = true;
+            _resolve_constant(checker, {function._value | _BODY_NODE});
+            checker->opening_at_root = false;
+        }
+
+        // Whether phase 13 is still to check a generic type's instance, which has no body a need could reach back: one
+        // the constants' walk reached is checked at its visit (006/04 R14); one checked here is marked so.
         static bool _body_owed(_checker_t *checker, symbol_t function)
         {
             _declared_t &declared = core::at(&checker->body_declared, function._value);
@@ -2872,9 +2999,9 @@ namespace pyco_script
                     {
                         _constraints_agree(checker, function); // 14, plans/006-abstraction 03 R6
                     }
-                    if (function._value != 0 && _has_body(checker, function) && _body_owed(checker, function))
+                    if (function._value != 0 && _has_body(checker, function))
                     {
-                        _check_top_body(checker, function);
+                        _body_opened(checker, function);
                     }
                 }
             }
@@ -2882,18 +3009,24 @@ namespace pyco_script
             for (uint32_t index = 0; index < checker->misplaced.count && !checker->refused; index++)
             {
                 symbol_t function = core::at(&checker->misplaced, index);
-                if (_has_body(checker, function) && _body_owed(checker, function))
+                if (_has_body(checker, function))
                 {
-                    _check_top_body(checker, function);
+                    _body_opened(checker, function);
                 }
             }
             // The instances (plans/006-abstraction 03 R3), in the order they were first asked for, each of which may
             // ask for more: checked from this queue, so each body starts at a top-level body's depth (AQ427).
             for (uint32_t index = 0; index < checker->instances.count && !checker->refused; index++)
             {
-                if (_body_owed(checker, checker->instances.data[index].function))
+                symbol_t made = checker->instances.data[index].function;
+                symbol_kind_t kind = _row(checker, made).kind;
+                if (kind == symbol_kind_t::function || kind == symbol_kind_t::method)
                 {
-                    _check_instance(checker, index); // one the walk reached is checked already (R14)
+                    _body_opened(checker, made); // a node of its own (R14)
+                }
+                else if (_body_owed(checker, made))
+                {
+                    _check_instance(checker, index); // a generic type's, its table at its place
                 }
             }
         }

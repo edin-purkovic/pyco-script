@@ -419,6 +419,7 @@ namespace pyco_script
             generic_printable,      // over `printable`, its parameter interpolated
             generic_interface,      // over an interface, its member called directly in each instance (X7)
             generic_struct,         // a generic struct with methods, at two types, beside a struct written for each
+            constant_run,           // a call run at compile time as a constant, held to the same call at run time (04 Q11)
             count,
         };
 

@@ -329,10 +329,13 @@ namespace pyco_script
             return symbol;
         }
 
-        // The struct a literal's type names; 0 for any other.
+        // The struct a literal's type names, through an alias or a distinct type by its syntax (R34); 0 for any other.
+        // Followed, so a literal through an alias depends on the defaults it leaves out alone, as one naming the struct
+        // does (06): its type's default would make it depend on every field's, a cycle where it gives the one whose
+        // default runs it.
         static symbol_t _literal_structure(_checker_t *checker, const _context_t &context, uint32_t type_node)
         {
-            symbol_t symbol = _named_definition(checker, context, type_node);
+            symbol_t symbol = _shape_final(checker, _named_definition(checker, context, type_node));
             return symbol._value != 0 && _row(checker, symbol).kind == symbol_kind_t::structure ? symbol : symbol_t{0};
         }
 
@@ -504,18 +507,23 @@ namespace pyco_script
             const symbol_row_t &row = _row(checker, _node_symbol(constant));
             _context_t context = _context(checker, row.file);
             uint32_t first = checker->dependencies.count;
+            bool at_root = checker->opening_at_root;
+            checker->opening_at_root = false;
             if (_is_body_node(constant))
             {
                 // A function's body (006/04 R14, R15): its signature, and what its block names, by its syntax, as a
                 // constant's expression's; what its check resolves besides is found by the check, at its visit.
                 // An instance's signature is made by its own check, its generic's parameters bound (R14).
-                if (!(row.flags & SYMBOL_INSTANCE))
+                if (!(row.flags & SYMBOL_INSTANCE) && !at_root)
                 {
                     _push_dependency(checker, {_node_symbol(constant)._value | _SIGNATURE_NODE});
                 }
+                // One phase 13 opens at the walk's root gathers nothing (R20), its signature included: every node its
+                // names give is resolved by then, and a misplaced function's signature is made by its body's check,
+                // as phase 13 made it; so its check comes first, in the queue's order.
                 uint32_t count = syntax::child_count(context.tree, row.node);
                 uint32_t block = count > 0 ? syntax::child(context.tree, row.node, count - 1) : 0;
-                if (block != 0 && _kind(context, block) == syntax::node_kind_t::block)
+                if (!at_root && block != 0 && _kind(context, block) == syntax::node_kind_t::block)
                 {
                     _gather(checker, context, block);
                 }
@@ -524,7 +532,11 @@ namespace pyco_script
             {
                 // A function's signature (006/04 R1): the constants its parameters' and results' types name, and the
                 // aliases and distinct types they name, by their syntax, as a type node's; its name, its head's type
-                // parameters and its body name none of them.
+                // parameters and its body name none of them. The error type from its visit, as `_signature` holds it
+                // until made, so a check in its cycle that reads it before its own check finds no type that is none
+                // (AQ492).
+                bool signed_here = (row.kind == symbol_kind_t::function || row.kind == symbol_kind_t::method) && !(row.flags & SYMBOL_INSTANCE);
+                _row(checker, _node_symbol(constant)).type = signed_here ? TYPE_ERROR : _row(checker, _node_symbol(constant)).type;
                 for (uint32_t index = 0; index < syntax::child_count(context.tree, row.node); index++)
                 {
                     uint32_t part = syntax::child(context.tree, row.node, index);
@@ -587,6 +599,10 @@ namespace pyco_script
                 }
                 checker->gathered_enumeration = {0};
             }
+            else if (row.kind == symbol_kind_t::length)
+            {
+                _gather(checker, context, row.node); // its expression is its node (04-2)
+            }
             else
             {
                 // A typed definition's type too, E0211's form, which its check resolves.
@@ -599,7 +615,25 @@ namespace pyco_script
             _declared_t &gathered = _node_declared(checker, constant);
             gathered.first_dependency = first;
             gathered.dependency_count = checker->dependencies.count - first;
-            if (!core::push(&checker->components, constant) || !core::push(&checker->frames, {.symbol = constant, .next = 0}))
+            if (!core::push(&checker->components, constant) || !core::push(&checker->frames, {.symbol = constant, .next = 0, .at_root = at_root}))
+            {
+                _refused(checker);
+            }
+        }
+
+        // A body checked at the walk's root, its closure open (R20), met by a walk: on the walk's stack again, its
+        // edges the ones its check recorded, gathered and checked no more, so the walk follows every edge it found
+        // until each body it reaches is closed, once a body.
+        static void _revisit(_checker_t *checker, symbol_t node)
+        {
+            _declared_t &declared = _node_declared(checker, node);
+            declared.closure_open = false;
+            checker->visits++;
+            declared.index = checker->visits;
+            declared.lowlink = checker->visits;
+            declared.on_stack = true;
+            declared.state = _resolution_state_t::visiting;
+            if (!core::push(&checker->components, node) || !core::push(&checker->frames, {.symbol = node, .next = 0, .at_root = false}))
             {
                 _refused(checker);
             }
@@ -625,6 +659,29 @@ namespace pyco_script
             bool certain = is_scalar(&checker->model->types, operand_representation(&checker->model->types, type)) && is_untyped(&checker->model->types, value.type);
             diagnostics::fix(checker->diagnostics, certain ? diagnostics::applicability_t::machine : diagnostics::applicability_t::manual, core::text("convert the value"));
             diagnostics::edit(checker->diagnostics, range, core::view(converted));
+        }
+
+        // What a constant, a default and a case's value in a generic take in place of a parameter's value (U5).
+        static const char *const _CONSTANT_RULE = "a constant in a generic names none, and a variable (`:=`) holds it";
+        static const char *const _DEFAULT_RULE = "a default in a generic names none";
+        static const char *const _CASE_RULE = "a case's value in a generic names none";
+        static const char *const _LENGTH_RULE = "a length in a generic names none";
+
+        // The note where a generic's own constant expression names one of its type parameters (006/04 U5): its value
+        // would differ by instance, so it is no constant there; `rule` says what the place takes instead.
+        static void _parameter_named_note(_checker_t *checker, symbol_t parameter, const char *rule)
+        {
+            if (parameter._value == 0)
+            {
+                return;
+            }
+            core::string_builder_t *note = _scratch(checker);
+            if (!core::append(note, core::text("it names the type parameter `")) || !core::append(note, core::text_of(checker->interner, _row(checker, parameter).name)) ||
+                !core::append(note, core::text("`, so its value would differ by instance: ")) || !core::append(note, core::text(rule)))
+            {
+                _refused(checker);
+            }
+            diagnostics::note(checker->diagnostics, core::view(note));
         }
 
         _operand_t _constant_value(_checker_t *checker, const _context_t &context, uint32_t definition)
@@ -675,11 +732,20 @@ namespace pyco_script
                     diagnostics::note(checker->diagnostics, core::view(note));
                     return ERROR_OPERAND;
                 }
-                if (checker->run_owed)
+                if (checker->run_owed && checker->parameter_named._value == 0)
                 {
                     return operand;
                 }
                 diagnostics::report(checker->diagnostics, code_t::e0209, _range(context, right));
+                _parameter_named_note(checker, checker->parameter_named, _CONSTANT_RULE);
+                return ERROR_OPERAND;
+            }
+            if (!same(operand.type, TYPE_ERROR) && checker->parameter_named._value != 0)
+            {
+                // Folded though it names a type parameter, in a type or a type argument: no constant expression in
+                // its generic all the same (U5), so no instance's value differs from its generic's.
+                diagnostics::report(checker->diagnostics, code_t::e0209, _range(context, right));
+                _parameter_named_note(checker, checker->parameter_named, _CONSTANT_RULE);
                 return ERROR_OPERAND;
             }
             return operand;
@@ -1103,6 +1169,65 @@ namespace pyco_script
             return reported;
         }
 
+        // A node of the walk resolved by need, false when still being visited or refused.
+        static bool _needed(_checker_t *checker, symbol_t node)
+        {
+            _resolve_constant(checker, node);
+            return !checker->refused && _node_declared(checker, node).state != _resolution_state_t::visiting;
+        }
+
+        bool _field_needed(_checker_t *checker, symbol_t field)
+        {
+            return _needed(checker, field);
+        }
+
+        // A type's default's own reads: through fixed arrays to a struct's fields or an enum.
+        static bool _held_default_needed(_checker_t *checker, type_t type)
+        {
+            const type_table_t *types = &checker->model->types;
+            type_t held = representation(types, type);
+            while (is_fixed(types, held))
+            {
+                held = representation(types, fixed_element(types, held));
+            }
+            if (is_enumeration(types, held))
+            {
+                return _needed(checker, {enumeration_symbol(types, held)});
+            }
+            if (!is_structure(types, held))
+            {
+                return true; // a scalar's, a string's, an array's, a map's and an optional's read no field
+            }
+            symbol_t structure = _structure_of(checker, held);
+            bool known = true;
+            uint32_t count = _row(checker, structure).field_count;
+            for (uint32_t field = structure._value + 1; field <= structure._value + count && !checker->refused; field++)
+            {
+                known = _needed(checker, {field}) && known;
+            }
+            return known && !checker->refused;
+        }
+
+        bool _default_needed(_checker_t *checker, type_t type)
+        {
+            const type_table_t *types = &checker->model->types;
+            type_t held = representation(types, type);
+            if (!is_result(types, held))
+            {
+                return _held_default_needed(checker, held);
+            }
+            // `.ok(T{})` (005/04 R2): each success value's default.
+            type_t success = result_success(types, held);
+            bool several = kind_of(types, success) == type_kind_t::results;
+            uint32_t count = several ? result_count(types, success) : 1;
+            bool known = true;
+            for (uint32_t index = 0; index < count && !checker->refused; index++)
+            {
+                known = _held_default_needed(checker, several ? result_at(types, success, index) : success) && known;
+            }
+            return known && !checker->refused;
+        }
+
         value_t _default_value(_checker_t *checker, type_t type)
         {
             // A distinct type's is its representation's, a value of the representation's type (005/02 R4).
@@ -1220,8 +1345,68 @@ namespace pyco_script
             return value;
         }
 
+        // The generic whose own instance holds `member`, a field of its struct or a case of its enum, or none: such a
+        // default or case's value is the generic's own code (03 R3, 006/04 R21), checked once, apart from any
+        // instance, its generic's parameters named in it and refused there; an instance's is copied from it
+        // (`_instance_defaults`).
+        static symbol_t _own_generic_of(_checker_t *checker, symbol_t member)
+        {
+            const symbol_row_t &row = _row(checker, member);
+            if (row.kind != symbol_kind_t::field && row.kind != symbol_kind_t::enum_case)
+            {
+                return {0};
+            }
+            symbol_t record = _row(checker, row.target).kind == symbol_kind_t::enum_case ? _row(checker, row.target).target : row.target;
+            const symbol_row_t &held = _row(checker, record);
+            if (!(held.flags & SYMBOL_INSTANCE) || held.target._value == 0)
+            {
+                return {0};
+            }
+            const symbol_row_t &generic = _row(checker, held.target);
+            bool own = generic.kind == symbol_kind_t::generic_type && generic.field_count > 0 && generic.first_field + generic.field_count == record._value;
+            return own ? held.target : symbol_t{0};
+        }
+
         // A field's default (06): a constant expression of the field's type (E0316 for another type, E0209 for one that
         // is not constant), or its type's default without one. Checked where the struct is, as its use.
+        // The run state a constant expression's check sets (04 R4, R9): whether it calls, its first call's place, and
+        // whether a call may run. Kept around the check, which starts with no call met and a call able to run.
+        struct _run_state_t
+        {
+            bool owed;
+            uint32_t file;
+            source::range_t range;
+            bool capable;
+        };
+
+        static _run_state_t _run_state_kept(_checker_t *checker)
+        {
+            _run_state_t kept = {.owed = checker->run_owed, .file = checker->run_file, .range = checker->run_range, .capable = checker->run_capable};
+            checker->run_owed = false;
+            checker->run_capable = true;
+            return kept;
+        }
+
+        // The state the check left, the state kept put back.
+        static _run_state_t _run_state_given_back(_checker_t *checker, const _run_state_t &kept)
+        {
+            _run_state_t inner = {.owed = checker->run_owed, .file = checker->run_file, .range = checker->run_range, .capable = checker->run_capable};
+            checker->run_owed = kept.owed;
+            checker->run_file = kept.file;
+            checker->run_range = kept.range;
+            checker->run_capable = kept.capable;
+            return inner;
+        }
+
+        // A value node whose value is its run's, made at its component's end (04 R4, R16).
+        static void _run_marked_owed(_checker_t *checker, symbol_t node, const _run_state_t &inner)
+        {
+            _declared_t &declared = core::at(&checker->declared, node._value);
+            declared.run_owed = true;
+            declared.run_file = inner.file;
+            declared.run_range = inner.range;
+        }
+
         static void _check_default(_checker_t *checker, symbol_t field)
         {
             const symbol_row_t row = _row(checker, field);
@@ -1239,14 +1424,42 @@ namespace pyco_script
             {
                 _context_t context = _context(checker, row.file);
                 context.requires_constant = true;
+                // Its own, as a constant's (006/04 Q10): it owns what its expression makes, and a call in it runs at
+                // its component's end.
+                // A generic type's own default names its parameters, and one that does is E0209 with U5's note.
                 symbol_t owner = checker->owner;
-                checker->owner = row.target;
+                _run_state_t run = _run_state_kept(checker);
+                checker->owner = field;
+                context.generic = _own_generic_of(checker, field);
+                checker->parameters_watched = context.generic;
+                checker->parameter_named = {0};
                 _operand_t operand = _expression(checker, context, node, row.type);
+                symbol_t parameter = checker->parameter_named;
+                checker->parameters_watched = {0};
+                checker->parameter_named = {0};
                 checker->owner = owner;
-                _adapted_t adapted = same(operand.type, TYPE_ERROR) ? _adapted_t::failed : _adapt(checker, context, node, _range(context, node), &operand, row.type);
-                if (adapted == _adapted_t::mismatch || (adapted == _adapted_t::adapted && !same(operand.type, row.type)))
+                _run_state_t inner = _run_state_given_back(checker, run);
+                bool run_owed = inner.owed;
+                bool named = parameter._value != 0 && !same(operand.type, TYPE_ERROR);
+                _adapted_t adapted = same(operand.type, TYPE_ERROR) || named ? _adapted_t::failed : _adapt(checker, context, node, _range(context, node), &operand, row.type);
+                if (named)
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0209, _range(context, node));
+                    _parameter_named_note(checker, parameter, _DEFAULT_RULE);
+                }
+                else if (adapted == _adapted_t::mismatch || (adapted == _adapted_t::adapted && !same(operand.type, row.type)))
                 {
                     diagnostics::report(checker->diagnostics, _mismatch_code(checker, operand.type, row.type, code_t::e0316), _range(context, node));
+                }
+                else if (adapted == _adapted_t::adapted && operand.value._value == 0 && run_owed && !_interface_held(checker, operand.type, code_t::e1803, _range(context, node), core::text("constant form")))
+                {
+                    // Its value is its run's, at its component's end; set there (R4, R16).
+                    _run_marked_owed(checker, field, inner);
+                    return;
+                }
+                else if (adapted == _adapted_t::adapted && operand.value._value == 0 && run_owed)
+                {
+                    // E1803 reported: no run.
                 }
                 else if (adapted == _adapted_t::adapted && operand.value._value == 0)
                 {
@@ -1311,11 +1524,27 @@ namespace pyco_script
             else
             {
                 context.requires_constant = true;
+                // Its own, as a constant's (006/04 Q10): it owns what its expression makes, and a call in it runs at
+                // its component's end, its value of the underlying type then (`_run_constant`).
+                // A generic enum's own case names its parameters, and one that does is E0703 with U5's note.
                 symbol_t owner = checker->owner;
-                checker->owner = row.target;
+                _run_state_t run = _run_state_kept(checker);
+                checker->owner = member;
+                context.generic = _own_generic_of(checker, member);
+                checker->parameters_watched = context.generic;
+                checker->parameter_named = {0};
                 _operand_t operand = _expression(checker, context, node, underlying);
+                symbol_t parameter = checker->parameter_named;
+                checker->parameters_watched = {0};
+                checker->parameter_named = {0};
                 checker->owner = owner;
-                if (!same(operand.type, TYPE_ERROR))
+                _run_state_t inner = _run_state_given_back(checker, run);
+                if (parameter._value != 0 && !same(operand.type, TYPE_ERROR))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0703, _range(context, node));
+                    _parameter_named_note(checker, parameter, _CASE_RULE);
+                }
+                else if (!same(operand.type, TYPE_ERROR))
                 {
                     if (operand.value._value != 0 && same(operand.type, TYPE_UNTYPED_INTEGER))
                     {
@@ -1325,6 +1554,11 @@ namespace pyco_script
                     {
                         fits = true;
                         bits = _constant(checker, operand.value).bits;
+                    }
+                    else if (operand.value._value == 0 && inner.owed && same(operand.type, underlying))
+                    {
+                        _run_marked_owed(checker, member, inner);
+                        return;
                     }
                     if (!fits)
                     {
@@ -1346,6 +1580,44 @@ namespace pyco_script
                 resolved.value = fits ? _typed_value(checker, underlying, bits) : value_t{0};
             }
             resolved.flags |= resolved.value._value == 0 ? SYMBOL_ERRONEOUS : 0u;
+        }
+
+        // A fixed array's length that calls (18, 04-2): its expression in its type's context, the one `_fixed_type`
+        // gave, as a constant expression whose call runs at its component's end when it is an integer's; the value
+        // `_fixed_type` reads, which reports what is no length (E0913). One that names a generic's type parameter is
+        // E0209 with U5's note, its value differing by instance.
+        static void _check_length(_checker_t *checker, symbol_t length)
+        {
+            const symbol_row_t row = _row(checker, length);
+            _context_t context = *checker->local_context;
+            context.requires_constant = true;
+            symbol_t owner = checker->owner;
+            _run_state_t run = _run_state_kept(checker);
+            checker->owner = length;
+            checker->parameters_watched = checker->binding._value == 0 ? context.generic : symbol_t{0};
+            checker->parameter_named = {0};
+            _operand_t operand = _expression(checker, context, row.node, TYPE_NONE);
+            symbol_t parameter = checker->parameter_named;
+            checker->parameters_watched = {0};
+            checker->parameter_named = {0};
+            checker->owner = owner;
+            _run_state_t inner = _run_state_given_back(checker, run);
+            symbol_row_t &resolved = _row(checker, length);
+            if (parameter._value != 0 && !same(operand.type, TYPE_ERROR))
+            {
+                diagnostics::report(checker->diagnostics, code_t::e0209, _range(context, row.node));
+                _parameter_named_note(checker, parameter, _LENGTH_RULE);
+                operand = ERROR_OPERAND;
+            }
+            const type_table_t *types = &checker->model->types;
+            bool integer = !same(operand.type, TYPE_ERROR) && !is_distinct(types, operand.type) && !is_enumeration(types, operand.type) && is_integer(types, operand.type);
+            if (integer && operand.value._value == 0 && inner.owed)
+            {
+                _run_marked_owed(checker, length, inner); // its value is its run's
+            }
+            resolved.type = operand.type;
+            resolved.value = operand.value;
+            resolved.flags |= same(operand.type, TYPE_ERROR) ? SYMBOL_ERRONEOUS : 0u;
         }
 
         // Checks one node at its visit (006/04 R16), every node its syntax names already resolved, or still being
@@ -1396,30 +1668,30 @@ namespace pyco_script
             {
                 return; // its cases are its members
             }
+            if (_row(checker, constant).kind == symbol_kind_t::length)
+            {
+                _check_length(checker, constant);
+                return;
+            }
             const symbol_row_t row = _row(checker, constant);
-            _context_t context = _context(checker, row.file);
+            // A body's own constant in its body's context (Q10, R15), a module constant in its file's.
+            bool local = row.kind == symbol_kind_t::local_constant && checker->local_context != nullptr;
+            _context_t context = local ? *checker->local_context : _context(checker, row.file);
             context.requires_constant = true;
             symbol_t owner = checker->owner;
-            bool run_owed = checker->run_owed;
-            uint32_t run_file = checker->run_file;
-            source::range_t run_range = checker->run_range;
-            bool run_capable = checker->run_capable;
+            _run_state_t run = _run_state_kept(checker);
             checker->owner = constant;
-            checker->run_owed = false;
-            checker->run_capable = true;
+            // A generic's own constant, in its own check, names none of its type parameters (U5): it is computed
+            // here once, and each instance reads its value (R21).
+            checker->parameters_watched = local && checker->binding._value == 0 ? context.generic : symbol_t{0};
+            checker->parameter_named = {0};
             _operand_t operand = _constant_value(checker, context, row.node);
-            checker->run_capable = run_capable;
-            if (checker->run_owed && !same(operand.type, TYPE_ERROR))
+            checker->parameters_watched = {0};
+            _run_state_t inner = _run_state_given_back(checker, run);
+            if (inner.owed && !same(operand.type, TYPE_ERROR))
             {
-                // Its value is its run's, at its component's end (04 R4, R16).
-                _declared_t &declared = core::at(&checker->declared, constant._value);
-                declared.run_owed = true;
-                declared.run_file = checker->run_file;
-                declared.run_range = checker->run_range;
+                _run_marked_owed(checker, constant, inner); // its value is its run's
             }
-            checker->run_owed = run_owed;
-            checker->run_file = run_file;
-            checker->run_range = run_range;
             checker->owner = owner;
             symbol_row_t &resolved = _row(checker, constant);
             if (resolved.flags & SYMBOL_ERRONEOUS)
@@ -1496,9 +1768,12 @@ namespace pyco_script
                     symbol_t computing = _computing(checker);
                     if (computing._value != 0)
                     {
+                        // A length has no name: its expression says which (04-2).
                         const symbol_row_t &constant = _row(checker, computing);
+                        bool length = constant.kind == symbol_kind_t::length;
+                        core::string_view_t named = length ? _text(checker, _range(_context(checker, constant.file), constant.node)) : core::text_of(checker->interner, constant.name);
                         core::string_builder_t *note = _scratch(checker);
-                        if (!core::append(note, core::text("while computing `")) || !core::append(note, core::text_of(checker->interner, constant.name)) || !core::append(note, core::text("`")))
+                        if (!core::append(note, core::text(length ? "while computing the length `" : "while computing `")) || !core::append(note, named) || !core::append(note, core::text("`")))
                         {
                             _refused(checker);
                         }
@@ -1524,7 +1799,15 @@ namespace pyco_script
                 record = _row(checker, record).target;
             }
             bool in_instance = record._value != 0 && (_row(checker, record).flags & SYMBOL_INSTANCE);
-            bool apart = !in_instance && (checker->binding._value != 0 || checker->reported != nullptr);
+            // A body's own constant is checked in its waiting body's state, its scope's (Q10, R15), and a length in its
+            // type's (04-2).
+            symbol_kind_t node_kind = _row(checker, _node_symbol(node)).kind;
+            bool local = (node_kind == symbol_kind_t::local_constant || node_kind == symbol_kind_t::length) && checker->local_context != nullptr;
+            bool apart = !local && !in_instance && (checker->binding._value != 0 || checker->reported != nullptr);
+            // A generic type's own default or case's value is the generic's code (R21), reached first with no instance
+            // bound: by a literal's syntax, the walk's order, or its generic's own check, which an instance's follows.
+            PYCO_SCRIPT_ASSERT(!_is_value_node(node) || _own_generic_of(checker, _node_symbol(node))._value == 0 || (checker->binding._value == 0 && checker->reported == nullptr),
+                               "a generic type's own default checked with no instance bound");
             _instance_state_t instance = {.bound = {.allocator = checker->allocator}};
             if (apart && !_instance_state_kept(checker, &instance))
             {
@@ -1552,8 +1835,14 @@ namespace pyco_script
             checker->check_base = counted ? need->start : checker->check_base;
             checker->at = counted ? _at_t{} : checker->at;
             checker->checking_type = _is_type_node(node);
+            // A generic's own constant watches for its parameters' names, and a node checked inside it for none of
+            // them (U5, R21): its own check sets its own.
+            symbol_t watched = checker->parameters_watched;
+            symbol_t named = checker->parameter_named;
+            checker->parameters_watched = {0};
+            checker->parameter_named = {0};
             checker->checks_open++;
-            if (_is_body_node(node) || checker->body_checks == 0)
+            if (_is_body_node(node) || checker->body_checks == 0 || local)
             {
                 _check_constant(checker, node);
             }
@@ -1569,6 +1858,8 @@ namespace pyco_script
                 }
             }
             checker->checks_open--;
+            checker->parameters_watched = watched;
+            checker->parameter_named = named;
             checker->deferring_instances = deferring;
             checker->checking_type = checking_type;
             checker->check_base = base;
@@ -1580,43 +1871,22 @@ namespace pyco_script
             }
         }
 
-        // A node's place in program order (V13): its symbol's, an instance's member at its generic's own instance's
-        // member (AQ473), since an instance's symbols are made after every declared one, wherever it was asked for.
-        static uint32_t _program_place(_checker_t *checker, symbol_t node)
+        // A node's place in program order (V13, 18): files in path order, each in source order, by its name's first
+        // token. An instance's function or member keeps its generic's file and name, so it stands at its generic's
+        // place (AQ473), and a method stands where it is written, though its symbol is made after every function's.
+        static uint64_t _program_place(_checker_t *checker, symbol_t node)
         {
-            symbol_t symbol = _node_symbol(node);
-            const symbol_row_t &row = _row(checker, symbol);
-            if ((row.kind == symbol_kind_t::function || row.kind == symbol_kind_t::method) && (row.flags & SYMBOL_INSTANCE) && row.target._value != 0)
-            {
-                return row.target._value; // a function's instance at its generic
-            }
-            if (row.kind != symbol_kind_t::field && row.kind != symbol_kind_t::enum_case)
-            {
-                return symbol._value;
-            }
-            symbol_t record = row.target;
-            bool payload = record._value != 0 && _row(checker, record).kind == symbol_kind_t::enum_case;
-            record = payload ? _row(checker, record).target : record;
-            if (record._value == 0 || !(_row(checker, record).flags & SYMBOL_INSTANCE))
-            {
-                return symbol._value;
-            }
-            symbol_t own = _own_instance_of(checker, _row(checker, record).target);
-            if (own._value == 0 || own._value == record._value)
-            {
-                return symbol._value;
-            }
-            // A field or a case stands at its offset from its record, as its own instance's does; a payload's field,
-            // laid out apart, at its own instance's record.
-            return payload ? own._value : own._value + (symbol._value - record._value);
+            const symbol_row_t &row = _row(checker, _node_symbol(node));
+            uint32_t token = row.name_node != 0 ? _node(_context(checker, row.file), row.name_node).first_token : 0;
+            return (uint64_t{row.file} << 32) | token;
         }
 
         // Program order: by place, a field's type node before its value node (R34).
         static bool _earlier(const symbol_t &first, const symbol_t &second, void *user_data)
         {
             _checker_t *checker = static_cast<_checker_t *>(user_data);
-            uint32_t left = _program_place(checker, first);
-            uint32_t right = _program_place(checker, second);
+            uint64_t left = _program_place(checker, first);
+            uint64_t right = _program_place(checker, second);
             return left < right || (left == right && !_is_value_node(first) && _is_value_node(second));
         }
 
@@ -2002,6 +2272,57 @@ namespace pyco_script
             return value->_value != 0;
         }
 
+        // What a run of a value node gives (04 R4, Q10): a constant's type and a field's default's, which its node is
+        // recorded adapted to; a case's value, of its enum's underlying type.
+        static type_t _run_type(_checker_t *checker, symbol_t constant)
+        {
+            const symbol_row_t &row = _row(checker, constant);
+            return row.kind == symbol_kind_t::enum_case ? enumeration_underlying(&checker->model->types, _row(checker, row.target).type) : row.type;
+        }
+
+        // An error a run's stack stands under, at `range` (R8, said exactly): E1802 for a trap, and E1801's once a host
+        // call, `emit` or a coroutine can be met (X11), each by this one routine. A label for each frame the runner
+        // kept, innermost first, naming its function, and the function with no source a call through a value reached;
+        // the trap's own message in a note, the same text a run's trap carries; the count of frames left out in one.
+        static void _report_run_stack(_checker_t *checker, code_t code, source::range_t range, core::string_view_t what, const run_report_t &report)
+        {
+            diagnostics::report(checker->diagnostics, code, range, what);
+            bool kept = true;
+            for (uint32_t index = 0; index < report.label_count && kept; index++)
+            {
+                const run_label_t &label = report.labels[index];
+                core::string_builder_t *text = _scratch(checker);
+                if (label.trapped)
+                {
+                    kept = core::append(text, core::text("trapped here, in `"));
+                }
+                else if (label.through.length > 0)
+                {
+                    kept = core::append(text, core::text("`")) && core::append(text, label.through) && core::append(text, core::text("` called here, in `"));
+                }
+                else
+                {
+                    kept = core::append(text, core::text("called here, in `"));
+                }
+                kept = kept && core::append(text, label.function) && core::append(text, core::text("`")) && diagnostics::label(checker->diagnostics, label.range, core::view(text));
+            }
+            if (kept && report.message.length > 0)
+            {
+                core::string_builder_t *text = _scratch(checker);
+                kept = core::append(text, core::text("its message: ")) && core::append(text, report.message) && diagnostics::note(checker->diagnostics, core::view(text));
+            }
+            if (kept && report.labels_left_out > 0)
+            {
+                core::string_builder_t *text = _scratch(checker);
+                kept = core::append_unsigned(text, report.labels_left_out) && core::append(text, core::text(report.labels_left_out == 1 ? " call between the eighth label and the ninth is left out" : " calls between the eighth label and the ninth are left out")) &&
+                       diagnostics::note(checker->diagnostics, core::view(text));
+            }
+            if (!kept)
+            {
+                _refused(checker);
+            }
+        }
+
         // A constant's run (R4, R18): its request (its made function's signature, its closure and the compile's memory
         // so far), the instances' tables lent to the model for it, and its end: its value, E1802 for a trap, E9903 for
         // a limit at the constant's expression, once a compile, the compile refused, a fault of ours, or the constant
@@ -2028,7 +2349,8 @@ namespace pyco_script
             run_end_t end = run_end_t::faulted;
             if (runner.run != nullptr)
             {
-                if (!intern_signature(&checker->model->types, {}, {}, row.type, &signature) || !_run_closure(checker, constant, &growth) || !_instance_tables_lent(checker))
+                _instance_tables_lent(checker);
+                if (!intern_signature(&checker->model->types, {}, {}, _run_type(checker, constant), &signature) || !_run_closure(checker, constant, &growth))
                 {
                     end = run_end_t::refused;
                 }
@@ -2060,10 +2382,10 @@ namespace pyco_script
             }
             const symbol_row_t &defined = _row(checker, constant);
             _context_t context = _context(checker, defined.file);
-            source::range_t expression = _range(context, _value_node(context, defined.node));
+            source::range_t expression = _range(context, run_expression(context.tree, defined));
             bool faulted = false;
             value_t value = {0};
-            if (end == run_end_t::ran && !_run_value(checker, defined.type, values, 0, &value, &faulted))
+            if (end == run_end_t::ran && !_run_value(checker, _run_type(checker, constant), values, 0, &value, &faulted))
             {
                 end = faulted ? run_end_t::faulted : run_end_t::refused;
             }
@@ -2078,7 +2400,7 @@ namespace pyco_script
             {
                 if (end == run_end_t::trapped)
                 {
-                    diagnostics::report(checker->diagnostics, code_t::e1802, report.at.end._value != 0 ? report.at : expression, bytecode::trap_name(static_cast<bytecode::trap_t>(report.trap)));
+                    _report_run_stack(checker, code_t::e1802, report.at.end._value != 0 ? report.at : expression, bytecode::trap_name(static_cast<bytecode::trap_t>(report.trap)), report);
                 }
                 else if (end == run_end_t::limited)
                 {
@@ -2108,9 +2430,12 @@ namespace pyco_script
                     // compile's feature (R1), or the run reported a limit beneath it (R18).
                     PYCO_SCRIPT_ASSERT(end == run_end_t::erroneous, "every end of a run named");
                 }
+                // A constant's type is its value's, in error with it; a field's and a case's are their definition's,
+                // the member in error alone, as a default or a case value reported at its check leaves it.
                 symbol_row_t &failed = _row(checker, constant);
                 failed.flags |= SYMBOL_ERRONEOUS;
-                failed.type = TYPE_ERROR;
+                bool member = failed.kind == symbol_kind_t::field || failed.kind == symbol_kind_t::enum_case;
+                failed.type = member ? failed.type : TYPE_ERROR;
             }
             core::destroy(&growth.functions);
             core::destroy(&growth.records);
@@ -2181,12 +2506,13 @@ namespace pyco_script
                 diagnostics::report(checker->diagnostics, code_t::e0210, range, qualified ? core::view(named) : _text(checker, range));
                 for (uint32_t index = 0; index < members; index++)
                 {
-                    // A field's type node and its value node label one place once, and so do a function's signature
-                    // and body.
+                    // One label a definition, at its place: a field's type node and its value node, a function's
+                    // signature and body, and a generic's body and its instances' each stand at one place.
                     symbol_t node = component.data[index];
                     const symbol_row_t &other = _row(checker, _node_symbol(node));
-                    bool repeated = index > 0 && _node_symbol(node)._value == _node_symbol(component.data[index - 1])._value;
-                    if ((!_is_value_node(node) || other.kind != symbol_kind_t::enumeration) && !repeated && _node_symbol(node)._value != _node_symbol(component.data[first])._value)
+                    uint64_t place = _program_place(checker, node);
+                    bool repeated = index > 0 && place == _program_place(checker, component.data[index - 1]);
+                    if ((!_is_value_node(node) || other.kind != symbol_kind_t::enumeration) && !repeated && place != _program_place(checker, component.data[first]))
                     {
                         diagnostics::label(checker->diagnostics, _range(_context(checker, other.file), other.name_node), core::text("in the cycle"));
                     }
@@ -2263,7 +2589,9 @@ namespace pyco_script
             {
                 _found(checker, constant);
             }
-            if (_node_declared(checker, constant).state != _resolution_state_t::unresolved)
+            _declared_t &met = _node_declared(checker, constant);
+            bool reopened = met.closure_open && !met.on_stack;
+            if (met.state != _resolution_state_t::unresolved && !reopened)
             {
                 return;
             }
@@ -2271,7 +2599,14 @@ namespace pyco_script
             uint32_t components = checker->components.count;
             // Entered with a check open, this walk is a need's (R15): its checks start past where that check stands.
             _need_t need = {.start = checker->checks_open > 0 ? checker->check_base + checker->at.level + _NEED_FRAMES : 0, .need = checker->at, .reported = false};
-            _visit(checker, constant);
+            if (reopened)
+            {
+                _revisit(checker, constant);
+            }
+            else
+            {
+                _visit(checker, constant);
+            }
             while (checker->frames.count > base && !checker->refused)
             {
                 _resolution_frame_t &frame = core::at(&checker->frames, checker->frames.count - 1);
@@ -2282,9 +2617,19 @@ namespace pyco_script
                     symbol_t dependency = core::at(&checker->dependencies, declared.first_dependency + frame.next);
                     frame.next++;
                     _declared_t &other = _node_declared(checker, dependency);
-                    if (other.state == _resolution_state_t::unresolved)
+                    bool unwalked = other.state == _resolution_state_t::unresolved || (other.closure_open && !other.on_stack);
+                    if (unwalked && frame.at_root)
+                    {
+                        // A root body leaves what no need walked to phase 13's order, its closure open (R20).
+                        declared.closure_open = true;
+                    }
+                    else if (other.state == _resolution_state_t::unresolved)
                     {
                         _visit(checker, dependency);
+                    }
+                    else if (unwalked)
+                    {
+                        _revisit(checker, dependency);
                     }
                     else if (other.on_stack)
                     {

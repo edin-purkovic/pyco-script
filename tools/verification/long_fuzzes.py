@@ -329,8 +329,7 @@ def group(preset, suite, case, count, limit, size=4):
         os.makedirs(failures, exist_ok=True)
         extra = [f"--corpus-out={failures}"]
     def start(k, seed):
-        processes.wait_while_paused(S, say)
-        claims[k] = gate.acquire(f"long fuzz {preset} {case} {k}", "long-fuzz", gate.long_limit(LIMIT), os.getpid(), say)
+        claims[k] = processes.claim_unpaused(S, say, lambda: gate.acquire(f"long fuzz {preset} {case} {k}", "long-fuzz", gate.long_limit(LIMIT), os.getpid(), say), gate.release)
         if extra:
             write_chapter(preset, chapters)
         flight(add=[paths[k]])

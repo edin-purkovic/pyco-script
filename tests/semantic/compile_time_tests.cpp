@@ -371,13 +371,13 @@ void runs_end_at_their_limits(test::context_t *context)
     _grow_text(texts[1], sizeof texts[1], "[made]", 128);
     _grow_text(texts[2], sizeof texts[2], "[made]", 127);
     const program_case_t PROGRAMS[] = {
-        _one("a trap in a callee", "first_of :: function(values []int) int {\n    return values[0]\n}\n\nFIRST :: first_of([]int{})\n\nmain :: function() int {\n    return FIRST\n}\n", "E1802 main.pyco:5 `first_of([]int{})`\n"),
+        _one("a trap in a callee", "first_of :: function(values []int) int {\n    return values[0]\n}\n\nFIRST :: first_of([]int{})\n\nmain :: function() int {\n    return FIRST\n}\n", "E1802 main.pyco:5 `first_of([]int{})`\n  label main.pyco:2 `values[0]` trapped here, in `first_of`\n"),
         _one("a trap in the expression", "zero :: function() int {\n    return 0\n}\n\nN :: 5 / zero()\n\nmain :: function() int {\n    return N\n}\n", "E1802 main.pyco:5 `/`\n"),
         _one("the steps", "count_up :: function(n int) int {\n    total := 0\n    for _ in 0 ..< n {\n        total += 1\n    }\n    return total\n}\n\nN :: count_up(10000000)\n\nmain :: function() int {\n    return N\n}\n", "E9903 main.pyco:9 `count_up(10000000)`\n"),
         _one("the depth", "forever :: function(value int) int {\n    return forever(value + 1)\n}\n\nENDLESS :: forever(0)\n\nmain :: function() int {\n    return ENDLESS\n}\n", "E9903 main.pyco:5 `forever(0)`\n"),
         _one("a string under the limit returned, its copy counted once (AQ481)", "import strings\n\nbig :: function() string {\n    return strings.repeat(\"ab\", 4250000)\n}\n\nBIG :: big()\n\nmain :: function() int {\n    return BIG.length()\n}\n", ""),
         _one("the memory, made by the run", "big :: function() int {\n    made := []int{}\n    made.reserve(20000000)\n    return made.length()\n}\n\nN :: big()\n\nmain :: function() int {\n    return N\n}\n", "E9903 main.pyco:7 `big()`\n"),
-        _one("a run's own out_of_memory, a length past R1's bound", "big :: function() int {\n    made := []int{}\n    made.reserve(int64(3000000000))\n    return made.length()\n}\n\nN :: big()\n\nmain :: function() int {\n    return N\n}\n", "E1802 main.pyco:7 `big()`\n"),
+        _one("a run's own out_of_memory, a length past R1's bound", "big :: function() int {\n    made := []int{}\n    made.reserve(int64(3000000000))\n    return made.length()\n}\n\nN :: big()\n\nmain :: function() int {\n    return N\n}\n", "E1802 main.pyco:7 `big()`\n  label main.pyco:3 `made.reserve(int64(3000000000))` trapped here, in `big`\n"),
         _one("the memory, shared storage unfolded", texts[0], "E9903 main.pyco:11 `grow(60)`\n"),
         _one("once a compile, nothing made after it", "forever :: function(value int) int {\n    return forever(value + 1)\n}\n\nA :: forever(0)\n\nB :: forever(1)\n\nmain :: function() int {\n    return A + B\n}\n", "E9903 main.pyco:5 `forever(0)`\n"),
         _one("the nesting, past 256 levels", texts[1], "E9903 main.pyco:11 `grow(128)`\n"),
@@ -392,6 +392,10 @@ void runs_end_at_their_limits(test::context_t *context)
         // An error that leaves no error type behind, E0316 at a `return`: the body's check reported it, so the run is
         // not made (R1, AQ89), and nothing else is reported.
         _one("a closure whose body reported an error with no error type", "helper :: function() int {\n    return true\n}\n\nN :: helper()\n\nmain :: function() int {\n    return N\n}\n", "E0316 main.pyco:2 `true`\n"),
+        // An error that leaves every node typed, E0201 at a local shadowing a module name, where the run would trap:
+        // the body's error alone holds the run off, so no trap is reported beside it (KT1).
+        _one("a closure whose body reported an error with every node typed", "other :: function() int {\n    return 1\n}\n\nhelper :: function() int {\n    other := 2\n    empty := []int{}\n    return empty[other]\n}\n\nN :: helper()\n\nmain :: function() int {\n    return N\n}\n",
+             "E0201 main.pyco:6 `other`\n  label main.pyco:1 `other` declared here first\n"),
         // Refused by type before any run (R4): a result (U4), E1803, its author to unwrap it, as `??` does by the run;
         // a function value can't even be a function's result, E1103 at its signature.
         _one("a result in a constant (U4)", "error_kind :: enum { bad }\n\nparse :: function(v int) int or error_kind {\n    if v > 0 {\n        return v\n    }\n    fail error_kind.bad\n}\n\nR :: parse(3)\n\nmain :: function() int {\n    return 0\n}\n",
@@ -433,4 +437,621 @@ void exported_constants_are_places(test::context_t *context)
          .count = 2, .listing = ""},
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void body_constants_run_at_their_place(test::context_t *context)
+{
+    // A body's own constant that calls (18, Q10, R15, R16, R20): a node of the walk, resolved nested at its place, its
+    // run at its component's end. One whose run would reach a body still open is E0210 by the one rule, whichever
+    // order phase 13 meets the bodies in (R20: a body checked at the walk's root keeps its closure open).
+    static const program_case_t PROGRAMS[] = {
+        _one("a body's constant that calls", "squares :: function(count int) []int {\n    result := []int{}\n    for index in 0 ..< count {\n        result.push(index * index)\n    }\n    return result\n}\n\nmain :: function() int {\n    TILE :: squares(5)[4]\n    return TILE\n}\n", ""),
+        _one("a body's constant whose run reaches its own body", "f :: function() int {\n    K :: f()\n    return K\n}\n\nmain :: function() int {\n    return f()\n}\n", "E0210 main.pyco:2 `K`\n  label main.pyco:1 `f` in the cycle\n"),
+        _one("a body's constant through another body, the caller first (R20)", "a :: function() int {\n    return b()\n}\n\nb :: function() int {\n    K :: g()\n    return K\n}\n\ng :: function() int {\n    return a()\n}\n\nmain :: function() int {\n    return a()\n}\n",
+             "E0210 main.pyco:6 `K`\n  label main.pyco:1 `a` in the cycle\n  label main.pyco:5 `b` in the cycle\n  label main.pyco:10 `g` in the cycle\n"),
+        _one("a body's constant through another body, the holder first (R20)", "b :: function() int {\n    K :: g()\n    return K\n}\n\na :: function() int {\n    return b()\n}\n\ng :: function() int {\n    return a()\n}\n\nmain :: function() int {\n    return a()\n}\n",
+             "E0210 main.pyco:2 `K`\n  label main.pyco:1 `b` in the cycle\n  label main.pyco:6 `a` in the cycle\n  label main.pyco:10 `g` in the cycle\n"),
+        _one("a body's constant through an instance (R20)", "a :: function() int {\n    return b()\n}\n\nb :: function() int {\n    K :: g()\n    return K\n}\n\ng :: function() int {\n    return pick(1)\n}\n\npick :: function[T](value T) int {\n    return a()\n}\n\nmain :: function() int {\n    return a()\n}\n",
+             "E0210 main.pyco:6 `K`\n  label main.pyco:1 `a` in the cycle\n  label main.pyco:5 `b` in the cycle\n  label main.pyco:10 `g` in the cycle\n  label main.pyco:14 `pick` in the cycle\n"),
+        _one("a body's constant through a resolved method (R20)", "a :: function() int {\n    return b()\n}\n\nb :: function() int {\n    K :: g()\n    return K\n}\n\nbox :: struct { side int }\n\nbox.run :: function() int {\n    return a()\n}\n\ng :: function() int {\n    seed := box{ .side = 1 }\n    return seed.run()\n}\n\nmain :: function() int {\n    return a()\n}\n",
+             "E0210 main.pyco:6 `K`\n  label main.pyco:1 `a` in the cycle\n  label main.pyco:5 `b` in the cycle\n  label main.pyco:12 `run` in the cycle\n  label main.pyco:16 `g` in the cycle\n"),
+        _one("two bodies whose constants run each other (R20)", "p :: function() int {\n    K :: q()\n    return K\n}\n\nq :: function() int {\n    J :: p()\n    return J\n}\n\nmain :: function() int {\n    return p()\n}\n",
+             "E0210 main.pyco:2 `K`\n  label main.pyco:1 `p` in the cycle\n  label main.pyco:6 `q` in the cycle\n  label main.pyco:7 `J` in the cycle\n"),
+        // An inline function in it is the constant's, whose made function holds it, as a module constant's is (AQ480).
+        _one("an inline function in a body's constant", "apply :: function(value int, change function(int) int) int {\n    return change(value)\n}\n\npick :: function(_value int) int {\n    K :: apply(5, function(value int) int { return value + 1 })\n    return K\n}\n\nmain :: function() int {\n    return pick(1)\n}\n", ""),
+        _one("a body a need checked, then met by phase 13, checked once (R20)", "f :: function() int {\n    spare := 3\n    return 4\n}\n\nN :: f()\n\nmain :: function() int {\n    return N\n}\n",
+             "W0201 main.pyco:2 `spare`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void cycles_label_each_definition_once_in_program_order(test::context_t *context)
+{
+    // E0210's labels (18): one for each other definition in the cycle, in program order, files in path order and each
+    // in source order. A generic's body and its instance's are one definition (AQ489: labelled twice), and a method
+    // stands where it is written, though its symbol is made after every function's (AQ490: labelled after them).
+    static const program_case_t PROGRAMS[] = {
+        _one("a module constant's cycle through an instance (AQ489)", "g :: function() int {\n    return pick(1)\n}\n\npick :: function[T](value T) int {\n    return N\n}\n\nN :: g()\n\nmain :: function() int {\n    return N\n}\n",
+             "E0210 main.pyco:9 `N`\n  label main.pyco:1 `g` in the cycle\n  label main.pyco:5 `pick` in the cycle\n"),
+        _one("a module constant's cycle through a method (AQ490)", "box :: struct { side int }\n\nbox.run :: function() int {\n    return N\n}\n\ng :: function() int {\n    seed := box{ .side = 1 }\n    return seed.run()\n}\n\nN :: g()\n\nmain :: function() int {\n    return N\n}\n",
+             "E0210 main.pyco:12 `N`\n  label main.pyco:3 `run` in the cycle\n  label main.pyco:7 `g` in the cycle\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void generic_constants_are_computed_once(test::context_t *context)
+{
+    // A generic's own constant (U5, R21): one that names no type parameter is computed once, at the generic, charged
+    // once and reported once, and each instance's check reads its value; one that names a type parameter is no
+    // constant expression in its generic, E0209 with a note, whether it would fold or run.
+    const char *SQUARES = "squares :: function(count int) int {\n    total := 0\n    for index in 0 ..< count {\n        total += index * index\n    }\n    return total\n}\n\n";
+    char once[1024];
+    snprintf(once, sizeof once, "%spick :: function[T](_value T) int {\n    K :: squares(4)\n    return K\n}\n\nmain :: function() int {\n    return pick(1) + pick(true)\n}\n", SQUARES);
+    // The runs counted (a growth is a run): its one run is the first growth, and no second is made for the second
+    // instance.
+    const program_file_t files[] = {{"main.pyco", once}};
+    for (uint32_t fault = 1; fault <= 2; fault++)
+    {
+        compiled_program_t compiled = {};
+        grown_counts_t counts = {};
+        compile_grown(context->allocator, files, 1, "main", {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = fault}, &compiled, &counts);
+        semantic::status_t wanted = fault == 1 ? semantic::status_t::faulted : semantic::status_t::compiled;
+        if (!compiled.checked || compiled.model.status != wanted || diagnostics::count(&compiled.diagnostics) != 0)
+        {
+            printf("a fault planted at growth %u: the compile ends %u with %u diagnostics\n", fault, static_cast<uint32_t>(compiled.model.status), diagnostics::count(&compiled.diagnostics));
+            test::fail_at(context, __FILE__, __LINE__, "a generic's constant runs once for two instances");
+        }
+        destroy_program(&compiled);
+    }
+    // Read by each instance, its body opened by the need of a module constant's run before phase 13 meets it.
+    char read[1024];
+    snprintf(read, sizeof read, "N :: pick(1) + pick(true)\n\npick :: function[T](_value T) int {\n    K :: squares(4)\n    return K\n}\n\n%smain :: function() int {\n    return N\n}\n", SQUARES);
+    const program_file_t read_files[] = {{"main.pyco", read}};
+    compiled_program_t compiled = {};
+    compile_program(context->allocator, context->allocator, read_files, 1, "main", &compiled);
+    semantic::symbol_t constant = _constant_named(&compiled, "N");
+    bool same = lists_as(context, &compiled, "", "an instance opened by a need") && compiled.model.status == semantic::status_t::compiled && constant._value != 0 &&
+                semantic::constant(&compiled.model, semantic::symbol(&compiled.model, constant).value).bits == 28;
+    PYCO_SCRIPT_CHECK(context, same);
+    destroy_program(&compiled);
+    static char texts[4][2048];
+    snprintf(texts[0], sizeof texts[0], "first_of :: function(values []int) int {\n    return values[0]\n}\n\npick :: function[T](value T) int {\n    K :: first_of([]int{})\n    return K\n}\n\nmain :: function() int {\n    return 0\n}\n");
+    snprintf(texts[1], sizeof texts[1], "first_of :: function(values []int) int {\n    return values[0]\n}\n\npick :: function[T](value T) int {\n    K :: first_of([]int{})\n    return K\n}\n\nmain :: function() int {\n    return pick(1) + pick(true)\n}\n");
+    static const char *const NOTE = "  note it names the type parameter `T`, so its value would differ by instance: a constant in a generic names none, and a variable (`:=`) holds it\n";
+    static char named[3][512];
+    snprintf(named[0], sizeof named[0], "E0209 main.pyco:2 `T.MAXIMUM`\n%s", NOTE);
+    snprintf(named[1], sizeof named[1], "E0209 main.pyco:6 `slots[T]()`\n%s", NOTE);
+    snprintf(named[2], sizeof named[2], "E0209 main.pyco:2 `[2]T{}.length()`\n%s", NOTE);
+    const program_case_t PROGRAMS[] = {
+        _one("a trap with no instance, at the generic", texts[0], "E1802 main.pyco:6 `first_of([]int{})`\n  label main.pyco:2 `values[0]` trapped here, in `first_of`\n"),
+        _one("a trap with two instances, once at the generic", texts[1], "E1802 main.pyco:6 `first_of([]int{})`\n  label main.pyco:2 `values[0]` trapped here, in `first_of`\n"),
+        _one("a type parameter's limit", "top :: function[T: numeric](value T) int {\n    K :: T.MAXIMUM\n    return 0\n}\n\nmain :: function() int {\n    return top(1)\n}\n", named[0]),
+        _one("a call naming a type parameter", "slots :: function[T]() int {\n    return 1\n}\n\ncount :: function[T](value T) int {\n    K :: slots[T]()\n    return K\n}\n\nmain :: function() int {\n    return count(1)\n}\n", named[1]),
+        _one("a fold naming a type parameter in a type", "count :: function[T: defaulted](value T) int {\n    K :: [2]T{}.length()\n    return K\n}\n\nmain :: function() int {\n    return count(1)\n}\n", named[2]),
+        // An inline function in it is the generic's constant's (AQ480), made at the generic and in no instance.
+        _one("an inline function in a generic's constant, two instances", "apply :: function(value int, change function(int) int) int {\n    return change(value)\n}\n\npick :: function[T](_value T) int {\n    K :: apply(5, function(value int) int { return value + 1 })\n    return K\n}\n\nmain :: function() int {\n    return pick(1) + pick(true)\n}\n", ""),
+        _one("a cycle through an instance of its own generic (R20)", "pick :: function[T](value T) int {\n    K :: reach()\n    return K\n}\n\nreach :: function() int {\n    return pick(1)\n}\n\nmain :: function() int {\n    return pick(2)\n}\n",
+             "E0210 main.pyco:2 `K`\n  label main.pyco:1 `pick` in the cycle\n  label main.pyco:6 `reach` in the cycle\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+
+void defaults_and_cases_run_their_calls(test::context_t *context)
+{
+    // A field's default and an enum case's value that call run at compile time (06, 07, 18, Q10), as a constant's
+    // expression does: its value the call's, read here by a constant that folds it; an inline function in it is its
+    // own; a trap at the expression; a value the place refuses by its own code; a cycle through it E0210.
+    struct ran_t
+    {
+        const char *name;
+        const char *text;
+        uint64_t bits;
+    };
+    const ran_t RUNS[] = {
+        {"a field's default", "roll :: function() int {\n    return 4\n}\n\ndice :: struct { seed int = roll() }\n\nX :: dice{}.seed\n\nmain :: function() int {\n    return X\n}\n", 4},
+        {"a case's value", "base :: function() uint8 {\n    return 3\n}\n\nlayer :: enum uint8 { ground, water = base() + 1 }\n\nX :: uint8(layer.water)\n\nmain :: function() uint8 {\n    return X\n}\n", 4},
+        {"an inline function in a default", "apply :: function(value int, change function(int) int) int {\n    return change(value)\n}\n\nunit :: struct { health int = apply(5, function(value int) int { return value + 1 }) }\n\nX :: unit{}.health\n\nmain :: function() int {\n    return X\n}\n", 6},
+        {"an optional default, its value wrapped", "roll :: function() int {\n    return 4\n}\n\ndice :: struct { seed ?int = roll() }\n\nX :: dice{}.seed ?? 0\n\nmain :: function() int {\n    return X\n}\n", 4},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(RUNS); index++)
+    {
+        const program_file_t files[] = {{"main.pyco", RUNS[index].text}};
+        compiled_program_t compiled = {};
+        compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+        semantic::symbol_t constant = _constant_named(&compiled, "X");
+        bool same = lists_as(context, &compiled, "", RUNS[index].name) && compiled.model.status == semantic::status_t::compiled && constant._value != 0 &&
+                    semantic::constant(&compiled.model, semantic::symbol(&compiled.model, constant).value).bits == RUNS[index].bits;
+        if (!same)
+        {
+            printf("`%s` ends %u\n", RUNS[index].name, static_cast<uint32_t>(compiled.model.status));
+            test::fail_at(context, __FILE__, __LINE__, RUNS[index].name);
+        }
+        destroy_program(&compiled);
+    }
+    static const program_case_t PROGRAMS[] = {
+        _one("a default's trap", "first_of :: function(values []int) int {\n    return values[0]\n}\n\nunit :: struct { health int = first_of([]int{}) }\n\nmain :: function() int {\n    return unit{}.health\n}\n", "E1802 main.pyco:5 `first_of([]int{})`\n  label main.pyco:2 `values[0]` trapped here, in `first_of`\n"),
+        _one("a case's trap", "divide :: function(value uint8, divisor uint8) uint8 {\n    return value / divisor\n}\n\nlayer :: enum uint8 { ground, water = divide(4, 0) }\n\nmain :: function() uint8 {\n    return uint8(layer.ground)\n}\n", "E1802 main.pyco:5 `divide(4, 0)`\n  label main.pyco:2 `/` trapped here, in `divide`\n"),
+        _one("a case's value another case has, by a call", "base :: function() uint8 {\n    return 1\n}\n\nlayer :: enum uint8 { ground, water, sky = base() }\n\nmain :: function() uint8 {\n    return uint8(layer.ground)\n}\n", "E0703 main.pyco:5 `base()`\n  label main.pyco:5 `water` this case has the value first\n"),
+        _one("a case's call of another type", "base :: function() int {\n    return 1\n}\n\nlayer :: enum uint8 { ground, sky = base() }\n\nmain :: function() uint8 {\n    return uint8(layer.ground)\n}\n", "E0703 main.pyco:5 `base()`\n"),
+        _one("a default's cycle through its struct", "unit :: struct { health int = make() }\n\nmake :: function() int {\n    return unit{}.health\n}\n\nmain :: function() int {\n    return unit{}.health\n}\n", "E0210 main.pyco:1 `health`\n  label main.pyco:3 `make` in the cycle\n"),
+        _one("a case's cycle through its enum", "layer :: enum uint8 { ground, water = next() }\n\nnext :: function() uint8 {\n    return uint8(layer.water) + 1\n}\n\nmain :: function() uint8 {\n    return uint8(layer.water)\n}\n", "E0210 main.pyco:1 `water`\n  label main.pyco:3 `next` in the cycle\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void a_signature_in_its_cycle_is_read_quietly(test::context_t *context)
+{
+    // A signature still being made in the cycle of the node being checked holds the error type from its visit, so a
+    // body in the cycle reads it quietly as not known (AQ492): a parameter's length calls a function whose body names
+    // the signature's function, called, as a value or a generic's, or the length calls it itself. The cycle is E0210
+    // at the length, its first value in program order (04-2), never an assert or E0505.
+    static const program_case_t PROGRAMS[] = {
+        _one("a call in the body a length runs", "slots :: function() int {\n    return total([1, 2])\n}\n\ntotal :: function(values [slots()]int) int {\n    return values.length()\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0210 main.pyco:5 `slots()`\n  label main.pyco:1 `slots` in the cycle\n  label main.pyco:5 `total` in the cycle\n"),
+        _one("its name as a value there", "apply :: function(change function([2]int) int) int {\n    return change([1, 2])\n}\n\nslots :: function() int {\n    return apply(total)\n}\n\ntotal :: function(values [slots()]int) int {\n    return values.length()\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0210 main.pyco:9 `slots()`\n  label main.pyco:5 `slots` in the cycle\n  label main.pyco:9 `total` in the cycle\n"),
+        _one("a generic's call there", "slots :: function() int {\n    return total([1, 2])\n}\n\ntotal :: function[T](values [slots()]T) int {\n    return values.length()\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0210 main.pyco:5 `slots()`\n  label main.pyco:1 `slots` in the cycle\n  label main.pyco:5 `total` in the cycle\n"),
+        _one("its own length's call", "total :: function(values [total([1, 2])]int) int {\n    return values.length()\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0210 main.pyco:1 `total([1, 2])`\n  label main.pyco:1 `total` in the cycle\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void a_generic_types_defaults_and_cases_are_its_own(test::context_t *context)
+{
+    // R21 at a generic type: a default and a case's value are the generic's own code (03 R3), checked once at its own
+    // instance, apart from any instance's check that first needs them, and every instance's copied from it
+    // (`_instance_defaults`). One that names a type parameter, by a name, a call's type argument or an inline
+    // function's type, is refused there by its place's code with U5's note; a trap is reported once at the place.
+    static const program_case_t PROGRAMS[] = {
+        _one("a default naming a parameter", "box[T: numeric] :: struct { value T = T.MAXIMUM }\n\nmain :: function() int8 {\n    return box[int8]{}.value\n}\n", "E0209 main.pyco:1 `T.MAXIMUM`\n  note it names the type parameter `T`, so its value would differ by instance: a default in a generic names none\n"),
+        _one("a default of a parameter's type (03 R3)", "box[T: numeric] :: struct { value T = 3 }\n\nmain :: function() int8 {\n    return box[int8]{}.value\n}\n", "E0209 main.pyco:1 `3`\n"),
+        _one("a default's call naming a parameter", "size_of :: function[T]() int {\n    return 4\n}\n\nbox[T] :: struct { count int = size_of[T](), value ?T }\n\nmain :: function() int {\n    return box[int]{}.count\n}\n", "E0209 main.pyco:5 `size_of[T]()`\n  note it names the type parameter `T`, so its value would differ by instance: a default in a generic names none\n"),
+        _one("a default's inline function naming a parameter", "box[T] :: struct { count int = apply(function(v T) int { return 1 }), value ?T }\n\napply :: function[U](f function(U) int) int {\n    return 1\n}\n\nmain :: function() int {\n    return box[int]{}.count\n}\n", "E0209 main.pyco:1 `apply(function(v T) int { return 1 })`\n  note it names the type parameter `T`, so its value would differ by instance: a default in a generic names none\n"),
+        _one("a case's call naming a parameter", "size_of :: function[T]() uint8 {\n    return 4\n}\n\nkind[T] :: enum uint8 { ground, water = size_of[T]() }\n\nmain :: function() uint8 {\n    return uint8(kind[int].water)\n}\n", "E0703 main.pyco:5 `size_of[T]()`\n  note it names the type parameter `T`, so its value would differ by instance: a case's value in a generic names none\n"),
+        _one("a case's inline function naming a parameter", "apply :: function[U](f function(U) int) uint8 {\n    return 1\n}\n\nkind[T] :: enum uint8 { ground, water = apply(function(v T) int { return 1 }) }\n\nmain :: function() uint8 {\n    return uint8(kind[int].water)\n}\n", "E0703 main.pyco:5 `apply(function(v T) int { return 1 })`\n  note it names the type parameter `T`, so its value would differ by instance: a case's value in a generic names none\n"),
+        _one("a body constant's inline function naming a parameter", "apply :: function[U](f function(U) int) int {\n    return 1\n}\n\ngrow :: function[T](value T) int {\n    C :: apply(function(v T) int { return 1 })\n    return C\n}\n\nmain :: function() int {\n    return grow(1)\n}\n", "E0209 main.pyco:6 `apply(function(v T) int { return 1 })`\n  note it names the type parameter `T`, so its value would differ by instance: a constant in a generic names none, and a variable (`:=`) holds it\n"),
+        _one("a case in error, used through two instances (AQ493)", "kind[T] :: enum uint8 { ground, water = 300 }\n\nmain :: function() uint8 {\n    return uint8(kind[int].water) + uint8(kind[bool].water)\n}\n", "E0703 main.pyco:1 `300`\n"),
+        _one("a default's trap, first needed by an instance's check", "first_of :: function(values []int) int {\n    return values[0]\n}\n\nbox[T] :: struct { count int = first_of([]int{}), value ?T }\n\nmake :: function[T](_value T) int {\n    return box[T]{}.count\n}\n\nX :: make(1)\n\nmain :: function() int {\n    return X\n}\n", "E1802 main.pyco:5 `first_of([]int{})`\n  label main.pyco:2 `values[0]` trapped here, in `first_of`\n"),
+        _one("a default's run, first needed by an instance's check", "roll :: function() int {\n    return 4\n}\n\nbox[T] :: struct { count int = roll(), value ?T }\n\nmake :: function[T](_value T) int {\n    return box[T]{}.count\n}\n\nX :: make(1)\n\nmain :: function() int {\n    return X\n}\n", ""),
+        _one("a default's trap, X first, needed by an instance's check", "X :: make(1)\n\nfirst_of :: function(values []int) int {\n    return values[0]\n}\n\nbox[T] :: struct { count int = first_of([]int{}), value ?T }\n\nmake :: function[T](_value T) int {\n    return box[T]{}.count\n}\n\nmain :: function() int {\n    return X\n}\n", "E1802 main.pyco:7 `first_of([]int{})`\n  label main.pyco:4 `values[0]` trapped here, in `first_of`\n"),
+        _one("a default naming a parameter, X first, needed by an instance's check", "X :: make(1)\n\nbox[T: numeric] :: struct { value T = T.MAXIMUM }\n\nmake :: function[T: numeric](_value T) int {\n    return int(box[int8]{}.value)\n}\n\nmain :: function() int {\n    return X\n}\n", "E0209 main.pyco:3 `T.MAXIMUM`\n  note it names the type parameter `T`, so its value would differ by instance: a default in a generic names none\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+    // One run for any number of instances: a fault planted at the first growth ends the compile `faulted`, which
+    // holds that no error was reported, and planted at the second it compiles (a warning for a type unused aside). A
+    // case in error by its run is quiet at an instance's use (AQ493).
+    const char *RUNS[] = {
+        "roll :: function() int {\n    return 4\n}\n\nbox[T] :: struct { count int = roll(), value ?T }\n\nmain :: function() int {\n    return roll()\n}\n",
+        "roll :: function() int {\n    return 4\n}\n\nbox[T] :: struct { count int = roll(), value ?T }\n\nmain :: function() int {\n    return box[int]{}.count\n}\n",
+        "roll :: function() int {\n    return 4\n}\n\nbox[T] :: struct { count int = roll(), value ?T }\n\nmain :: function() int {\n    return box[int]{}.count + box[bool]{}.count\n}\n",
+        "base :: function() uint8 {\n    return 3\n}\n\nkind[T] :: enum uint8 { ground, water = base() }\n\nmain :: function() uint8 {\n    return uint8(kind[int].water) + uint8(kind[bool].water)\n}\n",
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(RUNS); index++)
+    {
+        const program_file_t files[] = {{"main.pyco", RUNS[index]}};
+        compiled_program_t compiled = {};
+        grown_counts_t counts = {};
+        compile_grown(context->allocator, files, 1, "main", {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 1}, &compiled, &counts);
+        bool faulted = compiled.model.status == semantic::status_t::faulted;
+        destroy_program(&compiled);
+        compile_grown(context->allocator, files, 1, "main", {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 2}, &compiled, &counts);
+        bool once = compiled.model.status == semantic::status_t::compiled;
+        destroy_program(&compiled);
+        if (!faulted || !once)
+        {
+            printf("program %u: faulted at the first growth %d, compiled past the second %d\n", index, faulted, once);
+            test::fail_at(context, __FILE__, __LINE__, "a generic type's default or case run once");
+        }
+    }
+    // Folded and charged once: a default's fold at compile-time evaluation's memory limit has the same verdict with
+    // no instance, one and two, under the limit and past it.
+    static char text[8192];
+    for (uint32_t levels = 11; levels <= 12; levels++)
+    {
+        for (uint32_t instances = 0; instances <= 2; instances++)
+        {
+            uint32_t at = static_cast<uint32_t>(snprintf(text, sizeof text, "A0 :: \""));
+            for (uint32_t index = 0; index < 1024; index++)
+            {
+                text[at++] = 'x';
+            }
+            at += static_cast<uint32_t>(snprintf(text + at, sizeof text - at, "\"\n"));
+            for (uint32_t level = 1; level <= levels; level++)
+            {
+                at += static_cast<uint32_t>(snprintf(text + at, sizeof text - at, "A%u :: A%u + A%u\n", level, level - 1, level - 1));
+            }
+            const char *uses = instances == 0 ? "" : instances == 1 ? "box[int]{}.count + " : "box[int]{}.count + box[bool]{}.count + ";
+            at += static_cast<uint32_t>(snprintf(text + at, sizeof text - at, "\nbox[T] :: struct { count int = (A%u + A%u + A%u).length(), value ?T }\n\nmain :: function() int {\n    return ", levels, levels, levels));
+            at += static_cast<uint32_t>(snprintf(text + at, sizeof text - at, "%sA%u.length()", uses, levels));
+            snprintf(text + at, sizeof text - at, "\n}\n");
+            const program_file_t files[] = {{"main.pyco", text}};
+            compiled_program_t compiled = {};
+            compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+            bool past = diagnostics::count(&compiled.diagnostics) == 1 && diagnostics::diagnostic(&compiled.diagnostics, 0).code == diagnostics::code_t::e9903;
+            bool verdict = levels == 11 ? compiled.model.status == semantic::status_t::compiled && diagnostics::count(&compiled.diagnostics) == (instances == 0 ? 1u : 0u) : past;
+            if (!verdict)
+            {
+                printf("%u levels, %u instances: ends %u with %u diagnostics\n", levels, instances, static_cast<uint32_t>(compiled.model.status), diagnostics::count(&compiled.diagnostics));
+                test::fail_at(context, __FILE__, __LINE__, "a generic type's default charged once");
+            }
+            destroy_program(&compiled);
+        }
+    }
+}
+
+void fixed_array_lengths_run_their_calls(test::context_t *context)
+{
+    // A fixed array's length that calls runs at compile time (18, 04-2): a node of the walk of its own, one a (file,
+    // node), resolved nested where a type first reads it, in a local's, a field's, a parameter's and an alias's type;
+    // a body's constant and an inline function in it. Its diagnostics stand at its expression: a trap, a limit, a value
+    // no length takes (E0913), a cycle's E0210 at its first value in program order, and a generic's type parameter
+    // named, E0209 with U5's note.
+    static const program_case_t PROGRAMS[] = {
+        _one("a local's length that calls (18's example)", "cells :: function(side int) int {\n    return side * side\n}\n\nmain :: function() int {\n    grid := [cells(2)]int{}\n    return grid.length()\n}\n", ""),
+        _one("a field's", "width :: function() int {\n    return 3\n}\n\ngrid :: struct { values [width()]int }\n\nmain :: function() int {\n    return grid{}.values.length()\n}\n", ""),
+        _one("a parameter's", "width :: function() int {\n    return 2\n}\n\ntotal :: function(values [width()]int) int {\n    return values.length()\n}\n\nmain :: function() int {\n    return total([1, 2])\n}\n", ""),
+        _one("an alias's", "width :: function() int {\n    return 2\n}\n\npair :: [width()]int\n\nmain :: function() int {\n    return pair{}.length()\n}\n", ""),
+        _one("a body's constant in it", "cells :: function(side int) int {\n    return side * side\n}\n\nmain :: function() int {\n    N :: 3\n    local := [cells(N)]int{}\n    return local.length()\n}\n", ""),
+        _one("an inline function in it", "apply :: function(value int, change function(int) int) int {\n    return change(value)\n}\n\nmain :: function() int {\n    local := [apply(2, function(v int) int { return v + 1 })]int{}\n    return local.length()\n}\n", ""),
+        _one("a conversion alone, folded", "main :: function() int {\n    local := [int(2.0)]int{}\n    return local.length()\n}\n", ""),
+        _one("a trap", "divide :: function(value int, divisor int) int {\n    return value / divisor\n}\n\nmain :: function() int {\n    local := [divide(4, 0)]int{}\n    return local.length()\n}\n", "E1802 main.pyco:6 `divide(4, 0)`\n  label main.pyco:2 `/` trapped here, in `divide`\n"),
+        _one("a limit", "forever :: function(value int) int {\n    return forever(value + 1)\n}\n\nmain :: function() int {\n    local := [forever(0)]int{}\n    return local.length()\n}\n", "E9903 main.pyco:6 `forever(0)`\n"),
+        _one("a negative value", "below :: function() int {\n    return -2\n}\n\ngrid :: struct { values [below()]int }\n\nmain :: function() int {\n    return 0\n}\n", "E0913 main.pyco:5 `below()`\n"),
+        _one("a value of no integer type", "name :: function() string {\n    return \"a\"\n}\n\nmain :: function() int {\n    local := [name()]int{}\n    return local.length()\n}\n", "E0913 main.pyco:6 `name()`\n"),
+        _one("a field's whose function holds its struct", "buffer :: struct { data [width()]int }\n\nwidth :: function() int {\n    held := buffer{}\n    return held.data.length()\n}\n\nmain :: function() int {\n    return 0\n}\n", "E0210 main.pyco:1 `data`\n  label main.pyco:1 `width()` in the cycle\n  label main.pyco:3 `width` in the cycle\n"),
+        _one("a local's whose function calls its body", "size :: function() int {\n    return main()\n}\n\nmain :: function() int {\n    local := [size()]int{}\n    return local.length()\n}\n", "E0210 main.pyco:6 `size()`\n  label main.pyco:1 `size` in the cycle\n  label main.pyco:5 `main` in the cycle\n"),
+        _one("one naming a generic's type parameter", "size_of :: function[T]() int {\n    return 4\n}\n\ngrow :: function[T](value T) int {\n    local := [size_of[T]()]T{}\n    return local.length()\n}\n\nmain :: function() int {\n    return grow(1)\n}\n", "E0209 main.pyco:6 `size_of[T]()`\n  note it names the type parameter `T`, so its value would differ by instance: a length in a generic names none\n"),
+        _one("a generic body's, two instances", "cells :: function(side int) int {\n    return side * side\n}\n\ngrow :: function[T: defaulted](_value T) int {\n    local := [cells(2)]T{}\n    return local.length()\n}\n\nmain :: function() int {\n    return grow(1) + grow(true)\n}\n", ""),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+    // The values the runs give, read by module constants that fold them: a local's type, a field's, a generic
+    // struct's field's through two instances.
+    struct ran_t
+    {
+        const char *name;
+        const char *text;
+        uint64_t bits;
+    };
+    const ran_t RUNS[] = {
+        {"a type's length", "cells :: function(side int) int {\n    return side * side\n}\n\nX :: [cells(2)]int{}.length()\n\nmain :: function() int {\n    return X\n}\n", 4},
+        {"a field's length", "width :: function() int {\n    return 3\n}\n\ngrid :: struct { values [width()]int }\n\nX :: grid{}.values.length()\n\nmain :: function() int {\n    return X\n}\n", 3},
+        {"a generic struct's field's length", "cells :: function(side int) int {\n    return side * side\n}\n\nbox[T: defaulted] :: struct { values [cells(2)]T }\n\nX :: box[int]{}.values.length() + box[bool]{}.values.length()\n\nmain :: function() int {\n    return X\n}\n", 8},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(RUNS); index++)
+    {
+        const program_file_t files[] = {{"main.pyco", RUNS[index].text}};
+        compiled_program_t compiled = {};
+        compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+        semantic::symbol_t constant = _constant_named(&compiled, "X");
+        bool same = lists_as(context, &compiled, "", RUNS[index].name) && compiled.model.status == semantic::status_t::compiled && constant._value != 0 &&
+                    semantic::constant(&compiled.model, semantic::symbol(&compiled.model, constant).value).bits == RUNS[index].bits;
+        if (!same)
+        {
+            printf("`%s` ends %u\n", RUNS[index].name, static_cast<uint32_t>(compiled.model.status));
+            test::fail_at(context, __FILE__, __LINE__, RUNS[index].name);
+        }
+        destroy_program(&compiled);
+    }
+    // One run a length, however many instances or resolutions read it (R21): a generic body's and a generic struct's
+    // field's, each through two instances, faulted at the first growth and whole past the second.
+    const char *ONCE[] = {
+        "cells :: function(side int) int {\n    return side * side\n}\n\ngrow :: function[T: defaulted](_value T) int {\n    local := [cells(2)]T{}\n    return local.length()\n}\n\nmain :: function() int {\n    return grow(1) + grow(true)\n}\n",
+        "cells :: function(side int) int {\n    return side * side\n}\n\nbox[T: defaulted] :: struct { values [cells(2)]T }\n\nmain :: function() int {\n    return box[int]{}.values.length() + box[bool]{}.values.length()\n}\n",
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(ONCE); index++)
+    {
+        const program_file_t files[] = {{"main.pyco", ONCE[index]}};
+        compiled_program_t compiled = {};
+        grown_counts_t counts = {};
+        compile_grown(context->allocator, files, 1, "main", {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 1}, &compiled, &counts);
+        bool faulted = compiled.model.status == semantic::status_t::faulted;
+        destroy_program(&compiled);
+        compile_grown(context->allocator, files, 1, "main", {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 2}, &compiled, &counts);
+        bool once = compiled.model.status == semantic::status_t::compiled;
+        destroy_program(&compiled);
+        if (!faulted || !once)
+        {
+            printf("program %u: faulted at the first growth %d, compiled past the second %d\n", index, faulted, once);
+            test::fail_at(context, __FILE__, __LINE__, "a length run once");
+        }
+    }
+}
+
+void an_untyped_part_beside_a_parameter_is_each_instances(test::context_t *context)
+{
+    // R22's line is the type: an untyped part the generic's check folds beside a `T` takes the parameter's type there,
+    // so it is no generic's value, and each instance folds it in its own type, an integer instance and a float one.
+    // Read by a module constant that runs both instances.
+    struct ran_t
+    {
+        const char *name;
+        const char *text;
+        uint64_t bits;
+    };
+    const ran_t RUNS[] = {
+        {"a sum beside a parameter", "add :: function[T: numeric](value T) T {\n    return value + (1 + 2)\n}\n\nX :: add(4) * 10 + (if add(1.5) == 4.5 then 1 else 0)\n\nmain :: function() int {\n    return X\n}\n", 71},
+        {"an element beside a parameter", "second :: function[T: numeric](value T) T {\n    return [value, 1 + 1][1]\n}\n\nX :: second(4) * 10 + (if second(0.5) == 2.0 then 1 else 0)\n\nmain :: function() int {\n    return X\n}\n", 21},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(RUNS); index++)
+    {
+        const program_file_t files[] = {{"main.pyco", RUNS[index].text}};
+        compiled_program_t compiled = {};
+        compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+        semantic::symbol_t constant = _constant_named(&compiled, "X");
+        bool same = lists_as(context, &compiled, "", RUNS[index].name) && compiled.model.status == semantic::status_t::compiled && constant._value != 0 &&
+                    semantic::constant(&compiled.model, semantic::symbol(&compiled.model, constant).value).bits == RUNS[index].bits;
+        if (!same)
+        {
+            printf("`%s` ends %u\n", RUNS[index].name, static_cast<uint32_t>(compiled.model.status));
+            test::fail_at(context, __FILE__, __LINE__, RUNS[index].name);
+        }
+        destroy_program(&compiled);
+    }
+}
+
+// `f01` to `f{count}`, each calling the next and the last trapping, read by `DEEP`; and its E1802's listing: a label
+// a frame from the innermost out, past sixteen the eight innermost and the eight outermost and a note (R8).
+static void _trap_chain(char *text, size_t size, char *listing, size_t listing_size, uint32_t count)
+{
+    uint32_t at = 0;
+    for (uint32_t index = 1; index < count; index++)
+    {
+        at += static_cast<uint32_t>(snprintf(text + at, size - at, "f%02u :: function() int {\n    return f%02u()\n}\n\n", index, index + 1));
+    }
+    snprintf(text + at, size - at, "f%02u :: function() int {\n    empty := []int{}\n    return empty[0]\n}\n\nDEEP :: f01()\n\nmain :: function() int {\n    return DEEP\n}\n", count);
+    uint32_t written = static_cast<uint32_t>(snprintf(listing, listing_size, "E1802 main.pyco:%u `f01()`\n  label main.pyco:%u `empty[0]` trapped here, in `f%02u`\n", 4 * count + 2, 4 * count - 1, count));
+    for (uint32_t index = count - 1; index >= 1; index--)
+    {
+        uint32_t place = count - index; // among the labels, the innermost 0
+        if (count <= 16 || place < 8 || place >= count - 8)
+        {
+            written += static_cast<uint32_t>(snprintf(listing + written, listing_size - written, "  label main.pyco:%u `f%02u()` called here, in `f%02u`\n", 4 * index - 2, index + 1, index));
+        }
+    }
+    if (count > 16)
+    {
+        snprintf(listing + written, listing_size - written, "  note %u %s between the eighth label and the ninth %s left out\n", count - 16, count - 16 == 1 ? "call" : "calls", count - 16 == 1 ? "is" : "are");
+    }
+}
+
+void a_trap_labels_its_stack(test::context_t *context)
+{
+    // E1802's labels (R8, said exactly): one a function's frame from the innermost out, the innermost at the operation
+    // that trapped and every other at the call toward it; none for the expression's own frame, so a trap in the
+    // expression has none; a frame with no source none of its own, the call through the value that reached it naming
+    // it; each frame by its function's name in bytecode; past sixteen, the eight innermost and the eight outermost and
+    // a note with the count left out; a trap's own message in a note. Each place's E1802 the same way.
+    static char chains[3][4096];
+    static char listings[3][2048];
+    const uint32_t COUNTS[] = {16, 17, 20};
+    for (uint32_t index = 0; index < 3; index++)
+    {
+        _trap_chain(chains[index], sizeof chains[index], listings[index], sizeof listings[index], COUNTS[index]);
+    }
+    const program_case_t PROGRAMS[] = {
+        _one("two calls deep", "inner :: function(values []int) int {\n    return values[3]\n}\n\nouter :: function() int {\n    return inner([1, 2])\n}\n\nVALUE :: outer()\n\nmain :: function() int {\n    return VALUE\n}\n",
+             "E1802 main.pyco:9 `outer()`\n  label main.pyco:2 `values[3]` trapped here, in `inner`\n  label main.pyco:6 `inner([1, 2])` called here, in `outer`\n"),
+        _one("five deep through itself", "down :: function(left int) int {\n    if left == 0 {\n        return 1 / left\n    }\n    return down(left - 1)\n}\n\nDEEP :: down(4)\n\nmain :: function() int {\n    return DEEP\n}\n",
+             "E1802 main.pyco:8 `down(4)`\n  label main.pyco:3 `/` trapped here, in `down`\n  label main.pyco:5 `down(left - 1)` called here, in `down`\n  label main.pyco:5 `down(left - 1)` called here, in `down`\n"
+             "  label main.pyco:5 `down(left - 1)` called here, in `down`\n  label main.pyco:5 `down(left - 1)` called here, in `down`\n"),
+        _one("an instance", "span_of :: function[T: numeric]() T {\n    return T.MAXIMUM - T.MINIMUM\n}\n\nSPAN :: span_of[int8]()\n\nmain :: function() int8 {\n    return SPAN\n}\n",
+             "E1802 main.pyco:5 `span_of[int8]()`\n  label main.pyco:2 `-` trapped here, in `span_of[int8]`\n"),
+        _one("a method", "box :: struct { side int }\n\nbox.ratio :: function(divisor int) int {\n    return this.side / divisor\n}\n\nmeasure :: function() int {\n    held := box{ .side = 3 }\n    return held.ratio(0)\n}\n\nRATIO :: measure()\n\nmain :: function() int {\n    return RATIO\n}\n",
+             "E1802 main.pyco:12 `measure()`\n  label main.pyco:4 `/` trapped here, in `box.ratio`\n  label main.pyco:9 `held.ratio(0)` called here, in `measure`\n"),
+        _one("a built-in through a function value", "apply :: function(value int, transform function(int) int) int {\n    return transform(value)\n}\n\nthrough :: function() int {\n    return apply(int.MINIMUM, abs)\n}\n\nLEAST :: through()\n\nmain :: function() int {\n    return LEAST\n}\n",
+             "E1802 main.pyco:9 `through()`\n  label main.pyco:2 `transform(value)` `abs` called here, in `apply`\n  label main.pyco:6 `apply(int.MINIMUM, abs)` called here, in `through`\n"),
+        _one("an assert's message", "checked :: function(health int) int {\n    assert(health > 0, \"health must stay positive, is {health}\")\n    return health\n}\n\nSTART :: checked(-5)\n\nmain :: function() int {\n    return START\n}\n",
+             "E1802 main.pyco:6 `checked(-5)`\n  label main.pyco:2 `assert(health > 0, \"health must stay positive, is {health}\")` trapped here, in `checked`\n  note its message: health must stay positive, is -5\n"),
+        _one("a must's message", "pick :: function(maybe ?int) int {\n    return must(maybe, \"the count was set\")\n}\n\nCOUNT :: pick(none)\n\nmain :: function() int {\n    return COUNT\n}\n",
+             "E1802 main.pyco:5 `pick(none)`\n  label main.pyco:2 `must(maybe, \"the count was set\")` trapped here, in `pick`\n  note its message: the count was set\n"),
+        _one("a must in the expression", "find :: function() ?int {\n    return none\n}\n\nCOUNT :: must(find())\n\nmain :: function() int {\n    return COUNT\n}\n", "E1802 main.pyco:5 `must(find())`\n"),
+        _one("a field's default", "make :: function() int {\n    empty := []int{}\n    return empty[0]\n}\n\nbox :: struct {\n    side int = make()\n}\n\nmain :: function() int {\n    held := box{}\n    return held.side\n}\n",
+             "E1802 main.pyco:7 `make()`\n  label main.pyco:3 `empty[0]` trapped here, in `make`\n"),
+        _one("sixteen frames, each labelled", chains[0], listings[0]),
+        _one("seventeen, one left out", chains[1], listings[1]),
+        _one("twenty, four left out", chains[2], listings[2]),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+// A limit's call at a place, after the helpers that make it: `count_up` loops past the steps, `forever` past the
+// depth and `big` past the memory. Its listing: E9903 at the call, the place's expression (R18).
+static void _limit_at(char *text, size_t size, char *listing, size_t listing_size, uint32_t limit, uint32_t place)
+{
+    static const char *const HELPERS[] = {
+        "count_up :: function(n int) int {\n    total := 0\n    for _ in 0 ..< n {\n        total += 1\n    }\n    return total\n}\n\n",
+        "forever :: function(value int) int {\n    return forever(value + 1)\n}\n\n",
+        "big :: function() int {\n    made := []int{}\n    made.reserve(20000000)\n    return made.length()\n}\n\n",
+    };
+    static const uint32_t HELPER_LINES[] = {8, 4, 6};
+    static const char *const CALLS[] = {"count_up(10000000)", "forever(0)", "big()"};
+    // Each place's text before the call and after it.
+    static const char *const BEFORE[] = {"main :: function() int {\n    N :: ", "box :: struct {\n    side int = ", "kind :: enum {\n    water = ", "main :: function() int {\n    local := ["};
+    static const char *const AFTER[] = {
+        "\n    return N\n}\n",
+        "\n}\n\nmain :: function() int {\n    return box{}.side\n}\n",
+        "\n}\n\nmain :: function() int {\n    held := kind.water\n    _ = held\n    return 0\n}\n",
+        "]int{}\n    return local.length()\n}\n",
+    };
+    snprintf(text, size, "%s%s%s%s", HELPERS[limit], BEFORE[place], CALLS[limit], AFTER[place]);
+    snprintf(listing, listing_size, "E9903 main.pyco:%u `%s`\n", HELPER_LINES[limit] + 2, CALLS[limit]);
+}
+
+void each_place_ends_at_each_limit(test::context_t *context)
+{
+    // 18's limits at each place a constant expression runs (04-2): a body's constant, a field's default, a case's
+    // value and a fixed array's length, each past the steps, the depth and the memory, E9903 at its expression, once.
+    static char texts[12][1024];
+    static char listings[12][128];
+    static const char *const NAMES[] = {
+        "a body's constant past the steps", "a field's default past the steps", "a case's value past the steps", "a length past the steps",
+        "a body's constant past the depth", "a field's default past the depth", "a case's value past the depth", "a length past the depth",
+        "a body's constant past the memory", "a field's default past the memory", "a case's value past the memory", "a length past the memory",
+    };
+    program_case_t programs[12] = {};
+    for (uint32_t index = 0; index < 12; index++)
+    {
+        _limit_at(texts[index], sizeof texts[index], listings[index], sizeof listings[index], index / 4, index % 4);
+        programs[index] = _one(NAMES[index], texts[index], listings[index]);
+    }
+    run_programs(context, programs, PYCO_SCRIPT_COUNT_OF(programs), "main", __FILE__, __LINE__);
+}
+
+void unwrapping_forms_run_to_their_values(test::context_t *context)
+{
+    // U4: `must`, `?.` and `??` are constant where their operands are, by the run (R9): an optional's and a result's
+    // value unwrapped, a field read through `?.` from a value and from `none`, and a moved table read by a later run,
+    // in place at the optimized level (GR4: string constants' cells, read after later growths moved the cells).
+    struct ran_t
+    {
+        const char *name;
+        const char *text;
+        uint64_t bits;
+    };
+    const ran_t RUNS[] = {
+        {"`must` on an optional", "find :: function() ?int {\n    return 7\n}\n\nX :: must(find())\n\nmain :: function() int {\n    return X\n}\n", 7},
+        {"`must` on a result", "error_kind :: enum { bad }\n\nparse :: function(v int) int or error_kind {\n    if v > 0 {\n        return v\n    }\n    fail error_kind.bad\n}\n\nX :: must(parse(3))\n\nmain :: function() int {\n    return X\n}\n", 3},
+        {"`?.` on a value", "box :: struct { side int }\n\nfind :: function() ?box {\n    return box{ .side = 5 }\n}\n\nX :: find()?.side ?? 0\n\nmain :: function() int {\n    return X\n}\n", 5},
+        {"`?.` on `none`", "box :: struct { side int }\n\nfind :: function() ?box {\n    return none\n}\n\nX :: find()?.side ?? 9\n\nmain :: function() int {\n    return X\n}\n", 9},
+        {"string constants' cells read after later growths moved them", "S0 :: \"xxx\"\n\nf0 :: function() int {\n    return S0.length() + S0.length()\n}\n\nC0 :: f0()\n\nS1 :: \"xxxx\"\n\nf1 :: function() int {\n    return S1.length() + S0.length()\n}\n\nC1 :: f1()\n\nS2 :: \"xxxxx\"\n\nf2 :: function() int {\n    return S2.length() + S0.length()\n}\n\nC2 :: f2()\n\nS3 :: \"xxxxxx\"\n\nf3 :: function() int {\n    return S3.length() + S0.length()\n}\n\nC3 :: f3()\n\nS4 :: \"xxxxxxx\"\n\nf4 :: function() int {\n    return S4.length() + S0.length()\n}\n\nC4 :: f4()\n\nS5 :: \"xxxxxxxx\"\n\nf5 :: function() int {\n    return S5.length() + S0.length()\n}\n\nC5 :: f5()\n\nS6 :: \"xxxxxxxxx\"\n\nf6 :: function() int {\n    return S6.length() + S0.length()\n}\n\nC6 :: f6()\n\nS7 :: \"xxxxxxxxxx\"\n\nf7 :: function() int {\n    return S7.length() + S0.length()\n}\n\nC7 :: f7()\n\nX :: C0 + C1 + C2 + C3 + C4 + C5 + C6 + C7\n\nmain :: function() int {\n    return X\n}\n", 76},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(RUNS); index++)
+    {
+        const program_file_t files[] = {{"main.pyco", RUNS[index].text}};
+        compiled_program_t compiled = {};
+        compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+        semantic::symbol_t constant = _constant_named(&compiled, "X");
+        bool same = lists_as(context, &compiled, "", RUNS[index].name) && compiled.model.status == semantic::status_t::compiled && constant._value != 0 &&
+                    semantic::constant(&compiled.model, semantic::symbol(&compiled.model, constant).value).bits == RUNS[index].bits;
+        if (!same)
+        {
+            printf("`%s` ends %u\n", RUNS[index].name, static_cast<uint32_t>(compiled.model.status));
+            test::fail_at(context, __FILE__, __LINE__, RUNS[index].name);
+        }
+        destroy_program(&compiled);
+    }
+}
+
+void a_runs_literals_start_from_their_defaults(test::context_t *context)
+{
+    // AQ494: a struct literal a run builds starts from its struct's default value, made before the run for each
+    // struct it reaches, since a compile's struct values are otherwise made after the constants' walk the run is in:
+    // a field's default the literal leaves out, the struct defined before the constant and after it, a nested
+    // struct's, a generic struct's instance's, and one holding an interface value, built field by field (02 R10).
+    // A literal depends on the defaults it leaves out, resolved by need at its check, and on none it gives (06): one
+    // whose default runs a literal of its own struct leaving that field out is a cycle, one giving every field is not;
+    // and a fixed array's default reads its element's. A default that calls, on a struct defined after the constant,
+    // in a run's literal and in a folded one; the walk finds a literal's defaults by its syntax, and where the syntax
+    // names no struct (a type parameter's `T{}` and `[2]T{}` in an instance) the check's need alone resolves them. A
+    // literal through an alias or a distinct type depends on what it leaves out alone, as one naming its struct does.
+    struct ran_t
+    {
+        const char *name;
+        const char *text;
+        uint64_t bits;
+    };
+    const ran_t RUNS[] = {
+        {"the struct before the constant", "point :: struct { x int = 1, y int }\n\nmake :: function(v int) point {\n    return point { .y = v }\n}\n\nX :: make(2).x * 10 + make(2).y\n\nmain :: function() int {\n    return X\n}\n", 12},
+        {"the struct after the constant", "X :: make(2).x * 10 + make(2).y\n\nmake :: function(v int) point {\n    return point { .y = v }\n}\n\npoint :: struct { x int = 1, y int }\n\nmain :: function() int {\n    return X\n}\n", 12},
+        {"a nested struct's default", "inner :: struct { a int = 4 }\n\nouter :: struct { i inner, b int = 5 }\n\nmake :: function() outer {\n    return outer { .b = 6 }\n}\n\nX :: make().i.a * 10 + make().b\n\nmain :: function() int {\n    return X\n}\n", 46},
+        {"a generic struct's instance", "box[T: defaulted] :: struct { v T, n int = 7 }\n\nmake :: function() box[int] {\n    return box[int] { .v = 3 }\n}\n\nX :: make().n * 10 + make().v\n\nmain :: function() int {\n    return X\n}\n", 73},
+        {"a default whose run builds its struct giving every field", "point :: struct { x int = make(5).y, y int }\n\nmake :: function(value int) point {\n    return point { .x = 1, .y = value }\n}\n\nX :: point{}.x * 10 + point{}.y\n\nmain :: function() int {\n    return X\n}\n", 50},
+        {"a left-out default that calls, its struct defined after the constant", "X :: make(2).x * 10 + make(2).y\n\nmake :: function(v int) point {\n    return point { .y = v }\n}\n\npoint :: struct { x int = one(), y int }\n\none :: function() int {\n    return 1\n}\n\nmain :: function() int {\n    return X\n}\n", 12},
+        {"a fixed array's default that calls, its struct defined after the constant", "X :: make()\n\nmake :: function() int {\n    cells := [2]point{}\n    return cells[1].x * 10 + cells[0].y\n}\n\npoint :: struct { x int = four(), y int = 2 }\n\nfour :: function() int {\n    return 4\n}\n\nmain :: function() int {\n    return X\n}\n", 42},
+        {"a folded literal's left-out default that calls, its struct defined after the constant", "X :: point { .y = 2 }.x * 10 + point { .y = 2 }.y\n\npoint :: struct { x int = one(), y int }\n\none :: function() int {\n    return 1\n}\n\nmain :: function() int {\n    return X\n}\n", 12},
+        {"a folded fixed array's default that calls, its struct defined after the constant", "C :: [2]point{}\n\nX :: C[1].x * 10 + C[0].y\n\npoint :: struct { x int = four(), y int = 2 }\n\nfour :: function() int {\n    return 4\n}\n\nmain :: function() int {\n    return X\n}\n", 42},
+        {"a generic's literal of its parameter, whose syntax names no struct, its default calling", "make :: function[T: defaulted]() T {\n    return T{}\n}\n\nX :: make[point]().x * 10 + make[point]().y\n\npoint :: struct { x int = four(), y int = 2 }\n\nfour :: function() int {\n    return 4\n}\n\nmain :: function() int {\n    return X\n}\n", 42},
+        {"a generic's fixed array of its parameter, whose syntax names no struct, its default calling", "cells :: function[T: defaulted]() [2]T {\n    return [2]T{}\n}\n\nX :: cells[point]()[1].x * 10 + cells[point]()[0].y\n\npoint :: struct { x int = four(), y int = 2 }\n\nfour :: function() int {\n    return 4\n}\n\nmain :: function() int {\n    return X\n}\n", 42},
+        {"a literal through an alias, its left-out default calling", "X :: make(2).x * 100 + make(2).y\n\nmake :: function(value int) spot {\n    return spot { .y = value }\n}\n\nspot :: point\n\npoint :: struct { x int = base() + 1, y int }\n\nbase :: function() int {\n    return 40\n}\n\nmain :: function() int {\n    return X\n}\n", 4102},
+        {"a default whose run builds its struct through an alias giving every field", "point :: struct { x int = make(5).y, y int }\n\nspot :: point\n\nmake :: function(value int) spot {\n    return spot { .x = 1, .y = value }\n}\n\nX :: point{}.x * 10 + point{}.y\n\nmain :: function() int {\n    return X\n}\n", 50},
+        {"a default whose run builds its struct through a distinct type giving every field", "point :: struct { x int = make(5).y, y int }\n\nspot :: distinct point\n\nmake :: function(value int) spot {\n    return spot { .x = 1, .y = value }\n}\n\nX :: point{}.x * 10 + point{}.y\n\nmain :: function() int {\n    return X\n}\n", 50},
+        {"a folded literal through an alias giving every field, a default reading it", "point :: struct { x int = P.y, y int }\n\nspot :: point\n\nP :: spot { .x = 1, .y = 2 }\n\nX :: point{}.x * 100 + P.x * 10 + P.y\n\nmain :: function() int {\n    return X\n}\n", 212},
+        {"a folded literal through a distinct type giving every field, a default reading it", "point :: struct { x int = P.y, y int }\n\nspot :: distinct point\n\nP :: spot { .x = 1, .y = 2 }\n\nX :: point{}.x * 100 + P.x * 10 + P.y\n\nmain :: function() int {\n    return X\n}\n", 212},
+        {"a fixed array of a struct defined after the constant", "X :: make()\n\nmake :: function() int {\n    cells := [2]point{}\n    return cells[1].x * 10 + cells[0].y\n}\n\npoint :: struct { x int = 4, y int = 2 }\n\nmain :: function() int {\n    return X\n}\n", 42},
+        {"a struct holding an interface value", "shape :: interface {\n    area :: function() int\n}\n\nsquare :: struct { side int }\n\nsquare.area :: function() int {\n    return this.side * this.side\n}\n\nholder :: struct { s shape, n int = 3 }\n\nmeasure :: function() int {\n    held := holder { .s = square { .side = 2 } }\n    return held.n * 10 + held.s.area()\n}\n\nX :: measure()\n\nmain :: function() int {\n    return X\n}\n", 34},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(RUNS); index++)
+    {
+        const program_file_t files[] = {{"main.pyco", RUNS[index].text}};
+        compiled_program_t compiled = {};
+        compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+        semantic::symbol_t constant = _constant_named(&compiled, "X");
+        bool same = lists_as(context, &compiled, "", RUNS[index].name) && compiled.model.status == semantic::status_t::compiled && constant._value != 0 &&
+                    semantic::constant(&compiled.model, semantic::symbol(&compiled.model, constant).value).bits == RUNS[index].bits;
+        if (!same)
+        {
+            printf("`%s` ends %u\n", RUNS[index].name, static_cast<uint32_t>(compiled.model.status));
+            test::fail_at(context, __FILE__, __LINE__, RUNS[index].name);
+        }
+        destroy_program(&compiled);
+    }
+    const program_file_t cycle[] = {{"main.pyco", "point :: struct { x int = make(1).y, y int }\n\nmake :: function(v int) point {\n    return point { .y = v }\n}\n\nP :: make(2)\n\nmain :: function() int {\n    return P.x\n}\n"}};
+    compiled_program_t compiled = {};
+    compile_program(context->allocator, context->allocator, cycle, 1, "main", &compiled);
+    if (!lists_as(context, &compiled, "E0210 main.pyco:1 `x`\n  label main.pyco:3 `make` in the cycle\n", "a default whose run builds its own struct"))
+    {
+        test::fail_at(context, __FILE__, __LINE__, "a default whose run builds its own struct");
+    }
+    destroy_program(&compiled);
+}
+
+void constant_matches_bind_their_parts(test::context_t *context)
+{
+    // R23 (AQ496): a `match` is a constant expression when its value and its arms are, each binding a typed constant
+    // of its arm naming a part of the value, never a local: folded where the value is constant, run where it is a
+    // call's; an alternative's, a result's and a nested match's; only the arm taken evaluated; an inline function
+    // in an arm capturing what the run alone knows; a field's default; and each arm checked as written (E0201,
+    // W0201, E0209 for a local beside a binding), a trap in the arm taken at the call it made (R8).
+    struct ran_t
+    {
+        const char *name;
+        const char *text;
+        uint64_t bits;
+    };
+    const ran_t RUNS[] = {
+        {"a module constant over a call's value, run", "kind :: enum { a(v int), b }\n\nf :: function() kind {\n    return kind.a(3)\n}\n\nX :: match f() {\n    .a(v) => v\n    .b => 0\n}\n\nmain :: function() int {\n    return X\n}\n", 3},
+        {"a match as a call's argument", "kind :: enum { a(v int), b }\n\ng :: function(x int) int {\n    return x\n}\n\nX :: g(match kind.a(3) {\n    .a(v) => v\n    .b => 0\n})\n\nmain :: function() int {\n    return X\n}\n", 3},
+        {"two bindings, folded", "kind :: enum { a(v int), b(w int, u int) }\n\nX :: match kind.b(4, 5) {\n    .a(v) => v\n    .b(w, u) => w * 10 + u\n}\n\nmain :: function() int {\n    return X\n}\n", 45},
+        {"an alternative after the first matched", "kind :: enum { a(v int), b(w int, v int), c }\n\nX :: match kind.b(2, 7) {\n    .a(v) | .b(_, v) => v\n    .c => 0\n}\n\nmain :: function() int {\n    return X\n}\n", 7},
+        {"a result taken apart, its error matched again", "bad :: enum { low, high(n int) }\n\nparse :: function(v int) int or bad {\n    if v > 0 {\n        return v\n    }\n    fail bad.high(9)\n}\n\nX :: match parse(-1) {\n    .ok(value) => value\n    .failed(reason) => match reason {\n        .low => 1\n        .high(n) => n * 100\n    }\n}\n\nmain :: function() int {\n    return X\n}\n", 900},
+        {"the arm not taken traps", "kind :: enum { a(v int), b(w int) }\n\ndivide :: function(x int, y int) int {\n    return x / y\n}\n\nX :: match kind.a(6) {\n    .a(v) => v\n    .b(w) => divide(w, 0)\n}\n\nmain :: function() int {\n    return X\n}\n", 6},
+        {"an inline function capturing a binding the run alone knows", "kind :: enum { a(v int), b }\n\nf :: function() kind {\n    return kind.a(3)\n}\n\napply :: function(g function(int) int) int {\n    return g(1)\n}\n\nX :: match f() {\n    .a(v) => apply(function(x int) int { return x + v })\n    .b => 0\n}\n\nmain :: function() int {\n    return X\n}\n", 4},
+        {"a match nested in an arm, each binding its own", "kind :: enum { a(v int), b(w int) }\n\nX :: match kind.a(2) {\n    .a(v) => v * 10 + match kind.b(5) {\n        .a(q) => q\n        .b(w) => w + v\n    }\n    .b(w) => w\n}\n\nmain :: function() int {\n    return X\n}\n", 27},
+        {"a field's default", "kind :: enum { a(v int), b }\n\nbox :: struct { n int = match kind.a(5) {\n    .a(v) => v\n    .b => 0\n} }\n\nX :: box{}.n\n\nmain :: function() int {\n    return X\n}\n", 5},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(RUNS); index++)
+    {
+        const program_file_t files[] = {{"main.pyco", RUNS[index].text}};
+        compiled_program_t compiled = {};
+        compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+        semantic::symbol_t constant = _constant_named(&compiled, "X");
+        bool same = lists_as(context, &compiled, "", RUNS[index].name) && compiled.model.status == semantic::status_t::compiled && constant._value != 0 &&
+                    semantic::constant(&compiled.model, semantic::symbol(&compiled.model, constant).value).bits == RUNS[index].bits;
+        if (!same)
+        {
+            printf("`%s` ends %u\n", RUNS[index].name, static_cast<uint32_t>(compiled.model.status));
+            test::fail_at(context, __FILE__, __LINE__, RUNS[index].name);
+        }
+        destroy_program(&compiled);
+    }
+    struct listed_t
+    {
+        const char *name;
+        const char *text;
+        const char *listing;
+    };
+    const listed_t LISTED[] = {
+        {"the arm taken traps, at the call it made", "kind :: enum { a(v int), b(w int) }\n\ndivide :: function(x int, y int) int {\n    return x / y\n}\n\nX :: match kind.b(6) {\n    .a(v) => v\n    .b(w) => divide(w, 0)\n}\n\nmain :: function() int {\n    return X\n}\n", "E1802 main.pyco:9 `divide(w, 0)`\n  label main.pyco:4 `/` trapped here, in `divide`\n"},
+        {"a binding against a module function's name", "kind :: enum { a(v int), b }\n\nv :: function() int {\n    return 4\n}\n\nX :: match kind.a(6) {\n    .a(v) => v\n    .b => 0\n}\n\nmain :: function() int {\n    return X + v()\n}\n", "E0201 main.pyco:8 `v`\n  label main.pyco:3 `v` declared here first\n"},
+        {"an unused binding", "kind :: enum { a(v int), b }\n\nX :: match kind.a(6) {\n    .a(v) => 1\n    .b => 0\n}\n\nmain :: function() int {\n    return X\n}\n", "W0201 main.pyco:4 `v`\n"},
+        {"a body's constant: a local in its arm", "kind :: enum { a(v int), b }\n\nmain :: function() int {\n    n := 3\n    K :: match kind.a(8) {\n        .a(v) => v + n\n        .b => 0\n    }\n    return K\n}\n", "E0209 main.pyco:6 `n`\n"},
+        {"a body's constant's binding", "kind :: enum { a(v int), b }\n\nmain :: function() int {\n    K :: match kind.a(8) {\n        .a(v) => v\n        .b => 0\n    }\n    return K\n}\n", ""},
+    };
+    for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(LISTED); index++)
+    {
+        const program_file_t files[] = {{"main.pyco", LISTED[index].text}};
+        compiled_program_t compiled = {};
+        compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+        PYCO_SCRIPT_CHECK(context, lists_as(context, &compiled, LISTED[index].listing, LISTED[index].name));
+        destroy_program(&compiled);
+    }
 }

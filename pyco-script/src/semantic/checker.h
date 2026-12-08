@@ -94,6 +94,11 @@ namespace pyco_script
             // the check resolved are (006/04 R14, R16); a type or signature node finds none, and is checked at its
             // component's end as before.
             bool checked;
+            // A body checked at the walk's root by phase 13 whose check found an edge to a body no need had resolved,
+            // recorded and not walked (006/04 R20): checked, its closure open. A walk that meets it visits it again
+            // over its recorded edges, once, as a run's closure asks (R2, R14), and the flag clears; phase 13 keeps
+            // its own order for the bodies it opens.
+            bool closure_open;
         };
 
         struct _module_scope_t
@@ -127,6 +132,10 @@ namespace pyco_script
         {
             symbol_t symbol;
             uint32_t next;
+            // A body phase 13 opened at the walk's root (006/04 R20): it records every edge its check found and
+            // visits none it has not met resolved or on the walk's stack, leaving those to phase 13's own order; its
+            // closure stays open until a walk meets it.
+            bool at_root;
         };
 
         // An open block of a body: where its names start on the body's stack, and the statement being checked, from
@@ -283,6 +292,16 @@ namespace pyco_script
         // An instance (plans/006-abstraction 03 R3, R12): its generic, its function, its arguments' run in
         // `instance_arguments`, how deep it was asked for, and the use its chain began at, the code in no instance that
         // asked for the chain's first (E9923's label).
+        // A binding of an arm open in a constant expression's `match` (R23), the check level it was declared at, and
+        // the body it was declared in (a body's constant's, or none), which an inline function in the arm captures it
+        // from.
+        struct _arm_binding_t
+        {
+            symbol_t symbol;
+            uint32_t level;
+            _body_t *body;
+        };
+
         struct _instance_t
         {
             symbol_t generic;
@@ -351,6 +370,18 @@ namespace pyco_script
             // methods, an instance; each check's a run from where it began, the innermost's last.
             core::array_t<symbol_t> found;
             bool finding; // the innermost check open is a node's at its visit, whose edges `found` keeps
+            // The next visit is of a body phase 13 opens at the walk's root (006/04 R20): it gathers nothing first,
+            // every node its names give being resolved by then. Read and cleared by that visit.
+            bool opening_at_root;
+            // A body's own constant being walked (006/04 R15, Q10): its body's context, which its check takes in place
+            // of its file's and a body state of its own, so its expression reads the body's earlier constants. Null
+            // otherwise.
+            const struct _context_t *local_context;
+            // A generic's own constant being checked (006/04 U5, R21): that generic, whose type parameters a name of
+            // its expression may find, and the first it found. A constant that names one is no constant expression in
+            // its generic (E0209). Reset to none for every node checked inside it, so a nested check counts its own.
+            symbol_t parameters_watched;
+            symbol_t parameter_named;
             // The constant being checked calls (18, plans/006-abstraction 04 R4, R9): its value is its run's, and the
             // first call's place, where the run is reported until the run is built.
             bool run_owed;
@@ -404,6 +435,10 @@ namespace pyco_script
             // Each conversion's pair's place in the model's `conversions`, by its held type and its interface (02 R3).
             core::hash_map_t<uint64_t, uint32_t> conversions;
             core::array_t<symbol_t> misplaced;     // functions defined in a body (E0212), whose bodies wait their turn
+            // The bindings of the arms open in constant expressions' matches (R23), innermost last: `_lookup` finds one
+            // only at the check level it was declared at, so a check a need opens inside an arm (a callee's body) sees
+            // none of them.
+            core::array_t<_arm_binding_t> arm_bindings;
             // While an instance is checked (plans/006-abstraction 03 R3): its generic, whose type parameters a type
             // names as their arguments, `bound` by each parameter's place from the generic's first; 0 elsewhere.
             symbol_t binding;
@@ -464,6 +499,7 @@ namespace pyco_script
             core::array_t<_held_t> held;                    // the open calls' paths passed by reference, in argument order
             core::array_t<uint32_t> held_fields;            // their fields, each path's a run
             core::hash_map_t<uint32_t, uint32_t> held_last; // a variable's last held path, plus 1
+            core::hash_map_t<uint64_t, symbol_t> lengths;   // a fixed array's length that calls, by its file and node (04-2)
             core::hash_map_t<uint64_t, symbol_t> members;   // a type's symbol and a member's name to the field or method (005/01 R1, 02 R1)
             core::array_t<uint64_t> method_items;           // each method definition, its file and its node, in path and source order
             core::hash_map_t<uint32_t, uint32_t> last_method; // a type's symbol to its last method's, for E0604's nearest member
@@ -653,9 +689,9 @@ namespace pyco_script
         // condition a, AQ475): what a constraint, a default or a layout reads of it is made before it is read. False
         // when one is in a cycle, its own fields being typed beneath (AQ473's E0210 the report), or when refused.
         bool _instances_completed(_checker_t *checker, type_t type);
-        // The instances' tables lent to the model for a run (04 R18), shallow, their boxes the truth; and taken back
-        // after it, the model's list emptied without freeing what the boxes own. False when the allocator refused.
-        bool _instance_tables_lent(_checker_t *checker);
+        // The instances' boxes lent to the model for a run (04 R18), read in place through `instance_table`, so a run
+        // costs nothing for the instances before it; and taken back after it.
+        void _instance_tables_lent(_checker_t *checker);
         void _instance_tables_taken_back(_checker_t *checker);
         // The instances' tables moved from their boxes to the model, in their order, at the check's end (R14).
         void _instance_tables_moved(_checker_t *checker);
@@ -852,8 +888,11 @@ namespace pyco_script
         void _check_bodies(_checker_t *checker);
         // A match arm's own block, its pattern's names declared in it in error, so their uses are quiet; nothing
         // outside a body, where a constant's match declares nothing (005/03 R5, R14).
-        void _open_arm(_checker_t *checker, const _context_t &context, uint32_t arm);
-        void _close_arm(_checker_t *checker, const _context_t &context);
+        // An arm's scope (07): in a body, a block of its own holding its pattern's bindings; in a constant expression,
+        // its bindings as typed constants (R23), each the part of `subject` it names when `taken`, the pattern the
+        // constant subject matched in this arm, else 0. Its mark is what `_close_arm` ends it at.
+        uint32_t _open_arm(_checker_t *checker, const _context_t &context, uint32_t arm, value_t subject, uint32_t taken);
+        void _close_arm(_checker_t *checker, const _context_t &context, uint32_t mark);
         // A body's name nothing visible declares: E0203 when an open block declares it further down, labelled there,
         // else E0202, with `:=`'s note and fix for a lone target of the assignment whose `=` is `assignment` (0 for
         // any other); once per name of the body.
@@ -902,6 +941,13 @@ namespace pyco_script
         // when reported.
         bool _no_default(_checker_t *checker, type_t type, source::range_t range, core::view_t<const symbol_t> fields);
         value_t _default_value(_checker_t *checker, type_t type);
+        // A field's value, its default, resolved by need where a literal leaves it out (06, AQ494), as a constant's
+        // expression depends on it. False when it is still being visited, in the cycle of the node being checked, or
+        // a resolution refused: read quietly as not known, its E0210 reported at the cycle's end.
+        bool _field_needed(_checker_t *checker, symbol_t field);
+        // What `_default_value` of `type` reads, resolved by need the same way (constants.cpp): a struct's every
+        // field, through fixed arrays and a result's success values, or an enum's cases by the enum.
+        bool _default_needed(_checker_t *checker, type_t type);
         // `none` of an optional type (08), its value all zero, then its presence false (005/04 R5, R8); 0 for an
         // optional around a type in error.
         value_t _none_value(_checker_t *checker, type_t optional);

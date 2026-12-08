@@ -65,6 +65,7 @@ struct oracle_report_t
     pyco_script::core::array_t<uint64_t> results; // the O0 run's, when it returned
     uint32_t twin_types[pyco_script::ir::TYPE_COUNT];
     uint32_t twin_outcomes[TWIN_OUTCOMES];
+    uint32_t constants_trapped;                 // Q11's constants met E1802, each held to its call's run (R11)
     pyco_script::core::string_builder_t detail; // what failed, for the report
 };
 
@@ -75,6 +76,7 @@ enum class oracle_fault_t : uint32_t
     none = 0,
     ladder_results,    // the ladder's interpreter run, a result bit flipped
     optimized_results, // the optimized interpreter run, a result bit flipped
+    constant_trap,     // a Q11 constant's E1802 read as naming another trap than it does
 };
 
 const char *oracle_check_name(oracle_check_t check);

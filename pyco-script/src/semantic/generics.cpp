@@ -695,13 +695,16 @@ namespace pyco_script
 
         // A copy of the own instance's field or case `from` for `owner`, an instance's struct, enum or case: its name,
         // its place and its being in error, a member of `record` by its name, a payload's field of none (0); its type
-        // and its default resolved later, as the instance's.
+        // and its default resolved later, as the instance's. A member by its name exactly when the own's is: a name's
+        // repeat (E0601, E0701) is none, and one whose value or type met an error after its declaration still is, so
+        // its uses are quiet, not E0604 (AQ493).
         static symbol_t _copied_field(_checker_t *checker, symbol_t from, symbol_t owner, symbol_t record)
         {
             const symbol_row_t row = _row(checker, from);
             symbol_t made = _add_symbol(checker, {.kind = row.kind, .name = row.name, .module = row.module, .file = row.file, .node = row.node, .name_node = row.name_node, .type = TYPE_ERROR,
                                                   .flags = row.flags & SYMBOL_ERRONEOUS, .target = owner});
-            if (made._value != 0 && record._value != 0 && !(row.flags & SYMBOL_ERRONEOUS) && !core::insert(&checker->members, _member_key(record, row.name), made))
+            bool named = record._value != 0 && _member(checker, row.target, row.name)._value == from._value;
+            if (made._value != 0 && named && !core::insert(&checker->members, _member_key(record, row.name), made))
             {
                 _refused(checker);
                 return {0};

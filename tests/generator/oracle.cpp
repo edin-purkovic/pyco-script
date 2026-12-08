@@ -30,7 +30,7 @@ const char *twin_outcome_name(twin_outcome_t outcome)
 
 oracle_report_t empty_report(const allocator_t *allocator)
 {
-    return {.check = oracle_check_t::none, .code = 0, .pressure_limited = false, .trap = ir::trap_t::none, .steps = 0, .deepest = 0, .frame_most = 0, .bound_most = {}, .runs = 0, .capped = false, .work = differential::input_work(), .work_capped = false, .unpaid = false, .results = {.allocator = allocator}, .twin_types = {}, .twin_outcomes = {}, .detail = {.bytes = {.allocator = allocator}}};
+    return {.check = oracle_check_t::none, .code = 0, .pressure_limited = false, .trap = ir::trap_t::none, .steps = 0, .deepest = 0, .frame_most = 0, .bound_most = {}, .runs = 0, .capped = false, .work = differential::input_work(), .work_capped = false, .unpaid = false, .results = {.allocator = allocator}, .twin_types = {}, .twin_outcomes = {}, .constants_trapped = 0, .detail = {.bytes = {.allocator = allocator}}};
 }
 
 // The runs' limits: deeper and longer than a generated program goes but for a planted trap's, whose budget then costs
@@ -378,6 +378,275 @@ static bool _files_of(const generator::program_t *program, core::array_t<char> *
     return kept;
 }
 
+// ---- Q11's constants that trap (R11) --------------------------------------------------------------------------------
+
+// A constant `R_n :: <call>` the compile runs traps where its call traps, unplanted, as a run may: its E1802 names the
+// trap. The program is then judged again with each trapping constant's definition taken out and its use in `main`
+// written as its call, `(<call>)`, and that twin's O0 run must trap with the kind the first one's E1802 names, `main`
+// asserting the constants in the order they are numbered.
+struct _constant_trap_t
+{
+    uint32_t number;
+    ir::trap_t trap;
+    core::string_view_t call; // in the program's main.pyco
+};
+
+static bool _identifier_byte(char byte)
+{
+    return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') || byte == '_';
+}
+
+// The number of `R_<n>` at `at` in `text`, a whole word, and where it ends; false for anything else.
+static bool _constant_name(core::string_view_t text, uint32_t at, uint32_t *number, uint32_t *end)
+{
+    if (text.length - at < 3 || text.data[at] != 'R' || text.data[at + 1] != '_' || (at > 0 && _identifier_byte(text.data[at - 1])))
+    {
+        return false;
+    }
+    uint64_t value = 0;
+    uint32_t past = at + 2;
+    while (past < text.length && text.data[past] >= '0' && text.data[past] <= '9' && value <= UINT32_MAX)
+    {
+        value = value * 10 + static_cast<uint64_t>(text.data[past] - '0');
+        past++;
+    }
+    *number = static_cast<uint32_t>(value);
+    *end = past;
+    return past > at + 2 && value <= UINT32_MAX && (past == text.length || !_identifier_byte(text.data[past]));
+}
+
+// The number of a line `R_<n> :: <call>`, Q11's constant, and its call; false for any other line.
+static bool _constant_line(core::string_view_t line, uint32_t *number, core::string_view_t *call)
+{
+    static const char DEFINES[] = " :: ";
+    uint32_t end = 0;
+    bool defined = _constant_name(line, 0, number, &end) && line.length - end > sizeof(DEFINES) - 1 && memcmp(line.data + end, DEFINES, sizeof(DEFINES) - 1) == 0;
+    *call = defined ? core::slice(line, end + static_cast<uint32_t>(sizeof(DEFINES) - 1), line.length) : core::string_view_t{};
+    return defined;
+}
+
+// Where the definition whose first line ends at `line_end` in `text` ends: past every line after it that starts
+// indented, since a call that spans lines (a match among its arguments) is copied from `main`'s body.
+static uint32_t _definition_end(core::string_view_t text, uint32_t line_end)
+{
+    while (line_end + 1 < text.length && (text.data[line_end + 1] == ' ' || text.data[line_end + 1] == '\t'))
+    {
+        line_end++;
+        while (line_end < text.length && text.data[line_end] != '\n')
+        {
+            line_end++;
+        }
+    }
+    return line_end;
+}
+
+// The constant whose line `range` starts on.
+static bool _constant_at(const source::registry_t *registry, source::range_t range, uint32_t *number)
+{
+    uint32_t file = 0;
+    core::string_view_t call = {};
+    return range.start._value != 0 && source::file_of(registry, range.start, &file) && _constant_line(source::line_text(registry, file, source::line_of(registry, range.start)), number, &call);
+}
+
+// The trap E1802's message names between its backquotes.
+static bool _named_trap(core::string_view_t message, ir::trap_t *trap)
+{
+    uint32_t open = 0;
+    uint32_t close = 0;
+    if (!core::find(message, core::text("`"), &open) || !core::find(core::slice(message, open + 1, message.length), core::text("`"), &close))
+    {
+        return false;
+    }
+    core::string_view_t name = core::slice(message, open + 1, open + 1 + close);
+    for (uint32_t kind = 1; kind < generator::TRAP_KINDS; kind++)
+    {
+        if (core::equal(name, ir::trap_name(static_cast<ir::trap_t>(kind))))
+        {
+            *trap = static_cast<ir::trap_t>(kind);
+            return true;
+        }
+    }
+    return false;
+}
+
+// Each error of a compile that failed, when every one is E1802 at a constant `R_n`: at its range, or at its stack's
+// outermost label on a constant's line (R8, a trap inside the call). False when any error is otherwise, or the
+// allocator refused.
+static bool _constants_trapped(const built_program_t *built, core::array_t<_constant_trap_t> *trapped)
+{
+    bool every = true;
+    for (uint32_t index = 0; index < diagnostics::count(&built->diagnostics) && every; index++)
+    {
+        diagnostics::diagnostic_t shown = diagnostics::diagnostic(&built->diagnostics, index);
+        if (shown.severity != diagnostics::severity_t::error)
+        {
+            continue;
+        }
+        _constant_trap_t constant = {.number = 0, .trap = ir::trap_t::none, .call = {}};
+        bool at = shown.code == diagnostics::code_t::e1802 && _named_trap(shown.message, &constant.trap);
+        bool found = at && _constant_at(&built->registry, shown.range, &constant.number);
+        for (uint32_t label = shown.labels.count; at && !found && label > 0; label--)
+        {
+            found = _constant_at(&built->registry, shown.labels.data[label - 1].range, &constant.number);
+        }
+        every = found && core::push(trapped, constant);
+    }
+    return every && trapped->count > 0;
+}
+
+// Appends one file to `program`, as program_of_text does.
+static bool _add_file(generator::program_t *program, core::string_view_t path, core::string_view_t text)
+{
+    generator::file_t file = {.path_first = program->bytes.count, .path_length = path.length, .text_first = program->bytes.count + path.length, .text_length = text.length};
+    bool kept = core::push(&program->files, file);
+    for (uint32_t at = 0; kept && at < path.length; at++)
+    {
+        kept = core::push(&program->bytes, path.data[at]);
+    }
+    for (uint32_t at = 0; kept && at < text.length; at++)
+    {
+        kept = core::push(&program->bytes, text.data[at]);
+    }
+    return kept;
+}
+
+// `program` with each trapping constant's definition taken out of main.pyco and each use of its name written
+// `(<call>)`, into `twin`, which the caller destroys: its other files, its pressure functions and its generics' pairs
+// as they are, and no folded twins, which the program's own judge runs. False when a constant's definition is not
+// found, with `detail` written, or the allocator refused, with nothing written.
+static bool _constants_as_calls(const generator::program_t *program, core::array_t<_constant_trap_t> *trapped, generator::program_t *twin, core::string_builder_t *detail)
+{
+    core::string_view_t main_text = generator::text(program, 0);
+    for (uint32_t start = 0; start < main_text.length;)
+    {
+        uint32_t end = start;
+        while (end < main_text.length && main_text.data[end] != '\n')
+        {
+            end++;
+        }
+        uint32_t number = 0;
+        core::string_view_t call = {};
+        if (_constant_line(core::slice(main_text, start, end), &number, &call))
+        {
+            end = _definition_end(main_text, end);
+            call = core::slice(main_text, static_cast<uint32_t>(call.data - main_text.data), end);
+            for (uint32_t index = 0; index < trapped->count; index++)
+            {
+                trapped->data[index].call = trapped->data[index].number == number ? call : trapped->data[index].call;
+            }
+        }
+        start = end + 1;
+    }
+    for (uint32_t index = 0; index < trapped->count; index++)
+    {
+        if (trapped->data[index].call.data == nullptr)
+        {
+            PYCO_SCRIPT_UNUSED(core::append(detail, core::text("Q11: a constant's E1802 at R_")) && core::append_unsigned(detail, trapped->data[index].number) && core::append(detail, core::text(", whose line `R_n :: <call>` main.pyco does not hold")));
+            return false;
+        }
+    }
+    core::array_t<char> written = {.allocator = program->allocator};
+    bool kept = true;
+    for (uint32_t at = 0; at < main_text.length && kept;)
+    {
+        uint32_t number = 0;
+        uint32_t end = 0;
+        core::string_view_t call = {};
+        const _constant_trap_t *named = nullptr;
+        bool line_start = at == 0 || main_text.data[at - 1] == '\n';
+        uint32_t line_end = at;
+        while (line_start && line_end < main_text.length && main_text.data[line_end] != '\n')
+        {
+            line_end++;
+        }
+        bool defines = line_start && _constant_line(core::slice(main_text, at, line_end), &number, &call);
+        bool names = !defines && _constant_name(main_text, at, &number, &end);
+        for (uint32_t index = 0; (defines || names) && index < trapped->count; index++)
+        {
+            named = trapped->data[index].number == number ? &trapped->data[index] : named;
+        }
+        if (defines && named != nullptr)
+        {
+            line_end = _definition_end(main_text, line_end);
+            at = line_end < main_text.length ? line_end + 1 : line_end;
+        }
+        else if (names && named != nullptr)
+        {
+            kept = core::push(&written, '(');
+            for (uint32_t index = 0; index < named->call.length && kept; index++)
+            {
+                kept = core::push(&written, named->call.data[index]);
+            }
+            kept = kept && core::push(&written, ')');
+            at = end;
+        }
+        else
+        {
+            kept = core::push(&written, main_text.data[at]);
+            at++;
+        }
+    }
+    kept = kept && generator::copy(program, twin);
+    if (kept)
+    {
+        twin->bytes.count = 0;
+        twin->files.count = 0;
+        twin->ranges.count = 0;
+        twin->twins.count = 0;
+        twin->twin_bytes.count = 0;
+        for (uint32_t file = 0; file < program->files.count && kept; file++)
+        {
+            kept = _add_file(twin, generator::path(program, file), file == 0 ? core::string_view_t{.data = written.data, .length = written.count} : generator::text(program, file));
+        }
+    }
+    core::destroy(&written);
+    return kept;
+}
+
+// Judges the program whose constants `trapped` met E1802, by its twin with them written as their calls, into `report`:
+// the twin's report, a constant run counted each, and `holds` when the twin's O0 run does not trap with the kind the
+// first constant's E1802 names.
+static void _judge_constants_trapped(const allocator_t *allocator, const generator::program_t *program, core::array_t<_constant_trap_t> *trapped, oracle_report_t *report, oracle_fault_t fault)
+{
+    generator::program_t twin = {};
+    if (!_constants_as_calls(program, trapped, &twin, &report->detail))
+    {
+        bool refused = report->detail.bytes.count == 0;
+        report->check = refused ? oracle_check_t::refused : oracle_check_t::holds;
+        PYCO_SCRIPT_UNUSED(refused && core::append(&report->detail, core::text("the oracle's twin of the trapping constants")));
+        return;
+    }
+    const _constant_trap_t *first = &trapped->data[0];
+    for (uint32_t index = 1; index < trapped->count; index++)
+    {
+        first = trapped->data[index].number < first->number ? &trapped->data[index] : first;
+    }
+    ir::trap_t named = first->trap;
+    if (fault == oracle_fault_t::constant_trap)
+    {
+        named = named == ir::trap_t::integer_overflow ? ir::trap_t::division_by_zero : ir::trap_t::integer_overflow;
+    }
+    oracle_report_t judged = {};
+    judge(allocator, &twin, &judged, fault == oracle_fault_t::constant_trap ? oracle_fault_t::none : fault);
+    generator::destroy(&twin);
+    destroy(report);
+    *report = judged;
+    report->constants_trapped += trapped->count;
+    if (report->check != oracle_check_t::none)
+    {
+        PYCO_SCRIPT_UNUSED(core::append(&report->detail, core::text(" (Q11: the program with its trapping constants written as their calls)")));
+    }
+    else if (report->trap != named)
+    {
+        core::string_builder_t difference = {.bytes = {.allocator = allocator}};
+        core::string_view_t ran = report->trap == ir::trap_t::none ? core::text("returned") : ir::trap_name(report->trap);
+        PYCO_SCRIPT_UNUSED(core::append(&difference, core::text("Q11: the constant R_")) && core::append_unsigned(&difference, first->number) && core::append(&difference, core::text(" traps with `")) && core::append(&difference, ir::trap_name(named)) &&
+                           core::append(&difference, core::text("` (E1802), and its call's run at O0 ")) && core::append(&difference, report->trap == ir::trap_t::none ? core::text("") : core::text("traps with ")) && core::append(&difference, ran));
+        _fail(report, oracle_check_t::holds, core::view(&difference));
+        core::destroy(&difference.bytes);
+    }
+}
+
 void judge(const allocator_t *allocator, const generator::program_t *program, oracle_report_t *report, oracle_fault_t fault)
 {
     *report = empty_report(allocator);
@@ -394,7 +663,11 @@ void judge(const allocator_t *allocator, const generator::program_t *program, or
     build_program(allocator, files.data, files.count, true, &built);
     interpreter::outcome_t built_run = {.allocator = allocator};
     interpreter::outcome_t optimized_run = {.allocator = allocator};
-    if (!built.compiled)
+    core::array_t<_constant_trap_t> trapped = {.allocator = allocator};
+    // Q11's constants that trap: judged below, by the program with them written as their calls, once this build is
+    // given back.
+    bool constants_trapped = !built.compiled && _constants_trapped(&built, &trapped);
+    if (!built.compiled && !constants_trapped)
     {
         // The first error, by its code, and every diagnostic rendered.
         for (uint32_t index = 0; index < diagnostics::count(&built.diagnostics); index++)
@@ -466,6 +739,11 @@ void judge(const allocator_t *allocator, const generator::program_t *program, or
     destroy(&built);
     core::destroy(&files);
     core::destroy(&texts);
+    if (constants_trapped)
+    {
+        _judge_constants_trapped(allocator, program, &trapped, report, fault);
+    }
+    core::destroy(&trapped);
     // R15: then each folded twin, beside the program.
     for (uint32_t twin = 0; twin < program->twins.count && report->check == oracle_check_t::none; twin++)
     {

@@ -940,9 +940,15 @@ namespace pyco_script
                     _module_used(checker, context, node);
                 }
                 return ERROR_OPERAND;
+            case symbol_kind_t::binding:
+                if (row.flags & SYMBOL_CONSTANT_BINDING)
+                {
+                    // A constant expression's arm's binding (R23): a typed constant, its value where its arm is taken.
+                    return !(row.flags & SYMBOL_ERRONEOUS) ? _operand_t{.type = row.type, .value = row.value} : ERROR_OPERAND;
+                }
+                [[fallthrough]];
             case symbol_kind_t::local:
             case symbol_kind_t::loop_variable:
-            case symbol_kind_t::binding:
             case symbol_kind_t::parameter:
                 if (context.requires_constant)
                 {
@@ -963,7 +969,8 @@ namespace pyco_script
                 return (row.flags & SYMBOL_ERRONEOUS) ? ERROR_OPERAND : _operand_t{.type = row.type, .value = {0}};
             case symbol_kind_t::local_constant:
                 return (row.flags & SYMBOL_ERRONEOUS) ? ERROR_OPERAND : _operand_t{.type = row.type, .value = row.value};
-            case symbol_kind_t::label: // in a namespace of its own, which no name reaches
+            case symbol_kind_t::label:  // in a namespace of its own, which no name reaches
+            case symbol_kind_t::length: // no name, so none reaches it
             case symbol_kind_t::module_declaration:
             case symbol_kind_t::unreadable_definition:
             case symbol_kind_t::unsupported_definition:
@@ -2731,9 +2738,11 @@ namespace pyco_script
                 diagnostics::label(checker->diagnostics, range, core::text("an inline function stands only as an argument of a function type"));
                 return ERROR_OPERAND;
             }
-            // In a body it stands in that body's function; in a module constant's expression, where no body is open, in
-            // the constant, whose made function holds it (04 R4, AQ480).
-            symbol_t holder = context.body != nullptr ? checker->current->function : checker->owner;
+            // In a body it stands in that body's function; in a constant's expression, a module's where no body is open
+            // or a body's own, in the constant, whose made function holds it (04 R4, AQ480, Q10).
+            symbol_kind_t owner_kind = _row(checker, checker->owner).kind;
+            bool held = context.body == nullptr || owner_kind == symbol_kind_t::local_constant || owner_kind == symbol_kind_t::length;
+            symbol_t holder = held ? checker->owner : checker->current->function;
             const symbol_row_t &enclosing = _row(checker, holder);
             symbol_t function = _add_symbol(checker, {.kind = symbol_kind_t::function, .name = enclosing.name, .module = context.module, .file = context.file, .node = node, .name_node = node, .type = TYPE_ERROR,
                                                        .flags = SYMBOL_INLINE, .target = holder});
@@ -3328,6 +3337,10 @@ namespace pyco_script
                 }
                 return {.type = type, .value = {0}};
             }
+            if (!_default_needed(checker, type))
+            {
+                return ERROR_OPERAND; // read quietly, in this node's cycle (AQ494)
+            }
             value_t value = _default_value(checker, type);
             if (value._value != 0)
             {
@@ -3438,8 +3451,10 @@ namespace pyco_script
                 }
                 core::at(&values, field._value - structure._value - 1) = folded;
             }
-            // Every field left out takes its default, which the constants' walk resolved; one in error is quiet, and
-            // one whose type has none is E0615, a note for each such field (R10, AQ428).
+            // Every field left out takes its default, resolved by need, as a constant's expression depends on it (06,
+            // AQ494): a body is checked inside the walk, which may not have reached it. One still being visited is in
+            // this node's cycle and quiet, its E0210 at the cycle's end; one in error is quiet; one whose type has
+            // none is E0615, a note for each such field (R10, AQ428). A field given needs no default.
             // A field whose type mentions a type parameter has no constant default in its generic's own code (03 R3),
             // only the default its instance's type has: it fails only where its parameter lacks `defaulted` (R7).
             core::array_t<symbol_t> lacking = {.allocator = checker->allocator};
@@ -3447,6 +3462,11 @@ namespace pyco_script
             for (uint32_t index = 0; index < fields && !checker->refused; index++)
             {
                 symbol_t field = {structure._value + 1 + index};
+                if (!core::at(&given, index) && !_field_needed(checker, field))
+                {
+                    failed = true;
+                    continue;
+                }
                 const symbol_row_t &row = _row(checker, field);
                 if (!core::at(&given, index))
                 {
@@ -4347,6 +4367,20 @@ namespace pyco_script
         // nothing else in its frame (K3, AQ427).
         _operand_t _expression(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
         {
+            if (checker->binding._value != 0 && context.side == checker->instance_table)
+            {
+                // In an instance's check, what its generic's own check folded is the generic's (006/04 R22), computed
+                // and charged there once: its value is taken, neither folded nor charged again, and the builder reads
+                // a folded node alone. A value whose type mentions a parameter is no generic's, so it is folded here.
+                const file_model_t &own = core::at(&checker->model->files, context.file);
+                value_t folded = core::at(&own.values, node);
+                type_t type = core::at(&own.types, node);
+                if (folded._value != 0 && !mentions_parameter(&checker->model->types, type))
+                {
+                    _record(context, node, type, folded);
+                    return {.type = type, .value = folded};
+                }
+            }
             _at_t at = checker->at; // where a need met inside stands (006/04 R15)
             checker->at = {.file = context.file, .node = node, .level = _node(context, node).level};
             _operand_t result = _EXPRESSION_FORMS.forms[static_cast<uint32_t>(_kind(context, node))](checker, context, node, expected);

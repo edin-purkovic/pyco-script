@@ -243,6 +243,11 @@ module level or in a function body, where it is visible like a local from its de
   literals and interpolated strings of constants; and calls of script functions, which run at compile time.
   [18](18-compile-time-evaluation.md#constant-expressions) gives the whole list. Anything else in it, such as a local
   or a parameter, is an error (E0209).
+  - *Pending user review (plans/006-abstraction 04 R23):* **a `match` is a constant expression too,** when its value and
+    its arms are, and so is `is`; and so is an enum case whose payloads are constant, `reach.pair(4, 9)`. Only the arm
+    the value takes is evaluated. A binding in an arm names a part of the value: a typed constant of the arm, visible in
+    it alone, and no local, so `match FOUND { .ok(value) => value, .failed(_) => 0 }` is constant; a local or a
+    parameter in an arm is still E0209.
 - **Typed and untyped.** A constant whose expression is a conversion, `LIMIT :: int64(5)`, or any expression with a
   type, is typed: it has that type everywhere. A constant whose expression is untyped, `LIMIT :: 5`, is an untyped
   constant: like a literal, it takes its type at each use, and its default type where nothing gives one

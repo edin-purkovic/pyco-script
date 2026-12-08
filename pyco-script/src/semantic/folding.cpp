@@ -51,8 +51,8 @@ namespace pyco_script
                 return true;
             }
             checker->fold_limited = true;
-            // An instance's folds are charged as its generic's are, so one may pass the limit its generic did not: at
-            // the call that asked for it then (AQ453).
+            // An instance's own folds, what its generic's check left unfolded (006/04 R22), are charged as its
+            // generic's are, so one may pass the limit its generic did not: at the call that asked for it then (AQ453).
             _limit_passed(checker, diagnostics::code_t::e9903, range, memory ? core::text("memory limit") : core::text("step limit"),
                           memory ? core::text("a constant's computation passes compile-time evaluation's memory limit") : core::text("a constant's computation passes compile-time evaluation's step limit"));
             return false;

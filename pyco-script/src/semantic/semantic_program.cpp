@@ -109,7 +109,7 @@ namespace pyco_script
         // node's place in it; a node outside an instance's is its file's, at its own place.
         static const file_model_t &_table(const model_t *model, uint32_t file, uint32_t node, uint32_t *place)
         {
-            const file_model_t &table = file < model->files.count ? core::at(&model->files, file) : core::at(&model->instance_tables, file - model->files.count);
+            const file_model_t &table = file < model->files.count ? core::at(&model->files, file) : instance_table(model, file - model->files.count);
             if (node >= table.first_node && node - table.first_node < table.symbols.count)
             {
                 *place = node - table.first_node;
@@ -117,6 +117,19 @@ namespace pyco_script
             }
             *place = node;
             return core::at(&model->files, table.file);
+        }
+
+        const file_model_t &instance_table(const model_t *model, uint32_t index)
+        {
+            if (model->instance_boxes == nullptr)
+            {
+                return core::at(&model->instance_tables, index);
+            }
+            // Lent to a run: a box is null only for an instance asked for and not yet checked, and a run reads only
+            // the instances its closure reached, each checked before it runs (`_closure_reached`).
+            const file_model_t *box = core::at(model->instance_boxes, index);
+            PYCO_SCRIPT_ASSERT(box != nullptr, "an instance a run reads is checked, its table made");
+            return *box;
         }
 
         symbol_t symbol_of(const model_t *model, uint32_t file, uint32_t node)
@@ -162,6 +175,11 @@ namespace pyco_script
             uint32_t place = 0;
             const converted_t *found = core::find(&_table(model, file, node, &place).conversions, node);
             return found ? *found : converted_t{.type = TYPE_NONE, .value = {0}, .interface = TYPE_NONE};
+        }
+
+        uint32_t run_expression(const syntax::tree_t *tree, const symbol_row_t &constant)
+        {
+            return constant.kind == symbol_kind_t::length ? constant.node : syntax::child(tree, constant.node, syntax::child_count(tree, constant.node) - 1);
         }
 
         const symbol_row_t &symbol(const model_t *model, symbol_t symbol)

@@ -638,14 +638,13 @@ namespace pyco_script
             core::array_t<uint32_t> pending = {.allocator = ir->allocator};
             core::array_t<bool> counted = {.allocator = ir->allocator};
             core::array_t<bytecode::layout_t> laid = {.allocator = ir->allocator};
-            kept = kept && core::resize(&counted, ir->structures.count);
-            for (uint32_t index = 0; index < first && kept; index++)
-            {
-                counted.data[index] = true; // standing, counted and laid out
-            }
+            // A mark for each structure from `first` alone, those before it standing, counted and laid out: a growth's
+            // marks are its own structures', never the program's (a fill of every standing one at every growth made n
+            // growths over n structures quadratic).
+            kept = kept && core::resize(&counted, ir->structures.count - first);
             for (uint32_t start = first; start < ir->structures.count && kept; start++)
             {
-                kept = counted.data[start] || core::push(&pending, start);
+                kept = counted.data[start - first] || core::push(&pending, start);
                 while (kept && pending.count > 0)
                 {
                     uint32_t current = pending.data[pending.count - 1];
@@ -666,7 +665,7 @@ namespace pyco_script
                     {
                         type_t type = ir->fields.data[row.first_field + field];
                         uint32_t held = is_structure(type) ? type._value - TYPE_COUNT : UINT32_MAX;
-                        waiting = held != UINT32_MAX && !counted.data[held] ? held : UINT32_MAX;
+                        waiting = held != UINT32_MAX && held >= first && !counted.data[held - first] ? held : UINT32_MAX;
                         ir->field_leaves.data[row.first_field + field] = leaves;
                         leaves += held == UINT32_MAX ? 1 : ir->structures.data[held].leaves;
                         strings = strings || (held != UINT32_MAX && ir->structures.data[held].strings);
@@ -742,7 +741,7 @@ namespace pyco_script
                     row.bytes = layout.size;
                     row.alignment = layout.alignment;
                     row.depth = layout.depth;
-                    counted.data[current] = true;
+                    counted.data[current - first] = true;
                     pending.count--;
                 }
             }
@@ -844,7 +843,7 @@ namespace pyco_script
             }
             else
             {
-                const semantic::file_model_t &table = core::at(&model->instance_tables, row.first_field - model->files.count);
+                const semantic::file_model_t &table = semantic::instance_table(model, row.first_field - model->files.count);
                 kept = core::append(&names, {.data = model->instance_names.data + table.name_first, .length = table.name_length});
             }
             function->own_name_length = names.bytes.count - function->own_name_first;
@@ -855,14 +854,19 @@ namespace pyco_script
         static bool _inline_name(const semantic::model_t *model, const semantic::program_t *program, program_t *ir, const source::registry_t *registry, semantic::symbol_t enclosing, source::range_t word, function_t *function)
         {
             uint32_t outer = 0;
-            bool held = semantic::symbol(model, enclosing).kind == semantic::symbol_kind_t::constant;
+            semantic::symbol_kind_t enclosing_kind = semantic::symbol(model, enclosing).kind;
+            // A body's own constant's, a field's default's, a case's value's and a length's too (Q10, 04-2).
+            bool held = enclosing_kind == semantic::symbol_kind_t::constant || enclosing_kind == semantic::symbol_kind_t::local_constant || enclosing_kind == semantic::symbol_kind_t::field ||
+                        enclosing_kind == semantic::symbol_kind_t::enum_case || enclosing_kind == semantic::symbol_kind_t::length;
             if (!held && !function_of(ir, enclosing, &outer))
             {
                 return true; // the checker gives every inline function the function it is written in
             }
             // An enclosing inline function's own name is in `names`, which the pushes below may move: it is read by
             // its index at each step. One a constant's expression holds is named by the constant (04 R4, AQ480).
-            const semantic::symbol_row_t &constant = semantic::symbol(model, enclosing);
+            // A length has no name of its own: the definition it is written in names it.
+            semantic::symbol_t named = enclosing_kind == semantic::symbol_kind_t::length ? semantic::symbol(model, enclosing).target : enclosing;
+            const semantic::symbol_row_t &constant = semantic::symbol(model, named);
             const function_t *enclosing_function = held ? nullptr : &ir->functions.data[outer];
             bool own = enclosing_function != nullptr && enclosing_function->own_name_length > 0;
             uint32_t first = own ? enclosing_function->own_name_first : 0;
@@ -977,7 +981,7 @@ namespace pyco_script
             const semantic::symbol_row_t &outer = semantic::symbol(model, _outermost(model, {symbol}));
             if ((outer.flags & semantic::SYMBOL_INSTANCE) != 0 && kept)
             {
-                const semantic::file_model_t &table = core::at(&model->instance_tables, outer.first_field - model->files.count);
+                const semantic::file_model_t &table = semantic::instance_table(model, outer.first_field - model->files.count);
                 core::string_builder_t note = {.bytes = ir->names};
                 function.limit_note_first = note.bytes.count;
                 kept = core::append(&note, core::text("in its instance `")) && core::append(&note, {.data = model->instance_names.data + table.name_first, .length = table.name_length}) && core::append(&note, core::text("`"));
@@ -1180,10 +1184,10 @@ namespace pyco_script
             const syntax::tree_t *tree = core::at(&program->files, row.file);
             function_t function = {.symbol = constant, .file = row.file, .name = syntax::range(tree, row.name_node), .callable = false, .no_source = false, .built = false};
             function.constant = constant;
-            // Its limits at the constant's expression, the definition's last child, noting that the program that passed
+            // Its limits at the constant's expression (`semantic::run_expression`), noting that the program that passed
             // them is the constant's compile-time program (R3 (b)'s ruling of 2026-12-01): a limit of the made
             // function's own, or of that program's whole.
-            function.limited_at = syntax::range(tree, syntax::child(tree, row.node, syntax::child_count(tree, row.node) - 1));
+            function.limited_at = syntax::range(tree, semantic::run_expression(tree, row));
             core::string_builder_t note = {.bytes = ir->names};
             function.limit_note_first = note.bytes.count;
             bool kept = core::append(&note, core::text("in the constant's compile-time program"));
@@ -4435,8 +4439,11 @@ namespace pyco_script
             }
             else
             {
-                // A struct with no default (006/02 R10): it holds an interface value in a field the literal gives
-                // (E0615 otherwise), so the place is zeroed and each field it leaves out written with its own default.
+                // A struct with no default: one that holds an interface value in a field the literal gives (006/02
+                // R10; E0615 otherwise), or one whose default a compile-time run's literal reaches before the walk
+                // makes it (AQ494), each field it leaves out resolved by need at its check. So the place is zeroed and
+                // each field it leaves out written with its own default: a scalar's stored, any other whole, a
+                // vector's and a struct's alike (AQ495: a scalar's was read as a struct value).
                 _emit_places(builder, opcode_t::zero, nullptr, 0, nullptr, 0, 0, range, &place, 1);
                 semantic::symbol_t structure_symbol = structure(builder->ir, type).symbol;
                 uint32_t fields = structure(builder->ir, type).field_count;
@@ -4448,9 +4455,14 @@ namespace pyco_script
                         given = semantic::field_index(builder->model, _symbol(builder, _child(builder, node, index))) == field;
                     }
                     semantic::value_t own = semantic::symbol(builder->model, {structure_symbol._value + 1 + field}).value;
-                    if (!given && own._value != 0)
+                    type_t written = field_type(builder->ir, type, field);
+                    if (!given && own._value != 0 && !is_scalar(written))
                     {
                         _value_into(builder, own, _field_of(builder, place, field), range);
+                    }
+                    else if (!given && own._value != 0)
+                    {
+                        _store(builder, _field_of(builder, place, field), _constant(builder, written, semantic::constant(builder->model, own).bits), range);
                     }
                 }
             }
@@ -12095,6 +12107,12 @@ namespace pyco_script
             {
                 return;
             }
+            // Its variables, as a body's walk declares them: a `match`'s bindings (R23).
+            _walk_expression(builder, expression, 1);
+            if (_stopped(builder))
+            {
+                return;
+            }
             uint32_t entry = _new_block(builder, 0, 0);
             _start(builder, entry);
             uint32_t base = builder->scratch.count;
@@ -12279,9 +12297,9 @@ namespace pyco_script
             }
             else if (function->constant._value != 0)
             {
-                // A constant's run's (plans/006-abstraction 04 R4): its expression, the definition's last child, its
+                // A constant's run's (plans/006-abstraction 04 R4): its expression (`semantic::run_expression`), its
                 // limit by that expression's bytes as a body's is by its own.
-                uint32_t expression = syntax::child(tree, row.node, syntax::child_count(tree, row.node) - 1);
+                uint32_t expression = semantic::run_expression(tree, row);
                 source::range_t extent = syntax::range(tree, expression);
                 builder.limit = FUNCTION_OPERANDS_BASE + static_cast<uint64_t>(FUNCTION_OPERANDS_PER_BYTE) * (extent.end._value - extent.start._value);
                 _build_constant(&builder, expression);

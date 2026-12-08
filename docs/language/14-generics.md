@@ -79,6 +79,15 @@ scripting language's `max[T]` compared two unconstrained values with `>`; in Pyc
   given to the `T` as above, and a `match` over a `T` needs its `_`; and a format specifier on a `T`, or on a value
   whose type mentions one, is an error (E1404), since a distinct value takes none
   ([10](10-strings.md#format-specifiers)).
+- *Pending user review (plans/006-abstraction 04 U5, R21, R22):* **a constant in a generic's body is the generic's.**
+  One that names a type parameter, in a type (a fixed array's length among them), a type argument or an operand's type,
+  is no constant expression there (E0209, its note naming the parameter), whether it would fold or run: its value would
+  differ by instance, so a variable holds it (`count := slots[T]()`). One that names none is computed once, at the
+  generic, a call in it run once ([18](18-compile-time-evaluation.md#calls-at-compile-time)), and every instance reads
+  that value. Whatever the generic's own code folds is the generic's in the same way: folded and counted against 18's
+  limits once, with no instance or with many, so a program's verdict never turns on how many instances it makes. What
+  only an instance folds, since it waits for a type argument, is that instance's, and a limit it passes is reported at
+  the call that asked for the instance.
 
 ## Type arguments
 

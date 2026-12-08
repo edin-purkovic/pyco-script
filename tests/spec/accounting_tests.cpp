@@ -399,7 +399,7 @@ void errors_are_accounted_for(test::context_t *context)
                                   "\n"
                                   "```pyco\nmain :: function() int {\n    return missing   # expect error E0202 at \"missing\"\n}\n```\n"
                                   "\n"
-                                  "```pyco\ntwice :: function(value int) int {\n    return value * 2\n}\n\npoint :: struct { x int = twice(1) }\n\nmain :: function() int {\n    return 0\n}\n```\n";
+                                  "```pyco\nmain :: function() int {\n    step := async[int]{}\n    return 0\n}\n```\n";
     spec::specification_t specification = {};
     PYCO_SCRIPT_REQUIRE(context, read_fixture(context, CHAPTER, &specification));
     PYCO_SCRIPT_REQUIRE(context, specification.problems.count == 0 && specification.examples.count == 3);
@@ -447,9 +447,9 @@ void errors_are_accounted_for(test::context_t *context)
     PYCO_SCRIPT_REQUIRE(context, semantic::intern_results(&compiled.model.types, {.data = parts, .count = 2}, &made));
     PYCO_SCRIPT_CHECK(context, !errors_accounted_for(&compiled.model));
     spec::destroy(&compiled);
-    // An error reported, and `unsupported` (a call in a field's default until 006/04-2 runs it; a module constant's
-    // call until 04-1 ran it, a function as a value until 006/01 made it one, and a map's literal until 07-1 typed
-    // it), each with the error type or an erroneous symbol in the model.
+    // An error reported, and `unsupported` (a task value, M7's; a field's default's call until 006/04-2 ran it,
+    // a module constant's until 04-1, a function as a value until 006/01 made it one, and a map's literal until 07-1
+    // typed it), each with the error type or an erroneous symbol in the model.
     for (uint32_t example = 1; example < 3; example++)
     {
         compiled = {.allocator = context->allocator};

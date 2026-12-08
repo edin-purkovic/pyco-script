@@ -1448,6 +1448,30 @@ static void _write_shared_runs(_written_t *written, uint32_t count)
     _end_part(written);
 }
 
+// `count` constants, each a call of one generic function at its own struct: each run adds its struct, the instance of
+// the generic at it, with its table of checked nodes, and its made function. A run reads the instances' tables in
+// place, so it costs nothing for the instances before it (a copy of every table at every run was quadratic).
+static void _write_instance_runs(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "measure :: function[T](value T) int {\n    return [value].length()\n}\n\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "s");
+        _put_number(written, index);
+        _put(written, " :: struct { x int }\n\nC");
+        _put_number(written, index);
+        _put(written, " :: measure(s");
+        _put_number(written, index);
+        _put(written, " { .x = ");
+        _put_number(written, index);
+        _put(written, " })\n\n");
+    }
+    _put(written, "main :: function() int {\n    return C0\n}\n");
+    _end_part(written);
+}
+
 // Compiled, its compile-time program holding each function once, `per` functions a constant (its own and its made
 // function, or its made function alone and the one shared), its block grown in place but for its layouts anew, which
 // are geometric: at most a few for each doubling.
@@ -1478,9 +1502,47 @@ static bool _shared_runs_grown(const compiled_program_t *compiled, uint32_t coun
     return _runs_grown(compiled, count, 1, 1);
 }
 
+static bool _instance_runs_grown(const compiled_program_t *compiled, uint32_t count)
+{
+    return _runs_grown(compiled, count, 2, 0);
+}
+
+// A chain of `count` bodies phase 13 opens at the walk's root, each calling the next, the last one's own constant
+// running the first (R20's condition): the constant's need follows every edge of the checked bodies it reaches, once
+// a body, to the last one on the stack, so the chain is one cycle, E0210 at its first member with a label on each
+// other definition.
+static void _write_root_chain(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    for (uint32_t index = 0; index + 1 < count; index++)
+    {
+        _put(written, "b");
+        _put_number(written, index);
+        _put(written, " :: function() int {\n    return b");
+        _put_number(written, index + 1);
+        _put(written, "()\n}\n\n");
+    }
+    _put(written, "b");
+    _put_number(written, count - 1);
+    _put(written, " :: function() int {\n    K :: b0()\n    return K\n}\n\nmain :: function() int {\n    return b0()\n}\n");
+    _end_part(written);
+}
+
+static bool _root_chain_cycle(const compiled_program_t *compiled, uint32_t count)
+{
+    bool right = _ends(compiled, semantic::status_t::failed, 1) && diagnostics::diagnostic(&compiled->diagnostics, 0).code == code_t::e0210 && diagnostics::diagnostic(&compiled->diagnostics, 0).labels.count == count;
+    if (!right)
+    {
+        printf("a chain of %u root bodies ends %u with %u diagnostics\n", count, static_cast<uint32_t>(compiled->model.status), diagnostics::count(&compiled->diagnostics));
+    }
+    return right;
+}
+
 void constant_runs_scale_linearly(test::context_t *context)
 {
-    // R3 (b), R19: 4,096 constants, each run over its own function and struct, then over one function shared: the
+    // R3 (b), R19: 4,096 constants, each run over its own function and struct, then over one function shared, then
+    // over an instance of one generic at its own struct, its table read in place (the lend's copy was quadratic): the
     // checker's part of a run (its closure from what is new, its reach of the new nodes and types), the IR's growth,
     // codegen's and the block's (written into its room, `verify_more`) each cost what a run adds, so the whole is
     // linear; the shared function is built once, every block's layout anew geometric.
@@ -1495,5 +1557,18 @@ void constant_runs_scale_linearly(test::context_t *context)
     if (test::grows_linearly(context, &shared_name, 1, _measure, &shared, shared.count))
     {
         PYCO_SCRIPT_CHECK(context, shared.right);
+    }
+    _measured_t instances = {.phase = _phase_t::check, .write = _write_instance_runs, .ends_right = _instance_runs_grown, .count = 4096, .right = false, .grown = true};
+    const char *instances_name = "constants' runs, each over an instance of its own";
+    if (test::grows_linearly(context, &instances_name, 1, _measure, &instances, instances.count))
+    {
+        PYCO_SCRIPT_CHECK(context, instances.right);
+    }
+    // R20: 4,096 root bodies in a chain, the last one's constant running the first, one cycle walked once a body.
+    _measured_t chain = {.phase = _phase_t::check, .write = _write_root_chain, .ends_right = _root_chain_cycle, .count = 4096, .right = false, .grown = false};
+    const char *chain_name = "a chain of root bodies, the last one's constant running the first";
+    if (test::grows_linearly(context, &chain_name, 1, _measure, &chain, chain.count))
+    {
+        PYCO_SCRIPT_CHECK(context, chain.right);
     }
 }

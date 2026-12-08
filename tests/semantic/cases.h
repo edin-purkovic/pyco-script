@@ -150,13 +150,13 @@ void quaternions_and_matrices_check_as_15_says(pyco_script::test::context_t *con
 // math_tests.cpp: 21's `math` module in the checker (plans/005-data 09 Q1, Q2, R11 to R14).
 void the_math_module_is_reached_by_its_imports(pyco_script::test::context_t *context);
 void the_math_functions_take_their_shapes(pyco_script::test::context_t *context);
-void math_values_and_constant_calls_end_unsupported(pyco_script::test::context_t *context);
+void math_calls_run_in_a_default(pyco_script::test::context_t *context);
 
 // strings_module_tests.cpp: 22's `strings` module in the checker (plans/005-data 10 R2, R3).
 void the_strings_module_is_reached_by_its_imports(pyco_script::test::context_t *context);
 void the_strings_functions_take_their_signatures(pyco_script::test::context_t *context);
 void the_strings_type_arguments_take_their_forms(pyco_script::test::context_t *context);
-void strings_values_end_unsupported(pyco_script::test::context_t *context);
+void strings_calls_run_in_a_default(pyco_script::test::context_t *context);
 // function_value_tests.cpp: 12's function values in the checker (plans/006-abstraction 01).
 void function_types_stand_only_as_parameters(pyco_script::test::context_t *context);
 void function_values_never_escape(pyco_script::test::context_t *context);
@@ -237,5 +237,19 @@ void a_growth_not_whole_spends_the_compile_time_program(pyco_script::test::conte
 void a_member_past_the_figure_in_a_growth_is_e9913(pyco_script::test::context_t *context);
 void a_constants_expression_meets_a_functions_limits(pyco_script::test::context_t *context);
 void runs_end_at_their_limits(pyco_script::test::context_t *context);
+void body_constants_run_at_their_place(pyco_script::test::context_t *context);
+void cycles_label_each_definition_once_in_program_order(pyco_script::test::context_t *context);
+void generic_constants_are_computed_once(pyco_script::test::context_t *context);
+void a_signature_in_its_cycle_is_read_quietly(pyco_script::test::context_t *context);
+void a_generic_types_defaults_and_cases_are_its_own(pyco_script::test::context_t *context);
+void fixed_array_lengths_run_their_calls(pyco_script::test::context_t *context);
+void an_instance_takes_its_generics_folds(pyco_script::test::context_t *context);
+void an_untyped_part_beside_a_parameter_is_each_instances(pyco_script::test::context_t *context);
+void a_trap_labels_its_stack(pyco_script::test::context_t *context);
+void each_place_ends_at_each_limit(pyco_script::test::context_t *context);
+void unwrapping_forms_run_to_their_values(pyco_script::test::context_t *context);
+void a_runs_literals_start_from_their_defaults(pyco_script::test::context_t *context);
+void constant_matches_bind_their_parts(pyco_script::test::context_t *context);
+void defaults_and_cases_run_their_calls(pyco_script::test::context_t *context);
 void instances_are_complete_where_they_are_read(pyco_script::test::context_t *context);
 void exported_constants_are_places(pyco_script::test::context_t *context);

@@ -233,6 +233,8 @@ namespace pyco_script
                 return core::text("local");
             case symbol_kind_t::local_constant:
                 return core::text("local_constant");
+            case symbol_kind_t::length:
+                return core::text("length");
             case symbol_kind_t::loop_variable:
                 return core::text("loop_variable");
             case symbol_kind_t::binding:

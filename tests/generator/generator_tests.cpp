@@ -276,6 +276,7 @@ struct _census_t
     uint64_t steps_most; // the most steps an O0 run that returned took
     uint64_t twin_types[ir::TYPE_COUNT];
     uint64_t twin_outcomes[TWIN_OUTCOMES];
+    uint64_t constants_trapped; // Q11's constants met E1802, each held to its call's run
 };
 
 static void _add(_census_t *census, const generator::program_t *program, const oracle_report_t *report, uint64_t milliseconds)
@@ -327,6 +328,7 @@ static void _add(_census_t *census, const generator::program_t *program, const o
     {
         census->twin_outcomes[index] += report->twin_outcomes[index];
     }
+    census->constants_trapped += report->constants_trapped;
     census->steps_most = report->trap == ir::trap_t::none && !report->pressure_limited && report->steps > census->steps_most ? report->steps : census->steps_most;
     census->slowest = milliseconds > census->slowest ? milliseconds : census->slowest;
 }
@@ -394,6 +396,7 @@ static void _print_census(const char *program_name, const _census_t *census)
         core::string_view_t name = generator::construct_name(static_cast<generator::construct_t>(index));
         printf("%s %.*s %llu", index > 0 ? "," : "", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(census->constructs[index]));
     }
+    printf("\n%s: the generator's census, Q11's constants that met E1802, each held to its call's run trapping alike: %llu", program_name, static_cast<unsigned long long>(census->constants_trapped));
     printf("\n%s: the generator's census, the values by type:", program_name);
     for (uint32_t index = 1; index < ir::TYPE_COUNT; index++)
     {
@@ -1900,7 +1903,7 @@ void the_oracle_reports_each_fault(test::context_t *context)
 {
     // Each of the oracle's checks against what it is there to find, so a check removed is a failing case: a run of the
     // ladder unlike the interpreter's, the optimized run unlike the built one, E9909 at a function no one marked, a
-    // diagnostic, and a construct beyond M3's subset.
+    // diagnostic, a construct beyond M3's subset, and Q11's constant whose trap is not its call's.
     generator::options_t options = generator::DEFAULT_OPTIONS;
     options.features = generator::FEATURE_ALL & ~(generator::FEATURE_TRAPS | generator::FEATURE_PRESSURE);
     generator::program_t returning = {};
@@ -1925,6 +1928,32 @@ void the_oracle_reports_each_fault(test::context_t *context)
     PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::text("pending :: async[int]\n\nmain :: function() int {\n    return 0\n}\n"), &beyond));
     PYCO_SCRIPT_CHECK(context, _judged(context, &beyond, oracle_fault_t::none, &code) == oracle_check_t::unsupported);
     generator::destroy(&beyond);
+    // Q11 (R11): a constant `R_n :: <call>` that traps where its call traps is E1802, and judged by the program with
+    // it written as its call, whose run traps the same; read as naming another trap (the fault), it is `holds`. The
+    // call on one line, and over three (a match among its arguments, input 235 of seed 20261027). A constant E1802
+    // that is no `R_n` is a diagnostic as any other.
+    static const char *const CALLS[2] = {"f_1(1)", "f_1((match (true) {\n        true => 1\n        _ => 2\n    }))"};
+    for (uint32_t which = 0; which < 2; which++)
+    {
+        char text[512];
+        snprintf(text, sizeof text, "f_1 :: function(x int) int {\n    return x + 2147483647\n}\n\nmain :: function() int {\n    assert(R_2 == %s)\n    return 0\n}\n\nR_2 :: %s\n", CALLS[which], CALLS[which]);
+        generator::program_t trapping = {};
+        PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::text(text), &trapping));
+        oracle_report_t constant_run = {};
+        judge(context->allocator, &trapping, &constant_run);
+        if (constant_run.check != oracle_check_t::none)
+        {
+            printf("Q11's trapping constant judged %s: %.*s\n", oracle_check_name(constant_run.check), static_cast<int>(constant_run.detail.bytes.count), constant_run.detail.bytes.data);
+        }
+        PYCO_SCRIPT_CHECK(context, constant_run.check == oracle_check_t::none && constant_run.trap == ir::trap_t::integer_overflow && constant_run.constants_trapped == 1);
+        destroy(&constant_run);
+        PYCO_SCRIPT_CHECK(context, _judged(context, &trapping, oracle_fault_t::constant_trap, &code) == oracle_check_t::holds);
+        generator::destroy(&trapping);
+    }
+    generator::program_t other = {};
+    PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::text("f_1 :: function(x int) int {\n    return x + 2147483647\n}\n\nmain :: function() int {\n    return C\n}\n\nC :: f_1(1)\n"), &other));
+    PYCO_SCRIPT_CHECK(context, _judged(context, &other, oracle_fault_t::none, &code) == oracle_check_t::diagnostic && code == static_cast<uint32_t>(diagnostics::code_t::e1802));
+    generator::destroy(&other);
     // X7 (plans/006-abstraction 03 R10): an instance named in the pairs, beside a twin that compiles alike, passes;
     // beside a twin written otherwise, `>=` for `>`, it is `generics`.
     static const char *const TWINS[2] = {"first > second", "first >= second"};

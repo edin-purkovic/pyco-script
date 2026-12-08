@@ -88,7 +88,9 @@ namespace pyco_script
         {
             uint32_t first = registry->_column_marks.count;
             uint32_t blocks = text.length / COLUMN_MARK_SPACING + 1;
-            if (!core::resize(&registry->_column_marks, first + blocks))
+            // Grown geometrically, the registry's one table over every file (a resize exactly to each file's end copied
+            // every earlier file's marks again, quadratic in the files where the allocator moves the block).
+            if (!core::reserve_grown(&registry->_column_marks, uint64_t{first} + blocks) || !core::resize(&registry->_column_marks, first + blocks))
             {
                 return false;
             }

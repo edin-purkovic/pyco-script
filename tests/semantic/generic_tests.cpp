@@ -550,10 +550,11 @@ void instances_are_bounded(test::context_t *context)
 }
 
 // A generic whose body folds `levels` doublings of a 1,024-byte constant, each fold charged to compile-time
-// evaluation's memory as written (18, R38), called at `instances` types, one or two.
-static void _folding(char *text, size_t size, uint32_t levels, uint32_t instances)
+// evaluation's memory as written (18, R38), called at `instances` types, none, one or two; `held`, lines of the body
+// before its `return`.
+static void _folding(char *text, size_t size, uint32_t levels, uint32_t instances, const char *held)
 {
-    uint32_t at = static_cast<uint32_t>(snprintf(text, size, "grow :: function[T](values []T) int {\n    A0 :: \""));
+    uint32_t at = static_cast<uint32_t>(snprintf(text, size, "grow :: function[T: numeric](values []T) int {\n    A0 :: \""));
     for (uint32_t index = 0; index < 1024; index++)
     {
         text[at++] = 'x';
@@ -563,11 +564,28 @@ static void _folding(char *text, size_t size, uint32_t levels, uint32_t instance
     {
         at += static_cast<uint32_t>(snprintf(text + at, size - at, "    A%u :: A%u + A%u\n", level, level - 1, level - 1));
     }
-    at += static_cast<uint32_t>(snprintf(text + at, size - at, "    return A%u.length() + values.length()\n}\n\nmain :: function() int {\n    return grow([1])", levels));
-    const char *const OTHERS[] = {" + grow([true])"};
-    for (uint32_t index = 1; index < instances; index++)
+    at += static_cast<uint32_t>(snprintf(text + at, size - at, "%s    return A%u.length() + values.length()\n}\n\nmain :: function() int {\n    return %s", held, levels, instances == 0 ? "0" : "grow([1])"));
+    if (instances == 2)
     {
-        at += static_cast<uint32_t>(snprintf(text + at, size - at, "%s", OTHERS[index - 1]));
+        at += static_cast<uint32_t>(snprintf(text + at, size - at, " + grow([1.5])"));
+    }
+    snprintf(text + at, size - at, "\n}\n");
+}
+
+// A generic's body that compares `A19 == A19`, 2^20 - 2 of compile-time evaluation's steps (a pair of elements each),
+// and `A{last} == A{last}` beside it: A1's 2 pairs fill the limit exactly, A2's 6 pass it. With no instance, one, or
+// two of different types.
+static void _comparing(char *text, size_t size, uint32_t last, uint32_t instances)
+{
+    uint32_t at = static_cast<uint32_t>(snprintf(text, size, "grow :: function[T: numeric](values []T) int {\n    A1 :: [1, 2]\n"));
+    for (uint32_t level = 2; level <= 19; level++)
+    {
+        at += static_cast<uint32_t>(snprintf(text + at, size - at, "    A%u :: [A%u, A%u]\n", level, level - 1, level - 1));
+    }
+    at += static_cast<uint32_t>(snprintf(text + at, size - at, "    held := A19 == A19\n    again := A%u == A%u\n    _ = held\n    _ = again\n    return values.length()\n}\n\nmain :: function() int {\n    return %s", last, last, instances == 0 ? "0" : "grow([1])"));
+    if (instances == 2)
+    {
+        at += static_cast<uint32_t>(snprintf(text + at, size - at, " + grow([1.5])"));
     }
     snprintf(text + at, size - at, "\n}\n");
 }
@@ -576,8 +594,12 @@ void a_limit_an_instance_passes_is_reported_at_its_call(test::context_t *context
 {
     // AQ453 (R4): a limit of the language that an instance's arguments alone pass is reported to the user at the call
     // that asked for the instance, its note naming the instance and what passed, never left in the instance's hidden
-    // reports: E9918 and E9915 at a written `?T` and `[N]T`, and E9903 where the instance's folds, charged as its
-    // generic's are, pass compile-time evaluation's memory. Each beside its control under the limit.
+    // reports: E9918 and E9915 at a written `?T` and `[N]T`, and E9903 where an instance's folds pass compile-time
+    // evaluation's memory. Each beside its control under the limit.
+    //
+    // R21: the generic's constants are its own, computed and charged once, so the number of instances does not move
+    // the verdict: the same with one and with two, and past the limit at the generic, once, with no instance named.
+    // What an instance alone folds is its own (R22): `an_instance_takes_its_generics_folds`.
     const char *WRAP = "wrap :: function[T](value T) ?T {\n    return value\n}\n\n";
     char deep_enough[1024];
     char too_deep[1024];
@@ -593,10 +615,11 @@ void a_limit_an_instance_passes_is_reported_at_its_call(test::context_t *context
     const char *small_enough = PYCO_SCRIPT_MANY("500");
     const char *too_large = PYCO_SCRIPT_MANY("600");
 #undef PYCO_SCRIPT_MANY
-    static char folds_once[8192];
-    static char folds_twice[8192];
-    _folding(folds_once, sizeof folds_once, 12, 1);
-    _folding(folds_twice, sizeof folds_twice, 12, 2);
+    static char folds[4][8192];
+    _folding(folds[0], sizeof folds[0], 13, 1, "");
+    _folding(folds[1], sizeof folds[1], 13, 2, "");
+    _folding(folds[2], sizeof folds[2], 14, 1, "");
+    _folding(folds[3], sizeof folds[3], 14, 2, "");
     char deep_listing[512];
     snprintf(deep_listing, sizeof deep_listing, "E9918 main.pyco:7 `wrap(held)`\n  note in its instance `wrap[%sint]`, `?%sint` nests more than 64 deep\n", marks, marks);
     const program_case_t PROGRAMS[] = {
@@ -604,8 +627,10 @@ void a_limit_an_instance_passes_is_reported_at_its_call(test::context_t *context
         _one("?T 66 deep", too_deep, deep_listing),
         _one("[500]T under 2^31 bytes", small_enough, ""),
         _one("[600]T at 2^31 bytes", too_large, "E9915 main.pyco:9 `many[big](0)`\n  note in its instance `many[big]`, `[600]big` reaches 2^31 bytes\n"),
-        _one("folds of the generic and one instance", folds_once, ""),
-        _one("folds of the generic and two instances", folds_twice, "E9903 main.pyco:19 `grow([true])`\n  note in its instance `grow[bool]`, a constant's computation passes compile-time evaluation's memory limit\n"),
+        _one("the generic's constants with one instance", folds[0], ""),
+        _one("the generic's constants with two instances, charged once", folds[1], ""),
+        _one("the generic's constants past the limit, with one instance", folds[2], "E9903 main.pyco:16 `A13 + A13`\n"),
+        _one("the generic's constants past the limit, with two instances, once", folds[3], "E9903 main.pyco:16 `A13 + A13`\n"),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }
@@ -623,4 +648,102 @@ void an_instance_never_reports(test::context_t *context)
     compile_planted(context->allocator, FILES, 1, "main", &planted);
     PYCO_SCRIPT_CHECK(context, planted.checked && planted.model.status == semantic::status_t::faulted && diagnostics::count(&planted.diagnostics) == 0);
     destroy_program(&planted);
+}
+
+
+
+// A node of a generic's own check that folded and its instance's table: the instance holds the generic's value, its
+// type alone, and none of the nodes beneath it, which no check of the instance's met (R22). Each instance's table, its
+// folded nodes counted and those beneath them that the generic recorded and the instance did not.
+static bool _folds_taken(const compiled_program_t *compiled, uint32_t *taken, uint32_t *beneath)
+{
+    const semantic::file_model_t &own = compiled->model.files.data[0];
+    *taken = 0;
+    *beneath = 0;
+    for (uint32_t index = 0; index < compiled->model.instance_tables.count; index++)
+    {
+        const semantic::file_model_t &table = compiled->model.instance_tables.data[index];
+        for (uint32_t place = 0; place < table.values.count; place++)
+        {
+            uint32_t node = table.first_node + place;
+            semantic::value_t generic = own.values.data[node];
+            semantic::value_t instance = table.values.data[place];
+            if (generic._value != 0 && instance._value != 0 && generic._value != instance._value)
+            {
+                return false; // folded again
+            }
+            *taken += generic._value != 0 && instance._value == generic._value ? 1 : 0;
+            *beneath += own.types.data[node]._value != 0 && table.types.data[place]._value == 0 ? 1 : 0;
+        }
+    }
+    return true;
+}
+
+void an_instance_takes_its_generics_folds(test::context_t *context)
+{
+    // R22: what a generic's own check folds is the generic's, computed and charged once, and its instance takes the
+    // value with neither a fold nor a charge, so a run-time value's fold at the memory limit's edge has the same
+    // verdict with no instance, one or two, and one past it is E9903 at the generic, once, with no instance named.
+    // What an instance alone can fold stays its own, charged to it with E9903 at its call: `A13 + "{T.MAXIMUM}"`, a
+    // fold over the generic's part, charged for the string the instance makes.
+    static char edge[3][8192];
+    static char past[3][8192];
+    static char own[2][8192];
+    for (uint32_t instances = 0; instances < 3; instances++)
+    {
+        _folding(edge[instances], sizeof edge[instances], 12, instances, "    held := A12 + A12\n    _ = held\n");
+        _folding(past[instances], sizeof past[instances], 13, instances, "    held := A13 + A13\n    _ = held\n");
+    }
+    _folding(own[0], sizeof own[0], 13, 0, "    held := A13 + \"{T.MAXIMUM}\"\n    _ = held\n");
+    _folding(own[1], sizeof own[1], 13, 1, "    held := A13 + \"{T.MAXIMUM}\"\n    _ = held\n");
+    for (uint32_t index = 0; index < 2; index++)
+    {
+        // `T: numeric + printable`, whose limit is a value an instance writes.
+        char *constraint = strstr(own[index], "numeric");
+        char rest[8192];
+        snprintf(rest, sizeof rest, "%s", constraint + strlen("numeric"));
+        snprintf(constraint, sizeof own[index] - static_cast<size_t>(constraint - own[index]), "numeric + printable%s", rest);
+    }
+    // The same for the steps a comparison counts (R22), summed over a compile as its memory is: the generic's, once.
+    static char steps_edge[3][2048];
+    static char steps_past[3][2048];
+    for (uint32_t instances = 0; instances < 3; instances++)
+    {
+        _comparing(steps_edge[instances], sizeof steps_edge[instances], 1, instances);
+        _comparing(steps_past[instances], sizeof steps_past[instances], 2, instances);
+    }
+    const char *UNUSED = "W0203 main.pyco:1 `grow`\n";
+    const program_case_t PROGRAMS[] = {
+        _one("a comparison's steps at the edge, no instance", steps_edge[0], UNUSED),
+        _one("a comparison's steps at the edge, one instance", steps_edge[1], ""),
+        _one("a comparison's steps at the edge, two instances", steps_edge[2], ""),
+        _one("a comparison's steps past the limit, no instance", steps_past[0], "E9903 main.pyco:22 `A2 == A2`\n"),
+        _one("a comparison's steps past the limit, one instance", steps_past[1], "E9903 main.pyco:22 `A2 == A2`\n"),
+        _one("a comparison's steps past the limit, two instances", steps_past[2], "E9903 main.pyco:22 `A2 == A2`\n"),
+        _one("a run-time fold at the edge, no instance", edge[0], UNUSED),
+        _one("a run-time fold at the edge, one instance", edge[1], ""),
+        _one("a run-time fold at the edge, two instances", edge[2], ""),
+        _one("a run-time fold past the limit, no instance", past[0], "E9903 main.pyco:16 `A13 + A13`\n"),
+        _one("a run-time fold past the limit, one instance", past[1], "E9903 main.pyco:16 `A13 + A13`\n"),
+        _one("a run-time fold past the limit, two instances", past[2], "E9903 main.pyco:16 `A13 + A13`\n"),
+        // Its parts read in the instance's own table, where `T.MAXIMUM` is its argument's (found here: the file's
+        // table was read, its `T` a parameter with no value).
+        _one("an instance's interpolation of its parameter's limit", "limit_text :: function[T: numeric + printable](_value T) string {\n    return \"{T.MAXIMUM}\"\n}\n\nmain :: function() int {\n    return limit_text(1).length() + limit_text(int8(1)).length()\n}\n", ""),
+        _one("a fold only an instance makes, no instance", own[0], UNUSED),
+        _one("a fold only an instance makes, past the limit at its call", own[1], "E9903 main.pyco:22 `grow([1])`\n  note in its instance `grow[int]`, a constant's computation passes compile-time evaluation's memory limit\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+    // Taken, not folded again: each instance's table holds the generic's values, and nothing beneath them.
+    const program_file_t files[] = {{"main.pyco", edge[2]}};
+    compiled_program_t compiled = {};
+    compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+    uint32_t taken = 0;
+    uint32_t beneath = 0;
+    bool held = compiled.checked && compiled.model.status == semantic::status_t::compiled && _folds_taken(&compiled, &taken, &beneath);
+    if (!held || taken == 0 || beneath == 0)
+    {
+        printf("two instances' tables: %s, %u nodes taken, %u beneath them unrecorded\n", held ? "each value the generic's" : "a value folded again", taken, beneath);
+        test::fail_at(context, __FILE__, __LINE__, "an instance takes its generic's folds");
+    }
+    destroy_program(&compiled);
 }

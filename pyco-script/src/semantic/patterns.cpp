@@ -884,13 +884,9 @@ namespace pyco_script
             return whole;
         }
 
-        // The arm a constant subject takes, by its point: the first whose cover holds it; UINT32_MAX for none.
-        static uint32_t _taken(_checker_t *checker, const _match_t *match)
+        // A constant subject's point, which an arm's cover holds when the arm takes it.
+        static uint64_t _subject_point(_checker_t *checker, const _match_t *match)
         {
-            if (match->subject.value._value == 0 || match->failed)
-            {
-                return UINT32_MAX;
-            }
             uint64_t bits = _constant(checker, match->subject.value).bits;
             uint64_t point = 0;
             switch (match->kind)
@@ -947,6 +943,17 @@ namespace pyco_script
             case _subject_kind_t::error:
                 break;
             }
+            return point;
+        }
+
+        // The arm a constant subject takes, by its point: the first whose cover holds it; UINT32_MAX for none.
+        static uint32_t _taken(_checker_t *checker, const _match_t *match)
+        {
+            if (match->subject.value._value == 0 || match->failed)
+            {
+                return UINT32_MAX;
+            }
+            uint64_t point = _subject_point(checker, match);
             for (uint32_t index = 0; index < match->covers.count; index++)
             {
                 const _cover_t &cover = core::at(&match->covers, index);
@@ -986,6 +993,10 @@ namespace pyco_script
             type_t type = TYPE_NONE;
             type_t optional = TYPE_NONE; // the first arm's type that is an optional, which the others take (005/04 R2)
             bool deferred = false;
+            // In a constant expression (R23), the pattern a constant case's subject matches, met as each arm's covers
+            // are made, so the bindings of the arm it takes name its parts; the point is fixed for a case's subject.
+            bool watching = context.requires_constant && match.subject.value._value != 0 && (match.kind == _subject_kind_t::enumeration || match.kind == _subject_kind_t::result);
+            uint64_t point = watching ? _subject_point(checker, &match) : 0;
             for (uint32_t index = 1; index < count && !checker->refused; index++)
             {
                 uint32_t arm = syntax::child(context.tree, node, index);
@@ -995,7 +1006,15 @@ namespace pyco_script
                     failed = true; // an arm the parser could not read, which it reported
                     continue;
                 }
+                uint32_t covers = match.covers.count;
                 _match_pattern(checker, context, &match, index, syntax::child(context.tree, arm, 0));
+                uint32_t taken = 0;
+                for (uint32_t cover = covers; watching && cover < match.covers.count; cover++)
+                {
+                    const _cover_t &held = core::at(&match.covers, cover);
+                    taken = taken == 0 && held.low <= point && point <= held.high ? held.pattern : taken;
+                }
+                watching = watching && taken == 0;
                 uint32_t result = syntax::child(context.tree, arm, 1);
                 if (_kind(context, result) != syntax::node_kind_t::expression_statement)
                 {
@@ -1010,9 +1029,9 @@ namespace pyco_script
                     core::at(&values, index) = {.type = TYPE_NONE, .value = {0}};
                     continue;
                 }
-                _open_arm(checker, context, arm);
+                uint32_t mark = _open_arm(checker, context, arm, taken != 0 && !match.failed ? match.subject.value : value_t{0}, taken);
                 _operand_t operand = _results_or_value(checker, context, expression, expected);
-                _close_arm(checker, context);
+                _close_arm(checker, context, mark);
                 if (_is_results(checker, operand.type))
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0708, _range(context, expression));

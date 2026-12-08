@@ -48,6 +48,19 @@ def wait_while_paused(scratch_directory, say, sleep=time.sleep, poll=10):
         say(f"goes on: the pause file is gone, after {waited} s")
     return waited
 
+# A claim made only while the pause file is not there: the pause waited out, then the claim, which may wait at the gate
+# for a long time, and the pause read again once it is granted. A claim granted while the pause file is there is given
+# back and the pause waited out again. (006-04-2: a long fuzz process passed the pause at 17:00, waited in the gate's
+# queue, and started at 17:36, 32 minutes into the pause written at 17:04.)
+def claim_unpaused(scratch_directory, say, claim, give_back, sleep=time.sleep, poll=10):
+    while True:
+        wait_while_paused(scratch_directory, say, sleep=sleep, poll=poll)
+        held = claim()
+        if not paused(scratch_directory):
+            return held
+        give_back(held)
+        say("the pause file came while it waited at the gate: its claim given back")
+
 def self_test():
     failures = []
     # A live group is ended.
@@ -83,6 +96,26 @@ def self_test():
         waited = wait_while_paused(directory, said.append, sleep=sleeping, poll=10)
         if waited != 20 or len(said) != 2 or not said[0].startswith("paused") or "after 20 s" not in said[1]:
             failures.append(f"a pause of two polls waits 20 s and says its start and end: {waited}, {said}")
+        # A pause written while the claim waits at the gate: the claim is given back, the pause waited out, and the
+        # second claim, made with no pause file, is the one returned.
+        made, given = [], []
+        def claiming():
+            made.append(len(made))
+            if len(made) == 1:
+                open(os.path.join(directory, "pause"), "w").close()
+            return made[-1]
+        def clearing(seconds):
+            os.remove(os.path.join(directory, "pause"))
+        said.clear()
+        held = claim_unpaused(directory, said.append, claiming, given.append, sleep=clearing, poll=10)
+        if held != 1 or given != [0] or len(made) != 2 or not any("given back" in line for line in said):
+            failures.append(f"a claim granted while paused is given back and made again after the pause: {held}, {given}, {made}, {said}")
+        # With no pause, the one claim is returned at once.
+        made.clear()
+        given.clear()
+        held = claim_unpaused(directory, said.append, lambda: made.append(7) or 7, given.append, sleep=lambda seconds: None)
+        if held != 7 or given or made != [7]:
+            failures.append(f"with no pause the one claim is returned: {held}, {given}, {made}")
     finally:
         for name in os.listdir(directory):
             os.remove(os.path.join(directory, name))

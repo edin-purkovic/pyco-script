@@ -21,6 +21,12 @@ field's default ([06](06-structs-and-methods.md#struct-definitions)), an enum ca
 - an interpolated string whose parts are all constant: formatting is Pyco Script's own, so it gives the same text at
   compile time as at run time ([10](10-strings.md#format-specifiers));
 - **calls** ([below](#calls-at-compile-time)).
+  - *Pending user review (plans/006-abstraction 04 R23):* **a `match` whose value and arms are constant,** and an `is`
+    whose value is ([07](07-enums-and-match.md)), and an enum case whose payloads are constant. Only the arm the value
+    takes is evaluated, as only a ternary's taken arm is: a trap or a limit in another arm is not the constant's, though
+    every arm is checked as written. A binding in an arm names a part of the value, a typed constant of the arm, visible
+    in it alone and no local; where the value is a call's, the binding is that call's part, known when the constant
+    runs, and an inline function in the arm takes a copy of it, as it would of a variable.
 
 Anything else in one, such as a local, a parameter or `this`, is an error (E0209). A constant's type follows 02's rules:
 a call's result, like a conversion's, is typed.
@@ -219,6 +225,11 @@ main :: function() ([]int, []int) {
 - **A trap is an error.** A compile-time call or slice that traps is an error (E1802) at the call or the slice. It
   names the trap, and a call's labels each call on the stack where it happened, so the author sees where in the
   function it went wrong.
+  - *Pending user review (plans/006-abstraction 04 R8):* **the labels run from the trap outward,** the first at the
+    operation that trapped and each other at the call toward it, one for each function on the stack. A function with
+    no source of its own, such as a library's, has no label; its caller's names it. Past 16 labels, the 8 innermost
+    and the 8 outermost are kept, and a note says how many calls between them are left out. A trap's message, such
+    as an `assert`'s, is a note.
 
 ```pyco
 NAME :: "héllo"
@@ -268,6 +279,9 @@ main :: function() string {
   - **Nesting: 256 levels,** what a literal can write ([grammar](grammar.md#nesting)): a constant's value nests no
     deeper, so a call that makes one deeper (a chain of structs, each holding the next in an array) passes it.
   - E9903 is reported at the expression that passes a limit, once a compile; nothing is made after it.
+  - *Pending user review (plans/006-abstraction 04 R21, R22):* **a generic's constants and folds count once,** at
+    the generic, however many instances the program makes ([14](14-generics.md#constraints)); what only an
+    instance folds counts for that instance, and a limit it passes is reported at the call that asked for it.
 
 ```pyco
 first_of :: function(values []int) int {

@@ -573,7 +573,7 @@ void interface_holders_run_alike(test::context_t *context)
     // presence alone (R20); a constant holding an absent `?shape`, translated with its zero slot (AQ429); a distinct
     // type of an interface made from one, converted back by its conversion and called by its own methods, `mutable`
     // too, and converted to another interface its own methods satisfy, held in a struct of it alone (AQ430, AQ432,
-    // R21).
+    // R21); and a literal of one leaving fields out (AQ495).
     static const char *const COUNTER = "counter :: interface {\n    bump :: mutable function(amount int),\n    value :: function() int,\n}\n\n"
                                        "tally :: struct { count int }\n\ntally.bump :: mutable function(amount int) {\n    this.count += amount\n}\n\n"
                                        "tally.value :: function() int {\n    return this.count\n}\n\n"
@@ -598,6 +598,11 @@ void interface_holders_run_alike(test::context_t *context)
         // The entry's struct results an interface value and a struct holding one, compared by their held types and
         // values, never their blocks' addresses (AQ434).
         "main :: function() (counter, holder) {\n    item := counter(tally{ .count = 4 })\n    return item, holder{ .item = tally{ .count = 6 }, .tag = 2 }\n}\n",
+        // A literal leaving fields out, each written with its own default: a scalar's, a string's and a struct's
+        // (AQ495).
+        "inner :: struct { a int = 6 }\n\nfull :: struct { item counter, n int = 3, m int, name string = \"ab\", deep inner }\n\n"
+        "main :: function() int {\n    held := full{ .item = tally{ .count = 2 } }\n"
+        "    return held.n * 10000 + held.m * 1000 + held.name.length() * 100 + held.deep.a * 10 + held.item.value()\n}\n",
     };
     char text[4096];
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(MAINS); index++)

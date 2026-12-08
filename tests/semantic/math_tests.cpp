@@ -76,30 +76,14 @@ void the_math_functions_take_their_shapes(test::context_t *context)
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }
 
-void math_values_and_constant_calls_end_unsupported(test::context_t *context)
+void math_calls_run_in_a_default(test::context_t *context)
 {
-    // A `math` call in a field's default (18, V15, 04-2's place) ends the compilation `unsupported`, a module
-    // constant's running since 006/04-1 (compile_time_tests.cpp); every function of 09's halves is built (09-4), and
-    // `math.sqrt` is a value since 006/01 (R18, its cases in function_value_tests.cpp).
-    struct case_t
-    {
-        const char *text;
-        const char *feature;
+    // A `math` call in a field's default runs at compile time (18, V15, plans/006-abstraction 04-2), as a module
+    // constant's has since 04-1 (compile_time_tests.cpp): the default's value is the call's, the same as the module
+    // constant's, which a constant length holds, `[1]int` only when they are equal. `math.sqrt` is a value since
+    // 006/01 (R18, its cases in function_value_tests.cpp).
+    static const program_case_t PROGRAMS[] = {
+        _one("a default's math call", "import math\n\npoint :: struct { root float = math.sqrt(2.0) }\n\nSAME :: [if point{}.root == math.sqrt(2.0) then 1 else 2]int{}\n\nmain :: function() int {\n    return SAME.length()\n}\n", ""),
     };
-    const case_t CASES[] = {
-        {"import math\n\npoint :: struct { root float = math.sqrt(2.0) }\n\nmain :: function() float {\n    return point{}.root\n}\n", "compile_time_calls"},
-    };
-    for (const case_t &one : CASES)
-    {
-        const program_file_t files[] = {{"main.pyco", one.text}};
-        compiled_program_t compiled = {};
-        compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
-        bool right = compiled.model.status == semantic::status_t::unsupported && same_text(semantic::feature_name(compiled.model.feature), one.feature);
-        if (!right)
-        {
-            printf("    `%s` ends %s, not unsupported %s\n", one.text, compiled.model.status == semantic::status_t::unsupported ? semantic::feature_name(compiled.model.feature).data : "otherwise", one.feature);
-        }
-        PYCO_SCRIPT_CHECK(context, right);
-        destroy_program(&compiled);
-    }
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }

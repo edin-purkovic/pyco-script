@@ -379,7 +379,6 @@ void unsupported_modules_end_the_compilation(test::context_t *context)
     };
     const case_t CASES[] = {
         {{{"main.pyco", "import test\n\nX :: test.value\n"}}, 1, "host_modules"},
-        {{{"main.pyco", "import strings\n\npoint :: struct { x int = strings.parse_int[int](\"1\") ?? 0 }\n"}}, 1, "compile_time_calls"},
         {{{"main.pyco", "import test\n\npoint :: struct { x int }\n"}}, 1, "host_modules"},
         {{{"main.pyco", "import shapes\n\npending :: async[int]\n"}, {"shapes.pyco", "import math\n"}}, 2, "coroutines"},
     };
@@ -1164,6 +1163,33 @@ void nested_checks_share_the_nesting_limit(test::context_t *context)
     printf("pyco-script-semantic-tests: a run at a need 100 levels down, its function's body 120 levels deep: %zu bytes, %.1f%% of %zu; a run's value 255 levels deep read through every walk: %zu bytes, "
            "%.1f%%\n",
            ran, 100.0 * static_cast<double>(ran) / _STACK_BOUND, _STACK_BOUND, valued, 100.0 * static_cast<double>(valued) / _STACK_BOUND);
+    // K3 with a body's own constant (R20): its run starts at its place's level, 100 levels down a body phase 13
+    // opened, and its function's body is 120 deep, so the two share the limit.
+    written = static_cast<uint32_t>(snprintf(text, sizeof(text), "f0 :: function() int {\n"));
+    for (uint32_t level = 0; level < 100; level++)
+    {
+        written += static_cast<uint32_t>(snprintf(text + written, sizeof(text) - written, "if true {\n"));
+    }
+    written += static_cast<uint32_t>(snprintf(text + written, sizeof(text) - written, "K :: deep()\n_k := K\n"));
+    for (uint32_t level = 0; level < 100; level++)
+    {
+        written += static_cast<uint32_t>(snprintf(text + written, sizeof(text) - written, "}\n"));
+    }
+    written += static_cast<uint32_t>(snprintf(text + written, sizeof(text) - written, "return 0\n}\ndeep :: function() int {\n"));
+    for (uint32_t level = 0; level < 120; level++)
+    {
+        written += static_cast<uint32_t>(snprintf(text + written, sizeof(text) - written, "if true {\n"));
+    }
+    written += static_cast<uint32_t>(snprintf(text + written, sizeof(text) - written, "return 2\n"));
+    for (uint32_t level = 0; level < 120; level++)
+    {
+        written += static_cast<uint32_t>(snprintf(text + written, sizeof(text) - written, "}\n"));
+    }
+    snprintf(text + written, sizeof(text) - written, "return 0\n}\nmain :: function() int {\n    return f0()\n}\n");
+    size_t owned = _stack_used(context, text);
+    PYCO_SCRIPT_CHECK(context, owned > 0 && owned <= _STACK_MOST && !_reports_code(context, text, "E99"));
+    printf("pyco-script-semantic-tests: a body's own constant 100 levels down, its function's body 120 levels deep: %zu bytes, %.1f%% of %zu\n", owned, 100.0 * static_cast<double>(owned) / _STACK_BOUND,
+           _STACK_BOUND);
     // Twelve shallow links fit 256 levels at 16 a link's frames; forty do not.
     _write_need_chain(text, sizeof(text), 12, 0);
     PYCO_SCRIPT_CHECK(context, !_reports_code(context, text, "E9925"));

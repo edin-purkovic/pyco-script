@@ -543,8 +543,10 @@ namespace pyco_script
                     PYCO_SCRIPT_ASSERT(error == core::specifier_error_t::none, "a folded interpolation's specifier is checked");
                     PYCO_SCRIPT_UNUSED(error); // checked by the assert only
                 }
-                type_t type = type_of(checker->model, context.file, expression);
-                value_t value = value_of(checker->model, context.file, expression);
+                // The part as the table being checked records it: an instance's own, where its `T` is its argument,
+                // never the generic's, where a `T`'s part holds no value.
+                type_t type = core::at(&context.side->types, _place(context, expression));
+                value_t value = core::at(&context.side->values, _place(context, expression));
                 result = append_text_form(&text, checker->model, checker->program, checker->interner, type, value, formatted ? &specifier : nullptr, left);
             }
             _operand_t folded = ERROR_OPERAND;

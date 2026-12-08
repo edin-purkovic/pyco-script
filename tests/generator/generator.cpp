@@ -175,7 +175,7 @@ namespace pyco_script
                                                        "member calls through ?.", "held scalars", "interface captures", "two held types of one lowered type",
                                                        "generics over ordered", "generics over numeric", "generics over integer", "generics over comparable",
                                                        "generics over hashable", "generics over defaulted", "generics over printable", "generics over an interface",
-                                                       "generic structs"};
+                                                       "generic structs", "constants run"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -3639,8 +3639,10 @@ namespace pyco_script
                               "    total = total ^ bit_cast[int](mm.c0.x) ^ bit_cast[int](mt.c3.x) ^ bit_cast[int](m3.c1.y) ^ bit_cast[int](mp.w)\n");
             }
             // Each construction read through a selector before it is held (AQ294): a conversion, a built-in's result,
-            // a swizzle of one, a conversion to the integer vector of `e` (within 0..1, so it never traps) and the
-            // distinct type's.
+            // a swizzle of one, a conversion to the integer vector of `e` and the distinct type's. `e` is within 0..1
+            // unless `c` holds a NaN, which the drawn magnitudes can make (`b * s` an infinity, then `-inf + inf`), and
+            // `clamp` keeps: the conversion then traps with conversion_out_of_range, unplanted, alike in every engine,
+            // as the oracle allows (seed 20261027, input 235).
             _write(state, "    read := bit_cast[int](");
             _write_vector_type(state, false, n);
             _write(state, "(c).x) ^ bit_cast[int](min(a, b).y) ^ bit_cast[int](clamp(c, 0.0, 1.0).yx.x) ^ ");
@@ -8955,6 +8957,97 @@ namespace pyco_script
             }
         }
 
+        // ---- constants run at compile time (plans/006-abstraction 04 Q11) -------------------------------------------
+
+        // Whether `==` holds two values of `type` equal exactly when their bits are: a scalar but a float, or one of
+        // the root's structs whose every field is so. A float is compared by its bits instead; a struct with a float
+        // field, which may hold a NaN, unequal to itself, is not drawn.
+        static bool _compares_exactly(const _state_t *state, type_t type)
+        {
+            if (_is_structure(type))
+            {
+                const _structure_t &structure = _structure_of(state, type);
+                for (uint32_t field = 0; field < structure.field_count; field++)
+                {
+                    if (!_compares_exactly(state, structure.fields[field]))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            return type._value < ir::TYPE_COUNT && !ir::same(type, ir::TYPE_FLOAT32) && !ir::same(type, ir::TYPE_FLOAT64);
+        }
+
+        static bool _is_float(type_t type)
+        {
+            return ir::same(type, ir::TYPE_FLOAT32) || ir::same(type, ir::TYPE_FLOAT64);
+        }
+
+        // Whether a call of `function` may be run as a constant beside its run-time twin: callable from `main` in an
+        // expression (one result, no `&mutable` parameter, not the recursive one), not a method (its receiver a
+        // value of the root's), not the pressure function (whose E9909 is its own), its result exact or a float.
+        static bool _runs_as_constant(const _state_t *state, const _function_t &function)
+        {
+            type_t result = function.results[0];
+            bool kind = !function.method && (state->pressure_number == 0 || function.number != state->pressure_number);
+            return kind && _callable_in_expression(state, function, result) && (_compares_exactly(state, result) || _is_float(result));
+        }
+
+        // Q11: a call drawn once and written twice, as a constant `R_n :: <call>`, which the compile runs, and in
+        // `main`, which the run computes, held the same by an assertion the oracle holds (`holds`): a float by its bits
+        // (`bit_cast`, a NaN's canonical), so the two are one value bit for bit, at O0 and optimized alike. Written in
+        // `main` before any local, so the call's arguments read constants and calls alone; each constant's line is
+        // kept in `held`, written after `main`. Only where no trap is planted, whose kinds the census counts. A call
+        // may still trap unplanted, as a run may (a value at its type's edge stepped past it, a NaN converted): the
+        // constant is then E1802, and the oracle holds it to its call's run, which must trap with the same kind
+        // (`_judge_constants_trapped`, oracle.cpp).
+        static void _run_constants(_state_t *state, core::string_builder_t *held)
+        {
+            if (!_has(state, FEATURE_CALLS) || _has(state, FEATURE_TRAPS))
+            {
+                return;
+            }
+            uint32_t count = 0;
+            for (uint32_t index = 0; index < state->functions.count; index++)
+            {
+                count += _runs_as_constant(state, state->functions.data[index]) ? 1 : 0;
+            }
+            for (uint32_t time = 0; time < 2 && count > 0 && state->kept && !_spent(state); time++)
+            {
+                uint32_t chosen = _below(state, count);
+                uint32_t found = 0;
+                for (uint32_t index = 0; index < state->functions.count; index++)
+                {
+                    if (_runs_as_constant(state, state->functions.data[index]) && chosen-- == 0)
+                    {
+                        found = index;
+                        break;
+                    }
+                }
+                const _function_t function = state->functions.data[found];
+                type_t result = function.results[0];
+                const char *bits = ir::same(result, ir::TYPE_FLOAT32) ? "bit_cast[uint32](" : ir::same(result, ir::TYPE_FLOAT64) ? "bit_cast[uint64](" : "";
+                uint32_t number = _name(state);
+                _write_indent(state);
+                uint32_t first = _here(state);
+                _write(state, "assert(");
+                _write(state, bits);
+                _write_name(state, "R_", number);
+                _write(state, bits[0] != 0 ? ") == " : " == ");
+                _write(state, bits);
+                uint32_t call = _here(state);
+                _write_callee(state, function);
+                _arguments(state, function, 1 + _below(state, 2));
+                uint32_t end = _here(state);
+                _write(state, bits[0] != 0 ? "))\n" : ")\n");
+                _record(state, first, range_kind_t::statement, {});
+                state->kept = state->kept && core::append(held, core::text("R_")) && core::append_unsigned(held, number) && core::append(held, core::text(" :: ")) &&
+                              core::append(held, core::string_view_t{.data = state->out.bytes.data + call, .length = end - call}) && core::append_byte(held, '\n');
+                _count(state, construct_t::constant_run);
+            }
+        }
+
         static void _write_root(_state_t *state, uint32_t modules, uint32_t file_index)
         {
             state->module = 0;
@@ -9060,6 +9153,9 @@ namespace pyco_script
                 _write(state, "_ = strings.to_upper(\"a\")\n");
                 _record(state, first, range_kind_t::statement, {});
             }
+            // Calls run as constants (04 Q11), before any local.
+            core::string_builder_t held = {.bytes = {.allocator = state->out.bytes.allocator}};
+            _run_constants(state, &held);
             // The recursive function, by its guarded call, and the pressure function, whose values are all read.
             for (uint32_t index = 0; index < state->functions.count && state->kept; index++)
             {
@@ -9140,6 +9236,13 @@ namespace pyco_script
             _record(state, statement, range_kind_t::statement, {});
             state->indent = 0;
             _write(state, "}\n");
+            // Each constant run, after `main` (04 Q11).
+            if (held.bytes.count > 0)
+            {
+                _write(state, "\n");
+                state->kept = state->kept && core::append(&state->out, core::view(&held));
+            }
+            core::destroy(&held.bytes);
             _finish_file(state, "main.pyco");
         }
 

@@ -301,6 +301,55 @@ namespace pyco_script
             return end;
         }
 
+        // The label of the frame at `frame` of a trap's stack, which has a source (R8): at the operation that trapped
+        // for the innermost, else at the call it made toward the next, naming the function with no source that call
+        // reached when the next frame is one.
+        static semantic::run_label_t _frame_label(const vm::context_t *machine, const bytecode::program_t *block, uint32_t frame)
+        {
+            bool innermost = frame + 1 == machine->frame_count;
+            semantic::run_label_t label = {.range = {}, .function = bytecode::function(block, machine->frames[frame].function).name, .through = {}, .trapped = innermost};
+            if (innermost)
+            {
+                label.range = machine->trap_range;
+                return label;
+            }
+            PYCO_SCRIPT_UNUSED(bytecode::debug_range(block, machine->frames[frame].function, vm::call_offset(machine, frame + 1), &label.range));
+            bytecode::function_t next = bytecode::function(block, machine->frames[frame + 1].function);
+            label.through = next.no_source ? next.name : core::string_view_t{};
+            return label;
+        }
+
+        // A trap's labels (R8, said exactly), the routine every error a run's stack stands under takes (E1802's, and
+        // E1801's once a host call, `emit` or a coroutine can be met, X11): one a frame with a source past the
+        // expression's own, from the innermost out; past sixteen, the eight innermost and the eight outermost, and
+        // the count left out. Its message, a trap's own, kept with them.
+        static void _trap_labels(const vm::context_t *machine, const bytecode::program_t *block, semantic::run_report_t *report)
+        {
+            report->label_count = 0;
+            report->labels_left_out = 0;
+            uint32_t sourced = 0;
+            for (uint32_t frame = 1; frame < machine->frame_count; frame++)
+            {
+                sourced += bytecode::function(block, machine->frames[frame].function).no_source ? 0 : 1;
+            }
+            constexpr uint32_t HALF = semantic::RUN_LABELS_MOST / 2;
+            uint32_t at = 0; // the place among the labelled frames, innermost 0
+            for (uint32_t frame = machine->frame_count; frame-- > 1;)
+            {
+                if (bytecode::function(block, machine->frames[frame].function).no_source)
+                {
+                    continue;
+                }
+                if (sourced <= semantic::RUN_LABELS_MOST || at < HALF || at >= sourced - HALF)
+                {
+                    report->labels[report->label_count++] = _frame_label(machine, block, frame);
+                }
+                at++;
+            }
+            report->labels_left_out = sourced - report->label_count;
+            report->message = machine->has_message ? core::string_view_t{.data = machine->message, .length = machine->message_length} : core::string_view_t{};
+        }
+
         // The run of a generated program's made function in the state's context, its end, and its value or report.
         static semantic::run_end_t _execute(state_t *state, const bytecode::verified_program_t *verified, uint32_t index, uint64_t memory, semantic::run_values_t *values, semantic::run_report_t *report)
         {
@@ -381,6 +430,7 @@ namespace pyco_script
                 else
                 {
                     end = semantic::run_end_t::trapped;
+                    _trap_labels(&state->machine, bytecode::program(verified), report); // read before `shrink` drops the frames
                 }
             }
             else

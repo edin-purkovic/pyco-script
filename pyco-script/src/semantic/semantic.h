@@ -352,6 +352,11 @@ namespace pyco_script
             // An interface's member (13): `type` its signature without a receiver, `SYMBOL_MUTABLE` where it is
             // `mutable`; `target` its interface.
             member,
+            // A fixed array's length that holds a call (18, plans/006-abstraction 04-2): a value node of the
+            // constants' walk, one a (file, node), made where a type first reads it. `node` and `name_node` are its
+            // expression, `type` its integer type, `value` its run's or fold's, `target` the definition it is written
+            // in; it has no name.
+            length,
         };
 
         // The universe's functions (02 "The universe scope"), those M3 supports.
@@ -440,6 +445,10 @@ namespace pyco_script
         // A symbol made while an instance is checked, its parameter or local: no warning comes of it (03 R3), since
         // its generic's own gave them once.
         constexpr uint32_t SYMBOL_IN_INSTANCE = 1u << 9;
+        // A binding of a `match` in a constant expression (plans/006-abstraction 04 R23): a typed constant of its arm,
+        // no local, its `value` the part of the match's value it names where that is constant and its arm the one
+        // taken, else none.
+        constexpr uint32_t SYMBOL_CONSTANT_BINDING = 1u << 10;
         // R12's two limits: how deep one instance may ask for another (E9923), and the source bytes a program's
         // instances are charged together, past a floor, for each byte of its source (E9924).
         constexpr uint32_t INSTANCE_DEPTH_MAXIMUM = 64;
@@ -770,8 +779,12 @@ namespace pyco_script
             // its row name.
             core::array_t<type_t> constraint_interfaces;
             // Each instance's checked nodes (03 R3), named by `files.count` and on: an accessor's `file` past the files
-            // is an instance's table.
+            // is an instance's table. Filled at the check's end; `instance_table` reads them.
             core::array_t<file_model_t> instance_tables;
+            // While a constant's run reads the model (006/04 R18), the checker's own tables, each boxed where it never
+            // moves, read through `instance_table` in place: lent once a run, never copied (a copy of every table at
+            // every run made n runs over n instances quadratic). Null otherwise.
+            const core::array_t<file_model_t *> *instance_boxes;
             core::array_t<char> instance_names; // each instance's name, a run for each (AQ453)
             core::array_t<uint8_t> string_bytes; // the string constants' bytes, a run for each (005/05 R1)
             core::array_t<file_model_t> files;   // the program's files, in its order
@@ -867,12 +880,33 @@ namespace pyco_script
 
         // What a run tells besides its value: a trap's code and its place (R8), or the limit it passed; and the
         // compile's memory once its value is held, the run's own storage given back.
+        // A label of a trap's stack (R8, said exactly): one a function's frame that has a source, from the innermost
+        // out, the innermost at the operation that trapped and every other at the call it made toward the trap; the
+        // expression's own frame has none. A frame with no source has none of its own: the call through the value
+        // that reached it is its caller's label, which names it (`through`).
+        struct run_label_t
+        {
+            source::range_t range;
+            core::string_view_t function; // its frame's function, by its name in bytecode
+            core::string_view_t through;  // the function with no source its call reached, or empty
+            bool trapped;                 // at the operation that trapped, not at a call
+        };
+
+        // The labels a trap's report holds (R8): up to sixteen, each; past that, the eight innermost and the eight
+        // outermost, in the same order, and the count left out.
+        constexpr uint32_t RUN_LABELS_MOST = 16;
+
         struct run_report_t
         {
             uint32_t trap;         // a trap's `trap_t`, as the run's VM gives it
             run_limit_t limit;     // when it ended `limited`
             source::range_t at;    // a trap's place
             uint64_t memory;       // when it ran
+            run_label_t labels[RUN_LABELS_MOST]; // a trap's, innermost first
+            uint32_t label_count;
+            uint32_t labels_left_out;    // between the eighth and the ninth
+            core::string_view_t message; // a trap's own (`assert`'s, `must`'s), empty when it has none; the runner's
+                                         // until its next run, as the labels' names are
         };
 
         // The run, which the check asks for each constant owed one (R18): a module above every compiler module
@@ -919,10 +953,16 @@ namespace pyco_script
         // A converted node's value before its conversion to an interface (02 R19): its type, TYPE_NONE for a node that
         // is not converted, and its constant value or 0.
         converted_t converted_of(const model_t *model, uint32_t file, uint32_t node);
+        // The expression a compile-time run of `constant` computes (18, plans/006-abstraction 04 R4): a length's own
+        // node; a constant's, a field's default's and a case's value, its definition's last child.
+        uint32_t run_expression(const syntax::tree_t *tree, const symbol_row_t &constant);
         // A built-in type's method's name as 09 and 10 write it, `push`, `length`, by its resolution
         // (plans/006-abstraction 02 R16); "" for a resolution no method has.
         core::string_view_t built_in_method_name(resolution_t resolution);
         const symbol_row_t &symbol(const model_t *model, symbol_t symbol);
+        // An instance's table by its index (03 R3), its accessor's `file` less `files.count`: the checker's box while
+        // a run reads it, the model's own after the check. An index whose instance holds no table reads an empty one.
+        const file_model_t &instance_table(const model_t *model, uint32_t index);
         const constant_t &constant(const model_t *model, value_t value);
         // A string constant's bytes (005/05 R1): its bits are the run's first byte in the model's `string_bytes`, in
         // their high 32 bits, and its length, in their low 32.

@@ -694,11 +694,6 @@ static const _unsupported_t UNSUPPORTED[] = {
     {"point :: struct { x int }\n\npoint.wait :: async function() {\n}", "coroutines", "point.wait :: async function() {\n}"},
     {"wait :: async function() {\n}", "coroutines", "wait :: async function() {\n}"},
     {"@inline\narea :: function() {\n}", "annotations", "@inline"},
-    // A call where 04-1 runs none: a field's default (04-2's place). A module constant's call runs, at the walk's early
-    // times too (compile_time_tests.cpp).
-    {"point :: struct { x int = helper() }\nhelper :: function() int {\n    return 1\n}", "compile_time_calls", "helper()"},
-    // A generic's call with its type arguments written is a call (14, 18).
-    {"empty :: function[T]() ?T {\n    return none\n}\n\npoint :: struct { x int = if empty[int]() == none then 1 else 2 }", "compile_time_calls", "empty[int]()"},
 };
 
 void unsupported_names_the_first_feature_met(test::context_t *context)
@@ -737,10 +732,7 @@ void unsupported_compilations_report_what_they_check(test::context_t *context)
         const char *listing;
     };
     const order_t ORDERS[] = {
-        // The task type's alias is resolved before any field's default is checked, but the call stands first. (A task
-        // type stands in for every construct still beyond the subset since 006/03 made generics whole, R14; a field's
-        // default for a call 04-1 runs none of.)
-        {"point :: struct { x int = helper() }\nhelper :: function() int {\n    return 1\n}\npending :: async[int]", "compile_time_calls", ""},
+        // A task type stands in for every construct still beyond the subset since 006/03 made generics whole (R14).
         {"pending :: async[int]\nmax_health :: 100", "coroutines", "E0206 2 `max_health`\n"},
         {"X :: [\"a\": 1]\nY :: X + 1\nZ :: int8(100) * int8(2)\npending :: async[int]", "coroutines", "E0302 2 `X + 1`\nE0308 3 `int8(100) * int8(2)`\n"},
         // A use of an alias of an unsupported type is quiet.

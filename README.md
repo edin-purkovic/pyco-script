@@ -325,4 +325,4 @@ runs are kept beside them as baselines.
 
 ## License
 
-No license has been chosen yet.
+Pyco Script is released under the [MIT License](LICENSE).

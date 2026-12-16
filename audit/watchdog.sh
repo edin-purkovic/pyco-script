@@ -37,9 +37,13 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-# This repository's path and its sessions' scratchpad key, each to its end, so the other projects beside it in
-# pyco-development never match.
-project='path/to/pyco-script/|-path-to-pyco-script/'
+# This repository's path and its sessions' scratchpad key, each to its end, so the projects beside it never match.
+# Both come from where this script is, so no machine's path is written here: the key is the path with every
+# character that is no letter or digit written as a hyphen, as the sessions' scratchpads are named.
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+escaped=$(printf '%s' "${root#/}" | sed 's/[][\.*^$()+?{}|]/\\&/g')
+key=$(printf '%s' "$root" | sed 's/[^A-Za-z0-9]/-/g')
+project="$escaped/|$key/"
 problems=0
 # etime is [[dd-]hh:]mm:ss
 seconds() {

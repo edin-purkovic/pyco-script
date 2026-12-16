@@ -4,19 +4,19 @@ Pyco Script is a statically typed scripting language made to be embedded in game
 to optimized, verified bytecode, which a register VM runs. Embedding it takes one static library and one header.
 
 ```pyco
-shape :: enum { circle(radius float), rectangle(width float, height float) }
+shape :: enum { square(side float), rectangle(width float, height float) }
 
 area :: function(item shape) float {
     return match item {
-        .circle(radius) => 3.0 * radius * radius
+        .square(side) => side * side
         .rectangle(width, height) => width * height
     }
 }
 
 main :: function() string {
     shapes := []shape{}
-    shapes.push(shape.circle(1.0))
-    shapes.push(shape.rectangle(2.0, 4.5))
+    shapes.push(shape.square(2.0))
+    shapes.push(shape.rectangle(2.0, 4.0))
 
     total := 0.0
     for item in shapes {
@@ -28,8 +28,8 @@ main :: function() string {
 ```
 
 > **Status: in development.** The compiler and VM run most of the language today, and a host can compile programs
-> and call their functions. Host bindings, coroutines and the command-line tools are not built yet, and the API will
-> still grow. See [Status](#status).
+> and call their functions. Host modules, annotations, coroutines and the command-line tools are not built yet, and
+> the API will still grow. See [Status](#status).
 
 ## Why Pyco Script
 
@@ -42,19 +42,23 @@ main :: function() string {
 - **Every operation is defined.** Nothing is undefined or implementation-defined. An operation gives its stated
   result or stops with a named trap (`integer_overflow`, `division_by_zero`, `index_out_of_bounds`, ...) that
   carries the source position and the call stack.
-- **The same result everywhere.** A program gives the same answer on every machine, at every optimization level
-  and in every build, floating point and the `math` module included.
+- **The same result everywhere, by specification.** Every result is defined to the bit, floating point and the
+  `math` module included, so a program gives the same answer on every machine, at every optimization level and in
+  every build; only the limits a host sets can end a run differently. So far this is tested on one platform (see
+  [Status](#status)).
 - **Values, not hidden sharing.** Structs, arrays, maps and strings are values: changing one never changes
   another. Storage is shared until it is written, and there is no garbage collector.
 
 **For the host that embeds it**
 
 - **One library, one header.** Link `libpyco_script.a` and include `pyco-script/pyco_script.h`. The library uses
-  no C++ standard library, no exceptions and no RTTI, and has no global state.
-- **Your allocator, your files.** Every byte goes through an allocator you pass in, and source is read through
-  callbacks, so the library assumes no heap and no file system.
-- **Scripts cannot take the host down.** The VM runs only bytecode its verifier has accepted. Each call can be given
-  a step budget and a recursion limit, and can be interrupted from another thread.
+  no C++ standard library, no exceptions and no RTTI, and keeps no global state a run depends on.
+- **Your allocator, your files.** Every byte goes through an `allocator_t`: pass your own, or none for the C
+  library's heap. Source is read through your callbacks, so the library needs no file system.
+- **A script's failure is a trap, not a crash.** The VM runs only bytecode its verifier has accepted, and every
+  failure is a trap the host reads back. Calls nest only to a recursion limit (1,024 unless the host sets another);
+  to bound a script's time and memory, give its context a step budget and its calls an allocator with a cap, such
+  as the arena, or interrupt it from another thread.
 - **Threads are simple.** A compiled program is immutable and shared freely; each thread runs it in its own
   execution context.
 
@@ -138,13 +142,15 @@ main :: function() int {
 # 25097
 ```
 
-When something goes wrong, the report says where:
+When something goes wrong, the report says where. Assigning a string to an `int` named `count` does not compile:
 
 ```text
 main.pyco:3:13: error E0316: a value of the wrong type
  3 |     count = "ten"
    |             ^^^^^
 ```
+
+And a function `average` that `main` calls with a count of zero traps when it divides:
 
 ```text
 division_by_zero in average at main.pyco:2:18
@@ -153,7 +159,7 @@ division_by_zero in average at main.pyco:2:18
 
 ## The language
 
-| | |
+| Area | What the language has |
 |---|---|
 | Scalars | `bool`, signed and unsigned integers from 8 to 64 bits, `float` and `float64`; checked arithmetic and explicit conversions |
 | Data | Structs with methods and default values, enums with payloads, fixed and growable arrays, maps, strings with interpolation and format specifiers |
@@ -165,7 +171,8 @@ division_by_zero in average at main.pyco:2:18
 
 The full language is in the [specification](docs/language/README.md), with its [grammar](docs/language/grammar.md)
 and the [catalogue of diagnostics](docs/language/diagnostics.md). The specification is normative, and every example
-in it states its expected result and is run as a test.
+in it states its expected result and is checked by the test suite. A rule it marks as pending review may still
+change.
 
 ## Embedding
 
@@ -203,14 +210,19 @@ int main()
     context_t *context = create_context();
     value_t arguments[] = {{value_type_t::int32, {.int32 = 12}}, {value_type_t::int32, {.int32 = 5}}};
     value_t result[1];
-    if (call(context, damage, arguments, 2, result, 1) == call_status_t::returned)
+    call_status_t status = call(context, damage, arguments, 2, result, 1);
+    if (status == call_status_t::returned)
     {
         printf("damage: %d\n", result[0].as.int32); // damage: 7
     }
-    else
+    else if (status == call_status_t::trapped)
     {
         text_t trap = render_trap(context); // the trap's name, source position and call stack
         fwrite(trap.data, 1, trap.length, stderr);
+    }
+    else
+    {
+        fprintf(stderr, "the program has no `damage` with that signature\n"); // nothing ran
     }
 
     destroy(context);
@@ -220,27 +232,32 @@ int main()
 }
 ```
 
-With CMake, add the repository as a subdirectory and link the library. Added this way, only the library is built:
+With CMake, add your clone as a subdirectory and link the library. Added this way, the library and its link checks
+are built, and no test is:
 
 ```cmake
-add_subdirectory(pyco-script)
+add_subdirectory(path/to/your/clone)
 target_link_libraries(my_host PRIVATE pyco_script)
 ```
 
+Without CMake, put the repository's root and `pyco-script/config/` on the include path: the header includes
+`pyco_script_config.h`, the library's compile-time constants, which a host may replace with a copy of its own.
+
 [`pyco-script/pyco_script.h`](pyco-script/pyco_script.h) is the whole public API and documents each call: compiling
 from a host's files or from one text, diagnostics as structs, text or JSON, limits, interrupts, traps, and an arena
-allocator for the memory a call uses.
+allocator for the strings, arrays, maps and interface values a call makes.
 
 ## Status
 
-Pyco Script is being built in milestones, each verified before the next begins.
+Pyco Script is being built in milestones. `main` is the development branch and can hold work in progress between
+them.
 
 **Works today**
 
 - The whole pipeline: lexer, parser, type checker, SSA IR with optimization passes, bytecode generation, the
   bytecode verifier and the VM.
-- Every chapter of the specification except host modules, annotations and coroutines. Of the specification's 531
-  examples, 463 pass as tests; the other 68 need one of those features and are listed in
+- The specification's examples: 470 of 538 pass as tests. The other 68 need one of three features not built yet,
+  host modules (with their events), annotations or coroutines, and are listed in
   [`tests/spec/unsupported.txt`](tests/spec/unsupported.txt). The compiler names the missing feature when a program
   uses one.
 - The host API above: compile, find, call with scalar arguments and results, limits and traps.
@@ -254,25 +271,29 @@ Pyco Script is being built in milestones, each verified before the next begins.
 - A stable release. Until then the API and the bytecode format may change.
 
 **Platforms.** Development and testing happen on macOS on Apple Silicon with Apple clang. The code is written to be
-portable (a `gcc` preset and MSVC code paths exist), but no other platform has been verified yet.
+portable (a `gcc` preset and MSVC code paths exist), but neither has been built yet, and no other platform or
+compiler has been verified.
 
 ## Building and testing
 
-You need CMake 3.25 or newer and a C++20 compiler.
+You need CMake 3.25 or newer, make and a C++20 compiler (Apple clang is the one tested). The optimized presets,
+`release` and `dev`, also need Python 3 for their checks. On macOS the test runs go under lldb, from Xcode's
+command-line tools.
 
 ```sh
-cmake --preset release          # configure
-cmake --build --preset release  # build the library, its checks and the test suites
-ctest --preset release          # run every suite
+cmake --preset debug          # configure
+cmake --build --preset debug  # build the library, its checks and the test suites
+ctest --preset debug          # run every suite
 ```
 
-Other presets include `debug` (the default for development), `dev` (optimized with asserts) and `sanitize`
-(AddressSanitizer and UndefinedBehaviorSanitizer). Each builds into `build/<preset>/`.
+`debug` is the default for development. Other presets include `release` (what a host ships), `dev` (optimized with
+asserts) and `sanitize` (AddressSanitizer and UndefinedBehaviorSanitizer). Each builds into `build/<preset>/`.
 
 Correctness is held by more than unit tests:
 
-- **The specification is the test suite.** Every example in `docs/language/` is compiled and run, unoptimized and
-  optimized, and both runs must agree with the stated result.
+- **The specification is the test suite.** Every example in `docs/language/` is compiled. Each one the compiler
+  supports is run unoptimized and optimized, and both runs must agree with its stated result; each of the others
+  must stop naming the feature it needs.
 - **Independent engines must agree.** An IR interpreter, a bytecode evaluator and the VM run the same programs and
   are compared.
 - **Fuzzing.** A program generator and a coverage-guided fuzzer exercise the compiler, the verifier and the VM;
@@ -280,12 +301,14 @@ Correctness is held by more than unit tests:
 - **Build checks.** The build fails if the library gains a dependency outside its allowlist or a module reaches
   into a layer above it.
 
-[`docs/claude/verification.md`](docs/claude/verification.md) describes every preset, suite and check.
+[`docs/claude/verification.md`](docs/claude/verification.md) describes every preset, suite and check. It is the
+project's working document, so it also cites plan and finding numbers that are not part of this repository.
 
 ## Benchmarks
 
 [`benchmarks/`](benchmarks/README.md) holds kernels written in Pyco Script beside C++ references of the same
-algorithm, and a runner that times both through the public API. Recorded runs are kept beside them as baselines.
+algorithm, and a runner, a host of the public API alone, that times each kernel beside its references. Recorded
+runs are kept beside them as baselines.
 
 ## Repository layout
 
@@ -298,7 +321,7 @@ algorithm, and a runner that times both through the public API. Recorded runs ar
 | `benchmarks/` | Benchmark kernels, C++ references and the runner |
 | `tools/` | Generators for committed tables, and the verification scripts |
 
-[`docs/claude/layout.md`](docs/claude/layout.md) describes each part in detail.
+[`docs/claude/layout.md`](docs/claude/layout.md), another working document, describes each part in detail.
 
 ## License
 

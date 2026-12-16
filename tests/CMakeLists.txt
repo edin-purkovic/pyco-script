@@ -520,6 +520,13 @@ add_executable(pyco-script-kernel-listing "${PROJECT_SOURCE_DIR}/tools/kernel_li
 target_link_libraries(pyco-script-kernel-listing PRIVATE pyco_script)
 pyco_script_configure_target(pyco-script-kernel-listing)
 
+# R7's measure for R24 (tools/constant_measure.cpp, plans/006-abstraction 04): a byte's and an element's rates against
+# a loop's iteration, and the slowest constant of each candidate step limit. It times, so it runs alone at pressure
+# level 1, by hand, on release and debug; never in ctest.
+add_executable(pyco-script-constant-measure "${PROJECT_SOURCE_DIR}/tools/constant_measure.cpp")
+target_link_libraries(pyco-script-constant-measure PRIVATE pyco_script)
+pyco_script_configure_target(pyco-script-constant-measure)
+
 # pyco-script-reference-check: the reference held to a file of results written apart from it, the auditor's format
 # (tools/reference_check.cpp, plans/005-data 09 R19), run by hand on each cut over the auditor's files.
 add_executable(pyco-script-reference-check "${PROJECT_SOURCE_DIR}/tools/reference_check.cpp")

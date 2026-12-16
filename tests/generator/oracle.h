@@ -77,6 +77,7 @@ enum class oracle_fault_t : uint32_t
     ladder_results,    // the ladder's interpreter run, a result bit flipped
     optimized_results, // the optimized interpreter run, a result bit flipped
     constant_trap,     // a Q11 constant's E1802 read as naming another trap than it does
+    constant_place,    // a trapped Q11 constant's own marker written before its assertion, not after it (AQ498)
 };
 
 const char *oracle_check_name(oracle_check_t check);

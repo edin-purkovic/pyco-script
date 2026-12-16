@@ -603,6 +603,282 @@ static bool _constants_as_calls(const generator::program_t *program, core::array
     return kept;
 }
 
+// ---- where a run of Q11's calls traps (AQ498) -----------------------------------------------------------------------
+
+// Q11's assertions in `main`, `assert(R_n == <call>)` or with `bit_cast[uintN](R_n)`, each a statement of main's body,
+// in the order written: its constant's number and where its statement ends, at the newline after its last line. A
+// statement's lines after its first are those indented deeper, or as deep and starting with a closer (a match's `}`
+// among its call's arguments, then the call's and the assertion's parentheses), as the generator writes them.
+struct _constant_assertion_t
+{
+    uint32_t number;
+    uint32_t end;
+    uint32_t indent;
+};
+
+static uint32_t _indent_of(core::string_view_t text, uint32_t at)
+{
+    uint32_t indent = 0;
+    while (at + indent < text.length && text.data[at + indent] == ' ')
+    {
+        indent++;
+    }
+    return indent;
+}
+
+static bool _starts(core::string_view_t text, uint32_t at, const char *prefix)
+{
+    uint32_t length = static_cast<uint32_t>(strlen(prefix));
+    return text.length - at >= length && memcmp(text.data + at, prefix, length) == 0;
+}
+
+static uint32_t _line_end(core::string_view_t text, uint32_t at)
+{
+    while (at < text.length && text.data[at] != '\n')
+    {
+        at++;
+    }
+    return at;
+}
+
+static bool _constant_assertions(core::string_view_t text, core::array_t<_constant_assertion_t> *found)
+{
+    uint32_t at = 0;
+    while (at < text.length && !_starts(text, at, "main :: function("))
+    {
+        at = _line_end(text, at) + 1;
+    }
+    at = at < text.length ? _line_end(text, at) + 1 : at;
+    bool kept = true;
+    while (kept && at < text.length && text.data[at] != '}')
+    {
+        uint32_t indent = _indent_of(text, at);
+        uint32_t end = _line_end(text, at);
+        while (end + 1 < text.length)
+        {
+            uint32_t next = end + 1;
+            uint32_t next_indent = _indent_of(text, next);
+            char first = next + next_indent < text.length ? text.data[next + next_indent] : '\n';
+            if (first == '\n' || !(next_indent > indent || (next_indent == indent && (first == '}' || first == ')' || first == ']'))))
+            {
+                break;
+            }
+            end = _line_end(text, next);
+        }
+        uint32_t name = at + indent;
+        if (indent > 0 && _starts(text, name, "assert("))
+        {
+            name += 7;
+            name += _starts(text, name, "bit_cast[uint32](") || _starts(text, name, "bit_cast[uint64](") ? 17 : 0;
+            uint32_t number = 0;
+            uint32_t past = 0;
+            if (_constant_name(text, name, &number, &past))
+            {
+                kept = core::push(found, _constant_assertion_t{.number = number, .end = end, .indent = indent});
+            }
+        }
+        at = end + 1;
+    }
+    return kept;
+}
+
+// The message of the marker the oracle writes after a Q11 assertion, which no program of the generator's writes. It
+// names no `R_n`, so a twin's rewriting of the trapping constants leaves it as it is.
+static const char _MARKER[] = "the oracle's Q11 marker";
+
+// `program` with `assert(false, "<marker>")` written after the statement that ends at `end` of main.pyco, at its
+// indent, into `marked`, which the caller destroys. False when the allocator refused.
+static bool _marked(const generator::program_t *program, uint32_t end, uint32_t indent, generator::program_t *marked)
+{
+    core::string_view_t main_text = generator::text(program, 0);
+    core::array_t<char> written = {.allocator = program->allocator};
+    bool kept = true;
+    for (uint32_t at = 0; at < main_text.length && kept; at++)
+    {
+        kept = core::push(&written, main_text.data[at]);
+        if (at == end)
+        {
+            for (uint32_t space = 0; space < indent && kept; space++)
+            {
+                kept = core::push(&written, ' ');
+            }
+            static const char ASSERT[] = "assert(false, \"";
+            for (uint32_t index = 0; index + 1 < sizeof(ASSERT) && kept; index++)
+            {
+                kept = core::push(&written, ASSERT[index]);
+            }
+            for (uint32_t index = 0; index + 1 < sizeof(_MARKER) && kept; index++)
+            {
+                kept = core::push(&written, _MARKER[index]);
+            }
+            kept = kept && core::push(&written, '"') && core::push(&written, ')') && core::push(&written, '\n');
+        }
+    }
+    kept = kept && generator::copy(program, marked);
+    if (kept)
+    {
+        marked->bytes.count = 0;
+        marked->files.count = 0;
+        marked->ranges.count = 0;
+        marked->twins.count = 0;
+        marked->twin_bytes.count = 0;
+        for (uint32_t file = 0; file < program->files.count && kept; file++)
+        {
+            kept = _add_file(marked, generator::path(program, file), file == 0 ? core::string_view_t{.data = written.data, .length = written.count} : generator::text(program, file));
+        }
+    }
+    core::destroy(&written);
+    return kept;
+}
+
+// How a marked program's O0 run, by the interpreter, ended: at the marker, so every statement before it returned; by
+// a trap of a limit, which a constant's run at compile time meets by other limits than the oracle's runs (`LIMITS`),
+// so it places nothing; by another trap, written to `trap`; or it did not build or run, written to `why`.
+enum class _marker_t : uint8_t
+{
+    reached,
+    limited,
+    trapped,
+    unbuilt,
+};
+
+static bool _limit_trap(ir::trap_t trap)
+{
+    return trap == ir::trap_t::budget_exhausted || trap == ir::trap_t::stack_overflow || trap == ir::trap_t::out_of_memory;
+}
+
+static _marker_t _marker_run(const allocator_t *allocator, const generator::program_t *program, ir::trap_t *trap, const char **why)
+{
+    core::array_t<char> texts = {.allocator = allocator};
+    core::array_t<ir_file_t> files = {.allocator = allocator};
+    _marker_t ended = _marker_t::unbuilt;
+    *why = "the allocator refused its files";
+    if (_files_of(program, &texts, &files))
+    {
+        built_program_t built = {};
+        build_program(allocator, files.data, files.count, true, &built);
+        *why = "it did not compile";
+        if (built.compiled && built.built)
+        {
+            interpreter::outcome_t run = {.allocator = allocator};
+            interpreter::ran_t ran = interpreter::run(&built.ir, static_cast<uint32_t>(built.ir.entry), {.data = nullptr, .count = 0}, {.recursion_limit = LIMITS.recursion_limit, .step_budget = LIMITS.step_budget, .run_parent = nullptr, .unpaid = nullptr, .unpaid_limit = 0}, &run);
+            *why = "its run did not end";
+            if (ran == interpreter::ran_t::ran)
+            {
+                bool marker = run.trap == ir::trap_t::assertion_failed && run.has_message && core::equal(core::view(&run.message), core::text(_MARKER));
+                *trap = run.trap;
+                ended = marker ? _marker_t::reached : _limit_trap(run.trap) ? _marker_t::limited : _marker_t::trapped;
+            }
+            interpreter::destroy(&run);
+        }
+        destroy(&built);
+    }
+    core::destroy(&files);
+    core::destroy(&texts);
+    return ended;
+}
+
+// Fails `report` with `holds`: Q11's constant R_<number> and its call's run disagree, as `what` says, and the run
+// ended as `marker` and `trap` say.
+static void _fail_placed(oracle_report_t *report, uint32_t number, const char *what, _marker_t marker, ir::trap_t trap, const char *why)
+{
+    core::string_builder_t difference = {.bytes = {.allocator = report->detail.bytes.allocator}};
+    core::string_view_t ended = marker == _marker_t::unbuilt ? core::text(why) : marker == _marker_t::reached ? core::text("reached the marker") : trap == ir::trap_t::none ? core::text("returned") : ir::trap_name(trap);
+    PYCO_SCRIPT_UNUSED(core::append(&difference, core::text("Q11 (AQ498): the constant R_")) && core::append_unsigned(&difference, number) && core::append(&difference, core::text(what)) &&
+                       core::append(&difference, core::text("; the marked run: ")) && core::append(&difference, ended));
+    _fail(report, oracle_check_t::holds, core::view(&difference));
+    core::destroy(&difference.bytes);
+}
+
+// A program that compiled, whose O0 run trapped with a kind no assertion and no limit is: when it holds Q11's
+// assertions, its run with a marker after the last of them must reach the marker, since every constant returned, so
+// each call's run returns the same value. A trap before the marker is a constant that returned where its call's run
+// traps.
+static void _judge_constants_returned(const allocator_t *allocator, const generator::program_t *program, oracle_report_t *report)
+{
+    core::array_t<_constant_assertion_t> assertions = {.allocator = allocator};
+    if (!_constant_assertions(generator::text(program, 0), &assertions))
+    {
+        _fail(report, oracle_check_t::refused, core::text("the oracle's list of Q11's assertions"));
+    }
+    else if (assertions.count > 0)
+    {
+        const _constant_assertion_t &last = assertions.data[assertions.count - 1];
+        generator::program_t marked = {};
+        if (!_marked(program, last.end, last.indent, &marked))
+        {
+            _fail(report, oracle_check_t::refused, core::text("the oracle's marked program"));
+        }
+        else
+        {
+            ir::trap_t ran = ir::trap_t::none;
+            const char *why = "";
+            _marker_t marker = _marker_run(allocator, &marked, &ran, &why);
+            if (marker != _marker_t::reached && marker != _marker_t::limited)
+            {
+                _fail_placed(report, last.number, " and the constants before it returned, and the program's run traps before main passes their assertions", marker, ran, why);
+            }
+        }
+        generator::destroy(&marked);
+    }
+    core::destroy(&assertions);
+}
+
+// The trapping constants' twin placed (AQ498): with a marker after the assertion before the first trapped constant's,
+// its run must reach the marker, since every constant before it returned; with the marker after that constant's own
+// assertion, it must trap there with the kind its E1802 names. So the twin's trap is that assertion's. The fault
+// `constant_place` writes the second marker where the first is, so a twin that traps in its assertion is read as
+// passing it.
+static void _place_constants_trapped(const allocator_t *allocator, const generator::program_t *program, core::array_t<_constant_trap_t> *trapped, uint32_t first_number, ir::trap_t named, oracle_report_t *report, oracle_fault_t fault)
+{
+    core::array_t<_constant_assertion_t> assertions = {.allocator = allocator};
+    bool listed = _constant_assertions(generator::text(program, 0), &assertions);
+    uint32_t at = 0;
+    while (listed && at < assertions.count && assertions.data[at].number != first_number)
+    {
+        at++;
+    }
+    if (!listed)
+    {
+        _fail(report, oracle_check_t::refused, core::text("the oracle's list of Q11's assertions"));
+    }
+    for (uint32_t side = at == 0 ? 1u : 0u; listed && at < assertions.count && side < 2 && report->check == oracle_check_t::none; side++)
+    {
+        bool misplaced = side == 1 && fault == oracle_fault_t::constant_place && at > 0;
+        const _constant_assertion_t &after = assertions.data[side == 0 || misplaced ? at - 1 : at];
+        generator::program_t marked = {};
+        generator::program_t twin = {};
+        core::string_builder_t detail = {.bytes = {.allocator = allocator}};
+        if (!_marked(program, after.end, after.indent, &marked) || !_constants_as_calls(&marked, trapped, &twin, &detail))
+        {
+            _fail(report, oracle_check_t::refused, core::text("the oracle's marked twin"));
+        }
+        else
+        {
+            ir::trap_t ran = ir::trap_t::none;
+            const char *why = "";
+            _marker_t marker = _marker_run(allocator, &twin, &ran, &why);
+            if (side == 0 && marker != _marker_t::reached && marker != _marker_t::limited)
+            {
+                _fail_placed(report, first_number, " is E1802, and the twin's run traps before its assertion, where every constant before it returned", marker, ran, why);
+            }
+            else if (side == 1 && marker != _marker_t::limited && (marker != _marker_t::trapped || ran != named))
+            {
+                _fail_placed(report, first_number, " is E1802, and the twin's run does not trap with its kind in its assertion", marker, ran, why);
+            }
+        }
+        core::destroy(&detail.bytes);
+        generator::destroy(&twin);
+        generator::destroy(&marked);
+    }
+    core::destroy(&assertions);
+}
+
+// `judge`, for a program or for the twin of one whose constants trapped (`of_constants`). In a twin, the trap is
+// placed by `_place_constants_trapped`, not by `_judge_constants_returned`: an assertion after the trapping constant's
+// is never reached there.
+static void _judge(const allocator_t *allocator, const generator::program_t *program, oracle_report_t *report, oracle_fault_t fault, bool of_constants);
+
 // Judges the program whose constants `trapped` met E1802, by its twin with them written as their calls, into `report`:
 // the twin's report, a constant run counted each, and `holds` when the twin's O0 run does not trap with the kind the
 // first constant's E1802 names.
@@ -627,7 +903,7 @@ static void _judge_constants_trapped(const allocator_t *allocator, const generat
         named = named == ir::trap_t::integer_overflow ? ir::trap_t::division_by_zero : ir::trap_t::integer_overflow;
     }
     oracle_report_t judged = {};
-    judge(allocator, &twin, &judged, fault == oracle_fault_t::constant_trap ? oracle_fault_t::none : fault);
+    _judge(allocator, &twin, &judged, fault == oracle_fault_t::constant_trap || fault == oracle_fault_t::constant_place ? oracle_fault_t::none : fault, true);
     generator::destroy(&twin);
     destroy(report);
     *report = judged;
@@ -645,9 +921,18 @@ static void _judge_constants_trapped(const allocator_t *allocator, const generat
         _fail(report, oracle_check_t::holds, core::view(&difference));
         core::destroy(&difference.bytes);
     }
+    else
+    {
+        _place_constants_trapped(allocator, program, trapped, first->number, named, report, fault);
+    }
 }
 
 void judge(const allocator_t *allocator, const generator::program_t *program, oracle_report_t *report, oracle_fault_t fault)
+{
+    _judge(allocator, program, report, fault, false);
+}
+
+static void _judge(const allocator_t *allocator, const generator::program_t *program, oracle_report_t *report, oracle_fault_t fault, bool of_constants)
 {
     *report = empty_report(allocator);
     core::array_t<char> texts = {.allocator = allocator};
@@ -664,6 +949,9 @@ void judge(const allocator_t *allocator, const generator::program_t *program, or
     interpreter::outcome_t built_run = {.allocator = allocator};
     interpreter::outcome_t optimized_run = {.allocator = allocator};
     core::array_t<_constant_trap_t> trapped = {.allocator = allocator};
+    // A compiled program whose run trapped with a kind no assertion and no limit is: Q11's constants, which all
+    // returned, are placed before that trap (AQ498) once this build is given back.
+    bool returned_trapped = false;
     // Q11's constants that trap: judged below, by the program with them written as their calls, once this build is
     // given back.
     bool constants_trapped = !built.compiled && _constants_trapped(&built, &trapped);
@@ -695,6 +983,7 @@ void judge(const allocator_t *allocator, const generator::program_t *program, or
     else if (_level(allocator, program, &built, "at O0", &built_run, report, fault))
     {
         report->trap = built_run.trap;
+        returned_trapped = built_run.trap != ir::trap_t::none && built_run.trap != ir::trap_t::assertion_failed && !_limit_trap(built_run.trap);
         report->steps = built_run.steps;
         report->deepest = built_run.deepest;
         bool copied = true;
@@ -742,6 +1031,10 @@ void judge(const allocator_t *allocator, const generator::program_t *program, or
     if (constants_trapped)
     {
         _judge_constants_trapped(allocator, program, &trapped, report, fault);
+    }
+    else if (returned_trapped && !of_constants && report->check == oracle_check_t::none)
+    {
+        _judge_constants_returned(allocator, program, report);
     }
     core::destroy(&trapped);
     // R15: then each folded twin, beside the program.

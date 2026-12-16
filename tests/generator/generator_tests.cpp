@@ -1950,6 +1950,43 @@ void the_oracle_reports_each_fault(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, _judged(context, &trapping, oracle_fault_t::constant_trap, &code) == oracle_check_t::holds);
         generator::destroy(&trapping);
     }
+    // AQ498: Q11 held both ways. A constant that returned holds its call's run to return before main passes the
+    // assertions: a trap of the program's own after them passes, and a call that traps in its assertion, written
+    // otherwise than its constant, is `holds`. A trapped constant's twin must trap in that constant's assertion: an
+    // assertion before it whose call traps alike is `holds`, and a twin that traps in place passes, but is `holds`
+    // when its marker is read before the assertion (the fault). `f_1(0)` returns; `f_1(1)` overflows.
+    static const char F_1[] = "f_1 :: function(x int) int {\n    return x + 2147483647\n}\n\nmain :: function() int {\n";
+    struct placed_t
+    {
+        const char *body;
+        oracle_fault_t fault;
+        oracle_check_t check;
+        ir::trap_t trap;
+    };
+    static const placed_t PLACED[] = {
+        {"    assert(R_2 == f_1(0))\n    return f_1(1)\n}\n\nR_2 :: f_1(0)\n", oracle_fault_t::none, oracle_check_t::none, ir::trap_t::integer_overflow},
+        {"    assert(R_2 == f_1(1))\n    return 0\n}\n\nR_2 :: f_1(0)\n", oracle_fault_t::none, oracle_check_t::holds, ir::trap_t::none},
+        {"    assert(R_1 == f_1(1))\n    assert(R_2 == f_1(1))\n    return 0\n}\n\nR_1 :: f_1(0)\nR_2 :: f_1(1)\n", oracle_fault_t::none, oracle_check_t::holds, ir::trap_t::none},
+        {"    assert(R_1 == f_1(0))\n    assert(R_2 == f_1(1))\n    return 0\n}\n\nR_1 :: f_1(0)\nR_2 :: f_1(1)\n", oracle_fault_t::none, oracle_check_t::none, ir::trap_t::integer_overflow},
+        {"    assert(R_1 == f_1(0))\n    assert(R_2 == f_1(1))\n    return 0\n}\n\nR_1 :: f_1(0)\nR_2 :: f_1(1)\n", oracle_fault_t::constant_place, oracle_check_t::holds, ir::trap_t::none},
+    };
+    for (uint32_t which = 0; which < PYCO_SCRIPT_COUNT_OF(PLACED); which++)
+    {
+        char text[512];
+        snprintf(text, sizeof text, "%s%s", F_1, PLACED[which].body);
+        generator::program_t placed = {};
+        PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::text(text), &placed));
+        oracle_report_t report = {};
+        judge(context->allocator, &placed, &report, PLACED[which].fault);
+        bool held = report.check == PLACED[which].check && (PLACED[which].check != oracle_check_t::none || report.trap == PLACED[which].trap);
+        if (!held)
+        {
+            printf("AQ498's program %u judged %s, trap %u: %.*s\n", which, oracle_check_name(report.check), static_cast<uint32_t>(report.trap), static_cast<int>(report.detail.bytes.count), report.detail.bytes.data);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        destroy(&report);
+        generator::destroy(&placed);
+    }
     generator::program_t other = {};
     PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::text("f_1 :: function(x int) int {\n    return x + 2147483647\n}\n\nmain :: function() int {\n    return C\n}\n\nC :: f_1(1)\n"), &other));
     PYCO_SCRIPT_CHECK(context, _judged(context, &other, oracle_fault_t::none, &code) == oracle_check_t::diagnostic && code == static_cast<uint32_t>(diagnostics::code_t::e1802));

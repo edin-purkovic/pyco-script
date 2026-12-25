@@ -105,6 +105,7 @@ namespace pyco_script
         core::clear(&compiler->fault);
         compiler->unsupported = {};
         compiler->refused = false;
+        compiler->constant_steps = 0;
     }
 
     static compiled_t _compile(compiler_t *compiler, const compile_options_t &options, program_t **program)
@@ -116,8 +117,9 @@ namespace pyco_script
         bool kept = semantic::resolve(source, api::view(options.root), &compiler->registry, &compiler->interner, &compiler->diagnostics, &compiler->program);
         // A constant's run (plans/006-abstraction 04 R18): the compile's compile-time state, its runner handed to the
         // check and the state gone once the check returns.
-        compile_time::state_t running = compile_time::state(allocator, &compiler->program, &compiler->registry, 0, compiler->growth);
+        compile_time::state_t running = compile_time::state(allocator, &compiler->program, &compiler->registry, 0, compiler->growth, options.compile_time_steps);
         kept = kept && semantic::check(&compiler->program, &compiler->registry, &compiler->interner, &compiler->diagnostics, &compiler->model, {.required_entry = api::view(options.required_entry), .map_seed = 0, .plant_instance_report = false, .runner = compile_time::runner(&running)});
+        compiler->constant_steps = running.steps_run;
         compile_time::destroy(&running);
         // An error the list could not keep still counts (`has_errors`, AQ31). The early stop is `out_of_memory`: any
         // refusal the list remembers, a warning's or an addition's, so nothing is built past a list that is short, and

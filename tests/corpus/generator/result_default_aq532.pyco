@@ -1,0 +1,34 @@
+# broke: diagnostic, faulted with nothing reported, since results are built (AQ532, fixed at 006-04-3b; the generator's, reduced by hand)
+main :: function() (holder, int, bool, bool, int) {
+    made := holder{}
+    pairs := pair[size or fault]{}
+    named := pair[level]{}
+    return made, read(made.r) + read(made.both[1]), pairs == wrap(made.r), named.second == HELD.second, read(pairs.first)
+}
+
+holder :: struct { r size or fault, both [2](size or fault), deep outcome, chosen shape, n int = 4 }
+
+pair[T] :: struct { first T, second T or fault }
+
+outcome :: distinct size or fault
+
+shape :: enum { boxed(of size or fault), empty }
+
+HELD :: pair[level]{}
+
+wrap :: function(given size or fault) pair[size or fault] {
+    return pair[size or fault]{ .first = given }
+}
+
+read :: function(given size or fault) int {
+    return match given {
+        .ok(value) => value.width * 10 + value.height
+        .failed(_) => 99
+    }
+}
+
+level :: enum { low = 3, high }
+
+size :: struct { width int = 3, height int }
+
+fault :: enum { worse, bad(code int) }

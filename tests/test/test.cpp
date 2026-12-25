@@ -7,6 +7,9 @@
 #include <pyco-script/src/internal.h>
 #if PYCO_SCRIPT_COVERAGE
 #include <pyco-script/src/vm/vm.h>
+#if PYCO_SCRIPT_COVERAGE
+#include <pyco-script/src/vm/vm_compile_time.h>
+#endif
 #endif
 
 #include <stdio.h>
@@ -632,29 +635,36 @@ namespace pyco_script
             {
                 return;
             }
-            core::view_t<const uint64_t> counts = vm::code_counts();
-            for (uint32_t row = 0; row < counts.count; row++)
+            // The run's VM's, then the compile-time VM's with `compile_time.` before each name (plans/006-abstraction
+            // 04 R25), each object's counts its own.
+            const char *const prefixes[2] = {"", "compile_time."};
+            for (uint32_t object = 0; object < 2; object++)
             {
-                core::string_view_t name = bytecode::opcode_info(static_cast<bytecode::opcode_t>(row)).name;
-                fprintf(file, "%.*s %llu\n", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(counts.data[row]));
-            }
-            // Each `string_call` built-in's, as `string_call.<built-in>` (005-data 10 R5).
-            core::view_t<const uint64_t> built_ins = vm::built_in_counts();
-            for (uint32_t code = 0; code < built_ins.count; code++)
-            {
-                core::string_view_t name = bytecode::built_in_name(static_cast<bytecode::built_in_t>(code));
-                fprintf(file, "string_call.%.*s %llu\n", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(built_ins.data[code]));
-            }
-            // Each parser's by each `T` of its kind, as `string_call.parse_int.int8` (10-2, R10).
-            core::view_t<const uint64_t> parses = vm::parse_counts();
-            for (uint32_t at = 0; at < parses.count; at++)
-            {
-                bool floats = at >= bytecode::TYPE_COUNT;
-                bytecode::type_t type = static_cast<bytecode::type_t>(at % bytecode::TYPE_COUNT);
-                if (floats ? bytecode::is_float(type) : bytecode::is_integer(type))
+                const char *prefix = prefixes[object];
+                core::view_t<const uint64_t> counts = object == 0 ? vm::code_counts() : vm::compile_time::code_counts();
+                for (uint32_t row = 0; row < counts.count; row++)
                 {
-                    core::string_view_t name = bytecode::type_name(type);
-                    fprintf(file, "string_call.%s.%.*s %llu\n", floats ? "parse_float" : "parse_int", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(parses.data[at]));
+                    core::string_view_t name = bytecode::opcode_info(static_cast<bytecode::opcode_t>(row)).name;
+                    fprintf(file, "%s%.*s %llu\n", prefix, static_cast<int>(name.length), name.data, static_cast<unsigned long long>(counts.data[row]));
+                }
+                // Each `string_call` built-in's, as `string_call.<built-in>` (005-data 10 R5).
+                core::view_t<const uint64_t> built_ins = object == 0 ? vm::built_in_counts() : vm::compile_time::built_in_counts();
+                for (uint32_t code = 0; code < built_ins.count; code++)
+                {
+                    core::string_view_t name = bytecode::built_in_name(static_cast<bytecode::built_in_t>(code));
+                    fprintf(file, "%sstring_call.%.*s %llu\n", prefix, static_cast<int>(name.length), name.data, static_cast<unsigned long long>(built_ins.data[code]));
+                }
+                // Each parser's by each `T` of its kind, as `string_call.parse_int.int8` (10-2, R10).
+                core::view_t<const uint64_t> parses = object == 0 ? vm::parse_counts() : vm::compile_time::parse_counts();
+                for (uint32_t at = 0; at < parses.count; at++)
+                {
+                    bool floats = at >= bytecode::TYPE_COUNT;
+                    bytecode::type_t type = static_cast<bytecode::type_t>(at % bytecode::TYPE_COUNT);
+                    if (floats ? bytecode::is_float(type) : bytecode::is_integer(type))
+                    {
+                        core::string_view_t name = bytecode::type_name(type);
+                        fprintf(file, "%sstring_call.%s.%.*s %llu\n", prefix, floats ? "parse_float" : "parse_int", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(parses.data[at]));
+                    }
                 }
             }
             fclose(file);

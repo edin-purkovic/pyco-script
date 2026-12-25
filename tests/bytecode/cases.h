@@ -201,8 +201,10 @@ extern const char TEXT_EXPECTED[];
 // TEXT_MEMORY; then the same trapping with division_by_zero, and one naming an int32 register for its message.
 extern const hand_function_t MESSAGE_FUNCTIONS[3];
 extern const char MESSAGE_EXPECTED[];
-// build_hand() unverified, for a program malformed on purpose, which its case says.
-bool build_unverified(const pyco_script::allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, pyco_script::bytecode::program_t *program, const hand_memory_t *memory = nullptr);
+// build_hand() unverified, for a program malformed on purpose, which its case says; with `every_row`, a debug entry for
+// every instruction, as the compile-time program has (plans/006-abstraction 04 R30).
+bool build_unverified(const pyco_script::allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, pyco_script::bytecode::program_t *program, const hand_memory_t *memory = nullptr,
+                      bool every_row = false);
 // The program's disassembly is `expected`, printed when it is not.
 bool disassembles_as(pyco_script::test::context_t *context, const pyco_script::bytecode::program_t *program, const char *expected, const char *name);
 
@@ -249,6 +251,7 @@ void the_evaluator_refuses_malformed_code(pyco_script::test::context_t *context)
 void the_verifier_accepts_the_base(pyco_script::test::context_t *context);
 void each_rule_rejects_what_breaks_it_alone(pyco_script::test::context_t *context);
 void a_math_row_takes_every_code_to_pows(pyco_script::test::context_t *context);
+void a_compile_time_program_notes_every_row(pyco_script::test::context_t *context);
 void a_payload_is_a_structure_record(pyco_script::test::context_t *context);
 void counted_slots_are_written_at_the_entry(pyco_script::test::context_t *context);
 void no_writer_takes_a_constants_cell(pyco_script::test::context_t *context);

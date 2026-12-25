@@ -38,6 +38,7 @@ static const test::case_t CASES[] = {
     {"the_verifier_accepts_the_base", the_verifier_accepts_the_base},
     {"each_rule_rejects_what_breaks_it_alone", each_rule_rejects_what_breaks_it_alone},
     {"a_math_row_takes_every_code_to_pows", a_math_row_takes_every_code_to_pows},
+    {"a_compile_time_program_notes_every_row", a_compile_time_program_notes_every_row},
     {"a_payload_is_a_structure_record", a_payload_is_a_structure_record},
     {"counted_slots_are_written_at_the_entry", counted_slots_are_written_at_the_entry},
     {"no_writer_takes_a_constants_cell", no_writer_takes_a_constants_cell},

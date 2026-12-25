@@ -10,7 +10,7 @@ using namespace pyco_script;
 // characters and a line feed, so every range build_unverified gives has a position, from its file and its lines.
 constexpr uint32_t HAND_SOURCE_SIZE = 4096;
 
-bool build_unverified(const allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, bytecode::program_t *program, const hand_memory_t *memory)
+bool build_unverified(const allocator_t *allocator, const hand_function_t *functions, uint32_t count, bool debug, bytecode::program_t *program, const hand_memory_t *memory, bool every_row)
 {
     // The registry from the heap, so a sweep of the builder's allocations counts the builder's alone.
     char text[HAND_SOURCE_SIZE];
@@ -26,6 +26,7 @@ bool build_unverified(const allocator_t *allocator, const hand_function_t *funct
         return false;
     }
     bytecode::builder_t builder = bytecode::make_builder(allocator, debug, &registry, 0, 0, 0);
+    builder.every_row = every_row;
     bool kept = true;
     // The records, then the strings, the arrays and the struct constants, each at the index its place gives it.
     // A function value's record (006/01 R1) once the signatures up to its own are added, each at its place.

@@ -2,11 +2,16 @@
 // by are the table's, and every row that computes a value, loads one or branches is run on the VM and by the trusting
 // evaluator on samples of every type it serves, its function computing the row on its parameters and returning the
 // result, or which way it went. A handler generated from a row's columns otherwise than the evaluator reads them, a
-// wrong operation, kind, operand or immediate, is found at its row. The control rows are the limit cases'.
+// wrong operation, kind, operand or immediate, is found at its row. The control rows are the limit cases'. Each run is
+// made on the compile-time VM too (plans/006-abstraction 04 R25), the same file built a second time, so a row that
+// object runs otherwise than the run's is found at its row.
 
 #include "cases.h"
 
 #include "../bytecode/pairs.h"
+
+#include <pyco-script/src/compile_time/compile_time.h>
+#include <pyco-script/src/vm/vm_compile_time.h>
 
 #include <stdio.h>
 
@@ -53,6 +58,8 @@ struct _rows_t
     test::context_t *context;
     test::random_t random;
     vm::context_t vm;
+    vm::context_t compile_time; // vm::compile_time's (R25)
+    vm::counter_t counter;      // its count, with no limit (R6, R30's block made)
     uint32_t programs;
     uint64_t runs;
     uint32_t failures; // printed, up to a few
@@ -84,6 +91,21 @@ static void _fail(_rows_t *rows, const char *row, const char *how, const uint64_
             printf(" 0x%llx", static_cast<unsigned long long>(arguments[index]));
         }
         printf("\n");
+    }
+}
+
+// A row's fixed charge at compile time (plans/006-abstraction 04 R30), stated here apart from the VM's selection by
+// its operands: the math rows by their function's table, every other row by its opcode (vm_compile_time.h).
+static uint64_t _row_fixed(const instruction_t &row)
+{
+    switch (row.opcode)
+    {
+    case opcode_t::math_float32:
+        return vm::compile_time::FIXED_MATH_FLOAT32[(row.word >> 16) & 0xFF];
+    case opcode_t::math_float64:
+        return vm::compile_time::FIXED_MATH_FLOAT64[(row.word >> 16) & 0xFF];
+    default:
+        return vm::compile_time::fixed_row(row.opcode);
     }
 }
 
@@ -132,6 +154,22 @@ static void _run(_rows_t *rows, const char *row, const type_t *parameters, uint3
                 if (ran != evaluator::ran_t::ran || !differential::same(&outcome, vm_ran, &rows->vm, results, &difference))
                 {
                     _fail(rows, row, ran != evaluator::ran_t::ran ? "is not run by the evaluator" : "runs otherwise", arguments, parameter_count);
+                    printf("  %.*s\n", static_cast<int>(difference.bytes.count), difference.bytes.data);
+                }
+                uint64_t compile_time_results[1] = {};
+                vm::ran_t compile_time_ran = vm::compile_time::run(&rows->compile_time, &program, 0, {arguments, parameter_count}, compile_time_results);
+                core::clear(&difference);
+                // The compile-time VM's steps are the evaluator's and each instruction executed, the row's fixed
+                // charge with it (R30): the row alone when it traps, else the row and the return, or with a branch the
+                // row, a load and the return.
+                uint64_t evaluated = outcome.steps;
+                uint64_t executed = outcome.trap != bytecode::trap_t::none ? 1 : (code.count == 2 ? 2 : 3);
+                outcome.steps = evaluated + executed + _row_fixed(code.data[0]);
+                bool compile_time_alike = differential::same(&outcome, compile_time_ran, &rows->compile_time, compile_time_results, &difference);
+                outcome.steps = evaluated;
+                if (ran == evaluator::ran_t::ran && rows->alike && !compile_time_alike)
+                {
+                    _fail(rows, row, "runs otherwise on the compile-time VM", arguments, parameter_count);
                     printf("  %.*s\n", static_cast<int>(difference.bytes.count), difference.bytes.data);
                 }
                 rows->runs++;
@@ -354,8 +392,11 @@ static void _load_row(_rows_t *rows, const bytecode::opcode_info_t &info, opcode
 
 void every_row_runs_as_the_evaluator_runs_it(test::context_t *context)
 {
-    _rows_t rows = {.context = context, .random = {.state = test::seed(context)}, .vm = {}, .programs = 0, .runs = 0, .failures = 0, .alike = true};
+    _rows_t rows = {.context = context, .random = {.state = test::seed(context)}, .vm = {}, .compile_time = {}, .counter = {.base = 0, .used = 0, .kept = 0, .limit = UINT64_MAX, .past = false, .owed = 0, .inner = nullptr, .counting = {}}, .programs = 0, .runs = 0, .failures = 0, .alike = true};
     PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = LIMITS.recursion_limit, .step_budget = LIMITS.step_budget, .register_capacity = 0, .relocate_at_every_call = false}, &rows.vm));
+    // The tests' step limit, since a row's fixed charge alone may pass the evaluator's budget (remainder_float64's).
+    PYCO_SCRIPT_REQUIRE(context, vm::compile_time::create({.allocator = context->allocator, .recursion_limit = LIMITS.recursion_limit, .step_budget = compile_time::TEST_STEPS, .register_capacity = 0, .relocate_at_every_call = false}, &rows.compile_time));
+    rows.compile_time.counter = &rows.counter;
     uint32_t value_rows = 0;
     for (uint32_t index = 0; index < bytecode::opcode_count() && rows.alike; index++)
     {
@@ -472,8 +513,9 @@ void every_row_runs_as_the_evaluator_runs_it(test::context_t *context)
         }
     }
     vm::destroy(&rows.vm);
+    vm::compile_time::destroy(&rows.compile_time);
     PYCO_SCRIPT_CHECK(context, rows.alike);
-    printf("%u rows of %u, in %u programs, %llu runs alike\n", value_rows, bytecode::opcode_count(), rows.programs, static_cast<unsigned long long>(rows.runs));
+    printf("%u rows of %u, in %u programs, %llu runs alike on both objects\n", value_rows, bytecode::opcode_count(), rows.programs, static_cast<unsigned long long>(rows.runs));
 }
 
 bool step_costs_asked = false;

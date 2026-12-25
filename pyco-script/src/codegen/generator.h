@@ -327,6 +327,9 @@ namespace pyco_script
             // The program's structs as bytecode records, made once, on demand, in containment order (R6), and its
             // struct constants as the program's, each once.
             core::array_t<uint32_t> structure_records; // an IR struct's record, or _NONE
+            // The field a struct's record waits at, those before it made, so its walk goes on from there and a struct
+            // written before the many it holds never reads its fields again from the first (AQ522).
+            core::array_t<uint32_t> record_waited;
             core::array_t<bytecode::layout_t> structure_layouts;
             core::array_t<uint64_t> field_offsets;     // each IR field's offset in its struct, by the IR's field index
             core::array_t<uint32_t> constant_indices;  // an IR struct constant's index among the program's, or _NONE
@@ -345,6 +348,7 @@ namespace pyco_script
             // The program's text types as bytecode's text forms (005/05 R25, R27), made once, on demand, each after the
             // forms it names, as a record is.
             core::array_t<uint32_t> text_forms; // an IR text type's form, or _NONE
+            core::array_t<uint32_t> text_waited; // the child a text type's form waits at, as `record_waited`
             core::array_t<uint32_t> text_stack;
             core::array_t<uint64_t> text_fills; // an array form (high) whose element's form (low, an IR text type) comes later (06 R25)
             core::array_t<bytecode::text_child_input_t> text_children;

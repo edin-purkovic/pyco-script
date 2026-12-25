@@ -809,7 +809,8 @@ namespace pyco_script
             array,    // a dynamic or fixed array's elements, `count` nodes from `first`
             map,      // a map's entries in its order, each its key then its value, 2 * `count` nodes from `first` (R4)
             optional, // present when `count` is 1, its value the node at `first`
-            variant,  // an enum's case, `bits` its tag (the case's index), its payload's fields `count` nodes from `first`
+            variant,  // an enum's case, `bits` its tag (the case's index), its payload's fields `count` nodes from `first`;
+                      // and a result's, RESULT_OK or RESULT_FAILED, its success values or its error
         };
 
         struct run_value_t
@@ -1004,6 +1005,9 @@ namespace pyco_script
         // after that module's path, as the text form writes a value of one. Every writer of an empty array's type takes
         // it: the checker's, the IR's text names, and the test suites' outcomes.
         [[nodiscard]] bool append_written_type(core::string_builder_t *out, const model_t *model, const program_t *program, type_t type);
+        // The same where an operand of `?`, `[]`, `[N]` or `or` goes (grammar.md `type_operand`): a result in
+        // parentheses, since `[]int or fault` is another type than `[](int or fault)`.
+        [[nodiscard]] bool append_written_operand(core::string_builder_t *out, const model_t *model, const program_t *program, type_t type);
 
         // ---- the dump (semantic_dump.cpp) ---------------------------------------------------------------------------
 

@@ -1,0 +1,59 @@
+# broke: crash at 006-04-1, by the auditor's probe (AQ530, fixed at 006-04-3b; written by hand)
+problem :: enum { bad(code int), worse }
+
+ready :: function(n int) int or problem {
+    if n > 5 {
+        fail problem.worse
+    }
+    if n > 3 {
+        fail problem.bad(n)
+    }
+    return n
+}
+
+score :: function(outcome int or problem) int {
+    return match outcome {
+        .ok(value) => value
+        .failed(why) => match why {
+            .bad(code) => 100 + code
+            .worse => 200
+        }
+    }
+}
+
+row :: struct { each int or problem, more [](int or problem), one ?(int or problem) }
+
+rows :: function(count int) []row {
+    made := []row{}
+    for index in 0 ..< count {
+        made.push(row{ .each = ready(index), .more = [](int or problem){}, .one = none })
+        made[index].more.push(ready(index + 2))
+        if index > 2 {
+            made[index].one = made[index].each
+        }
+    }
+    return made
+}
+
+ROWS :: rows(8)
+
+FIFTH :: score(ROWS[4].each) + (if ROWS[4].one == none then 0 else 1)
+
+TEXT :: "{ROWS[3]}"
+
+total :: function(given []row) int {
+    sum := 0
+    for one in given {
+        sum = sum * 3 + score(one.each)
+        for each in one.more {
+            sum += score(each)
+        }
+    }
+    return sum
+}
+
+SUM :: total(ROWS)
+
+main :: function() (int, bool, int, int, string, bool) {
+    return FIFTH, ROWS == rows(8), total(ROWS), SUM, TEXT, TEXT == "{rows(8)[3]}"
+}

@@ -10,7 +10,9 @@
 # build's CMake files), it builds that object with dev's and with release's flags in a copy of HEAD with the cut's files
 # over it, runs dispatch_check.py on each (release with its --copied-most bound) through ctest's entry, and on release
 # handler_check.py too through its entry (AQ301: the hot handlers held to dd85112's table), and writes the figures at
-# the top of snapshots/<name>.md, under its title, so a note never says the VM is unchanged without them.
+# the top of snapshots/<name>.md, under its title, so a note never says the VM is unchanged without them. On the same
+# copy, run_tokens.py holds the run's vm.cpp token for token against HEAD's (R25, R28), its differences only in the
+# declarations the cut's own allowance names: a whole cut it fails is refused, its result and hunks put in the note.
 # A figure that does not hold is checked again on HEAD's own object: the cut is refused unless HEAD's does not hold
 # either and the cut is no worse on each count, its dispatches through a copy of pc and its handlers past the table,
 # both figures then given and the note saying so. A reading cut (`reading`) runs both checks and writes both figures, held or NOT HELD, and is never refused.
@@ -56,14 +58,15 @@ case "$format" in
 esac
 # A note this tool wrote into before (a refused cut run again) loses the figures it holds at its top, so each run's
 # stand there alone (AQ396: 006-01-2's note held the dispatch and exhaustive paragraphs three times). Its sections are
-# the paragraphs under the title that begin with one of its three headers, a dispatch paragraph's `- dev:` and
-# `- release:` lines included; the note's own text after them is kept as it is.
+# the paragraphs under the title that begin with one of its four headers, a dispatch paragraph's `- dev:` and
+# `- release:` lines included, and the run tokens' hunks, a fenced block with no blank line; the note's own text after
+# them is kept as it is.
 if [ -s "snapshots/$NAME.md" ]; then
     python3 -I - "snapshots/$NAME.md" <<'PYTHON' || exit 1
 import sys
 path = sys.argv[1]
 lines = open(path, encoding="utf-8").read().split("\n")
-headers = ("**The dispatch check** (snapshot.sh", "**The exhaustive runs** (snapshot.sh", "**The handler rows** (snapshot.sh")
+headers = ("**The dispatch check** (snapshot.sh", "**The run tokens** (snapshot.sh", "**The exhaustive runs** (snapshot.sh", "**The handler rows** (snapshot.sh")
 at = 1
 while True:
     probe = at
@@ -204,6 +207,22 @@ if [ -n "$vm_inputs" ]; then
     else
         printf '# %s\n\n%s\n' "$NAME" "$section" > snapshots/$NAME.md
     fi
+    # The run's tokens (plans/006-abstraction 04 R25, R28): the run's vm.cpp, preprocessed in each configuration the
+    # presets build it in, token for token against HEAD's (run_tokens.py), its differences only in the declarations
+    # the cut's own allowance names. A whole cut it fails is refused; the result and every hunk go into the note.
+    T=$D/tokens_$NAME
+    rm -rf "${T:?}" && mkdir -p "$T/head" || exit 1
+    git archive HEAD | tar -x -C "$T/head" || { echo "the run tokens' copy of HEAD could not be made: the cut is refused"; exit 1; }
+    tokens=$(python3 -I "$C/tree/tools/verification/run_tokens.py" compare "$T/head" "$C/tree" "$NAME" "$T/hunks.txt" 2>&1)
+    tokens_held=$?
+    echo "$tokens"
+    if [ $tokens_held -ne 0 ] && [ "$READING" != reading ]; then
+        echo "the run's tokens differ from HEAD's outside the cut's allowance ($T/hunks.txt): the cut is refused"
+        exit 1
+    fi
+    section=$(printf '**The run tokens** (snapshot.sh, R25, R28): %s' "$(echo "$tokens" | tail -n 1 | sed 's/^run tokens: //')")
+    [ ! -s "$T/hunks.txt" ] || section=$(printf '%s\n```\n%s\n```' "$section" "$(cat "$T/hunks.txt")")
+    { head -n 1 snapshots/$NAME.md; printf '\n%s\n' "$section"; tail -n +2 snapshots/$NAME.md; } > snapshots/$NAME.md.tmp && mv snapshots/$NAME.md.tmp snapshots/$NAME.md
 else
     echo "dispatch check: no file the VM's object is built from changed (by $vm_source)"
 fi

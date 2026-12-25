@@ -6,7 +6,10 @@
 #include "cases.h"
 #include "programs.h"
 
+#include <pyco-script/pyco_script.h>
+
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 using namespace pyco_script;
@@ -103,6 +106,7 @@ void module_constants_run_their_calls(test::context_t *context)
     const ran_t RUNS[] = {
         {"an integer", "N :: square(5)\n\nsquare :: function(x int) int {\n    return x * x\n}\n\nmain :: function() int {\n    return N\n}\n", "N", 25, nullptr},
         {"a float bit for bit", "HALF :: halve(6.5)\n\nhalve :: function(x float) float {\n    return x / 3.0\n}\n\nmain :: function() int {\n    return int(HALF)\n}\n", "HALF", 0x400aaaabull, nullptr},
+        {"a float32 read from a text", "import strings\n\nREAD :: read(\"6.5\")\n\nread :: function(text string) float32 {\n    return strings.parse_float[float32](text) ?? 0.0\n}\n\nmain :: function() int {\n    return int(READ)\n}\n", "READ", 0x40d00000ull, nullptr},
         {"a string built in a loop", "WORD :: repeat(\"py\", 3)\n\nrepeat :: function(word string, times int) string {\n    made := \"\"\n    for _ in 0 ..< times {\n        made = made + word\n    }\n    return made\n}\n\nmain :: function() int {\n    return WORD.length()\n}\n", "WORD", 0, "pypypy"},
         {"a struct passed in", "point :: struct { x int, y int }\n\nSUM :: add(point{ .x = 3, .y = 4 })\n\nadd :: function(p point) int {\n    return p.x + p.y\n}\n\nmain :: function() int {\n    return SUM\n}\n", "SUM", 7, nullptr},
         {"a generic's instance", "empty :: function[T]() ?T {\n    return none\n}\n\nN :: if empty[int]() == none then 1 else 2\n\nmain :: function() int {\n    return N\n}\n", "N", 1, nullptr},
@@ -121,6 +125,53 @@ void module_constants_run_their_calls(test::context_t *context)
         {"a fixed array and a vector", "grid :: function() [3]int {\n    made := [3]int{}\n    made[1] = 7\n    return made\n}\n\nGRID :: grid()\n\nAXIS :: axis()\n\naxis :: function() vec3 {\n    return vec3{ .x = 1.0, .y = 2.0, .z = 3.0 }\n}\n\nX :: GRID[1] + int(AXIS.z)\n\nmain :: function() int {\n    return X\n}\n", "X", 10, nullptr},
         {"a map", "counts :: function() [string: int] {\n    made := [\"a\": 1]\n    made[\"b\"] = 2\n    return made\n}\n\nCOUNTS :: counts()\n\nX :: COUNTS.length()\n\nmain :: function() int {\n    return X\n}\n", "X", 2, nullptr},
         {"a payload enum's case", "shape :: enum { circle(radius int), square(side int, extra int), empty }\n\nmake :: function() shape {\n    return shape.square(4, 5)\n}\n\nS :: make()\n\nX :: S is .square(_, _)\n\nmain :: function() int {\n    return if X then 1 else 0\n}\n", "X", 1, nullptr},
+        // A case with no payload, whose enum holds payloads, its value whole already: equal to the case as written,
+        // alone and inside each kind that holds one. The struct constant before it moves where members stand.
+        {"a payload enum's case with no payload (AQ518)", "point :: struct { x int, y int }\n\nP :: point{ .x = 1, .y = 2 }\n\nshape :: enum { circle(radius int), empty }\n\nmake :: function() shape {\n    return shape.empty\n}\n\nS :: make()\n\nX :: S == shape.empty\n\nmain :: function() int {\n    return if X then P.x else 0\n}\n", "X", 1, nullptr},
+        {"such cases in an array (AQ518)", "point :: struct { x int, y int }\n\nP :: point{ .x = 1, .y = 2 }\n\nshape :: enum { circle(radius int), empty, nothing }\n\nmake :: function() []shape {\n    return [shape.empty, shape.circle(3), shape.nothing]\n}\n\nALL :: make()\n\nX :: ALL[0] == shape.empty && ALL[1] == shape.circle(3) && ALL[2] == shape.nothing\n\nmain :: function() int {\n    return if X then P.x else 0\n}\n", "X", 1, nullptr},
+        {"such a case as another's payload (AQ518)", "point :: struct { x int, y int }\n\nP :: point{ .x = 1, .y = 2 }\n\nshape :: enum { circle(radius int), empty }\n\nplaced :: enum { nowhere, at(held shape, x int) }\n\nmake :: function() placed {\n    return placed.at(shape.empty, 4)\n}\n\nS :: make()\n\nX :: S == placed.at(shape.empty, 4)\n\nmain :: function() int {\n    return if X then P.x else 0\n}\n", "X", 1, nullptr},
+        {"such cases in a struct, an optional and a map (AQ518)", "point :: struct { x int, y int }\n\nP :: point{ .x = 1, .y = 2 }\n\nshape :: enum { circle(radius int), empty }\n\nheld :: struct { one shape, maybe ?shape, all [string: shape] }\n\nmake :: function() held {\n    return held{ .one = shape.empty, .maybe = shape.empty, .all = [\"a\": shape.empty] }\n}\n\nH :: make()\n\nX :: H.one == shape.empty && (H.maybe ?? shape.circle(1)) == shape.empty && H.all == [\"a\": shape.empty]\n\nmain :: function() int {\n    return if X then P.x else 0\n}\n", "X", 1, nullptr},
+        // The same of a generic enum's instance, whose cases are copied from the generic's own: a local, a returned
+        // one, a constant made by a call, and among an array's elements, at two instances.
+        {"a generic enum's case with no payload, not its first (AQ519)", "maybe[T] :: enum { some(value T), nothing }\n\nnone_of :: function[T]() maybe[T] {\n    return maybe[T].nothing\n}\n\nmade :: function() []maybe[string] {\n    return [maybe[string].nothing, maybe[string].some(\"a\"), none_of[string]()]\n}\n\nS :: none_of[int]()\n\nALL :: made()\n\nX :: count()\n\ncount :: function() int {\n    held := maybe[int].nothing\n    all := made()\n    alike := held == S && S == maybe[int].nothing && all == ALL && ALL[0] == maybe[string].nothing && all[1] != ALL[2]\n    return if alike then all.length() else 0\n}\n\nmain :: function() int {\n    return X\n}\n", "X", 3, nullptr},
+        {"the same, its first (AQ519)", "maybe[T] :: enum { nothing, some(value T) }\n\nnone_of :: function[T]() maybe[T] {\n    return maybe[T].nothing\n}\n\nmade :: function() []maybe[string] {\n    return [maybe[string].nothing, maybe[string].some(\"a\"), none_of[string]()]\n}\n\nS :: none_of[int]()\n\nALL :: made()\n\nX :: count()\n\ncount :: function() int {\n    held := maybe[int].nothing\n    all := made()\n    alike := held == S && S == maybe[int].nothing && all == ALL && ALL[0] == maybe[string].nothing && all[1] != ALL[2]\n    return if alike then all.length() else 0\n}\n\nmain :: function() int {\n    return X\n}\n", "X", 3, nullptr},
+        // An array constant that holds one, read by an index not known: a value made at run time from the constant's
+        // leaves, which crashed the compiler with the case first too.
+        {"an array constant holding a generic enum's case with no payload, its first (AQ519)", "maybe[T] :: enum { nothing, some(value T) }\n\nLIST :: [maybe[int].some(1), maybe[int].nothing]\n\nSECOND :: LIST[1]\n\nX :: count()\n\ncount :: function() int {\n    seen := 0\n    for at in 0 ..< LIST.length() {\n        seen += if LIST[at] == maybe[int].nothing then 10 else 1\n    }\n    return if SECOND == LIST[1] && LIST[0] == maybe[int].some(1) then seen else 0\n}\n\nmain :: function() int {\n    return X\n}\n", "X", 11, nullptr},
+        {"the same, its last (AQ519)", "maybe[T] :: enum { some(value T), nothing }\n\nLIST :: [maybe[int].some(1), maybe[int].nothing]\n\nSECOND :: LIST[1]\n\nX :: count()\n\ncount :: function() int {\n    seen := 0\n    for at in 0 ..< LIST.length() {\n        seen += if LIST[at] == maybe[int].nothing then 10 else 1\n    }\n    return if SECOND == LIST[1] && LIST[0] == maybe[int].some(1) then seen else 0\n}\n\nmain :: function() int {\n    return X\n}\n", "X", 11, nullptr},
+        // AQ521: a run that reads an enum's cases by their values, the enum never named before it: only a compound
+        // alias above it leads there. A pattern's, over a parameter and over a default made; a text form's, through a
+        // fixed array, and through an array, a struct, a payload and an optional.
+        {"a pattern's cases, through an alias of an optional (AQ521)", "held :: ?level\n\nX :: read(none)\n\nread :: function(value held) int {\n    if found := value {\n        return match found {\n            .low => 1\n            .high => 2\n        }\n    }\n    return 7\n}\n\nlevel :: enum { low = BASE, high }\n\nBASE :: 4\n\nmain :: function() int {\n    return X + read(level.high)\n}\n", "X", 7, nullptr},
+        {"a pattern's cases, through an alias of a fixed array (AQ521)", "two :: [2]level\n\nX :: read()\n\nread :: function() int {\n    made := two{}\n    return match made[1] {\n        .low => 10 + made.length()\n        .high => 20\n    }\n}\n\nlevel :: enum { low = BASE, high }\n\nBASE :: 4\n\nmain :: function() int {\n    return X\n}\n", "X", 12, nullptr},
+        {"a text form's cases, through an alias (AQ521)", "two :: [2]level\n\nX :: read()\n\nread :: function() string {\n    made := two{}\n    return \"{made}\"\n}\n\nlevel :: enum { low = BASE, high }\n\nBASE :: 4\n\nmain :: function() int {\n    return X.length()\n}\n", "X", 0, "[level.low, level.low]"},
+        {"a text form's cases, through a struct and a payload (AQ521)", "rows :: []row\n\nX :: read()\n\nread :: function() string {\n    made := rows{}\n    made.push(row{})\n    return \"{made}\"\n}\n\nrow :: struct { state wrapped }\n\nwrapped :: enum { one(l ?level), two }\n\nlevel :: enum { low = BASE, high }\n\nBASE :: 4\n\nmain :: function() int {\n    return X.length()\n}\n", "X", 0, "[row { .state = wrapped.one(none) }]"},
+        // AQ528: an enum with payloads whose cases nothing had named when a type's zero value was made, `none`'s and a
+        // default's: its first case's value was read before anything made it, so with a payload the value held itself,
+        // and with none the compile ended refused with nothing said. Below its use and above it, since order never
+        // matters (02).
+        {"an optional of an enum with payloads below it, its first case with one (AQ528)", "make :: function() ?shape {\n    return none\n}\n\nS :: make()\n\nX :: S == none\n\nmain :: function() int {\n    return if X then 1 else 0\n}\n\nshape :: enum { circle(radius float), empty }\n", "X", 1, nullptr},
+        {"the same, its first case with none (AQ528)", "make :: function() ?shape {\n    return none\n}\n\nS :: make()\n\nX :: S == none\n\nmain :: function() int {\n    return if X then 1 else 0\n}\n\nshape :: enum { empty, circle(radius float) }\n", "X", 1, nullptr},
+        {"the same, above it, its first case with one (AQ528)", "shape :: enum { circle(radius float), empty }\n\nmake :: function() ?shape {\n    return none\n}\n\nS :: make()\n\nX :: S == none\n\nmain :: function() int {\n    return if X then 1 else 0\n}\n", "X", 1, nullptr},
+        {"the same, above it, its first case with none (AQ528)", "shape :: enum { empty, circle(radius float) }\n\nmake :: function() ?shape {\n    return none\n}\n\nS :: make()\n\nX :: S == none\n\nmain :: function() int {\n    return if X then 1 else 0\n}\n", "X", 1, nullptr},
+        {"such an optional in a struct, an array and a fixed array (AQ528)", "holder :: struct { size int, held ?shape, all []?shape, two [2]?shape }\n\nmake :: function() holder {\n    made := holder{ .size = 3 }\n    made.all.push(none)\n    return made\n}\n\nH :: make()\n\nX :: H.held == none && H.all[0] == none && H.two[1] == none && H.size == 3\n\nmain :: function() int {\n    return if X then 1 else 0\n}\n\nshape :: enum { circle(at place), empty }\n\nplace :: struct { x int, y int }\n", "X", 1, nullptr},
+        {"a generic one's optional (AQ528)", "make :: function() ?shape[int] {\n    return none\n}\n\nS :: make()\n\nX :: S == none\n\nmain :: function() int {\n    return if X then 1 else 0\n}\n\nshape[T] :: enum { circle(radius T), empty }\n", "X", 1, nullptr},
+        {"the default of an enum with payloads below it, its first case with one (AQ528)", "make :: function() shape {\n    return shape{}\n}\n\nS :: make()\n\nX :: S is .circle(_)\n\nmain :: function() int {\n    return if X then 1 else 0\n}\n\nshape :: enum { circle(radius float), empty }\n", "X", 1, nullptr},
+        {"the same, its first case with none (AQ528)", "make :: function() shape {\n    return shape{}\n}\n\nS :: make()\n\nX :: S is .empty\n\nmain :: function() int {\n    return if X then 1 else 0\n}\n\nshape :: enum { empty, circle(radius float) }\n", "X", 1, nullptr},
+        {"a pattern's cases of an enum with payloads below it (AQ528)", "X :: read(none) + read(shape.circle(2.0))\n\nread :: function(value ?shape) int {\n    if found := value {\n        return match found {\n            .circle(radius) => int(radius)\n            .empty => 5\n        }\n    }\n    return 7\n}\n\nmain :: function() int {\n    return X + read(shape.empty)\n}\n\nshape :: enum { circle(radius float), empty }\n", "X", 9, nullptr},
+        // AQ530: a result held in what a run gives, which 18 lets a constant hold though none is one itself (U4): it
+        // came back as no kind the checker knew.
+        {"a result held in a struct, `ok` by default (AQ530)", "holder :: struct { r int or problem, n int }\n\nproblem :: enum { bad(code int), worse }\n\nbuild :: function() holder {\n    return holder{}\n}\n\nH :: build()\n\nX :: H == holder{} && H.n == 0\n\nmain :: function() int {\n    return if X then 1 else 0\n}\n", "X", 1, nullptr},
+        {"`ok` and each failure read by a match in a later run (AQ530)", "problem :: enum { bad(code int), worse }\n\nready :: function(n int) int or problem {\n    if n > 5 {\n        fail problem.worse\n    }\n    if n > 3 {\n        fail problem.bad(n)\n    }\n    return n\n}\n\nscore :: function(outcome int or problem) int {\n    return match outcome {\n        .ok(value) => value\n        .failed(why) => match why {\n            .bad(code) => 100 + code\n            .worse => 200\n        }\n    }\n}\n\nholder :: struct { r int or problem, n int }\n\nbuild :: function(n int) holder {\n    return holder{ .r = ready(n), .n = n }\n}\n\nA :: build(2)\n\nB :: build(4)\n\nC :: build(7)\n\nX :: score(A.r) * 1000000 + score(B.r) * 1000 + score(C.r)\n\nmain :: function() int {\n    return X\n}\n", "X", 2104200, nullptr},
+        {"the same folded: by a pattern, by `??` and by `==` (AQ530)", "problem :: enum { bad(code int), worse }\n\nready :: function(n int) int or problem {\n    if n > 5 {\n        fail problem.worse\n    }\n    if n > 3 {\n        fail problem.bad(n)\n    }\n    return n\n}\n\nholder :: struct { r int or problem, n int }\n\nbuild :: function(n int) holder {\n    return holder{ .r = ready(n), .n = n }\n}\n\nA :: build(2)\n\nB :: build(4)\n\nC :: build(4)\n\nD :: build(5)\n\nX :: B.r is .failed(_) && !(A.r is .failed(_)) && (A.r ?? 9) == 2 && (B.r ?? 9) == 9 && A != B && B == C && B.r != D.r\n\nmain :: function() int {\n    return if X then 1 else 0\n}\n", "X", 1, nullptr},
+        {"results in an array, a fixed array, a map and an optional (AQ530)", "problem :: enum { bad(code int), worse }\n\nready :: function(n int) int or problem {\n    if n > 5 {\n        fail problem.worse\n    }\n    if n > 3 {\n        fail problem.bad(n)\n    }\n    return n\n}\n\nscore :: function(outcome int or problem) int {\n    return match outcome {\n        .ok(value) => value\n        .failed(why) => match why {\n            .bad(code) => 100 + code\n            .worse => 200\n        }\n    }\n}\n\nall :: function(count int) [](int or problem) {\n    made := [](int or problem){}\n    for index in 0 ..< count {\n        made.push(ready(index))\n    }\n    return made\n}\n\ntwo :: function() [2](int or problem) {\n    made := [2](int or problem){}\n    made[1] = ready(7)\n    return made\n}\n\nnamed :: function() [string: int or problem] {\n    made := [string: int or problem]{}\n    made[\"a\"] = ready(1)\n    made[\"b\"] = ready(4)\n    return made\n}\n\nmaybe :: function(n int) ?(int or problem) {\n    if n < 0 {\n        return none\n    }\n    return ready(n)\n}\n\nALL :: all(8)\n\nTWO :: two()\n\nNAMED :: named()\n\nSOME :: maybe(5)\n\nGONE :: maybe(-1)\n\nX :: ALL.length() == 8 && score(ALL[4]) == 104 && score(ALL[7]) == 200 && score(TWO[0]) == 0 && score(TWO[1]) == 200 && NAMED == named() && SOME == maybe(5) && SOME != maybe(4) && GONE == none\n\nmain :: function() int {\n    return if X then 1 else 0\n}\n", "X", 1, nullptr},
+        {"a result of an optional struct that holds one (AQ530)", "problem :: enum { bad(code int), worse }\n\nready :: function(n int) int or problem {\n    if n > 5 {\n        fail problem.worse\n    }\n    if n > 3 {\n        fail problem.bad(n)\n    }\n    return n\n}\n\nscore :: function(outcome int or problem) int {\n    return match outcome {\n        .ok(value) => value\n        .failed(why) => match why {\n            .bad(code) => 100 + code\n            .worse => 200\n        }\n    }\n}\n\nrow :: struct { each int or problem }\n\ndeep :: function(n int) ?row or problem {\n    held := ?row{}\n    if n > 0 {\n        held = row{ .each = ready(n) }\n    }\n    return held\n}\n\nholder :: struct { r ?row or problem }\n\nbuild :: function(n int) holder {\n    return holder{ .r = deep(n) }\n}\n\nH :: build(4)\n\nE :: build(0)\n\nread :: function(given holder) int {\n    if one := given.r ?? none {\n        return score(one.each)\n    }\n    return 7\n}\n\nX :: read(H) * 10 + read(E)\n\nmain :: function() int {\n    return X\n}\n", "X", 1047, nullptr},
+        {"a result of several values, its type a generic's by inference (AQ530)", "problem :: enum { bad(code int), worse }\n\nbox[T] :: struct { held T }\n\nwrap :: function[T](value T) box[T] {\n    return box[T]{ .held = value }\n}\n\nboth :: function(n int) (int, string) or problem {\n    if n > 3 {\n        fail problem.bad(n)\n    }\n    return n, \"a\"\n}\n\nA :: wrap(both(1))\n\nB :: wrap(both(4))\n\nX :: A == wrap(both(1)) && B == wrap(both(4)) && A != B && A != wrap(both(2)) && B.held is .failed(_)\n\nmain :: function() int {\n    return if X then 1 else 0\n}\n", "X", 1, nullptr},
+        // AQ532: a field's default that is a result's `ok`, made of a struct's or an enum's below it.
+        {"a default's result of a struct below it, its written defaults kept (AQ532)", "holder :: struct { r size or fault, both [2](size or fault), n int }\n\nbuild :: function() holder {\n    return holder{}\n}\n\nMADE :: build()\n\nX :: read(MADE.r) * 10000 + read(MADE.both[1]) * 100 + read(holder{}.r)\n\nread :: function(given size or fault) int {\n    return match given {\n        .ok(value) => value.width * 10 + value.height\n        .failed(_) => 99\n    }\n}\n\nmain :: function() int {\n    return X\n}\n\nsize :: struct { width int = 3, height int }\n\nfault :: enum { worse, bad(code int) }\n", "X", 303030, nullptr},
+        // AQ536: a type's text keeps the parentheses of a result inside it, which make it the type it is.
+        {"the text of empty arrays and maps of results, and of a span (AQ536)", "TEXT :: written()\n\nwritten :: function() string {\n    rows := [](int or fault){}\n    deep := []((int or fault) or fault){}\n    named := [int: int or fault]{}\n    maybe := [int: ?(int or fault)]{}\n    plain := [](?int or fault){}\n    fixed := [0](int or fault){}\n    return \"{rows} {deep} {named} {maybe} {plain} {fixed} {shown(rows)}\"\n}\n\nshown :: function(&rows span[int or fault]) string {\n    return \"{rows}\"\n}\n\nfault :: enum { worse, bad(code int) }\n\nmain :: function() int {\n    return TEXT.length()\n}\n", "TEXT", 0,
+         "[](int or fault){} []((int or fault) or fault){} [int: int or fault]{} [int: ?(int or fault)]{} [](?int or fault){} [0](int or fault){} [](int or fault){}"},
         // The reading's findings (006-04-1-reading): a distinct type's scalar (AQ479), a script type's method, `math`
         // and `strings` (the plan's owed calls), an inline function as an argument (AQ480), and a string near the
         // memory limit returned, its copy counted once (AQ481).
@@ -1054,4 +1105,59 @@ void constant_matches_bind_their_parts(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, lists_as(context, &compiled, LISTED[index].listing, LISTED[index].name));
         destroy_program(&compiled);
     }
+}
+
+void a_traps_label_stands_at_its_own_row(test::context_t *context)
+{
+    // The auditor's condition on R30's fallback (006/04 R30): in the compile-time program a row the IR gives no range
+    // stands at its function's name, but only a row that cannot trap in a host's program, so a trap's innermost label
+    // (E1802) is always its own operation's place, never the name's. Each body traps a different way in `trapping`,
+    // whose name is line 3's alone: the label is on a line of the body.
+    static const char *const BODIES[] = {
+        "    values := []int{}\n    return values[n]\n",
+        "    return 5 / n\n",
+        "    return 5 % n\n",
+        "    big := int.MAXIMUM - n\n    return big + 1\n",
+        "    wide := 300 + n\n    return int(int8(wide))\n",
+        "    values := []int{}\n    return values.pop() + n\n",
+        "    text := \"abc\"\n    part := text[n ..< 7]\n    return part.length()\n",
+        "    made := []int{}\n    made.reserve(n - 1)\n    return made.length()\n",
+        "    made := strings.pad_left(\"x\", 3, n - 1)\n    return made.length()\n",
+        "    return math.div_floor(5, n)\n",
+        "    assert(n == 1, \"n is {n}\")\n    return n\n",
+    };
+    compiler_t *compiler = create_compiler();
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+    for (const char *body : BODIES)
+    {
+        char text[1024];
+        snprintf(text, sizeof text, "import math\nimport strings\ntrapping :: function(n int) int {\n%s}\n\nK :: trapping(0)\n\nmain :: function() int {\n    return K\n}\n", body);
+        program_t *program = nullptr;
+        compile_options_t options = {};
+        options.required_entry = {.data = "main", .length = 4};
+        compiled_t ended = compile_text(compiler, {.data = text, .length = static_cast<uint32_t>(strlen(text))}, options, &program);
+        text_t listing = diagnostics_text(compiler);
+        char copy[2048] = {};
+        memcpy(copy, listing.data, listing.length < sizeof copy - 1 ? listing.length : sizeof copy - 1);
+        // The label's line: "main.pyco:<line>:<column>: note: trapped here, in `trapping`", its line's start found
+        // back from the note. Every line from 4 is the body's, so a label there is not the name's.
+        const char *note = strstr(copy, ": note: trapped here, in `trapping`");
+        const char *start = note;
+        while (start != nullptr && start > copy && start[-1] != '\n')
+        {
+            start--;
+        }
+        uint32_t line = start != nullptr && strncmp(start, "main.pyco:", 10) == 0 ? static_cast<uint32_t>(strtoul(start + 10, nullptr, 10)) : 0;
+        bool placed = ended != compiled_t::compiled && strstr(copy, "error E1802") != nullptr && line >= 4;
+        if (!placed)
+        {
+            printf("a trap's label not at its own row:\n%s\n%s\n", text, copy);
+        }
+        PYCO_SCRIPT_CHECK(context, placed);
+        if (program != nullptr)
+        {
+            destroy(program);
+        }
+    }
+    destroy(compiler);
 }

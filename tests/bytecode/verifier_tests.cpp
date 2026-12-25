@@ -2782,6 +2782,48 @@ void a_math_row_takes_every_code_to_pows(test::context_t *context)
     }
 }
 
+// A compile-time program has a debug entry for every instruction, each of which can trap by the budget, and a host's
+// one for each that can trap and none for another (plans/006-abstraction 04 R30): `sum`'s add and step trap and its
+// return does not, so built as a host's program its return alone has no entry, which the compile-time program's rule
+// refuses at the return, and built with every entry, its return's entry is the one a host's rule refuses.
+static const type_t SUM_TYPES[] = {type_t::int32, type_t::int32};
+static const instruction_t SUM[] = {
+    {.opcode = opcode_t::add_int32, .a = 2, .b = 0, .c = 1, .d = 0, .word = 0},
+    {.opcode = opcode_t::step, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+    {.opcode = opcode_t::return_values, .a = 2, .b = 1, .c = 0, .d = 0, .word = 0},
+};
+
+void a_compile_time_program_notes_every_row(test::context_t *context)
+{
+    const hand_function_t sum[] = {
+        {.name = "sum", .parameters = {SUM_TYPES, 2}, .results = {SUM_TYPES, 1}, .write_back_count = 0, .frame_size = 3, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+         .code = {SUM, PYCO_SCRIPT_COUNT_OF(SUM)}, .name_range = {{1}, {4}}},
+    };
+    for (uint32_t built = 0; built < 2; built++)
+    {
+        bool every_row = built == 1;
+        bytecode::program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, sum, 1, true, &program, nullptr, every_row));
+        for (uint32_t verified_as = 0; verified_as < 2; verified_as++)
+        {
+            bool compile_time = verified_as == 1;
+            bytecode::rejection_t rejection = {};
+            bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection, {.audit_pins = false, .room = false, .every_row = compile_time});
+            // Accepted where the entries are the rule's; else refused at the return, offset 2.
+            bool expected = every_row == compile_time ? verified == bytecode::verified_t::accepted
+                                                      : verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::debug_missing && rejection.function == 0 && rejection.offset == 2;
+            if (!expected)
+            {
+                core::string_view_t name = bytecode::rule_name(rejection.rule);
+                printf("sum built %s, verified as %s: verified %u, %.*s at function %u, offset %u\n", every_row ? "with every entry" : "as a host's", compile_time ? "the compile-time program" : "a host's",
+                       static_cast<uint32_t>(verified), static_cast<int>(name.length), name.data, rejection.function, rejection.offset);
+            }
+            PYCO_SCRIPT_CHECK(context, expected);
+        }
+        bytecode::destroy(&program);
+    }
+}
+
 void the_verifier_accepts_the_base(test::context_t *context)
 {
     for (uint32_t debug = 0; debug < 2; debug++)

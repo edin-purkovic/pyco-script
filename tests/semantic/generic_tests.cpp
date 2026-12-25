@@ -473,6 +473,146 @@ void an_instance_is_judged_where_it_is_asked_for(test::context_t *context)
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }
 
+void a_generic_enums_case_is_a_constant(test::context_t *context)
+{
+    // AQ520: a generic type's instance alone on the right is an alias (02 R8); followed by a case, or by a case's call,
+    // it is a value, so the definition is a constant, at the module level and in a body, by its name's case (E0206).
+    static const program_case_t PROGRAMS[] = {
+        _one("a case, with a payload and without, and one in a body",
+             "outcome[T] :: enum { done(value T), failed(message string), waiting }\n\nDONE :: outcome[int].done(3)\n\nWAITING :: outcome[string].waiting\n\nmain :: function() (bool, bool) {\n"
+             "    FAILED :: outcome[int].failed(\"no\")\n    STILL :: outcome[int].waiting\n    return DONE == FAILED || DONE == STILL, WAITING is .waiting\n}\n",
+             ""),
+        _one("an instance's case holding an instance's case",
+             "maybe[T] :: enum { some(value T), nothing }\n\nBOTH :: maybe[maybe[int]].some(maybe[int].nothing)\n\nmain :: function() bool {\n    return BOTH == maybe[maybe[int]].nothing\n}\n", ""),
+        _one("a generic enum of no payload", "flag[T] :: enum { on, off }\n\nOFF :: flag[int].off\n\nmain :: function() bool {\n    return OFF == flag[int].off\n}\n", ""),
+        _one("a case through an alias of the instance",
+             "maybe[T] :: enum { some(value T), nothing }\n\nint_maybe :: maybe[int]\n\nGONE :: int_maybe.nothing\n\nis_gone :: function(held int_maybe) bool {\n    return GONE == held\n}\n\n"
+             "main :: function() (bool, bool) {\n    return is_gone(int_maybe.some(4)), is_gone(maybe[int].nothing)\n}\n",
+             ""),
+        {.name = "a case of a module's generic enum, by its qualified name",
+         .files = {{"main.pyco", "import choice\n\nGONE :: choice.maybe[int].nothing\n\nKEPT :: choice.maybe[string].some(\"a\")\n\nkind :: choice.maybe[int]\n\nis_gone :: function(held kind) bool {\n    return GONE == held\n}\n\n"
+                                  "main :: function() (bool, bool) {\n    return is_gone(kind.nothing), KEPT == choice.maybe[string].nothing\n}\n"},
+                   {"choice.pyco", "export maybe[T] :: enum { some(value T), nothing }\n"}},
+         .count = 2,
+         .listing = ""},
+        _one("a case under a type's name", "maybe[T] :: enum { some(value T), nothing }\n\ngone :: maybe[int].nothing\n\nmain :: function() bool {\n    return gone is .nothing\n}\n", "E0206 main.pyco:3 `gone`\n"),
+        _one("an instance alone, an alias still", "maybe[T] :: enum { some(value T), nothing }\n\nMAYBE_INT :: maybe[int]\n\nmain :: function() bool {\n    held := MAYBE_INT.nothing\n    return held is .nothing\n}\n",
+             "E0207 main.pyco:3 `MAYBE_INT`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void an_alias_before_its_enum_has_its_cases(test::context_t *context)
+{
+    // AQ521: an alias's type depended on its enum's cases, so one written above its enum, or in a file before it, asked
+    // for the cases before the enum had a type: each was in error with nothing reported. A type names no enum's cases;
+    // a length may name one, whose enum's type is then made first.
+    static const program_case_t PROGRAMS[] = {
+        _one("a plain enum's, with payloads",
+             "kind :: plain\n\nplain :: enum { some(value int), nothing }\n\nmain :: function() (bool, bool) {\n    held := kind.nothing\n    return held is .nothing, kind.some(3) == held\n}\n", ""),
+        _one("a plain enum's, of an underlying type by an alias after it",
+             "kind :: level\n\nlevel :: enum small { low = 3, high = 9 }\n\nsmall :: uint8\n\nmain :: function() uint8 {\n    return uint8(kind.high)\n}\n", ""),
+        _one("a generic enum's instance", "kind :: maybe[int]\n\nGONE :: kind.nothing\n\nmaybe[T] :: enum { some(value T), nothing }\n\nmain :: function() bool {\n    return GONE == maybe[int].nothing\n}\n", ""),
+        _one("a generic enum's instance, of integers", "kind :: level[int]\n\nlevel[T] :: enum uint8 { low = 3, high = 9 }\n\nmain :: function() uint8 {\n    return uint8(kind.high)\n}\n", ""),
+        _one("a case in error still reported once", "kind :: level\n\nlevel :: enum uint8 { low = 300 }\n\nmain :: function() uint8 {\n    return uint8(kind.low)\n}\n", "E0703 main.pyco:3 `300`\n"),
+        _one("an enum whose underlying type is the alias itself", "kind :: level\n\nlevel :: enum kind { low }\n\nmain :: function() int {\n    return 0\n}\n",
+             "E1601 main.pyco:1 `kind`\n  label main.pyco:3 `level` in the cycle\n"),
+        _one("a length by a case of an enum after it",
+             "row :: [int(level.high)]int\n\nlevel :: enum { low, mid, high }\n\nmain :: function() int {\n    return row{}.length()\n}\n", ""),
+        _one("a case's value by a struct that holds its enum in an array",
+             "level :: enum uint8 { low = uint8(box{}.count), high = 9 }\n\nbox :: struct { all []level, count int = 3 }\n\nmain :: function() uint8 {\n    return uint8(level.low)\n}\n", ""),
+        _one("a case's value by a struct that holds its enum, a cycle still",
+             "level :: enum uint8 { low = uint8(box{}.count), high = 9 }\n\nbox :: struct { one level, count int = 3 }\n\nmain :: function() uint8 {\n    return uint8(level.low)\n}\n",
+             "E0210 main.pyco:1 `low`\n  label main.pyco:3 `one` in the cycle\n"),
+        // A pattern reads its enum's cases, so one whose value the match's own run gives is a cycle; the alias, a type,
+        // is no part of it.
+        _one("a case's value by a match on it, through an alias",
+             "held :: ?level\n\nX :: read(none)\n\nread :: function(value held) int {\n    if found := value {\n        return match found {\n            .low => 1\n            .high => 2\n        }\n    }\n    return 7\n}\n\n"
+             "level :: enum { low = X, high }\n\nmain :: function() int {\n    return X\n}\n",
+             "E0210 main.pyco:3 `X`\n  label main.pyco:5 `read` in the cycle\n  label main.pyco:15 `low` in the cycle\n"),
+        {.name = "a module's enum, in a file after it",
+         .files = {{"main.pyco", "import choice\n\nkind :: choice.plain\n\nmain :: function() bool {\n    return kind.some(3) == kind.nothing\n}\n"},
+                   {"choice.pyco", "export plain :: enum { some(value int), nothing }\n"}},
+         .count = 2,
+         .listing = ""},
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void a_payload_enums_case_has_its_value_unasked(test::context_t *context)
+{
+    // AQ528: a type asks for no case of its enum (AQ521), so a value made from the enum's first case, a written
+    // `none`'s or a default's inside, makes that case's own value: with a payload its tag, with none a record of it.
+    // Read before anything made it, the first held itself and the second ended the compile with nothing reported. The
+    // enum above its use and below it, since order never matters (02); a value written on a case is reported still,
+    // though nothing names it.
+    static const program_case_t PROGRAMS[] = {
+        _one("a generic's field, the enum above it, its first case with none",
+             "kind :: enum { empty, one(x int) }\n\nholder[T] :: struct { x T, y ?kind }\n\nmake :: function(seed int) holder[int] {\n    return holder[int]{ .x = seed, .y = none }\n}\n\nmain :: function() int {\n    return make(4).x\n}\n", ""),
+        _one("the same below it",
+             "holder[T] :: struct { x T, y ?kind }\n\nmake :: function(seed int) holder[int] {\n    return holder[int]{ .x = seed, .y = none }\n}\n\nmain :: function() int {\n    return make(4).x\n}\n\nkind :: enum { empty, one(x int) }\n", ""),
+        _one("the enum above it, its first case with one",
+             "kind :: enum { one(x int), empty }\n\nholder[T] :: struct { x T, y ?kind }\n\nmake :: function(seed int) holder[int] {\n    return holder[int]{ .x = seed, .y = none }\n}\n\nmain :: function() int {\n    return make(4).x\n}\n", ""),
+        _one("the same below it, with one",
+             "holder[T] :: struct { x T, y ?kind }\n\nmake :: function(seed int) holder[int] {\n    return holder[int]{ .x = seed, .y = none }\n}\n\nmain :: function() int {\n    return make(4).x\n}\n\nkind :: enum { one(x int), empty }\n", ""),
+        _one("a struct's default holding a result of its optional, below it, its first case with one",
+             "main :: function() int {\n    made := holder{}\n    return made.n\n}\n\nholder :: struct { r ?problem or problem, n int }\n\nproblem :: enum { bad(code int), worse }\n", ""),
+        _one("a struct's default holding a result of its optional, below it, its first case with none",
+             "main :: function() int {\n    made := holder{}\n    return made.n\n}\n\nholder :: struct { r ?problem or problem, n int }\n\nproblem :: enum { worse, bad(code int) }\n", ""),
+        _one("a value after `=`, on a case nothing names",
+             "holder[T] :: struct { x T, y ?kind }\n\nmake :: function(seed int) holder[int] {\n    return holder[int]{ .x = seed, .y = none }\n}\n\nmain :: function() int {\n    return make(4).x\n}\n\nkind :: enum { one(x int), empty = 4 }\n", "E0703 main.pyco:11 `4`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void a_type_argument_may_be_a_map_type(test::context_t *context)
+{
+    // AQ529 (14 "Type arguments"): `[int: int]` alone in a bracket fits a map literal and a map type, and the parser
+    // cannot tell an index from a type argument, so after a generic's name the checker reads the type, by its shape, at
+    // any depth, as `box[[int: int]]{}` was read already. An index of a value stays one, and a literal that is no
+    // type's shape is E0315 whole. Through an alias its level counts in a record's depth, as written at the field.
+    static const program_case_t PROGRAMS[] = {
+        _one("a call's",
+             "count :: function[T](_value T) int {\n    return 1\n}\n\nmain :: function() int {\n    return count[[int: int]]([1: 2])\n}\n", ""),
+        _one("a function value's",
+             "count :: function[T](_value T) int {\n    return 1\n}\n\napply :: function(values [int: int], measured function([int: int]) int) int {\n    return measured(values)\n}\n\nmain :: function() int {\n    return apply([1: 2], count[[int: int]])\n}\n", ""),
+        _one("an enum's case's",
+             "pick[T] :: enum { empty, one(held T) }\n\nmain :: function() int {\n    made := pick[[int: int]].one([1: 2])\n    return match made {\n        .empty => 0\n        .one(held) => held.length()\n    }\n}\n", ""),
+        _one("a constant's call's",
+             "count :: function[T](_value T) int {\n    return 1\n}\n\nN :: count[[int: [2]int]]([1: [2, 3]])\n\nmain :: function() int {\n    return N\n}\n", ""),
+        _one("an alias's",
+             "box[T] :: struct { size int, held T }\n\ncounts :: box[[int: int]]\n\nmain :: function() int {\n    made := counts{ .size = 1, .held = [1: 2] }\n    return made.held.length() + made.size\n}\n", ""),
+        _one("`optional`'s",
+             "main :: function() bool {\n    made := optional[[int: int]]{}\n    return made == none\n}\n", ""),
+        _one("any depth and every form a key's or a value's type has",
+             "point :: struct { x int, y int }\n\nkind :: enum { first, second }\n\nparse_error :: enum { bad, empty }\n\nnone_of :: function[T]() ?T {\n    return none\n}\n\nmain :: function() (bool, bool, bool, bool, bool, bool, bool) {\n    return none_of[[int: [int: int]]]() == none, none_of[[string: []int]]() == none, none_of[[kind: ?point]]() == none, none_of[[string: [3]int]]() == none,\n           none_of[[kind: vec3]]() == none, none_of[[parse_error: optional[[int: point]]]]() == none, none_of[[string: int or parse_error]]() == none\n}\n", ""),
+        {.name = "a module's type as its value",
+         .files = {{"main.pyco", "import geometry\n\nnone_of :: function[T]() ?T {\n    return none\n}\n\nmain :: function() bool {\n    return none_of[[string: geometry.point]]() == none\n}\n"},
+                   {"geometry.pyco", "export point :: struct { x int, y int }\n"}},
+         .count = 2,
+         .listing = ""},
+        _one("a value that is a type but none it may be",
+             "none_of :: function[T]() ?T {\n    return none\n}\n\nmain :: function() bool {\n    return none_of[[string: function(int) int]]() == none\n}\n", "E1103 main.pyco:6 `function(int) int`\n  label main.pyco:6 `function(int) int` a function type is written only as a parameter's own type\n"),
+        _one("a key that is a type but none it may be",
+             "none_of :: function[T]() ?T {\n    return none\n}\n\nmain :: function() bool {\n    return none_of[[[int: int]: int]]() == none\n}\n", "E0904 main.pyco:6 `[int: int]`\n  note a container is not hashable: its hash and its comparison would cost its whole length at every lookup\n"),
+        _one("a key whose name is no type's",
+             "none_of :: function[T]() ?T {\n    return none\n}\n\nmain :: function() bool {\n    at := 1\n    return none_of[[at: int]]() == none\n}\n", "E0315 main.pyco:7 `at`\n"),
+        _one("two entries",
+             "count :: function[T](_value T) int {\n    return 1\n}\n\nmain :: function() int {\n    return count[[int: int, string: int]]([1: 2])\n}\n", "E0315 main.pyco:6 `[int: int, string: int]`\n"),
+        _one("a key or a value with no type's shape",
+             "count :: function[T](_value T) int {\n    return 1\n}\n\nmain :: function() int {\n    return count[[1: int]]([1: 2]) + count[[int: 2]]([1: 2])\n}\n", "E0315 main.pyco:6 `[1: int]`\nE0315 main.pyco:6 `[int: 2]`\n"),
+        _one("an index of a map by a map",
+             "main :: function() int {\n    values := [1: 2]\n    return values[[1: 2]]\n}\n", "E0316 main.pyco:3 `[1: 2]`\n"),
+        _one("an index by a literal of types, a value still",
+             "main :: function() int {\n    values := [1: 2]\n    return values[[int: int]]\n}\n", "E0607 main.pyco:3 `int`\nE0607 main.pyco:3 `int`\n"),
+        _one("64 levels through an alias, the map's own one of them",
+             "box[T] :: struct { size int, held T }\n\ndeep :: box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[[int: int]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]\n\nholder :: struct { one deep }\n\nmain :: function() int {\n    return holder{}.one.size\n}\n", ""),
+        _one("65 levels through an alias",
+             "box[T] :: struct { size int, held T }\n\ndeep :: box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[box[[int: int]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]\n\nholder :: struct { one deep }\n\nmain :: function() int {\n    return holder{}.one.size\n}\n", "E9918 main.pyco:5 `holder`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
 void generic_types_are_used_by_their_uses(test::context_t *context)
 {
     // W0203 (05 R5): a generic type is used where an instance of it is written, its fields' uses its own, so a type

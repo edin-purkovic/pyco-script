@@ -173,6 +173,17 @@ namespace pyco_script
         // child count: what the parser read there, never the token beside the child (AQ27).
         uint32_t operator_token(const tree_t *tree, uint32_t node, uint32_t index);
         source::range_t range(const tree_t *tree, uint32_t node);
+        // Whether a node could be a type (grammar.md `type`): a name, maybe through a module's name, maybe with type
+        // arguments that could be types, or a type form. A map literal of one entry whose key and value could each be a
+        // type is one: `[int: int]` fits both, and what stands around it decides. Its recursion follows brackets, which
+        // nest.
+        bool type_shaped(const tree_t *tree, uint32_t node);
+        // A node's kind read where a type is required: its own, but for such a map literal, which is a map type there.
+        // The parser makes it one where only a type can stand; after a generic's name one bracket is a type argument or
+        // an index by what the name denotes (14 "Type arguments"), so the literal stays and the checker reads it by
+        // this (AQ529). `map_type_part` is a map type's key, index 0, or its value, 1, written either way.
+        node_kind_t type_kind(const tree_t *tree, uint32_t node);
+        uint32_t map_type_part(const tree_t *tree, uint32_t node, uint32_t index);
         // A declaration's documentation (01 "Comments", 19): the run directly above its first token, which is its first
         // annotation's `@` when it has annotations (plans/003 02 R5). False when it has none.
         bool documentation(const tree_t *tree, uint32_t node, documentation_t *out);

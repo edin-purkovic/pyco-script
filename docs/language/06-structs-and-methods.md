@@ -27,11 +27,11 @@ name is in snake_case, like every type's.
   the cycle in program order, a constant's name or a field's, with a label on each other member: `a :: struct { b
   b_type = b_type{} }` beside `b_type :: struct { x int = a{}.b.x }` is a cycle of the two defaults alone. A default of
   a struct that contains itself (E0603, below) is in error with its struct, and reported no further.
-- **A struct may not contain itself by value**, directly or through an optional (`?node`) or a fixed array (`[4]node`),
-  because its size would be infinite (E0603). It is reported once for each cycle of structs that contain one another,
-  at the first field in program order that is on the cycle, with a label at each other struct's field in it, so
-  `a :: struct { b b_type }` beside `b_type :: struct { a a }` is one error. `[]node` and `[string: node]` hold their
-  elements elsewhere and are allowed.
+- **A struct may not contain itself by value**, directly or through an optional (`?node`), a fixed array (`[4]node`) or
+  a result (`node or problem`), because its size would be infinite (E0603). It is reported once for each cycle of
+  structs that contain one another, at the first field in program order that is on the cycle, with a label at each other
+  struct's field in it, so `a :: struct { b b_type }` beside `b_type :: struct { a a }` is one error. `[]node` and
+  `[string: node]` hold their elements elsewhere and are allowed.
 - **A struct may hold an array of itself**: `node :: struct { value int, children []node }` is a tree, and so is a
   cycle of structs or enums closed through an array (`a :: struct { bs []b }` with `b :: struct { as_well []a }`),
   through an optional of one (`?[]node`, `[]?node`), a fixed array of one, a result, or an alias or a distinct type over
@@ -153,6 +153,20 @@ main :: function() int {
 
 The default value is always a valid value of its type, which is why a quaternion's is the identity, not zero. Generic
 code relies on it ([14](14-generics.md)): `total := T{}` works for every `T` that has one.
+
+```pyco
+main :: function() (form, form) {
+    late := form { .tries = 2 }
+    return form{}, late
+}
+
+form :: struct { answer score or problem, tries int = 1 }
+
+score :: struct { points int = 10, level int }
+
+problem :: enum { missing, late(days int) }
+# expect: form { .answer = ok(score { .points = 10, .level = 0 }), .tries = 1 }, form { .answer = ok(score { .points = 10, .level = 0 }), .tries = 2 }
+```
 
 *Pending user review (plans/006-abstraction 02 R10):* **an interface has no default value** ([13](13-interfaces.md)):
 no value of it exists until one converts to it. Nor has a type that holds one by value: a struct with a field of it and

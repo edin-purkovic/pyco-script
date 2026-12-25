@@ -11,6 +11,7 @@
 #include "compile_time.h"
 
 #include <pyco-script/src/core/float_environment.h>
+#include <pyco-script/src/vm/vm_compile_time.h>
 
 #include <string.h>
 
@@ -18,10 +19,9 @@ namespace pyco_script
 {
     namespace compile_time
     {
-        // 18's limits of a constant expression's run, until Q7's measure rules them (R7): its steps, and the depth of
-        // its calls.
-        constexpr uint64_t _STEPS = uint64_t{1} << 20;
-        constexpr uint32_t _DEPTH = 1024;
+        // 18's limits of a constant expression's run (compile_time.h).
+        constexpr uint64_t _STEPS = STEPS;
+        constexpr uint32_t _DEPTH = DEPTH;
         // A value's nesting at most E9907's 256 levels, what a literal can write (R18), and 18's memory limit, 2^24
         // bytes and elements over a compile (R6, U1).
         constexpr uint32_t _NESTING = 256;
@@ -215,7 +215,8 @@ namespace pyco_script
                 }
                 case bytecode::record_kind_t::enumeration:
                 {
-                    // Its tag, its case's index, then that case's payload's fields (005/03 R9).
+                    // Its tag, its case's index, then that case's payload's fields (005/03 R9); a result's too, an enum
+                    // of `ok` and `failed` (005/04 R6).
                     uint32_t tag = 0;
                     memcpy(&tag, top.at, sizeof(tag));
                     PYCO_SCRIPT_ASSERT(tag < row.fields.count, "an enum's tag names one of its cases");
@@ -313,7 +314,7 @@ namespace pyco_script
                 label.range = machine->trap_range;
                 return label;
             }
-            PYCO_SCRIPT_UNUSED(bytecode::debug_range(block, machine->frames[frame].function, vm::call_offset(machine, frame + 1), &label.range));
+            PYCO_SCRIPT_UNUSED(bytecode::debug_range(block, machine->frames[frame].function, vm::compile_time::call_offset(machine, frame + 1), &label.range));
             bytecode::function_t next = bytecode::function(block, machine->frames[frame + 1].function);
             label.through = next.no_source ? next.name : core::string_view_t{};
             return label;
@@ -355,17 +356,17 @@ namespace pyco_script
         {
             if (!state->machine_made)
             {
-                if (!vm::create({.allocator = &state->recording._view, .recursion_limit = _DEPTH, .step_budget = _STEPS, .register_capacity = _REGISTERS, .relocate_at_every_call = false, .map_seed = 0, .memory_chunk_size = _CHUNK, .first_chunk = true}, &state->machine))
+                if (!vm::compile_time::create({.allocator = &state->recording._view, .recursion_limit = _DEPTH, .step_budget = state->steps, .register_capacity = _REGISTERS, .relocate_at_every_call = false, .map_seed = 0, .memory_chunk_size = _CHUNK, .first_chunk = true}, &state->machine))
                 {
                     return semantic::run_end_t::refused;
                 }
                 state->machine_made = true;
                 // Its count (R6): the first state counts nothing, so 18's 2^24 is what the program's own makes are held
                 // to; `kept` is what a run grows past it, given back after each run (AQ476).
-                state->counter = {.base = 0, .used = 0, .kept = 0, .limit = _MEMORY, .past = false};
+                state->counter = {.base = 0, .used = 0, .kept = 0, .limit = _MEMORY, .past = false, .owed = 0, .inner = nullptr, .counting = {}};
                 state->machine.counter = &state->counter;
             }
-            vm::set_limits(&state->machine, _DEPTH, _STEPS);
+            vm::compile_time::set_limits(&state->machine, _DEPTH, state->steps);
             // The compile's constants so far are alive while it runs (U1); the run holds nothing yet, nor has it grown
             // the context (AQ476).
             PYCO_SCRIPT_ASSERT(state->counter.used == 0 && state->counter.kept == 0, "a run starts holding nothing (R6)");
@@ -396,7 +397,8 @@ namespace pyco_script
             }
             uint64_t results[bytecode::RESULTS_MAXIMUM] = {};
             state->recording.refused = false;
-            vm::ran_t ran = vm::run(&state->machine, verified, index, {.data = &argument, .count = area.bytes != nullptr ? 1u : 0u}, results, &state->recording._view);
+            vm::ran_t ran = vm::compile_time::run(&state->machine, verified, index, {.data = &argument, .count = area.bytes != nullptr ? 1u : 0u}, results, &state->recording._view);
+            state->steps_run = vm::compile_time::saturated_sum(state->steps_run, state->machine.steps);
             semantic::run_end_t end = semantic::run_end_t::ran;
             if (ran == vm::ran_t::trapped)
             {
@@ -404,9 +406,9 @@ namespace pyco_script
                 report->trap = static_cast<uint32_t>(trap);
                 // E1802 stands at the call the constant's expression made toward the trap (18, R8), or at the trap
                 // when it is the expression's own; each call of the stack is 04-2's label.
-                report->at = vm::trap_place(&state->machine).range;
+                report->at = vm::compile_time::trap_place(&state->machine).range;
                 source::range_t call = {};
-                if (state->machine.frame_count > 1 && bytecode::debug_range(bytecode::program(verified), state->machine.frames[0].function, vm::call_offset(&state->machine, 1), &call))
+                if (state->machine.frame_count > 1 && bytecode::debug_range(bytecode::program(verified), state->machine.frames[0].function, vm::compile_time::call_offset(&state->machine, 1), &call))
                 {
                     report->at = call;
                 }
@@ -441,13 +443,13 @@ namespace pyco_script
             }
             if (area.bytes != nullptr)
             {
-                vm::release_area(&state->machine, area.record, area.bytes);
+                vm::compile_time::release_area(&state->machine, area.record, area.bytes);
                 core::free(state->allocator, area.bytes, area.size, 8);
             }
             PYCO_SCRIPT_ASSERT(state->counter.used == 0, "a run gives back all it held, returned or trapped (R6)");
             // Every run starts alike (AQ476): the stacks and the frames' memory a run grew given back, and the count
             // of them with them.
-            if (!vm::shrink(&state->machine) && end != semantic::run_end_t::faulted)
+            if (!vm::compile_time::shrink(&state->machine) && end != semantic::run_end_t::faulted)
             {
                 end = semantic::run_end_t::refused;
             }
@@ -542,11 +544,12 @@ namespace pyco_script
             return end;
         }
 
-        state_t state(const allocator_t *allocator, const semantic::program_t *program, const source::registry_t *registry, uint64_t map_seed, const codegen::grown_options_t &options)
+        state_t state(const allocator_t *allocator, const semantic::program_t *program, const source::registry_t *registry, uint64_t map_seed, const codegen::grown_options_t &options, uint64_t steps)
         {
             return {.allocator = allocator,
                     .program = program,
                     .registry = registry,
+                    .steps = steps == 0 ? _STEPS : steps,
                     .map_seed = map_seed,
                     .options = options,
                     .ir = {},
@@ -556,7 +559,8 @@ namespace pyco_script
                     .recording = {.parent = allocator, .refused = false, ._view = {}},
                     .counter = {},
                     .machine = {},
-                    .machine_made = false};
+                    .machine_made = false,
+                    .steps_run = 0};
         }
 
         semantic::runner_t runner(state_t *state)
@@ -579,7 +583,7 @@ namespace pyco_script
         {
             if (state->machine_made)
             {
-                vm::destroy(&state->machine);
+                vm::compile_time::destroy(&state->machine);
                 state->machine_made = false;
             }
             codegen::close_generation(state->generation);

@@ -61,7 +61,7 @@ namespace pyco_script
         constexpr uint8_t _START = 1u << 0;     // an instruction's first word
         constexpr uint8_t _REACHED = 1u << 1;   // reached from the function's first instruction
         constexpr uint8_t _UNCOUNTED = 1u << 2; // a `step` or a `call`, which counts' graph leaves out
-        constexpr uint8_t _TRAPS = 1u << 3;     // an instruction that can trap, which has a debug entry
+        constexpr uint8_t _TRAPS = 1u << 3;     // an instruction that can trap, with a debug entry (all: every_row)
         constexpr uint8_t _SEEN = 1u << 4;      // passed by the walk back that finds a cycle without a step
         constexpr uint8_t _LEADER = 1u << 5;    // a block's first word, for the type dataflow
         constexpr uint8_t _QUEUED = 1u << 6;    // a block's first word, the block waiting in the dataflow's worklist
@@ -138,6 +138,7 @@ namespace pyco_script
             // resumes past `from` (`resuming`), the block's own rules held when it was laid out; `resume` what this one
             // holds, each check's ends as it passes, the next one's `from`.
             bool room;
+            bool every_row; // every instruction a debug entry (`verify_options_t::every_row`, 006/04 R30)
             bool resuming;
             _resume_t from;
             _resume_t resume;
@@ -3063,7 +3064,7 @@ namespace pyco_script
                 }
                 const opcode_info_t &info = opcode_info(instruction.opcode);
                 bool uncounted = info.format == format_t::step || info.format == format_t::call || info.format == format_t::call_function || info.format == format_t::member_call;
-                verifier->marks.data[at] = static_cast<uint8_t>(_START | (uncounted ? _UNCOUNTED : 0) | (info.traps != 0 ? _TRAPS : 0));
+                verifier->marks.data[at] = static_cast<uint8_t>(_START | (uncounted ? _UNCOUNTED : 0) | (info.traps != 0 || verifier->every_row ? _TRAPS : 0));
                 verifier->instruction_count++;
                 successors += (_ends(info.format) ? 0 : 1) + (_targets(info.format) ? 1 : 0);
                 last = at;
@@ -7714,6 +7715,7 @@ namespace pyco_script
                 .rejection = rejection,
                 .refused = false,
                 .room = options.room,
+                .every_row = options.every_row,
                 .resuming = false,
                 .from = {},
                 .resume = {},
@@ -8704,7 +8706,7 @@ namespace pyco_script
             resumable_t *held = *resumable;
             held->allocator = allocator;
             held->derived = {};
-            held->verifier = _make_verifier(allocator, &verified->_program, rejection, {.audit_pins = false, .room = true});
+            held->verifier = _make_verifier(allocator, &verified->_program, rejection, {.audit_pins = false, .room = true, .every_row = true});
             verified_t outcome = _verify_pass(&held->verifier);
             if (outcome == verified_t::accepted && !_derive(allocator, verified, {}, nullptr))
             {

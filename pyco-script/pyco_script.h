@@ -51,10 +51,11 @@ namespace pyco_script
 
     // A bump allocator over a host's buffer (W6), made for a call's run allocator: each block is taken from the
     // buffer's unused end, aligned as asked, and refused once the buffer can't hold it, so the buffer's size caps what
-    // a call's strings take, and a run past it traps with out_of_memory. A free gives nothing back; a reallocation of
+    // a call's values take (its strings, arrays, maps and interface values, and the scratch of its sorts, equality
+    // walks and text forms), and a run past it traps with out_of_memory. A free gives nothing back; a reallocation of
     // the last block taken grows it in place while the buffer holds it. reset() frees every block at once, once
     // nothing made from the arena is in use: after the call it served has returned or trapped, since a call releases
-    // every string it made, and copies a trap's message into the context's allocator. The arena is the host's to keep
+    // every value it made, and copies a trap's message into the context's allocator. The arena is the host's to keep
     // in place while its allocator is in use, since the allocator points at it; one thread at a time, as any.
     struct arena_t
     {
@@ -186,6 +187,9 @@ namespace pyco_script
         bool unoptimized;        // the passes left out: Pyco Script compiles to optimized bytecode unless a test asks
         bool without_debug_info; // no source positions, so a trap gives its function and offset alone
         bool warnings_as_errors; // a warning keeps its code and becomes an error
+        // A test mode, as `unoptimized` is: compile-time evaluation's step limit, 0 for the language's (18). A host
+        // that sets it compiles outside the language; the tests lower it so a case that passes the limit stays quick.
+        uint64_t compile_time_steps;
     };
 
     enum class compiled_t : uint32_t
@@ -299,7 +303,8 @@ namespace pyco_script
     // traps. The entry counts one level and one step. [[nodiscard]]: a trap, among them budget_exhausted and
     // out_of_memory, or a mismatch is seen only here.
     //
-    // `run_allocator` (W6), 0 the context's, gives every string the call makes, and gets each back by the time the call
+    // `run_allocator` (W6), 0 the context's, gives every value the call makes (its strings, arrays, maps and interface
+    // values, and the scratch of its sorts, equality walks and text forms), and gets each back by the time the call
     // returns or traps, so a host may reset an arena (arena_t) after each call instead. The context's stacks and its
     // frames' memory stay the context's allocator's, as does a trap's message.
     [[nodiscard]] call_status_t call(context_t *context, function_t function, const value_t *arguments, uint32_t argument_count, value_t *results, uint32_t result_count, const allocator_t *run_allocator = nullptr);

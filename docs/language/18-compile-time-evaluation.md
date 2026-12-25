@@ -180,9 +180,10 @@ A constant's value is a scalar, a vector, a quaternion or a matrix; a string, an
 fixed array, an array or a map of these. An interface value can't be a constant (E1803): it would hold a value of a
 type the constant does not name, and calls through it would have nothing to check against. Nor can a value that holds
 one, a field's default included, the note naming where; an optional of one that is `none` holds none, and may be in a
-constant (*pending user review, plans/006-abstraction 02 R10*). Nor can a result (`T or E`): a constant holds what a
-computation gives, so its author unwraps it with `??` or `must` (E1803, *pending user review, plans/006-abstraction 04
-U4*). Spans, references and function values can't even be returned
+constant (*pending user review, plans/006-abstraction 02 R10*). Nor can a result (`T or E`) itself: a constant holds
+what a computation gives, so its author unwraps it with `??` or `must` (E1803, *pending user review,
+plans/006-abstraction 04 U4*). One that a struct, an array, a map or an optional holds is data, and may be in a constant
+(*pending user review, AQ530*). Spans, references and function values can't even be returned
 ([11](11-values-and-references.md#value-semantics)).
 
 **What a constant costs.** A constant of an array, map or string type is stored once in the program and never changes.
@@ -207,6 +208,30 @@ SHAPE :: make()   # expect error E1803 at "make()"
 main :: function() int {
     return 1
 }
+```
+
+```pyco
+problem :: enum { bad(code int), worse }
+
+attempt :: struct { outcome int or problem, n int }
+
+digit :: function(n int) int or problem {
+    if n > 9 {
+        fail problem.bad(n)
+    }
+    return n
+}
+
+attempts :: function() []attempt {
+    return [attempt { .outcome = digit(7), .n = 1 }, attempt { .outcome = digit(12), .n = 2 }]
+}
+
+ATTEMPTS :: attempts()
+
+main :: function() ([]attempt, int, bool) {
+    return ATTEMPTS, ATTEMPTS[1].outcome ?? 0, ATTEMPTS == attempts()
+}
+# expect: [attempt { .outcome = ok(7), .n = 1 }, attempt { .outcome = failed(problem.bad(12)), .n = 2 }], 0, true
 ```
 
 ```pyco
@@ -273,8 +298,31 @@ main :: function() string {
     is more, and a push's growth up to twice its elements; a string counts its room and a map its entries' room; the
     calls in progress count their frames' memory past the first 64 KiB, in steps of 64 KiB, and their stacks' growth
     past their first state (*pending user review, plans/006-abstraction 04 R6, AQ476, AQ483*).
-  - **Steps: 1,048,576 (2^20),** each pair of elements a constant comparison compares, as a run counts them, a fixed
+  - **Steps: 2,147,483,648 (2^31),** each pair of elements a constant comparison compares, as a run counts them, a fixed
     array's too (a repeated form's pair once), stopping at the first difference.
+    - *Pending user review (plans/006-abstraction 04 R24, R27, R28, R30; the limit pending 04-3's measure):* **with
+      calls, a step is an operation executed, and the steps count work as well.** Each operation of the compiled
+      computation is a step, and one whose own work costs more than a few operations even at its smallest (a math
+      function, a matrix's inverse, a call, a map's lookup) pays a fixed number more. Each operation whose work grows
+      with its data or its type is charged the units it does besides, in the language's terms: the bytes and
+      elements it copies, moves, makes, hashes, compares or searches, the fields, elements and keys a comparison
+      visits, the parts of a struct key, the room `reserve` takes, the slots a map's lookup passes, the removed
+      entries a walk passes, and the words of a call's frame that hold counted values. Each block of memory a
+      computation takes, for a string, an array, a map or an operation's own scratch, new or grown, is a unit too,
+      and so is each field visited to share or let go of what a struct, an enum or an optional holds.
+      Each unit has a fixed rate, measured against an operation, and an operation pays floor(units × rate / 1024)
+      steps for its whole work. The computation is compiled the same way whatever a host asks of its own program,
+      so the count is the same for every host, option, machine and optimization level.
+    - **An operation's own step comes first:** it is spent, with the fixed steps its work costs, before the
+      operation does anything, so an operation reached with the limit spent is E9903, whatever it would have done,
+      a trap of its own included.
+    - **Then an operation that traps by its own rule is charged nothing for its work:** an index outside its array,
+      a length, a string or a room past the language's bounds. Reached within the limit, its own trap is the error
+      (E1802), never E9903.
+    - **The blocks an operation makes and the fields it visits to share or let go of values are charged at the next
+      operation,** as that operation's first steps: one sum over both, rounded down once, its remainder dropped (a
+      run ends by a return, whose own are not charged). An operation that makes blocks and then traps by its own
+      rule, out of memory among them, ends by its own trap, its blocks uncharged.
   - **Depth** is set with compile-time calls.
   - **Nesting: 256 levels,** what a literal can write ([grammar](grammar.md#nesting)): a constant's value nests no
     deeper, so a call that makes one deeper (a chain of structs, each holding the next in an array) passes it.

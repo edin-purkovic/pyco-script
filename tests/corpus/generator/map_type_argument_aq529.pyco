@@ -1,0 +1,27 @@
+# broke: diagnostic at 006-04-3, E0315 at a valid type argument (AQ529, fixed at 006-04-3b; the generator's, reduced by hand)
+box[T] :: struct { size int, held T }
+
+pick[T] :: enum { empty, one(held T) }
+
+counts :: box[[int: int]]
+
+count :: function[T](size int, _value T) int {
+    return size
+}
+
+apply :: function(values [int: int], measured function(int, [int: int]) int) int {
+    return measured(values.length(), values)
+}
+
+THREE :: count[[string: [2]int]](3, ["a": [1, 2]])
+
+main :: function() (int, int, int, int) {
+    n := 5
+    held := counts{ .size = n, .held = [1: n] }
+    picked := pick[[int: [int: int]]].one([1: [2: n]])
+    size := match picked {
+        .empty => 0
+        .one(inside) => inside.length()
+    }
+    return THREE, count[[int: int]](n, held.held), apply(held.held, count[[int: int]]), size
+}

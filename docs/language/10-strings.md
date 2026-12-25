@@ -257,6 +257,22 @@ main :: function() string {
 # expect: "point { .x = 1, .y = 2 } [\"ana\", \"bo\"] vec2(0.5, 1.0) none ana"
 ```
 
+*Pending user review (AQ536):* an empty array or map is written with its type, a result in parentheses where it is an
+element of an array, an optional's value or a part of another result:
+
+```pyco
+fault :: enum { gone, bad(code int) }
+
+main :: function() string {
+    rows := [](int or fault){}
+    maybe := [](?int or fault){}
+    held := []?(int or fault){}
+    named := [string: int or fault]{}
+    return "{rows} {maybe} {held} {named}"
+}
+# expect: "[](int or fault){} [](?int or fault){} []?(int or fault){} [string: int or fault]{}"
+```
+
 A struct's string is quoted inside it, an enum's case written with its enum, a result's case and an optional's value
 as each holds it, and a distinct type's value as its conversion:
 

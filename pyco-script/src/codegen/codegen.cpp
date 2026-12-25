@@ -86,6 +86,7 @@ namespace pyco_script
             core::destroy(&state->free_head);
             core::destroy(&state->entry_values);
             core::destroy(&state->structure_records);
+            core::destroy(&state->record_waited);
             core::destroy(&state->structure_layouts);
             core::destroy(&state->field_offsets);
             core::destroy(&state->constant_indices);
@@ -98,6 +99,7 @@ namespace pyco_script
             core::destroy(&state->record_layouts);
             core::destroy(&state->constant_bytes);
             core::destroy(&state->text_forms);
+            core::destroy(&state->text_waited);
             core::destroy(&state->method_tables);
             core::destroy(&state->table_functions);
             core::destroy(&state->text_stack);
@@ -208,6 +210,7 @@ namespace pyco_script
                     .slots_past = false,
                     .memory_past = false,
                     .structure_records = {.allocator = allocator},
+                    .record_waited = {.allocator = allocator},
                     .structure_layouts = {.allocator = allocator},
                     .field_offsets = {.allocator = allocator},
                     .constant_indices = {.allocator = allocator},
@@ -222,6 +225,7 @@ namespace pyco_script
                     .record_layouts = {.allocator = allocator},
                     .constant_bytes = {.allocator = allocator},
                     .text_forms = {.allocator = allocator},
+                    .text_waited = {.allocator = allocator},
                     .text_stack = {.allocator = allocator},
                     .text_fills = {.allocator = allocator},
                     .text_children = {.allocator = allocator},
@@ -528,10 +532,10 @@ namespace pyco_script
             state->builder = &generation->builder;
             state->message = message;
             // The program's records and struct constants, each made once, on first use.
-            if (!_fill(&state->structure_records, ir->structures.count, _NONE) || !_fill(&state->structure_layouts, ir->structures.count, bytecode::layout_t{}) || !_fill(&state->field_offsets, ir->fields.count, uint64_t{0}) ||
+            if (!_fill(&state->structure_records, ir->structures.count, _NONE) || !_fill(&state->record_waited, ir->structures.count, 0u) || !_fill(&state->structure_layouts, ir->structures.count, bytecode::layout_t{}) || !_fill(&state->field_offsets, ir->fields.count, uint64_t{0}) ||
                 !_fill(&state->constant_indices, ir->constants.count, _NONE) || !_fill(&state->array_indices, ir->arrays.count, _NONE) || !_fill(&state->map_indices, ir->maps.count, _NONE) ||
                 !_fill(&state->string_indices, ir->strings.count, _NONE) ||
-                !_fill(&state->text_forms, ir->text_types.count, _NONE) || !_fill(&state->method_tables, ir->method_tables.count, _NONE))
+                !_fill(&state->text_forms, ir->text_types.count, _NONE) || !_fill(&state->text_waited, ir->text_types.count, 0u) || !_fill(&state->method_tables, ir->method_tables.count, _NONE))
             {
                 return false;
             }
@@ -832,6 +836,9 @@ namespace pyco_script
                 *generation = nullptr;
                 return generated_t::refused;
             }
+            // Every instruction of the compile-time program can trap by the budget, each counted as a step (006/04
+            // R30), so each has a debug entry, which `verify_resumable` holds.
+            (*generation)->generation.builder.every_row = true;
             if (grown.member_signatures_maximum > 0 && grown.member_signatures_maximum < bytecode::MEMBER_SIGNATURES_MAXIMUM)
             {
                 (*generation)->generation.state.member_signatures_maximum = grown.member_signatures_maximum;
@@ -957,9 +964,9 @@ namespace pyco_script
                 return generated_t::limited;
             }
             // The tables of what the growth added, each made on first use.
-            if (!_fill_grown(&state->structure_records, ir->structures.count, _NONE) || !_fill_grown(&state->structure_layouts, ir->structures.count, bytecode::layout_t{}) ||
+            if (!_fill_grown(&state->structure_records, ir->structures.count, _NONE) || !_fill_grown(&state->record_waited, ir->structures.count, 0u) || !_fill_grown(&state->structure_layouts, ir->structures.count, bytecode::layout_t{}) ||
                 !_fill_grown(&state->field_offsets, ir->fields.count, uint64_t{0}) || !_fill_grown(&state->constant_indices, ir->constants.count, _NONE) || !_fill_grown(&state->array_indices, ir->arrays.count, _NONE) ||
-                !_fill_grown(&state->map_indices, ir->maps.count, _NONE) || !_fill_grown(&state->string_indices, ir->strings.count, _NONE) || !_fill_grown(&state->text_forms, ir->text_types.count, _NONE) ||
+                !_fill_grown(&state->map_indices, ir->maps.count, _NONE) || !_fill_grown(&state->string_indices, ir->strings.count, _NONE) || !_fill_grown(&state->text_forms, ir->text_types.count, _NONE) || !_fill_grown(&state->text_waited, ir->text_types.count, 0u) ||
                 !_fill_grown(&state->method_tables, ir->method_tables.count, _NONE))
             {
                 return generated_t::refused;

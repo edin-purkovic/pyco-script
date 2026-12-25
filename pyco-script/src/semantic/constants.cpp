@@ -166,15 +166,18 @@ namespace pyco_script
             }
         }
 
-        // A dependency on a type's default by its syntax (R34), so it is found before the type is resolved: through a
-        // fixed array's element (`[4]tile{}` is `tile`'s default four times) to a struct's every field, or an enum by
-        // its cases; any other default needs none (an optional's `none`, an array's empty one).
         static symbol_t _named_definition(_checker_t *checker, const _context_t &context, uint32_t type_node);
+        static bool _needed(_checker_t *checker, symbol_t node);
 
-        // A dependency on a type's default by the type, once resolved (03 R8): a field's whose type names a generic
-        // type's instance, or a parameter an instance binds, has a default its syntax can't name. Through fixed arrays
-        // and distinct types to a struct's every field, or an enum by its cases, as by the syntax below.
-        static void _depend_on_default_of(_checker_t *checker, type_t type)
+        // What a type's default is made of (06, 07, 08), by the type, once it is resolved: through distinct types,
+        // fixed arrays and a result's success values (`T{}` of a result is `.ok(T{})`, 005/04 R2) to a struct's every
+        // field, or an enum by its cases, its first case's payload among them. Any other default is made of nothing:
+        // `none`, an empty array or map, a scalar's zero; and a result's error is no part of it. The one list for both
+        // who ask (AQ532: a dependency stopped at a result, so its default was made of fields with no value yet, and
+        // the field was in error with nothing reported): `now`, each is resolved by need, false when one is still being
+        // visited; else each is a dependency of the node being visited. A type nests at most 64 deep (E9918), so this
+        // recursion does too.
+        static bool _default_made_of(_checker_t *checker, type_t type, bool now)
         {
             const type_table_t *types = &checker->model->types;
             type_t held = representation(types, type);
@@ -182,51 +185,101 @@ namespace pyco_script
             {
                 held = representation(types, fixed_element(types, held));
             }
-            if (is_structure(types, held))
+            bool known = true;
+            if (is_result(types, held))
             {
-                _depend_on_fields(checker, _structure_of(checker, held));
+                type_t success = result_success(types, held);
+                bool several = kind_of(types, success) == type_kind_t::results;
+                uint32_t count = several ? result_count(types, success) : 1;
+                for (uint32_t index = 0; index < count && !checker->refused; index++)
+                {
+                    known = _default_made_of(checker, several ? result_at(types, success, index) : success, now) && known;
+                }
             }
             else if (is_enumeration(types, held))
             {
-                _depend(checker, {enumeration_symbol(types, held)});
+                symbol_t enumeration = {enumeration_symbol(types, held)};
+                if (now)
+                {
+                    return _needed(checker, enumeration);
+                }
+                _depend(checker, enumeration);
             }
+            else if (is_structure(types, held) && !now)
+            {
+                _depend_on_fields(checker, _structure_of(checker, held));
+            }
+            else if (is_structure(types, held))
+            {
+                symbol_t structure = _structure_of(checker, held);
+                uint32_t count = _row(checker, structure).field_count;
+                for (uint32_t field = structure._value + 1; field <= structure._value + count && !checker->refused; field++)
+                {
+                    known = _needed(checker, {field}) && known;
+                }
+            }
+            return known && !checker->refused;
         }
 
+        // A type node on a walk's own stack, in the file it is written in.
+        struct _pending_type_t
+        {
+            _context_t at;
+            uint32_t node;
+        };
+
+        // A dependency on what a type's default is made of by its syntax (R34), so it is found before the type is
+        // resolved: `_default_made_of`'s list, `[4]tile{}` being `tile`'s default four times and `size or fault`'s
+        // `size`'s. A generic type's instance is no name: its defaults are made with it, by its type (03 R8).
         static void _depend_on_type_default(_checker_t *checker, const _context_t &context, uint32_t type_node)
         {
-            // Through fixed arrays and the aliases and distinct types it names, each alias once (an alias cycle,
-            // E1601's, ends), file by file.
-            _context_t at = context;
-            uint32_t node = type_node;
-            symbol_t named = {0};
+            // Through the aliases and distinct types it names, each once (an alias cycle, E1601's, ends), file by file.
+            // An explicit stack, for a result of several values: through aliases its depth is no type's (06 R46).
+            core::array_t<_pending_type_t> pending = {.allocator = checker->allocator};
             checker->shape_walks++;
-            for (;;)
+            bool kept = core::push(&pending, _pending_type_t{.at = context, .node = type_node});
+            while (kept && pending.count > 0)
             {
-                if (_kind(at, node) == syntax::node_kind_t::fixed_array_type)
+                _pending_type_t top = pending.data[--pending.count];
+                syntax::node_kind_t kind = _kind(top.at, top.node);
+                if (kind == syntax::node_kind_t::fixed_array_type || kind == syntax::node_kind_t::result_type)
                 {
-                    node = syntax::child(at.tree, node, 1);
+                    // Its element, after its length; its success, before its error.
+                    uint32_t part = kind == syntax::node_kind_t::fixed_array_type ? 1u : 0u;
+                    kept = core::push(&pending, _pending_type_t{.at = top.at, .node = syntax::child(top.at.tree, top.node, part)});
                     continue;
                 }
-                named = _named_definition(checker, at, node);
-                symbol_kind_t reached = named._value != 0 ? _row(checker, named).kind : symbol_kind_t::none;
-                if ((reached != symbol_kind_t::alias && reached != symbol_kind_t::distinct_type) || named._value >= checker->shape_marks.count || checker->shape_marks.data[named._value] == checker->shape_walks)
+                if (kind == syntax::node_kind_t::results)
                 {
-                    break;
+                    // Several success values, or one in parentheses: the first on top, so each in its order.
+                    for (uint32_t index = syntax::child_count(top.at.tree, top.node); index > 0 && kept; index--)
+                    {
+                        kept = core::push(&pending, _pending_type_t{.at = top.at, .node = syntax::child(top.at.tree, top.node, index - 1)});
+                    }
+                    continue;
                 }
-                checker->shape_marks.data[named._value] = checker->shape_walks;
-                const symbol_row_t &row = _row(checker, named);
-                at = _context(checker, row.file);
-                node = _right_of(checker, row);
+                symbol_t named = _named_definition(checker, top.at, top.node);
+                symbol_kind_t reached = named._value != 0 ? _row(checker, named).kind : symbol_kind_t::none;
+                if (reached == symbol_kind_t::structure)
+                {
+                    _depend_on_fields(checker, named);
+                }
+                else if (reached == symbol_kind_t::enumeration)
+                {
+                    _depend(checker, named);
+                }
+                else if ((reached == symbol_kind_t::alias || reached == symbol_kind_t::distinct_type) && named._value < checker->shape_marks.count && checker->shape_marks.data[named._value] != checker->shape_walks)
+                {
+                    checker->shape_marks.data[named._value] = checker->shape_walks;
+                    const symbol_row_t &row = _row(checker, named);
+                    kept = core::push(&pending, _pending_type_t{.at = _context(checker, row.file), .node = _right_of(checker, row)});
+                }
             }
-            symbol_kind_t kind = named._value != 0 ? _row(checker, named).kind : symbol_kind_t::none;
-            if (kind == symbol_kind_t::structure)
+            if (!kept)
             {
-                _depend_on_fields(checker, named);
+                _refused(checker);
             }
-            else if (kind == symbol_kind_t::enumeration)
-            {
-                _depend(checker, named);
-            }
+            core::destroy(&pending);
         }
 
         // A dependency on the layout a value of a type needs, by its syntax (AQ271): the field type nodes (R34) of
@@ -238,12 +291,7 @@ namespace pyco_script
         // nothing.
         static void _depend_on_type_layout(_checker_t *checker, const _context_t &context, uint32_t type_node)
         {
-            struct pending_t
-            {
-                _context_t at;
-                uint32_t node;
-            };
-            core::array_t<pending_t> pending = {.allocator = checker->allocator};
+            core::array_t<_pending_type_t> pending = {.allocator = checker->allocator};
             uint32_t symbols = static_cast<uint32_t>(checker->model->symbols.count);
             if (checker->shape_marks.count < symbols && (!core::reserve_grown(&checker->shape_marks, symbols) || !core::resize(&checker->shape_marks, symbols)))
             {
@@ -251,26 +299,26 @@ namespace pyco_script
                 return;
             }
             uint32_t walk = ++checker->shape_walks;
-            bool kept = core::push(&pending, pending_t{.at = context, .node = type_node});
+            bool kept = core::push(&pending, _pending_type_t{.at = context, .node = type_node});
             while (kept && pending.count > 0)
             {
-                pending_t top = pending.data[--pending.count];
+                _pending_type_t top = pending.data[--pending.count];
                 syntax::node_kind_t kind = _kind(top.at, top.node);
                 if (kind == syntax::node_kind_t::optional_type)
                 {
-                    kept = core::push(&pending, pending_t{.at = top.at, .node = syntax::child(top.at.tree, top.node, 0)});
+                    kept = core::push(&pending, _pending_type_t{.at = top.at, .node = syntax::child(top.at.tree, top.node, 0)});
                     continue;
                 }
                 if (kind == syntax::node_kind_t::fixed_array_type)
                 {
-                    kept = core::push(&pending, pending_t{.at = top.at, .node = syntax::child(top.at.tree, top.node, 1)});
+                    kept = core::push(&pending, _pending_type_t{.at = top.at, .node = syntax::child(top.at.tree, top.node, 1)});
                     continue;
                 }
                 if (kind == syntax::node_kind_t::result_type || kind == syntax::node_kind_t::results)
                 {
                     for (uint32_t index = 0; index < syntax::child_count(top.at.tree, top.node) && kept; index++)
                     {
-                        kept = core::push(&pending, pending_t{.at = top.at, .node = syntax::child(top.at.tree, top.node, index)});
+                        kept = core::push(&pending, _pending_type_t{.at = top.at, .node = syntax::child(top.at.tree, top.node, index)});
                     }
                     continue;
                 }
@@ -289,7 +337,7 @@ namespace pyco_script
                 if (row.kind == symbol_kind_t::alias || row.kind == symbol_kind_t::distinct_type)
                 {
                     _push_dependency(checker, {named._value | _TYPE_NODE});
-                    kept = core::push(&pending, pending_t{.at = defined, .node = _right_of(checker, row)});
+                    kept = core::push(&pending, _pending_type_t{.at = defined, .node = _right_of(checker, row)});
                     continue;
                 }
                 // A struct's fields, or an enum's every case's payload fields: each one's type node, and its type.
@@ -302,7 +350,7 @@ namespace pyco_script
                     for (uint32_t field = first; field < first + holder.field_count && kept; field++)
                     {
                         _push_dependency(checker, {field | _TYPE_NODE});
-                        kept = core::push(&pending, pending_t{.at = defined, .node = _field_type_node(checker, defined, _row(checker, {field}).node)});
+                        kept = core::push(&pending, _pending_type_t{.at = defined, .node = _field_type_node(checker, defined, _row(checker, {field}).node)});
                     }
                 }
             }
@@ -496,6 +544,46 @@ namespace pyco_script
             }
         }
 
+        // What a written type names (R34), by its syntax: the constants its lengths name, as an expression's, and the
+        // type node of each alias and distinct type; of an enum nothing, its cases being values no type needs. What
+        // reads a case's value asks for the case: by its enum's name (`_gather`), or where its check meets a value of
+        // the enum, by `_cases_needed` and `_held_cases_needed`. Read as an expression's, an alias's type node asked
+        // for its enum's cases before the enum had a type (AQ521), and a case whose value reached a field of its own
+        // enum's array was a cycle that is none.
+        static void _gather_type(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            syntax::node_kind_t kind = _kind(context, node);
+            symbol_t module = {0};
+            uint32_t first = 0;
+            if (kind == syntax::node_kind_t::fixed_array_type)
+            {
+                _gather(checker, context, syntax::child(context.tree, node, 0));
+                first = 1;
+            }
+            else if (kind == syntax::node_kind_t::postfix)
+            {
+                _depend_on_named_layouts(checker, context, node); // an instance's type arguments', as in an expression (AQ280)
+                first = _is_qualified(checker, context, node, &module) ? 2 : 0;
+            }
+            if (kind == syntax::node_kind_t::name || first == 2)
+            {
+                symbol_t symbol = _meaning(checker, first == 2 ? _export(checker, context, node, module, false) : _lookup(checker, context, _name(context, node)));
+                symbol_kind_t named = symbol._value != 0 ? _row(checker, symbol).kind : symbol_kind_t::none;
+                if ((named == symbol_kind_t::alias || named == symbol_kind_t::distinct_type) && !(_row(checker, symbol).flags & SYMBOL_ERRONEOUS))
+                {
+                    _push_dependency(checker, {symbol._value | _TYPE_NODE});
+                }
+                else if (named != symbol_kind_t::alias && named != symbol_kind_t::distinct_type && named != symbol_kind_t::enumeration)
+                {
+                    _depend(checker, symbol);
+                }
+            }
+            for (uint32_t index = first; kind != syntax::node_kind_t::name && index < syntax::child_count(context.tree, node); index++)
+            {
+                _gather_type(checker, context, syntax::child(context.tree, node, index));
+            }
+        }
+
         static void _visit(_checker_t *checker, symbol_t constant)
         {
             _declared_t &declared = _node_declared(checker, constant);
@@ -543,7 +631,7 @@ namespace pyco_script
                     syntax::node_kind_t kind = _kind(context, part);
                     if (kind != syntax::node_kind_t::name && kind != syntax::node_kind_t::type_parameters && kind != syntax::node_kind_t::block && kind != syntax::node_kind_t::annotation)
                     {
-                        _gather(checker, context, part);
+                        _gather_type(checker, context, part);
                     }
                 }
             }
@@ -551,7 +639,7 @@ namespace pyco_script
             {
                 // A type node (R34): the constants its lengths name and the aliases and distinct types it names, by
                 // its syntax, a field's type or an alias's target or a distinct type's base.
-                _gather(checker, context, row.kind == symbol_kind_t::field ? _field_type_node(checker, context, row.node) : _right_of(checker, row));
+                _gather_type(checker, context, row.kind == symbol_kind_t::field ? _field_type_node(checker, context, row.node) : _right_of(checker, row));
             }
             else if (row.kind == symbol_kind_t::field)
             {
@@ -567,7 +655,7 @@ namespace pyco_script
                 }
                 else if (!quiet && _node_declared(checker, {constant._value | _TYPE_NODE}).state == _resolution_state_t::resolved)
                 {
-                    _depend_on_default_of(checker, row.type); // its type resolved, by its type (03 R8)
+                    PYCO_SCRIPT_UNUSED(_default_made_of(checker, row.type, false)); // its type resolved, by its type (03 R8)
                 }
                 else if (!quiet)
                 {
@@ -815,6 +903,22 @@ namespace pyco_script
             return value;
         }
 
+        value_t _payload_case_value(_checker_t *checker, symbol_t member)
+        {
+            const symbol_row_t row = _row(checker, member);
+            if (row.value._value != 0)
+            {
+                return row.value;
+            }
+            const symbol_row_t &enumeration = _row(checker, row.target);
+            PYCO_SCRIPT_ASSERT(row.kind == symbol_kind_t::enum_case && has_payloads(&checker->model->types, enumeration.type), "a case of an enum with payloads");
+            type_t type = enumeration.type;
+            value_t tag = _typed_value(checker, TYPE_UINT32, member._value - row.target._value - 1);
+            value_t value = tag._value != 0 && row.field_count == 0 ? _structure_value(checker, type, {.data = &tag, .count = 1}) : tag;
+            _row(checker, member).value = value;
+            return value;
+        }
+
         static value_t _zero_value_of(_checker_t *checker, type_t type)
         {
             const type_table_t *types = &checker->model->types;
@@ -886,16 +990,17 @@ namespace pyco_script
             else if (is_enumeration(types, type))
             {
                 symbol_t enumeration = {enumeration_symbol(types, type)};
-                const symbol_row_t &taken = _row(checker, {enumeration._value + 1});
+                const symbol_row_t taken = _row(checker, {enumeration._value + 1});
                 if (_row(checker, enumeration).field_count == 0 || (taken.flags & SYMBOL_ERRONEOUS))
                 {
                     return {0};
                 }
-                if (taken.field_count == 0)
+                // Its first case's own value, which nothing may have asked for yet: `none` names no case (AQ528).
+                tag = _payload_case_value(checker, {enumeration._value + 1});
+                if (tag._value == 0 || taken.field_count == 0)
                 {
-                    return taken.value;
+                    return tag; // the whole value of a case with no payload
                 }
-                tag = taken.value; // a case with a payload: its own value is its tag
                 first = taken.first_field;
                 count = taken.field_count;
             }
@@ -1181,51 +1286,99 @@ namespace pyco_script
             return _needed(checker, field);
         }
 
-        // A type's default's own reads: through fixed arrays to a struct's fields or an enum.
-        static bool _held_default_needed(_checker_t *checker, type_t type)
+        bool _cases_needed(_checker_t *checker, symbol_t enumeration)
         {
+            // One need for them all, the enum's own node, which depends on each, so a match costs one however many.
+            return checker->cases_resolved || has_payloads(&checker->model->types, _row(checker, enumeration).type) || _needed(checker, enumeration);
+        }
+
+        // A part of a value's type, kept to be opened in its turn unless the walk has met it or it holds nothing.
+        static bool _part_met(_checker_t *checker, core::array_t<type_t> *met, type_t part)
+        {
+            return part._value < BUILT_IN_TYPE_COUNT || _type_met(checker, part) || core::push(met, part);
+        }
+
+        bool _held_cases_needed(_checker_t *checker, type_t type)
+        {
+            if (checker->cases_resolved || type._value < BUILT_IN_TYPE_COUNT)
+            {
+                return true;
+            }
+            // Its types first, each opened once, and then the enums' needs, since a need may begin such a walk itself.
             const type_table_t *types = &checker->model->types;
-            type_t held = representation(types, type);
-            while (is_fixed(types, held))
+            core::array_t<type_t> met = {.allocator = checker->allocator};
+            core::array_t<symbol_t> enumerations = {.allocator = checker->allocator};
+            bool kept = _type_walk(checker) && _part_met(checker, &met, type);
+            for (uint32_t at = 0; at < met.count && kept; at++)
             {
-                held = representation(types, fixed_element(types, held));
+                type_t held = representation(types, met.data[at]);
+                if (is_optional(types, held))
+                {
+                    kept = _part_met(checker, &met, optional_value(types, held));
+                }
+                else if (is_array(types, held) || is_fixed(types, held))
+                {
+                    kept = _part_met(checker, &met, is_array(types, held) ? array_element(types, held) : fixed_element(types, held));
+                }
+                else if (is_map(types, held))
+                {
+                    kept = _part_met(checker, &met, map_key(types, held)) && _part_met(checker, &met, map_value(types, held));
+                }
+                else if (is_result(types, held))
+                {
+                    type_t success = result_success(types, held);
+                    kept = _part_met(checker, &met, result_error(types, held));
+                    bool several = kind_of(types, success) == type_kind_t::results;
+                    uint32_t count = several ? result_count(types, success) : 1;
+                    for (uint32_t index = 0; index < count && kept; index++)
+                    {
+                        kept = _part_met(checker, &met, several ? result_at(types, success, index) : success);
+                    }
+                }
+                else if (is_structure(types, held))
+                {
+                    symbol_t structure = _structure_of(checker, held);
+                    uint32_t count = _row(checker, structure).field_count;
+                    for (uint32_t index = 0; index < count && kept; index++)
+                    {
+                        kept = _part_met(checker, &met, _row(checker, {structure._value + 1 + index}).type);
+                    }
+                }
+                else if (is_enumeration(types, held) && has_payloads(types, held))
+                {
+                    symbol_t enumeration = {enumeration_symbol(types, held)};
+                    uint32_t cases = _row(checker, enumeration).field_count;
+                    for (uint32_t index = 0; index < cases && kept; index++)
+                    {
+                        const symbol_row_t &one = _row(checker, {enumeration._value + 1 + index});
+                        for (uint32_t field = one.first_field; field < one.first_field + one.field_count && kept; field++)
+                        {
+                            kept = _part_met(checker, &met, _row(checker, {field}).type);
+                        }
+                    }
+                }
+                else if (is_enumeration(types, held))
+                {
+                    kept = core::push(&enumerations, symbol_t{enumeration_symbol(types, held)});
+                }
             }
-            if (is_enumeration(types, held))
+            core::destroy(&met);
+            if (!kept)
             {
-                return _needed(checker, {enumeration_symbol(types, held)});
+                _refused(checker);
             }
-            if (!is_structure(types, held))
-            {
-                return true; // a scalar's, a string's, an array's, a map's and an optional's read no field
-            }
-            symbol_t structure = _structure_of(checker, held);
             bool known = true;
-            uint32_t count = _row(checker, structure).field_count;
-            for (uint32_t field = structure._value + 1; field <= structure._value + count && !checker->refused; field++)
+            for (uint32_t index = 0; index < enumerations.count && !checker->refused; index++)
             {
-                known = _needed(checker, {field}) && known;
+                known = _cases_needed(checker, enumerations.data[index]) && known;
             }
+            core::destroy(&enumerations);
             return known && !checker->refused;
         }
 
         bool _default_needed(_checker_t *checker, type_t type)
         {
-            const type_table_t *types = &checker->model->types;
-            type_t held = representation(types, type);
-            if (!is_result(types, held))
-            {
-                return _held_default_needed(checker, held);
-            }
-            // `.ok(T{})` (005/04 R2): each success value's default.
-            type_t success = result_success(types, held);
-            bool several = kind_of(types, success) == type_kind_t::results;
-            uint32_t count = several ? result_count(types, success) : 1;
-            bool known = true;
-            for (uint32_t index = 0; index < count && !checker->refused; index++)
-            {
-                known = _held_default_needed(checker, several ? result_at(types, success, index) : success) && known;
-            }
-            return known && !checker->refused;
+            return _default_made_of(checker, type, true);
         }
 
         value_t _default_value(_checker_t *checker, type_t type)
@@ -1273,13 +1426,15 @@ namespace pyco_script
                 {
                     return {0};
                 }
-                const symbol_row_t &taken = _row(checker, first);
-                if (taken.field_count == 0)
+                const symbol_row_t taken = _row(checker, first);
+                // An enum with payloads by its case's position (AQ528); any other's case is resolved.
+                value_t own = has_payloads(&checker->model->types, type) ? _payload_case_value(checker, first) : taken.value;
+                if (own._value == 0 || taken.field_count == 0)
                 {
-                    return taken.value;
+                    return own;
                 }
                 core::array_t<value_t> members = {.allocator = checker->allocator};
-                bool kept = core::push(&members, taken.value); // a case with a payload: its own value is its tag
+                bool kept = core::push(&members, own); // a case with a payload: its own value is its tag
                 for (uint32_t index = 0; index < taken.field_count && kept; index++)
                 {
                     const symbol_row_t &field = _row(checker, {taken.first_field + index});
@@ -1491,6 +1646,9 @@ namespace pyco_script
         static void _check_case(_checker_t *checker, symbol_t member)
         {
             const symbol_row_t row = _row(checker, member);
+            // Its enum's type first: a length in an alias's target may need a case before the enums have their types
+            // (AQ521: the case was then in error with nothing reported).
+            PYCO_SCRIPT_UNUSED(_enumeration_type(checker, row.target));
             const symbol_row_t &enumeration = _row(checker, row.target);
             const type_table_t *types = &checker->model->types;
             if ((row.flags & SYMBOL_ERRONEOUS) || (enumeration.flags & SYMBOL_ERRONEOUS) || !is_enumeration(types, enumeration.type))
@@ -1506,8 +1664,7 @@ namespace pyco_script
             bool fits = false;
             if (payloads)
             {
-                bits = member._value - row.target._value - 1;
-                fits = node == 0;
+                fits = node == 0; // its value is its position's (`_payload_case_value`)
                 if (!fits)
                 {
                     diagnostics::report(checker->diagnostics, code_t::e0703, _range(context, node));
@@ -1566,19 +1723,9 @@ namespace pyco_script
                     }
                 }
             }
+            value_t value = !fits ? value_t{0} : payloads ? _payload_case_value(checker, member) : _typed_value(checker, underlying, bits);
             symbol_row_t &resolved = _row(checker, member);
-            if (fits && payloads)
-            {
-                // R9: a value of an enum with payloads is a record, its members its tag and then its case's payload
-                // fields. A case without a payload is such a value, its tag alone; one with a payload is no value until
-                // it is given one, so its own is its tag, a uint32.
-                value_t tag = _typed_value(checker, TYPE_UINT32, bits);
-                resolved.value = tag._value != 0 && row.field_count == 0 ? _structure_value(checker, enumeration.type, {.data = &tag, .count = 1}) : tag;
-            }
-            else
-            {
-                resolved.value = fits ? _typed_value(checker, underlying, bits) : value_t{0};
-            }
+            resolved.value = value;
             resolved.flags |= resolved.value._value == 0 ? SYMBOL_ERRONEOUS : 0u;
         }
 
@@ -2135,10 +2282,10 @@ namespace pyco_script
 
         // The model's value of a run's (R4's way back, R18 (1)): the tree held to the type it expects, its kind, its
         // count and a case's or an optional's presence, a mismatch a fault of ours behind an assert (false, `*faulted`
-        // set). A struct, a payload enum's case, an optional, an array, a fixed array, a map and a vector, `quat` or
-        // matrix are made as a literal of them is; a distinct type's value is its representation's (005/02 R4). Its
-        // recursion is the tree's nesting, which the walk out bounds at E9907's 256 levels (R18 (2)). False when
-        // refused too.
+        // set). A struct, a payload enum's case, an optional, a result, an array, a fixed array, a map and a vector,
+        // `quat` or matrix are made as a literal of them is; a distinct type's value is its representation's (005/02
+        // R4). Its recursion is the tree's nesting, which the walk out bounds at E9907's 256 levels (R18 (2)). False
+        // when refused too.
         static bool _run_value(_checker_t *checker, type_t type, const run_values_t &values, uint32_t node, value_t *value, bool *faulted)
         {
             const type_table_t *types = &checker->model->types;
@@ -2167,6 +2314,7 @@ namespace pyco_script
             run_kind_t expected = run_kind_t::record;
             uint32_t count = 0;
             symbol_t first_field = {0};
+            type_t carried = TYPE_NONE; // a result's case's, its success or its error
             if (is_optional(types, held))
             {
                 expected = run_kind_t::optional;
@@ -2187,12 +2335,16 @@ namespace pyco_script
                 const symbol_row_t &taken = _row(checker, {enumeration._value + 1 + static_cast<uint32_t>(*faulted ? 0 : made.bits)});
                 count = taken.field_count;
                 first_field = {taken.first_field};
-                if (!*faulted && !core::push(&members, taken.value))
-                {
-                    _refused(checker);
-                    core::destroy(&members);
-                    return false;
-                }
+            }
+            else if (is_result(types, held))
+            {
+                // Its tag, then `ok`'s success values or the failure's error, an enum's of two cases (005/04 R6).
+                // Held in a struct, an array, a map or an optional, where it is data: a constant is no result itself
+                // (U4), so none comes back at the root (AQ530).
+                expected = run_kind_t::variant;
+                *faulted = made.kind != expected || made.bits > RESULT_FAILED;
+                carried = made.bits == RESULT_OK ? result_success(types, held) : result_error(types, held);
+                count = kind_of(types, carried) == type_kind_t::results ? result_count(types, carried) : 1;
             }
             else if (is_array(types, held) || is_fixed(types, held))
             {
@@ -2211,12 +2363,14 @@ namespace pyco_script
             }
             else
             {
-                // A result, a function value, an interface value: each refused by its type before any run (R4).
+                // A function value, an interface value: each refused by its type before any run (R4).
                 *faulted = true;
             }
             *faulted = *faulted || made.kind != expected || (expected != run_kind_t::map && made.count != count);
             PYCO_SCRIPT_ASSERT(!*faulted, "a run's value comes back as its type is (04 R18 (1))");
-            bool kept = !*faulted;
+            // A case's tag is its position, made here and not read from the case, whose own value is its tag only where
+            // it has a payload (AQ518) and which nothing may have asked for (AQ521).
+            bool kept = !*faulted && (expected != run_kind_t::variant || core::push(&members, _typed_value(checker, TYPE_UINT32, made.bits)));
             for (uint32_t index = 0; index < count && kept; index++)
             {
                 type_t member = TYPE_NONE;
@@ -2235,6 +2389,10 @@ namespace pyco_script
                 else if (first_field._value != 0)
                 {
                     member = _row(checker, {first_field._value + index}).type;
+                }
+                else if (is_result(types, held))
+                {
+                    member = kind_of(types, carried) == type_kind_t::results ? result_at(types, carried, index) : carried;
                 }
                 else
                 {

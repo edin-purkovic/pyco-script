@@ -12,7 +12,12 @@
 // `--unreached=<file>` lists it with its reason (a line `<name> <reason>`, `#` a comment), and on a listed name that
 // names nothing; it prints the names under THIN_UNDER as thin, and each listed name with its count and reason.
 //
-//   pyco-script-coverage-codes [--programs=<file> --unreached=<file>] <counts file>...
+// With `--compile-time-unreached=<file>` (plans/006-abstraction 04 R25), the compile-time VM's own counts, the lines
+// `compile_time.<name>` test.cpp writes: every name it never dispatched fails unless the file lists it with the
+// reason it cannot be, and a listed name it dispatched fails too.
+//
+//   pyco-script-coverage-codes [--programs=<file> --unreached=<file>] [--compile-time-unreached=<file>]
+//                              <counts file>...
 //   pyco-script-coverage-codes --self-test   (R4's check on files it plants: a thin name unlisted fails, listed passes)
 
 #include <pyco-script/src/bytecode/bytecode.h>
@@ -94,9 +99,18 @@ static bool _parse_named(const char *name, uint32_t *index)
     return false;
 }
 
-// Adds one file's counts into `counts`, `built_ins` and `parses`; false, with why, when it cannot be read or names a
-// row, a built-in or a parser's type the table lacks.
-static bool _add_file(const char *path, uint64_t *counts, uint64_t *built_ins, uint64_t *parses)
+static bool _known(const char *name);
+static uint32_t _name_place(const char *name);
+
+// The prefix of a line the compile-time VM's counts give (plans/006-abstraction 04 R25), test.cpp's.
+static const char *const _COMPILE_TIME = "compile_time.";
+// Every name's place, rows, built-ins and parsers' types: the compile-time VM's counts are kept by it.
+constexpr uint32_t _PLACES = _ROWS_MOST + bytecode::BUILT_IN_COUNT + 2 * bytecode::TYPE_COUNT;
+
+// Adds one file's counts into `counts`, `built_ins` and `parses`, and the compile-time VM's, `compile_time.<name>`,
+// into `compiled` by each name's place; false, with why, when it cannot be read or names a row, a built-in or a
+// parser's type the table lacks.
+static bool _add_file(const char *path, uint64_t *counts, uint64_t *built_ins, uint64_t *parses, uint64_t *compiled)
 {
     FILE *file = fopen(path, "r");
     if (!file)
@@ -114,6 +128,20 @@ static bool _add_file(const char *path, uint64_t *counts, uint64_t *built_ins, u
         uint32_t code = 0;
         uint32_t parsed = 0;
         bool read = sscanf(line, "%127s %llu", name, &count) == 2;
+        if (read && strncmp(name, _COMPILE_TIME, strlen(_COMPILE_TIME)) == 0)
+        {
+            const char *named = name + strlen(_COMPILE_TIME);
+            kept = _known(named);
+            if (kept)
+            {
+                compiled[_name_place(named)] += count;
+            }
+            else
+            {
+                fprintf(stderr, "pyco-script-coverage-codes: %s: a line naming no row of the table: %s", path, line);
+            }
+            continue;
+        }
         bool parse = read && _parse_named(name, &parsed);
         bool built_in = read && !parse && _built_in_named(name, &code);
         kept = read && (parse || built_in || _row_named(name, &row));
@@ -329,10 +357,14 @@ static bool _plant_programs(const char *path, uint32_t programs, const char *dro
     return used < sizeof(text) && _plant(path, text);
 }
 
+static bool _compile_time_reach(const uint64_t *compiled, const char *compile_time_path);
+
 // `--self-test` (R4): a whole programs file of 3,000 programs, `add_int8` at 2 and `add_int16` at 9, against a list
 // that holds neither (fails), one that holds add_int8 (passes, add_int16 thin but over the floor), and a run of 100
-// programs (fails); a list naming no row (fails); and the whole file with one name left out (fails, AQ351). Its files
-// go to TMPDIR, removed after.
+// programs (fails); a list naming no row (fails); and the whole file with one name left out (fails, AQ351). R25's: a
+// counts file's `compile_time.` line read into the compile-time VM's counts, and those counts, every name at 1 but
+// `add_int8` at 0, against the empty list (fails), one that holds add_int8 (passes), one that holds add_int16 too,
+// which was dispatched (fails), and the list naming no row (fails). Its files go to TMPDIR, removed after.
 static int _self_test()
 {
     const char *directory = getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";
@@ -376,13 +408,159 @@ static int _self_test()
         printf("pyco-script-coverage-codes self-test: FAILED: a programs file cut short of its last name must fail (AQ351)\n");
         failed = 1;
     }
-    const char *const made[6] = {programs, few, empty, listed, wrong, short_file};
-    for (uint32_t at = 0; at < 6; at++)
+    // R25: the compile-time VM's counts, read from a counts file and held against its list.
+    char counted[1024];
+    char both[1024];
+    snprintf(counted, sizeof(counted), "%s/pyco-script-coverage-codes-counted-%d.txt", directory, static_cast<int>(getpid()));
+    snprintf(both, sizeof(both), "%s/pyco-script-coverage-codes-both-%d.txt", directory, static_cast<int>(getpid()));
+    static uint64_t counts[_ROWS_MOST] = {};
+    static uint64_t built_ins[bytecode::BUILT_IN_COUNT] = {};
+    static uint64_t parses[2 * bytecode::TYPE_COUNT] = {};
+    static uint64_t compiled[_PLACES] = {};
+    bool read = planted && _plant(counted, "add_int16 5\ncompile_time.add_int16 3\n") && _plant(both, "add_int8 a reason\nadd_int16 another\n") &&
+                _add_file(counted, counts, built_ins, parses, compiled);
+    uint32_t add_int8 = 0;
+    uint32_t add_int16 = 0;
+    read = read && _row_named("add_int8", &add_int8) && _row_named("add_int16", &add_int16) && compiled[add_int16] == 3 && counts[add_int16] == 5 && compiled[add_int8] == 0;
+    if (!read)
+    {
+        printf("pyco-script-coverage-codes self-test: FAILED: a `compile_time.` line must count for the compile-time VM alone\n");
+        failed = 1;
+    }
+    for (uint32_t place = 0; place < _PLACES; place++)
+    {
+        compiled[place] = place == add_int8 ? 0 : 1;
+    }
+    if (read && _compile_time_reach(compiled, empty))
+    {
+        printf("pyco-script-coverage-codes self-test: FAILED: a name the compile-time VM never dispatched, unlisted, must fail\n");
+        failed = 1;
+    }
+    if (read && !_compile_time_reach(compiled, listed))
+    {
+        printf("pyco-script-coverage-codes self-test: FAILED: a name the compile-time VM never dispatched, listed, must pass\n");
+        failed = 1;
+    }
+    if (read && _compile_time_reach(compiled, both))
+    {
+        printf("pyco-script-coverage-codes self-test: FAILED: a listed name the compile-time VM dispatched must fail\n");
+        failed = 1;
+    }
+    if (read && _compile_time_reach(compiled, wrong))
+    {
+        printf("pyco-script-coverage-codes self-test: FAILED: a compile-time list naming no row must fail\n");
+        failed = 1;
+    }
+    const char *const made[8] = {programs, few, empty, listed, wrong, short_file, counted, both};
+    for (uint32_t at = 0; at < 8; at++)
     {
         remove(made[at]);
     }
     printf("pyco-script-coverage-codes self-test: %s\n", failed == 0 ? "passed" : "FAILED");
     return failed;
+}
+
+// R25's check of the compile-time VM (plans/006-abstraction 04, the reading cut's ruling): every row, built-in and
+// parser's type the compile-time VM dispatched in the run, or listed in `path` with the reason it cannot be (a line
+// `<name> <reason>`, `#` a comment); a name listed that it dispatched, or that names nothing, fails too, so the list
+// stays exact. False when the run fails it, each failure printed.
+static bool _compile_time_reach(const uint64_t *compiled, const char *compile_time_path)
+{
+    const char *path = compile_time_path;
+    static _listed_t listed[_LISTED_MOST];
+    uint32_t listed_count = 0;
+    bool whole = true;
+    FILE *file = fopen(compile_time_path, "r");
+    if (!file)
+    {
+        printf("pyco-script-coverage-codes: FAILED: %s cannot be read\n", path);
+        return false;
+    }
+    char line[512];
+    while (fgets(line, sizeof(line), file))
+    {
+        char name[128];
+        int consumed = 0;
+        if (line[0] == '#' || sscanf(line, "%127s %n", name, &consumed) != 1)
+        {
+            continue;
+        }
+        if (listed_count == _LISTED_MOST || !_known(name))
+        {
+            printf("pyco-script-coverage-codes: FAILED: %s lists %s, %s\n", path, name, listed_count == _LISTED_MOST ? "past the most it may" : "which names nothing");
+            whole = false;
+            continue;
+        }
+        _listed_t &entry = listed[listed_count++];
+        snprintf(entry.name, sizeof(entry.name), "%s", name);
+        snprintf(entry.reason, sizeof(entry.reason), "%s", line + consumed);
+        entry.reason[strcspn(entry.reason, "\n")] = 0;
+        entry.seen = compiled[_name_place(name)] > 0;
+    }
+    fclose(file);
+    uint32_t names = 0;
+    uint32_t dispatched = 0;
+    uint32_t unlisted = 0;
+    char name[128];
+    for (uint32_t place = 0; place < _PLACES; place++)
+    {
+        // The place's name, as a counts file writes it; places no name has are skipped.
+        if (place < _ROWS_MOST)
+        {
+            if (place >= bytecode::opcode_count())
+            {
+                continue;
+            }
+            core::string_view_t known = bytecode::opcode_info(static_cast<bytecode::opcode_t>(place)).name;
+            snprintf(name, sizeof(name), "%.*s", static_cast<int>(known.length), known.data);
+        }
+        else if (place < _ROWS_MOST + bytecode::BUILT_IN_COUNT)
+        {
+            core::string_view_t known = bytecode::built_in_name(static_cast<bytecode::built_in_t>(place - _ROWS_MOST));
+            snprintf(name, sizeof(name), "string_call.%.*s", static_cast<int>(known.length), known.data);
+        }
+        else
+        {
+            uint32_t at = place - _ROWS_MOST - bytecode::BUILT_IN_COUNT;
+            bool floats = at >= bytecode::TYPE_COUNT;
+            bytecode::type_t type = static_cast<bytecode::type_t>(at % bytecode::TYPE_COUNT);
+            if (!(floats ? bytecode::is_float(type) : bytecode::is_integer(type)))
+            {
+                continue;
+            }
+            core::string_view_t known = bytecode::type_name(type);
+            snprintf(name, sizeof(name), "string_call.%s.%.*s", floats ? "parse_float" : "parse_int", static_cast<int>(known.length), known.data);
+        }
+        names++;
+        bool listed_here = false;
+        for (uint32_t index = 0; index < listed_count; index++)
+        {
+            listed_here = listed_here || strcmp(listed[index].name, name) == 0;
+        }
+        if (compiled[place] > 0)
+        {
+            dispatched++;
+        }
+        else if (!listed_here)
+        {
+            printf("pyco-script-coverage-codes: FAILED: the compile-time VM never dispatched %s, which %s does not list\n", name, path);
+            unlisted++;
+        }
+    }
+    for (uint32_t index = 0; index < listed_count; index++)
+    {
+        if (listed[index].seen)
+        {
+            printf("pyco-script-coverage-codes: FAILED: %s lists %s, which the compile-time VM dispatched\n", path, listed[index].name);
+            whole = false;
+        }
+        else
+        {
+            printf("pyco-script-coverage-codes: the compile-time VM cannot dispatch %s: %s\n", listed[index].name, listed[index].reason);
+        }
+    }
+    printf("pyco-script-coverage-codes: the compile-time VM dispatched %u of %u names, %u listed as out of its reach\n", dispatched, names, listed_count);
+    return whole && unlisted == 0;
 }
 
 int main(int argument_count, char **arguments)
@@ -394,6 +572,7 @@ int main(int argument_count, char **arguments)
     uint32_t rows = bytecode::opcode_count();
     const char *programs_path = nullptr;
     const char *unreached_path = nullptr;
+    const char *compile_time_path = nullptr;
     int32_t first = 1;
     for (; first < argument_count && strncmp(arguments[first], "--", 2) == 0; first++)
     {
@@ -405,6 +584,10 @@ int main(int argument_count, char **arguments)
         {
             unreached_path = arguments[first] + strlen("--unreached=");
         }
+        else if (strncmp(arguments[first], "--compile-time-unreached=", strlen("--compile-time-unreached=")) == 0)
+        {
+            compile_time_path = arguments[first] + strlen("--compile-time-unreached=");
+        }
         else
         {
             first = argument_count;
@@ -412,15 +595,16 @@ int main(int argument_count, char **arguments)
     }
     if (first >= argument_count || rows > _ROWS_MOST || (programs_path == nullptr) != (unreached_path == nullptr))
     {
-        fprintf(stderr, "usage: pyco-script-coverage-codes [--programs=<file> --unreached=<file>] <counts file>...\n");
+        fprintf(stderr, "usage: pyco-script-coverage-codes [--programs=<file> --unreached=<file>] [--compile-time-unreached=<file>] <counts file>...\n");
         return 2;
     }
     uint64_t counts[_ROWS_MOST] = {};
     uint64_t built_ins[bytecode::BUILT_IN_COUNT] = {};
     uint64_t parses[2 * bytecode::TYPE_COUNT] = {};
+    static uint64_t compiled[_PLACES] = {};
     for (int32_t index = first; index < argument_count; index++)
     {
-        if (!_add_file(arguments[index], counts, built_ins, parses))
+        if (!_add_file(arguments[index], counts, built_ins, parses, compiled))
         {
             return 1;
         }
@@ -486,5 +670,7 @@ int main(int argument_count, char **arguments)
     }
     // R4: the generator's own reach, when its programs file is given.
     bool reached = programs_path == nullptr || _generator_reach(programs_path, unreached_path);
-    return !whole ? 3 : !reached ? 4 : 0;
+    // R25: the compile-time VM's own, when its list is given.
+    bool compile_time = compile_time_path == nullptr || _compile_time_reach(compiled, compile_time_path);
+    return !whole ? 3 : !reached ? 4 : !compile_time ? 5 : 0;
 }

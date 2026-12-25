@@ -1,0 +1,30 @@
+# run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
+# cut named below, and only when that cut changes this file (run_tokens.py's head).
+# 006-04-3 (R28): sort and sort_by share one order struct, `_sort_order_t`, which replaces sort_by's `_keys_t`, so a
+# comparison can carry its count at compile time; its users take it. bytecode.h declares `map_key_size`, the bytes a
+# map key's hash and comparison read and the turns its walk takes, called only by the compile-time object, and its
+# result `map_key_size_t`.
+# 006-04-3 (AQ517): `_records_equal` leaves its walk's fixed entries as they are, 3 KiB it cleared at every call.
+# 006-04-3 (R30, AQ512): `builder_t` and `verify_options_t` gain the member `every_row`, a debug entry for every
+# instruction of the compile-time program. Each is named as that member alone, so a change to another member of
+# either struct still refuses. vm.cpp names neither struct.
+# 006-04-3 (R30, AQ513's block made, AQ517): `counter_t` gains `owed`, `inner` and `counting`, the compile-time
+# object's counting allocator and what a row's blocks and counting walks owe; the run's object never names them.
+# 006-04-3 (R30's test mode, the auditor's ruling): `compile_options_t` gains `compile_time_steps`, the step limit a
+# test lowers; vm.cpp never names it (compiler.cpp hands it to compile_time::state).
+cut 006-04-3b
+_sort_order_t
+_keys_t
+_sort_elements
+_sorts_before
+_key_before
+_sort_elements_by
+map_key_size
+map_key_size_t
+_records_equal
+builder_t.every_row
+verify_options_t.every_row
+counter_t.owed
+counter_t.inner
+counter_t.counting
+compile_options_t.compile_time_steps

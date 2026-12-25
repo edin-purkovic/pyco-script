@@ -1,0 +1,17 @@
+# broke: crash at 006-04-2, by the auditor's probe (AQ519, fixed at 006-04-3; written by hand)
+maybe[T] :: enum { nothing, some(value T) }
+
+other[T] :: enum { some(value T), nothing }
+
+LIST :: [maybe[int].some(1), maybe[int].nothing]
+
+OTHERS :: [other[string].nothing, other[string].some("b")]
+
+SECOND :: LIST[1]
+
+GONE :: other[int].nothing
+
+main :: function() (bool, bool, bool, bool, bool) {
+    last := LIST.length() - 1
+    return LIST[0] == maybe[int].some(1), LIST[last] == maybe[int].nothing, SECOND == LIST[last], OTHERS[last - 1] is .nothing, GONE == other[int].some(2)
+}

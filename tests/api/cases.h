@@ -37,6 +37,7 @@ void one_long_string_named_n_times_compiles_linearly(pyco_script::test::context_
 // AQ254: a compile ends `refused` only when its allocator refused; types holding a map of themselves compile.
 void a_compile_ends_refused_only_when_its_allocator_refuses(pyco_script::test::context_t *context);
 void one_text_compiles_as_its_files_do(pyco_script::test::context_t *context);
+void a_constants_steps_are_alike_under_every_option(pyco_script::test::context_t *context);
 void diagnostics_read_back_as_structs_text_and_json(pyco_script::test::context_t *context);
 void an_unsupported_construct_is_named(pyco_script::test::context_t *context);
 void a_function_with_a_struct_is_found_by_no_host(pyco_script::test::context_t *context);
@@ -66,6 +67,7 @@ void a_trap_after_multibyte_characters_renders_the_diagnostics_column(pyco_scrip
 void a_trap_inside_a_built_in_value_is_its_callers(pyco_script::test::context_t *context);
 void a_trap_in_a_second_file_names_it_and_its_functions_stay_hidden(pyco_script::test::context_t *context);
 void an_interrupt_from_another_thread_stops_a_run(pyco_script::test::context_t *context);
+void one_program_runs_on_two_threads_at_once(pyco_script::test::context_t *context);
 void limits_change_between_entries(pyco_script::test::context_t *context);
 void a_refusal_anywhere_in_the_api_ends_clean(pyco_script::test::context_t *context);
 void a_refusal_anywhere_in_a_failing_compile_ends_clean(pyco_script::test::context_t *context);

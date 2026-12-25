@@ -95,6 +95,12 @@ namespace pyco_script
         // keeps from run to run, its frames' memory in bytes and its stacks' registers and frames. A make that would
         // take their sum past `limit` is refused, as its allocator's refusal is, and sets `past`. It is read only where
         // storage is made and released, never in `_execute`'s primary handlers; a run's context at run time has none.
+        // The last three are the compile-time object's alone (R30's block made, AQ517): `owed` is what a row's work
+        // owes that has no steps to charge, in 1024ths of a step, each block made and each turn of a counting walk
+        // at its rate; the next instruction's dispatch charges it and sets it back to none, the entry's return's at a
+        // normal end. A constant's run allocates through `counting`, which forwards to `inner`, the run's allocator,
+        // and owes each block it gives, so a block made anywhere a run's allocator reaches (vm.cpp, maps.cpp, the
+        // text writer, core's scratch) is counted.
         struct counter_t
         {
             uint64_t base;
@@ -102,6 +108,9 @@ namespace pyco_script
             uint64_t kept;
             uint64_t limit;
             bool past;
+            uint64_t owed;
+            const allocator_t *inner;
+            allocator_t counting;
         };
 
         // One thread's execution context (D8): its stacks and limits, and its last entry's report, which stays until
@@ -109,8 +118,9 @@ namespace pyco_script
         struct context_t
         {
             const allocator_t *allocator;
-            // The run's (W6): every string a run makes, and its text writer's scratch; the entry's own, or the
-            // context's. The stacks, the frames' memory and a trap's message stay the context's.
+            // The run's (W6): every value a run makes (strings, arrays, maps, interface values, a slice's header) and
+            // the scratch of its sorts, equality walks and text writer; the entry's own, or the context's. The stacks,
+            // the frames' memory and a trap's message stay the context's.
             const allocator_t *run_allocator;
             uint32_t recursion_limit;
             uint64_t step_budget;
@@ -154,6 +164,11 @@ namespace pyco_script
             uint32_t first_chunks; // the chunks of its first state, 1 with `first_chunk`, which `shrink` keeps
         };
 
+        // The functions below are the run's VM's (vm.cpp.o). The compile-time VM (vm_compile_time.h,
+        // plans/006-abstraction 04 R25) is vm.cpp built again with PYCO_SCRIPT_VM_COMPILE_TIME, which its wrapper alone
+        // defines, and defines the same functions in `vm::compile_time`; there these declarations are left out, so no
+        // call of the file's finds the run's VM's by its `context_t` argument, and none can call into it.
+#if !defined(PYCO_SCRIPT_VM_COMPILE_TIME)
         // A context with its first stacks; false when the allocator refused them, the context then holding nothing.
         [[nodiscard]] bool create(const options_t &options, context_t *context);
         void destroy(context_t *context);
@@ -168,8 +183,9 @@ namespace pyco_script
         // traps with budget_exhausted there (R9). The one function another thread may call on a context; the trap
         // consumes the interrupt.
         void interrupt(context_t *context);
+#endif
 
-#if PYCO_SCRIPT_COVERAGE
+#if PYCO_SCRIPT_COVERAGE && !defined(PYCO_SCRIPT_VM_COMPILE_TIME)
         // How many times each row of the opcode table was dispatched, by every context of the process, by
         // bytecode::opcode_t (plans/003 10 R5): the coverage preset's alone, which the test runner writes out at exit.
         core::view_t<const uint64_t> code_counts();
@@ -186,17 +202,19 @@ namespace pyco_script
             trapped,      // the context's report says where, with the call stack in its frames
         };
 
+#if !defined(PYCO_SCRIPT_VM_COMPILE_TIME)
         // Runs the function at `function` of `program` with `arguments`' bits, one per parameter, each canonical for
         // its parameter's type, and writes its results' bits to `results`, which holds as many as the function's
         // results. An address parameter's argument is the address of a struct of its slot's record, aligned to 8: a
         // struct result's is the area the run writes it to (plans/005-data 01 R10), which a host never calls, since no
         // function with an address in its signature is callable. The entry counts one level, then one step, as a call
         // does. An allocation refused in the run, the register stack's, the frame records' or the frames' memory's
-        // growth, traps with out_of_memory at the call that needed it, or at the entry. The run's strings come from
-        // `run_allocator` (W6), 0 the context's, and each is released to it by the time the run returns, a trap's too.
+        // growth, traps with out_of_memory at the call that needed it, or at the entry. The run's values (strings,
+        // arrays, maps, interface values) and its scratch come from `run_allocator` (W6), 0 the context's, and each is
+        // released to it by the time the run returns, a trap's too, but for what a struct area holds (release_area).
         [[nodiscard]] ran_t run(context_t *context, const bytecode::verified_program_t *program, uint32_t function, core::view_t<const uint64_t> arguments, uint64_t *results, const allocator_t *run_allocator = nullptr);
 
-        // Releases the strings a struct area of `record` holds (plans/005-data 05 R3), and zeroes it: an entry's
+        // Releases the counted values a struct area of `record` holds (plans/005-data 05 R3), and zeroes it: an entry's
         // struct parameter's or result's area, which a run writes and its host owns, once it has read them, whether the
         // run returned or trapped.
         void release_area(const context_t *context, uint32_t record, uint8_t *area);
@@ -204,6 +222,7 @@ namespace pyco_script
         // The word offset in its caller's code of the call that made the frame at `frame` of the last entry's, which a
         // trap leaves standing: NO_OFFSET for the entry's.
         uint32_t call_offset(const context_t *context, uint32_t frame);
+#endif
 
         // Where the last entry's trap is reported (plans/006-abstraction 01 R24): the innermost frame whose function
         // has a source, its function, the trapping instruction's offset or its call's, and that instruction's debug
@@ -216,9 +235,11 @@ namespace pyco_script
             uint32_t offset;
             source::range_t range;
         };
+#if !defined(PYCO_SCRIPT_VM_COMPILE_TIME)
         trap_place_t trap_place(const context_t *context);
 
         // The dispatch the VM was built with, for a suite's log (R1).
         core::string_view_t dispatch_name();
+#endif
     } // namespace vm
 } // namespace pyco_script

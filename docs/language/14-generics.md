@@ -97,7 +97,7 @@ scripting language's `max[T]` compared two unconstrained values with `>`; in Pyc
   `float`, as beside an operator.
 - **Written explicitly** after the name: `default_of[int]()`, needed when a type parameter appears in no parameter.
   `name[...]` after a generic function is a type-argument list and after an array an index; one syntax node serves both
-  and the checker decides from what the name denotes.
+  and the checker decides from what the name denotes: `default_of[[int: int]]()` is an empty map.
 - **Errors:** a type parameter that can't be inferred (E1401, whose fix writes the arguments, *pending user review (03
   R18):* a `manual` one, each parameter's name a placeholder the author replaces); one inferred as two
   different types (E1402, naming both, at the argument that disagrees); a type argument that does not meet a
@@ -127,13 +127,13 @@ stack[T].top :: function() ?T {
     return this.items.last()
 }
 
-main :: function() (int, float, ?string, int) {
+main :: function() (int, float, ?string, int, [int: int]) {
     names := stack[string]{}
     names.push("ana")
     names.push("bo")
-    return largest(3, 7), largest(2.5, 1.5), names.top(), default_of[int]()
+    return largest(3, 7), largest(2.5, 1.5), names.top(), default_of[int](), default_of[[int: int]]()
 }
-# expect: 7, 2.5, "bo", 0
+# expect: 7, 2.5, "bo", 0, [int: int]{}
 ```
 
 ```pyco

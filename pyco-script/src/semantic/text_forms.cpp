@@ -82,9 +82,16 @@ namespace pyco_script
             return _write_name(writer, row.name);
         }
 
+        bool append_written_operand(core::string_builder_t *out, const model_t *model, const program_t *program, type_t type)
+        {
+            bool grouped = kind_of(&model->types, type) == type_kind_t::result;
+            return (!grouped || core::append_byte(out, '(')) && append_written_type(out, model, program, type) && (!grouped || core::append_byte(out, ')'));
+        }
+
         bool append_written_type(core::string_builder_t *out, const model_t *model, const program_t *program, type_t type)
         {
             const type_table_t *table = &model->types;
+            type_t whole = type;
             bool written = true;
             for (type_kind_t kind = kind_of(table, type); written && (kind == type_kind_t::optional || kind == type_kind_t::array || kind == type_kind_t::fixed); kind = kind_of(table, type))
             {
@@ -99,6 +106,10 @@ namespace pyco_script
                 type = kind == type_kind_t::optional ? optional_value(table, type) : array_element(table, type);
             }
             type_kind_t kind = kind_of(table, type);
+            if (written && kind == type_kind_t::result && !same(whole, type))
+            {
+                return append_written_operand(out, model, program, type);
+            }
             if (written && kind == type_kind_t::map)
             {
                 // `[K: V]`, each written as a type is; a type's nesting is the parser's, which bounds the recursion.
@@ -122,10 +133,10 @@ namespace pyco_script
                 written = !several || core::append_byte(out, '(');
                 for (uint32_t index = 0; index < count && written; index++)
                 {
-                    written = (index == 0 || core::append(out, core::text(", "))) && append_written_type(out, model, program, several ? result_at(table, success, index) : success);
+                    written = (index == 0 || core::append(out, core::text(", "))) && (several ? append_written_type(out, model, program, result_at(table, success, index)) : append_written_operand(out, model, program, success));
                 }
                 written = written && (!several || core::append_byte(out, ')'));
-                return written && core::append(out, core::text(" or ")) && append_written_type(out, model, program, result_error(table, type));
+                return written && core::append(out, core::text(" or ")) && append_written_operand(out, model, program, result_error(table, type));
             }
             return written && append_type_name(out, table, type);
         }
@@ -593,6 +604,10 @@ namespace pyco_script
                     // An interface value, or a value that holds one, has no text form (10, plans/006-abstraction 02
                     // R20, AQ431), its note naming the place.
                     operand = ERROR_OPERAND;
+                }
+                else if (!same(operand.type, TYPE_ERROR) && !_held_cases_needed(checker, operand.type))
+                {
+                    operand = ERROR_OPERAND; // in a cycle with a case it writes by its value (AQ521), E0210 at its end
                 }
                 failed = failed || same(operand.type, TYPE_ERROR);
                 constant = constant && operand.value._value != 0;

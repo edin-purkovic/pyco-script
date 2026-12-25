@@ -1995,7 +1995,7 @@ namespace pyco_script
         // `[label:] for name in first ..< last { }` (04): its variable a read-only local of the bounds' type, new for
         // each iteration and visible in the body only; over a string, each code point an `int`, and with two names its
         // byte offset first, an `int` too (10, 005/05); over an array, each element, and with two names its position
-        // first (09, 005/06). A reference loop over an array is 06-3's; `&item` and two names over a range are 09's.
+        // first (09, 005/06). Over a range, `&` is E0909 and a second name E0917 (AQ504).
         PYCO_SCRIPT_NOINLINE static bool _for(_checker_t *checker, const _context_t &context, uint32_t node)
         {
             uint32_t count = syntax::child_count(context.tree, node);
@@ -2041,11 +2041,24 @@ namespace pyco_script
                 diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("drop the `&`"));
                 diagnostics::edit(checker->diagnostics, {.start = at.start, .end = _token_range(context, after).start}, core::text(""));
             }
-            else if ((reference && !collection) || names > (text || collection ? 2u : 1u))
-            {
-                _unsupported(checker, feature_t::arrays, context.file, _range(context, bindings));
-            }
             uint32_t subject = syntax::child(context.tree, node, index + 1);
+            bool counted = !text && !collection && !same(type, TYPE_ERROR);
+            if (counted && reference)
+            {
+                // A range's values are made as it counts and live nowhere, so there is no place to refer to (09,
+                // AQ504): E0909, as for any other subject that is not a variable, or a field or element of one.
+                diagnostics::report(checker->diagnostics, code_t::e0909, _range(context, subject));
+            }
+            if (counted && names == 2)
+            {
+                // A range's value is its own position (09, AQ504): E0917 at the first name, whose machine fix drops
+                // it and its comma.
+                uint32_t first = syntax::child(context.tree, bindings, 0);
+                source::range_t at = _range(context, first);
+                diagnostics::report(checker->diagnostics, code_t::e0917, at);
+                diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("drop the first name"));
+                diagnostics::edit(checker->diagnostics, {.start = at.start, .end = _range(context, syntax::child(context.tree, bindings, 1)).start}, core::text(""));
+            }
             if (collection && reference)
             {
                 _held_place(checker, context, subject, _range(context, subject), (_node(context, node).flags & syntax::NODE_MUTABLE) != 0);
@@ -2091,9 +2104,12 @@ namespace pyco_script
                         type_t position = map ? map_key(&checker->model->types, type) : TYPE_INT32;
                         type_t own = text ? TYPE_INT32 : collection ? (names == 2 && binding == 0 ? position : element) : (names == 1 ? type : TYPE_ERROR);
                         // A `&mutable` loop's element is the element itself, written through (09); its loop is 06-3's,
-                        // but its body is checked as one, so its writes are no E0408.
-                        bool written = collection && (_node(context, node).flags & syntax::NODE_MUTABLE) != 0 && binding + 1 == names;
-                        _declare(checker, context, name_node, _local_row(context, written ? symbol_kind_t::local : symbol_kind_t::loop_variable, node, name_node, {.type = own, .value = {0}}), 0);
+                        // but its body is checked as one, so its writes are no E0408. Over a range, already E0909, its
+                        // value is checked as written too, so its writes are no second error (AQ504).
+                        bool mutable_value = (_node(context, node).flags & syntax::NODE_MUTABLE) != 0 && binding + 1 == names;
+                        bool written = collection && mutable_value;
+                        bool declared_written = written || (counted && reference && mutable_value);
+                        _declare(checker, context, name_node, _local_row(context, declared_written ? symbol_kind_t::local : symbol_kind_t::loop_variable, node, name_node, {.type = own, .value = {0}}), 0);
                         if (written && !checker->refused)
                         {
                             // Its writes, whole or through a path, change the collection (09), so they are uses of it

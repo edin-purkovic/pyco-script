@@ -552,83 +552,23 @@ namespace pyco_script
             }
         }
 
-        // Whether a node could be a type (grammar.md `type`): a name, maybe through a module's name, maybe with type
-        // arguments that could be types, or a type form. What only a type may be is checked by it: the items of a
-        // bracket that holds several, and what a literal's `{` follows. Its recursion follows brackets, which nest.
+        // Whether a node could be a type (`type_shaped`). What only a type may be is checked by it: the items of a
+        // bracket that holds several, and what a literal's `{` follows.
         static bool _type_shaped(const _parser_t *parser, uint32_t node)
         {
-            const tree_t *tree = parser->tree;
-            switch (_kind_of(parser, node))
-            {
-            case node_kind_t::name:
-            case node_kind_t::array_type:
-            case node_kind_t::fixed_array_type:
-            case node_kind_t::map_type:
-            case node_kind_t::optional_type:
-            case node_kind_t::result_type:
-            case node_kind_t::function_type:
-            case node_kind_t::task_type:
-                return true;
-            case node_kind_t::map_literal:
-            {
-                // `[K: V]` read where an expression could stand, with no `{` after it: a map type wherever a type
-                // is required (_as_type).
-                if (child_count(tree, node) != 1)
-                {
-                    return false;
-                }
-                uint32_t entry = child(tree, node, 0);
-                return _type_shaped(parser, child(tree, entry, 0)) && _type_shaped(parser, child(tree, entry, 1));
-            }
-            case node_kind_t::postfix:
-            {
-                uint32_t count = child_count(tree, node);
-                if (count > 3 || _kind_of(parser, child(tree, node, 0)) != node_kind_t::name)
-                {
-                    return false;
-                }
-                uint32_t index = 1;
-                uint32_t suffix = child(tree, node, index);
-                if (_kind_of(parser, suffix) == node_kind_t::selector)
-                {
-                    if (kind(parser->tokens[_first_token(parser, suffix)]) != token_kind_t::dot)
-                    {
-                        return false;
-                    }
-                    index++;
-                    if (index == count)
-                    {
-                        return true;
-                    }
-                    suffix = child(tree, node, index);
-                }
-                if (index + 1 != count || _kind_of(parser, suffix) != node_kind_t::bracket)
-                {
-                    return false;
-                }
-                for (uint32_t item = 0; item < child_count(tree, suffix); item++)
-                {
-                    if (!_type_shaped(parser, child(tree, suffix, item)))
-                    {
-                        return false;
-                    }
-                }
-                return true;
-            }
-            default:
-                return false;
-            }
+            return type_shaped(parser->tree, node);
         }
 
         // A type-shaped node where a type is required: a one-entry map literal of types becomes the map type it
         // reads as, `[[string: int]: int]`'s key, in place, its node taking its entry's key and value, which came
         // before it; and so do those in a postfix's brackets, `stack[[string: int]]`. The recursion follows brackets,
-        // which nest.
+        // which nest. Where a bracket alone follows a name, an index or one type argument, only the checker knows
+        // which, and it reads the literal by the same shape (`type_kind`).
         static void _as_type(_parser_t *parser, uint32_t node)
         {
             tree_t *tree = parser->tree;
             node_kind_t made = _kind_of(parser, node);
-            if (made == node_kind_t::map_literal && _type_shaped(parser, node))
+            if (made == node_kind_t::map_literal && type_kind(tree, node) == node_kind_t::map_type)
             {
                 uint32_t entry = child(tree, node, 0);
                 uint32_t key = child(tree, entry, 0);

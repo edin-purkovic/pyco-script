@@ -470,7 +470,8 @@ map, or for each value of a range ([04](04-statements.md#for)). Iterating anythi
 - **A reference loop (`&item`, `&mutable item`) holds the collection exclusively** while it runs: anything else in the
   body that uses the collection is an error ([11](11-values-and-references.md#exclusivity)). That is what lets `item`
   be the element itself. Its subject must be a variable or a module's constant, or a field or element of one; a `&`
-  loop over a constant reads it where it is. A reference loop over a temporary is an error (E0909). A `&mutable` loop
+  loop over a constant reads it where it is. A reference loop over a temporary is an error (E0909), and so is one over a
+  range, whose values are made as it counts and live nowhere. A `&mutable` loop
   writes its collection, so the collection must also be assignable, as a mutable method's receiver must be
   ([06](06-structs-and-methods.md#methods)): a local, a `&mutable` parameter, or a field or element of one. Over a `&`
   or by-value parameter, a by-value or `&` loop's variable, a constant (a module's constant included: it names a place,
@@ -488,6 +489,8 @@ map, or for each value of a range ([04](04-statements.md#for)). Iterating anythi
   count down:** the step is of the bounds' type, so a negative one on unsigned bounds is an error (E0304) whose note
   says to count a signed range down.
 - To iterate an array backwards, iterate `items.reversed()` or count down over its indices.
+- *Pending user review (AQ504):* **a range takes one name.** Its value is its own position, so a second name would say
+  nothing new: `for index, value in 0 ..< 3` is an error (E0917), whose machine fix drops the first name and its comma.
 
 ```pyco
 main :: function() int {
@@ -582,6 +585,26 @@ main :: function() int {
     total := 0
     for &mutable item in [1, 2] {   # expect error E0909 at "[1, 2]"
         total += item
+    }
+    return total
+}
+```
+
+```pyco
+main :: function() int {
+    total := 0
+    for &value in 0 ..< 3 {   # expect error E0909 at "0 ..< 3"
+        total += value
+    }
+    return total
+}
+```
+
+```pyco
+main :: function() int {
+    total := 0
+    for index, value in 0 ..< 3 {   # expect error E0917 at "index"
+        total += value
     }
     return total
 }

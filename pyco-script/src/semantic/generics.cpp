@@ -792,7 +792,9 @@ namespace pyco_script
 
         // An instance's member `made` takes its own instance's `own`'s value as resolved, its being in error with it.
         // The own one is the definition's, resolved where its reports are the user's (R3): outside every instance's
-        // scope, though this instance was asked for in one.
+        // scope, though this instance was asked for in one. A payload enum's case is no copy: its value is made for the
+        // instance's own case (`_payload_case_value`), the generic's being of the generic's type where it has no
+        // payload (AQ519). Any other value copied is of a type no parameter is in, a written default naming none (U5).
         static void _copied_value(_checker_t *checker, symbol_t own, symbol_t made)
         {
             diagnostics::list_t *diagnostics = checker->diagnostics;
@@ -805,9 +807,20 @@ namespace pyco_script
             checker->diagnostics = diagnostics;
             checker->binding = binding;
             checker->instance_table = table;
+            const symbol_row_t given = _row(checker, own);
+            value_t value = given.value;
+            // A case's row has no type: its enum's is its target's.
+            if (value._value != 0 && given.kind == symbol_kind_t::enum_case && has_payloads(&checker->model->types, _row(checker, given.target).type))
+            {
+                value = _payload_case_value(checker, made);
+            }
+            else
+            {
+                PYCO_SCRIPT_ASSERT(value._value == 0 || !mentions_parameter(&checker->model->types, _constant(checker, value).type), "a value copied as it is names no parameter's type");
+            }
             symbol_row_t &row = _row(checker, made);
-            row.value = _row(checker, own).value;
-            row.flags |= _row(checker, own).flags & SYMBOL_ERRONEOUS;
+            row.value = value;
+            row.flags |= given.flags & SYMBOL_ERRONEOUS;
             core::at(&checker->declared, made._value).state = _resolution_state_t::resolved;
         }
 

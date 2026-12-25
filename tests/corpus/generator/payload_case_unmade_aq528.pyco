@@ -1,0 +1,30 @@
+# broke: crash at 006-04-3, and diagnostic, faulted with nothing reported (AQ528, fixed at 006-04-3b; the generator's, reduced by hand)
+first_none :: enum { empty, one(x int) }
+
+holder[T] :: struct { x T, y ?first_none, z ?first_one, below_none ?later_none, below_one ?later_one }
+
+make :: function(seed int) holder[int] {
+    return holder[int]{ .x = seed, .y = none }
+}
+
+HELD :: gone()
+
+first_one :: enum { one(x int), empty }
+
+gone :: function() ?later_one {
+    return none
+}
+
+made :: function() (later_none, later_one) {
+    return later_none{}, later_one{}
+}
+
+main :: function() (int, bool, bool, later_none, later_one) {
+    held := make(4)
+    nothing, something := made()
+    return held.x, held.y == none && held.z == none, held.below_none == none && held.below_one == HELD, nothing, something
+}
+
+later_none :: enum { empty, one(x int) }
+
+later_one :: enum { one(x int), empty }

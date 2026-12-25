@@ -642,6 +642,10 @@ namespace pyco_script
             // marks are its own structures', never the program's (a fill of every standing one at every growth made n
             // growths over n structures quadratic).
             kept = kept && core::resize(&counted, ir->structures.count - first);
+            // The field each waits at, so a structure written before those it holds goes on from it and never reads its
+            // fields again from the first (AQ522: a row of n fields, each a structure after it, cost n squared).
+            core::array_t<uint32_t> waited = {.allocator = ir->allocator};
+            kept = kept && core::resize(&waited, ir->structures.count - first);
             for (uint32_t start = first; start < ir->structures.count && kept; start++)
             {
                 kept = counted.data[start - first] || core::push(&pending, start);
@@ -661,11 +665,20 @@ namespace pyco_script
                     // waits on nothing and reads nothing of them, so a type that holds an array of itself (06 R25) is
                     // counted and laid out in one pass, the array a word one level deep. (AQ170: waiting on the
                     // element ran round the cycle.)
+                    for (uint32_t &field = waited.data[current - first]; field < row.field_count && !array_row; field++)
+                    {
+                        type_t type = ir->fields.data[row.first_field + field];
+                        uint32_t held = is_structure(type) ? type._value - TYPE_COUNT : UINT32_MAX;
+                        if (held != UINT32_MAX && held >= first && !counted.data[held - first])
+                        {
+                            waiting = held;
+                            break;
+                        }
+                    }
                     for (uint32_t field = 0; field < row.field_count && waiting == UINT32_MAX && !array_row; field++)
                     {
                         type_t type = ir->fields.data[row.first_field + field];
                         uint32_t held = is_structure(type) ? type._value - TYPE_COUNT : UINT32_MAX;
-                        waiting = held != UINT32_MAX && held >= first && !counted.data[held - first] ? held : UINT32_MAX;
                         ir->field_leaves.data[row.first_field + field] = leaves;
                         leaves += held == UINT32_MAX ? 1 : ir->structures.data[held].leaves;
                         strings = strings || (held != UINT32_MAX && ir->structures.data[held].strings);
@@ -746,6 +759,7 @@ namespace pyco_script
                 }
             }
             core::destroy(&counted);
+            core::destroy(&waited);
             core::destroy(&pending);
             core::destroy(&laid);
             // Each function value's signature (006/01 R3, R14), one for each function type, as the checker interns
@@ -4950,7 +4964,7 @@ namespace pyco_script
                     bool span = kind == semantic::type_kind_t::span;
                     made.kind = kind == semantic::type_kind_t::fixed ? text_kind_t::fixed : kind == semantic::type_kind_t::map ? text_kind_t::map : span ? text_kind_t::span : text_kind_t::array;
                     core::string_builder_t written = {.bytes = {.allocator = builder->allocator}};
-                    bool appended = span ? core::append(&written, core::text("[]")) && semantic::append_written_type(&written, model, builder->program, semantic::span_element(types, type))
+                    bool appended = span ? core::append(&written, core::text("[]")) && semantic::append_written_operand(&written, model, builder->program, semantic::span_element(types, type))
                                          : semantic::append_written_type(&written, model, builder->program, type);
                     made.name_first = ir->text_names.count;
                     for (uint32_t at = 0; appended && at < written.bytes.count; at++)
@@ -4990,7 +5004,9 @@ namespace pyco_script
                 }
                 if (made.kind == text_kind_t::enumeration)
                 {
-                    child.value = semantic::constant(model, semantic::symbol(model, {first_named._value + at}).value).bits;
+                    semantic::value_t written = semantic::symbol(model, {first_named._value + at}).value;
+                    PYCO_SCRIPT_ASSERT(written._value != 0, "a case a text form finds by its value has one (AQ521)");
+                    child.value = semantic::constant(model, written).bits;
                 }
                 else
                 {
@@ -5851,7 +5867,9 @@ namespace pyco_script
                 break;
             }
             // A case, recorded at its pattern, or a constant.
-            uint64_t bits = semantic::constant(builder->model, semantic::value_of(builder->model, builder->file, pattern)).bits;
+            semantic::value_t held = semantic::value_of(builder->model, builder->file, pattern);
+            PYCO_SCRIPT_ASSERT(held._value != 0, "a pattern's value is known (AQ521)");
+            uint64_t bits = semantic::constant(builder->model, held).bits;
             return {_test_kind_t::point, bits, bits};
         }
 
@@ -6499,7 +6517,9 @@ namespace pyco_script
             bool kept = core::resize(values, cases);
             for (uint32_t index = 0; index < cases && kept; index++)
             {
-                values->data[index] = semantic::constant(model, semantic::symbol(model, {symbol._value + 1 + index}).value).bits;
+                semantic::value_t held = semantic::symbol(model, {symbol._value + 1 + index}).value;
+                PYCO_SCRIPT_ASSERT(held._value != 0, "a case a conversion may give has its value (AQ521)");
+                values->data[index] = semantic::constant(model, held).bits;
             }
             bool signed_type = is_signed(_lowered(model, builder->ir, enumeration));
             kept = kept && core::stable_sort(core::view_t<uint64_t>{.data = values->data, .count = values->count}, _bits_before, &signed_type, builder->allocator);

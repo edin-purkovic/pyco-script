@@ -19,6 +19,15 @@ namespace pyco_script
 {
     namespace compile_time
     {
+        // 18's limits of a constant expression's run (plans/006-abstraction 04 R7, R27): its steps, work charged among
+        // them at compile time (vm_compile_time.h), and the depth of its calls. The steps' limit is the measure's to
+        // set (R27); the tests read it here.
+        constexpr uint64_t STEPS = uint64_t{1} << 31;
+        constexpr uint32_t DEPTH = 1024;
+        // The tests' lowered step limit (`compile_options_t::compile_time_steps`, R30's test mode): a case that passes
+        // the limit by its steps runs there, quick on every preset; one edge case on release holds the language's.
+        constexpr uint64_t TEST_STEPS = uint64_t{1} << 20;
+
         // The compile's allocator behind a wrapper that records a refusal (R4, R5), so a run that traps with
         // `out_of_memory` is told from the compile's allocator refusing, which ends the compile `refused`.
         struct recording_allocator_t
@@ -37,6 +46,7 @@ namespace pyco_script
             const allocator_t *allocator; // 0 = the heap
             const semantic::program_t *program;
             const source::registry_t *registry;
+            uint64_t steps; // its runs' step limit: STEPS, or the tests' lowered one (`compile_time_steps`)
             uint64_t map_seed; // every map the compile-time program holds (V13)
             codegen::grown_options_t options; // the tests' (R19): a layout anew at every growth, and the equality
             ir::program_t ir;
@@ -49,10 +59,14 @@ namespace pyco_script
             vm::counter_t counter; // the context's compile-time count (R6), 18's memory limit
             vm::context_t machine;
             bool machine_made;
+            // Every run's steps, summed, saturating: the count R30's case holds alike under every compile option, since
+            // the compile-time program is generated one way whatever the host asked.
+            uint64_t steps_run;
         };
 
         // A state for one compile, nothing made yet. `options` are the tests' alone (R19): the API's compile sets none.
-        state_t state(const allocator_t *allocator, const semantic::program_t *program, const source::registry_t *registry, uint64_t map_seed, const codegen::grown_options_t &options = {});
+        // `steps` is the step limit, 0 for the language's (STEPS); a test's lowered one otherwise.
+        state_t state(const allocator_t *allocator, const semantic::program_t *program, const source::registry_t *registry, uint64_t map_seed, const codegen::grown_options_t &options = {}, uint64_t steps = 0);
         // The compile-time program's growths so far (the growth cases'): its block laid out anew, and grown in place.
         void growths(const state_t *state, uint32_t *laid_out, uint32_t *extended);
         // The runner the check asks (semantic::check_options_t::runner): `state` its user data.

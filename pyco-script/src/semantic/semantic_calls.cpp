@@ -2824,7 +2824,7 @@ namespace pyco_script
             _record_resolution(context, arguments, resolution_t::case_value);
             bool failed = (row.flags & SYMBOL_ERRONEOUS) != 0;
             core::array_t<value_t> members = {.allocator = checker->allocator};
-            bool constant = core::push(&members, row.value); // its own value, its tag (C2)
+            bool constant = core::push(&members, _payload_case_value(checker, member)); // its own value, its tag (C2)
             if (!constant)
             {
                 _refused(checker);

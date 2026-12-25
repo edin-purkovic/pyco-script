@@ -465,6 +465,7 @@ namespace pyco_script
             // not made at once (AQ472). Any other check makes the instance it asks for complete before reading it.
             bool deferring_instances;
             bool instances_laid_out;                               // containment has laid out the records, so an instance is laid out as it is made (AQ468)
+            bool cases_resolved;                                   // every declared enum's cases have their values, so none is asked for by need (AQ521)
             // Before containment's end, a check other than a type node's lays a record out by need (006/04 R17): each
             // field typed through the walk, so the type nodes it reaches are the checking node's edges; `checking_type`
             // while a type node is checked, whose field or alias containment judges at its own end, as before.
@@ -517,6 +518,11 @@ namespace pyco_script
             core::array_t<uint32_t> shape_marks;
             uint32_t shape_walks;
             core::array_t<uint32_t> shape_depths;
+            // A walk over every type a value of one holds, an interface value's (plans/006-abstraction 02 R20) or a
+            // text form's (AQ521): a mark on each type it has met, the walk's number, by the type's row, so a type that
+            // holds itself ends it and one held twice is opened once.
+            core::array_t<uint32_t> type_marks;
+            uint32_t type_walks;
             // A field's shape walk's roads through an alias or a distinct type (AQ189): for each symbol, the walk's
             // number and the most levels above it the walk has followed it at, so a deeper road is followed again and
             // a cycle or a diamond of names ends.
@@ -543,6 +549,11 @@ namespace pyco_script
             uint64_t folded_bytes;
             uint64_t folded_pairs;
             bool fold_limited;
+            // The bytes the folds' comparisons have read (plans/006-abstraction 04 R24, the reading's ruling), summed
+            // over the compile, charged to `folded_pairs` at the VM's rate for a byte compared, so the steps are the
+            // whole's (R26); and a map literal's keys' bytes its sort compares, charged once the sort ends (R28).
+            uint64_t folded_compared;
+            uint64_t keys_compared;
         };
 
         // Where an expression is checked: its file, with its tree and side arrays, whether a constant expression is
@@ -948,6 +959,23 @@ namespace pyco_script
         // What `_default_value` of `type` reads, resolved by need the same way (constants.cpp): a struct's every
         // field, through fixed arrays and a result's success values, or an enum's cases by the enum.
         bool _default_needed(_checker_t *checker, type_t type);
+        // An enum's every case resolved by need the same way, for what reads their values with no name of the enum
+        // before it: a `match`'s or an `is`'s patterns, `.low` (AQ521). One with payloads needs none, its cases told
+        // apart by their positions.
+        bool _cases_needed(_checker_t *checker, symbol_t enumeration);
+        // The own value of a case of an enum with payloads (005/03 R9), made from its position and kept on the case by
+        // the first that asks, resolved or not: its tag, a uint32, for a case with a payload, which is no value until
+        // it is given one; for one without, the enum's value, a record of its tag alone. It is never in error itself:
+        // a value written after `=` is E0703, at the case's check. Every reader of such a case's value asks here, since
+        // a type node asks for no case (AQ521, AQ528), but one that named the case and so resolved it
+        // (`_enum_postfix`).
+        [[nodiscard]] value_t _payload_case_value(_checker_t *checker, symbol_t member);
+        // The same of every enum a value of `type` may hold, through each part of it, for a text form.
+        bool _held_cases_needed(_checker_t *checker, type_t type);
+        // A walk over the types a value holds, begun: a mark for every type there is. False when it is refused.
+        bool _type_walk(_checker_t *checker);
+        // Whether the walk has met `type`, which it has from here on. No other walk begins before this one ends.
+        bool _type_met(_checker_t *checker, type_t type);
         // `none` of an optional type (08), its value all zero, then its presence false (005/04 R5, R8); 0 for an
         // optional around a type in error.
         value_t _none_value(_checker_t *checker, type_t optional);
@@ -1234,6 +1262,9 @@ namespace pyco_script
         // past a limit E9903 at `range`, naming the limit, once a compile, and false. Once E9903 is reported every
         // later ask is false and reports nothing, so the compile's memory stops at the limit (R38, AQ182).
         bool _fold_within(_checker_t *checker, _fold_limit_t limit, uint64_t count, source::range_t range);
+        // A fold's `bytes` compared, its steps those the compile's running count of compared bytes makes whole at the
+        // compile-time VM's byte rate (R24, R26), asked as `_fold_within` asks; none asked when they make none.
+        bool _fold_compared(_checker_t *checker, uint64_t bytes, source::range_t range);
         value_t _integer_value(_checker_t *checker, const core::exact_integer_t &integer);
         value_t _float_value(_checker_t *checker, float32_t as_float32, float64_t as_float64, const _float_detail_t &detail);
         const constant_t &_constant(const _checker_t *checker, value_t value);

@@ -51,7 +51,11 @@ set(runs
     # AQ330 (005-10-2): the cases that name the rows no fuzz is sure to draw, each dispatched on the VM, and every
     # parser by each type of its kind (R10), so a row undispatched fails the run instead of moving with the draws.
     "pyco-script-vm-tests|every_row_runs_as_the_evaluator_runs_it|"
-    "pyco-script-codegen-tests|the_rows_the_fuzzes_miss_are_dispatched parsed_numbers_round_trip_on_every_engine|")
+    "pyco-script-codegen-tests|the_rows_the_fuzzes_miss_are_dispatched parsed_numbers_round_trip_on_every_engine|"
+    # The same for the compile-time VM (plans/006-abstraction 04 R25): the constants of every kind of work the measure
+    # has, which name the rows no drawn constant is sure to run, a constant that traps by its message, and the constants
+    # read back by each type.
+    "pyco-script-semantic-tests|each_kind_of_work_reaches_the_step_limit module_constants_run_their_calls a_trap_labels_its_stack|")
 
 set(index 0)
 set(binaries "")
@@ -185,9 +189,11 @@ string(APPEND report "pyco_script coverage: the verifier's rejections by rule: $
 string(APPEND report "pyco_script coverage: the verifier's rules no mutant broke: ${unbroken}\n")
 
 # R4 (005/11): the generator's own reach, each name it dispatched in fewer than 5 of its programs listed with its
-# reason in tests/coverage/generator_unreached.txt, or the tool fails.
+# reason in tests/coverage/generator_unreached.txt, or the tool fails. R25 (006/04): the compile-time VM's, each name
+# it never dispatched listed with its reason in tests/coverage/compile_time_unreached.txt, or the tool fails.
 pyco_script_lldb_run(run TIMEOUT 600 STDOUT "${WORK}/codes-report.txt" ENVIRONMENT "LLVM_PROFILE_FILE=${WORK}/codes.profraw"
-                     COMMAND "${CODES}" "--programs=${generator_programs}" "--unreached=${ROOT}/tests/coverage/generator_unreached.txt" ${code_files})
+                     COMMAND "${CODES}" "--programs=${generator_programs}" "--unreached=${ROOT}/tests/coverage/generator_unreached.txt"
+                             "--compile-time-unreached=${ROOT}/tests/coverage/compile_time_unreached.txt" ${code_files})
 set(codes "")
 if(EXISTS "${WORK}/codes-report.txt")
     file(READ "${WORK}/codes-report.txt" codes)

@@ -55,6 +55,9 @@ namespace pyco_script
                 uint32_t cases = _row(checker, match->enumeration).field_count;
                 match->highest = cases > 0 ? cases - 1 : 0;
                 match->empty = cases == 0;
+                // Its arms are told apart by its cases' values, which `.low` names with no name of the enum (AQ521). In
+                // a cycle with one, its E0210 is reported at the cycle's end.
+                match->failed = !_cases_needed(checker, match->enumeration) || match->failed;
             }
             else if (same(base, TYPE_BOOL))
             {
@@ -479,7 +482,9 @@ namespace pyco_script
                     match->failed = true;
                     return;
                 }
-                _record(context, pattern, match->type, row.value);
+                // A pattern names its case and not the enum, so a payload enum's case may be unasked for (AQ528).
+                bool payloads = has_payloads(&checker->model->types, _row(checker, match->enumeration).type);
+                _record(context, pattern, match->type, payloads ? _payload_case_value(checker, found) : row.value);
                 cover.low = found._value - match->enumeration._value - 1;
                 cover.high = cover.low;
                 break;

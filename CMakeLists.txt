@@ -15,7 +15,16 @@ else()
     set(PYCO_SCRIPT_MAIN_PROJECT OFF)
 endif()
 
-# Asserts follow the build type unless a preset or a host says otherwise: on, except in Release and MinSizeRel.
+# Asserts follow the build type unless a preset or a host says otherwise: on, except in Release and MinSizeRel. A
+# multi-configuration generator (Xcode, Visual Studio, Ninja Multi-Config) leaves CMAKE_BUILD_TYPE empty, so there an
+# option no one set follows each configuration instead, through PYCO_SCRIPT_ASSERTS_BY_CONFIGURATION, which the flags
+# (cmake/pyco_script_flags.cmake) and the assert tests read (AQ509).
+get_property(PYCO_SCRIPT_MULTI_CONFIGURATION GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(PYCO_SCRIPT_MULTI_CONFIGURATION AND NOT DEFINED CACHE{PYCO_SCRIPT_ASSERTS})
+    set(PYCO_SCRIPT_ASSERTS_BY_CONFIGURATION ON)
+else()
+    set(PYCO_SCRIPT_ASSERTS_BY_CONFIGURATION OFF)
+endif()
 if(CMAKE_BUILD_TYPE MATCHES "^(Release|MinSizeRel)$")
     set(PYCO_SCRIPT_ASSERTS_DEFAULT OFF)
 else()
@@ -23,7 +32,14 @@ else()
 endif()
 
 option(PYCO_SCRIPT_BUILD_TESTS "Build Pyco Script's test suites" ${PYCO_SCRIPT_MAIN_PROJECT})
-option(PYCO_SCRIPT_ASSERTS "Compile PYCO_SCRIPT_ASSERT's checks in (they always type-check)" ${PYCO_SCRIPT_ASSERTS_DEFAULT})
+if(PYCO_SCRIPT_ASSERTS_BY_CONFIGURATION)
+    # Never cached here, so every later configure still finds it unset and stays by configuration; a host's
+    # -DPYCO_SCRIPT_ASSERTS=ON or OFF caches it, and then it holds in every configuration. ON here says that some
+    # configurations compile them in, which the assert tests read.
+    set(PYCO_SCRIPT_ASSERTS ON)
+else()
+    option(PYCO_SCRIPT_ASSERTS "Compile PYCO_SCRIPT_ASSERT's checks in (they always type-check)" ${PYCO_SCRIPT_ASSERTS_DEFAULT})
+endif()
 option(PYCO_SCRIPT_SANITIZE "Build with the address and undefined-behavior sanitizers, at -O1 (the sanitize preset)" OFF)
 option(PYCO_SCRIPT_VM_SWITCH_DISPATCH "Dispatch the VM by a switch, not computed goto (the debug-switch preset; always on MSVC)" OFF)
 option(PYCO_SCRIPT_COVERAGE "Instrument the library for coverage and count the VM's dispatches by code (the coverage preset)" OFF)
@@ -96,6 +112,10 @@ pyco_script_add_module(core
     pyco-script/src/core/vectors.cpp
     pyco-script/src/core/text.cpp
     pyco-script/src/core/tracking_allocator.cpp)
+# The count of allocations that took the heap by a null allocator, which a case holds unchanged (AQ128), is a static
+# counter, so it is compiled in only where the tests are built: a host's build holds no static mutable state (the
+# public header's promise, AQ507).
+target_compile_definitions(pyco-script-core PRIVATE PYCO_SCRIPT_TEST_HOOKS=$<BOOL:${PYCO_SCRIPT_BUILD_TESTS}>)
 # The tracking allocator, which the tests' allocations go through, finds a block by hashing its address, which the
 # load address moves, so its probe loops' counters would differ between two runs of one seed and make a fuzz run
 # depend on more than its seed and binary (plans/003 10 R17, AQ50). It is the harnesses' bookkeeping, not a
@@ -156,6 +176,16 @@ else()
         message(STATUS "pyco-script: the compiler takes no option against tail merging, so the dispatch guard will fail")
     endif()
 endif()
+# The compile-time VM (plans/006-abstraction 04 R25): vm.cpp built a second time by its wrapper, every definition in
+# `vm::compile_time`, which compile_time alone calls. It dispatches by the switch on every preset, so its code is the
+# same shape whatever the run's VM takes, and it carries none of the run's VM's placement flags, which hold the run's
+# kernels alone. It is the vm module's second part, its symbols in `vm::`, so every list of the modules' objects (both
+# archives, the layering check) takes it with vm's, and the dispatch and handler checks, which read the run's VM by
+# its target, never see it. One object serves both archives on release.
+pyco_script_add_module(vm-compile-time
+    pyco-script/src/vm/vm_compile_time.cpp)
+target_compile_definitions(pyco-script-vm-compile-time PRIVATE PYCO_SCRIPT_VM_SWITCH_DISPATCH=1)
+set(PYCO_SCRIPT_PARTS_vm vm-compile-time)
 pyco_script_add_module(syntax
     pyco-script/src/syntax/lexer.cpp
     pyco-script/src/syntax/tree.cpp
@@ -201,6 +231,9 @@ pyco_script_add_module(api
 set(PYCO_SCRIPT_MODULE_OBJECTS)
 foreach(module IN LISTS PYCO_SCRIPT_MODULES)
     list(APPEND PYCO_SCRIPT_MODULE_OBJECTS "$<TARGET_OBJECTS:pyco-script-${module}>")
+    foreach(part IN LISTS PYCO_SCRIPT_PARTS_${module})
+        list(APPEND PYCO_SCRIPT_MODULE_OBJECTS "$<TARGET_OBJECTS:pyco-script-${part}>")
+    endforeach()
 endforeach()
 add_library(pyco_script STATIC ${PYCO_SCRIPT_MODULE_OBJECTS})
 # Both directories are PUBLIC: a host must see the configuration the library was built with.
@@ -213,8 +246,9 @@ pyco_script_configure_target(pyco_script)
 # The switch's library (plans/003 11 R6): on `release`, a second VM object library compiled with the switch, D8's
 # fallback, which MSVC always builds, and a second archive of it and every other module's objects, so the benchmarks
 # time a host's switch too. The dependency and member checks hold both archives. Not on MSVC, whose one library is the
-# switch's already, nor where the preset builds the switch itself.
-if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT PYCO_SCRIPT_VM_SWITCH_DISPATCH AND NOT MSVC)
+# switch's already, nor where the preset builds the switch itself, nor where the tests and the benchmarks are not built,
+# so a host's Release build makes its one archive alone (AQ506).
+if(CMAKE_BUILD_TYPE STREQUAL "Release" AND PYCO_SCRIPT_BUILD_TESTS AND NOT PYCO_SCRIPT_VM_SWITCH_DISPATCH AND NOT MSVC)
     pyco_script_add_module(vm-switch pyco-script/src/vm/vm.cpp)
     target_compile_definitions(pyco-script-vm-switch PRIVATE PYCO_SCRIPT_VM_SWITCH_DISPATCH=1)
     set(PYCO_SCRIPT_SWITCH_OBJECTS)
@@ -224,6 +258,9 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release" AND NOT PYCO_SCRIPT_VM_SWITCH_DISPATCH AN
         else()
             list(APPEND PYCO_SCRIPT_SWITCH_OBJECTS "$<TARGET_OBJECTS:pyco-script-${module}>")
         endif()
+        foreach(part IN LISTS PYCO_SCRIPT_PARTS_${module})
+            list(APPEND PYCO_SCRIPT_SWITCH_OBJECTS "$<TARGET_OBJECTS:pyco-script-${part}>")
+        endforeach()
     endforeach()
     add_library(pyco-script-switch STATIC ${PYCO_SCRIPT_SWITCH_OBJECTS})
     target_include_directories(pyco-script-switch PUBLIC
@@ -265,8 +302,13 @@ if(CMAKE_NM)
     # The check depends on the object files themselves: a dependency on an object library's target orders the build
     # but does not rerun the check when an object changes.
     foreach(module IN LISTS PYCO_SCRIPT_MODULES)
-        list(APPEND PYCO_SCRIPT_LAYERING_ARGUMENTS "-DOBJECTS_${module}=$<TARGET_OBJECTS:pyco-script-${module}>")
+        set(objects "$<TARGET_OBJECTS:pyco-script-${module}>")
         list(APPEND PYCO_SCRIPT_LAYERING_DEPENDS pyco-script-${module} "$<TARGET_OBJECTS:pyco-script-${module}>")
+        foreach(part IN LISTS PYCO_SCRIPT_PARTS_${module})
+            string(APPEND objects ";$<TARGET_OBJECTS:pyco-script-${part}>")
+            list(APPEND PYCO_SCRIPT_LAYERING_DEPENDS pyco-script-${part} "$<TARGET_OBJECTS:pyco-script-${part}>")
+        endforeach()
+        list(APPEND PYCO_SCRIPT_LAYERING_ARGUMENTS "-DOBJECTS_${module}=${objects}")
     endforeach()
     add_custom_command(
         OUTPUT "${PYCO_SCRIPT_LAYERING_STAMP}"

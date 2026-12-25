@@ -1,0 +1,37 @@
+# broke: diagnostic at 006-04-2, faulted with nothing reported (AQ521, fixed at 006-04-3; written by hand)
+kind :: plain
+
+held :: ?level
+
+two :: [2]level
+
+row :: [int(level.high) + 2]int
+
+X :: read(none)
+
+Y :: made()
+
+plain :: enum { some(value int), nothing }
+
+level :: enum { low = BASE, high }
+
+BASE :: 4
+
+read :: function(value held) int {
+    if found := value {
+        return match found {
+            .low => 1
+            .high => 2
+        }
+    }
+    return 7
+}
+
+made :: function() string {
+    return "{two{}}"
+}
+
+main :: function() (int, int, bool, int, bool) {
+    gone := kind.nothing
+    return X, read(level.high), gone == plain.some(3), row{}.length(), Y == made()
+}

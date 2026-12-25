@@ -13,19 +13,25 @@ namespace pyco_script
 {
     namespace core
     {
+#if PYCO_SCRIPT_TEST_HOOKS
+        // The tests' count (AQ128), the library's one static mutable state, compiled in only where the tests are built
+        // (AQ507).
         static uint64_t _heap_defaults = 0;
 
         uint64_t heap_defaults()
         {
             return load_relaxed(&_heap_defaults);
         }
+#endif
 
         static const allocator_t *_resolved(const allocator_t *allocator)
         {
+#if PYCO_SCRIPT_TEST_HOOKS
             if (allocator == nullptr)
             {
                 add_relaxed(&_heap_defaults, 1);
             }
+#endif
             const allocator_t *resolved = allocator ? allocator : heap_allocator();
             PYCO_SCRIPT_ASSERT(resolved->allocate && resolved->free, "an allocator must have allocate and free");
             return resolved;

@@ -31,6 +31,9 @@ namespace pyco_script
         // The tests' options of the compile-time program (plans/006-abstraction 04 R19), set by `api::grow_tested`
         // alone, which the public header does not declare: none for a host.
         codegen::grown_options_t growth;
+        // The last compile's constants' steps, summed (compile_time::state_t::steps_run): the API's suite holds them
+        // alike under every compile option (plans/006-abstraction 04 R30).
+        uint64_t constant_steps;
     };
 
     // A program: its verified block (bytecode::verified_program_t, the proof the VM takes), whose debug info holds the

@@ -122,13 +122,13 @@ add_test(NAME pyco-script-core-vectors-nan-seed-b COMMAND pyco-script-core-tests
 pyco_script_add_suite(source)
 pyco_script_add_suite(diagnostics)
 pyco_script_add_suite(syntax parser_tests.cpp)
-pyco_script_add_suite(semantic checker_tests.cpp programs.cpp accounting.cpp conversion_tests.cpp module_tests.cpp body_tests.cpp scale_tests.cpp struct_tests.cpp method_tests.cpp type_definition_tests.cpp enum_tests.cpp optional_tests.cpp string_tests.cpp array_tests.cpp map_tests.cpp span_tests.cpp vector_tests.cpp math_tests.cpp strings_module_tests.cpp function_value_tests.cpp interface_tests.cpp generic_tests.cpp compile_time_tests.cpp)
+pyco_script_add_suite(semantic checker_tests.cpp programs.cpp accounting.cpp conversion_tests.cpp module_tests.cpp body_tests.cpp scale_tests.cpp struct_tests.cpp method_tests.cpp type_definition_tests.cpp enum_tests.cpp optional_tests.cpp string_tests.cpp array_tests.cpp map_tests.cpp span_tests.cpp vector_tests.cpp math_tests.cpp strings_module_tests.cpp function_value_tests.cpp interface_tests.cpp generic_tests.cpp compile_time_tests.cpp kind_limit_tests.cpp)
 pyco_script_add_suite(bytecode programs.cpp pairs.cpp table_tests.cpp encoding_tests.cpp program_tests.cpp disassembler_tests.cpp evaluator_tests.cpp verifier_tests.cpp layout_tests.cpp span_tests.cpp function_tests.cpp interface_tests.cpp LIBRARIES pyco-script-evaluator)
 pyco_script_add_suite(ir programs.cpp dump_tests.cpp structure_tests.cpp conversion_tests.cpp optional_tests.cpp string_tests.cpp array_tests.cpp map_tests.cpp vector_tests.cpp interpreter_tests.cpp verifier_tests.cpp pass_tests.cpp table_tests.cpp capability_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp LIBRARIES pyco-script-interpreter)
 pyco_script_add_suite(codegen programs.cpp ../ir/programs.cpp ../bytecode/pairs.cpp differential_tests.cpp vector_tests.cpp math_tests.cpp strings_tests.cpp dispatch_tests.cpp constant_tests.cpp golden_tests.cpp selection_tests.cpp check_tests.cpp allocation_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp function_value_tests.cpp interface_tests.cpp generic_tests.cpp LIBRARIES pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
 # The VM's suite (plans/003 09) holds it to the evaluator on the bytecode suite's hand-built programs and the codegen
 # suite's generated ones, so it builds both suites' helpers.
-pyco_script_add_suite(vm programs.cpp row_tests.cpp memory_tests.cpp map_tests.cpp limit_tests.cpp stack_tests.cpp float_tests.cpp assert_tests.cpp ../bytecode/programs.cpp ../bytecode/pairs.cpp ../ir/programs.cpp LIBRARIES pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
+pyco_script_add_suite(vm programs.cpp row_tests.cpp memory_tests.cpp map_tests.cpp charge_tests.cpp limit_tests.cpp stack_tests.cpp float_tests.cpp assert_tests.cpp ../bytecode/programs.cpp ../bytecode/pairs.cpp ../ir/programs.cpp LIBRARIES pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
 # The public API's suite (plans/003 09 R6): a host's compile, lookups, calls and traps, through
 # pyco-script/pyco_script.h.
 pyco_script_add_suite(api programs.cpp compile_tests.cpp call_tests.cpp fuzz_tests.cpp LIBRARIES pyco-script-evaluator)
@@ -247,6 +247,15 @@ find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
     add_test(NAME pyco-script-rules-held COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/rule_check.py" "${PROJECT_SOURCE_DIR}")
     add_test(NAME pyco-script-rules-held-self-test COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/rule_check.py" --self-test)
+    # The compile-time VM's second list (plans/006-abstraction 04 R25, R26, R28): every line the two objects of vm.cpp
+    # differ by is a form where it may stand, a helper that only reads, or a block R25 names; and the tool's self-test,
+    # a misuse of each form and each rule planted and refused.
+    add_test(NAME pyco-script-compile-time-lines COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/compile_time_lines.py"
+             "${PROJECT_SOURCE_DIR}/pyco-script/src/vm/vm.cpp" "${PROJECT_SOURCE_DIR}/pyco-script/src/vm/vm.h")
+    add_test(NAME pyco-script-compile-time-lines-self-test COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/compile_time_lines.py" --self-test)
+    # The cut tool's run-token comparison (R25, R28): its plants held or refused, in copies of the tree's vm.cpp.
+    add_test(NAME pyco-script-run-tokens-self-test COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/run_tokens.py" --self-test
+             "${PROJECT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/run_tokens_self_test")
 endif()
 
 # The runner's failure path, end to end: a deliberately failing case must end the real process with exit code 1 and
@@ -380,10 +389,17 @@ endif()
 add_test(NAME pyco-script-runner-draws-fresh-seeds
     COMMAND "${CMAKE_COMMAND}" "-DBINARY=$<TARGET_FILE:pyco-script-runner-tests>" "-DDEBUGGER=${PYCO_SCRIPT_LLDB}" -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_fresh_seeds.cmake")
 
+# The configurations whose builds compile asserts in, where a multi-configuration generator decides them by
+# configuration (AQ509): every entry that expects an assert's report runs there alone. Empty otherwise, so the entries
+# run in the build's one.
+set(PYCO_SCRIPT_ASSERT_CONFIGURATIONS)
+if(PYCO_SCRIPT_ASSERTS_BY_CONFIGURATION)
+    set(PYCO_SCRIPT_ASSERT_CONFIGURATIONS CONFIGURATIONS Debug RelWithDebInfo)
+endif()
 # A failing PYCO_SCRIPT_ASSERT, end to end, in the builds that compile asserts in: one line naming the file, the line,
 # the condition and the message, then a trap, with the backtrace lldb prints after it reaching the assert's caller.
 if(PYCO_SCRIPT_ASSERTS AND PYCO_SCRIPT_LLDB)
-    add_test(NAME pyco-script-assert-reports-and-traps
+    add_test(NAME pyco-script-assert-reports-and-traps ${PYCO_SCRIPT_ASSERT_CONFIGURATIONS}
         COMMAND "${CMAKE_COMMAND}"
             "-DBINARY=$<TARGET_FILE:pyco-script-core-tests>"
             -DARGUMENT=--deliberate-assert
@@ -399,7 +415,7 @@ endif()
 # The containers' asserts, end to end, as the row above: `--deliberate-<what>` must report `report` and trap, with
 # `caller` on the stack. The frame is not #0, so it shows only once lldb's backtrace has run.
 function(pyco_script_add_container_assert_row name what report caller)
-    add_test(NAME ${name}
+    add_test(NAME ${name} ${PYCO_SCRIPT_ASSERT_CONFIGURATIONS}
         COMMAND "${CMAKE_COMMAND}"
             "-DBINARY=$<TARGET_FILE:pyco-script-core-tests>"
             -DARGUMENT=--deliberate-${what}
@@ -413,7 +429,7 @@ function(pyco_script_add_container_assert_row name what report caller)
 endfunction()
 if(PYCO_SCRIPT_ASSERTS AND PYCO_SCRIPT_LLDB)
     # The diagnostics builder's assert that one fix's edits never overlap (plans/003 01 R2), the same way.
-    add_test(NAME pyco-script-fix-edits-never-overlap
+    add_test(NAME pyco-script-fix-edits-never-overlap ${PYCO_SCRIPT_ASSERT_CONFIGURATIONS}
         COMMAND "${CMAKE_COMMAND}"
             "-DBINARY=$<TARGET_FILE:pyco-script-diagnostics-tests>"
             -DARGUMENT=--deliberate-overlapping-edits
@@ -427,7 +443,7 @@ if(PYCO_SCRIPT_ASSERTS AND PYCO_SCRIPT_LLDB)
     # The IR builder's assert that a suffix another follows has its type recorded (AQ294): a construction read through
     # a selector, its record cleared, reports and traps; without asserts, an_unrecorded_suffix_is_refused holds the
     # refusal.
-    add_test(NAME pyco-script-builder-asserts-a-recorded-suffix
+    add_test(NAME pyco-script-builder-asserts-a-recorded-suffix ${PYCO_SCRIPT_ASSERT_CONFIGURATIONS}
         COMMAND "${CMAKE_COMMAND}"
             "-DBINARY=$<TARGET_FILE:pyco-script-ir-tests>"
             -DARGUMENT=--deliberate-unrecorded-suffix
@@ -444,7 +460,7 @@ if(PYCO_SCRIPT_ASSERTS AND PYCO_SCRIPT_LLDB)
     # reports and traps in the VM's run, an impossible code in either dispatch, whichever the build has. A handler's
     # assert is reported where its macro expands, in vm.cpp or opcodes.inc.
     function(pyco_script_add_vm_assert_row name what report)
-        add_test(NAME ${name}
+        add_test(NAME ${name} ${PYCO_SCRIPT_ASSERT_CONFIGURATIONS}
             COMMAND "${CMAKE_COMMAND}"
                 "-DBINARY=$<TARGET_FILE:pyco-script-vm-tests>"
                 -DARGUMENT=--deliberate-${what}
@@ -469,12 +485,9 @@ endif()
 # report itself and trap with the allocation's caller on the stack, which is how a leak's allocation is found again. It
 # traps, so it runs under lldb, as the assert row does.
 # Without debug info (Release, MinSizeRel) the caller is inlined into main and has no name in the backtrace, so there
-# the row only requires that the backtrace ran.
-if(CMAKE_BUILD_TYPE MATCHES "^(Release|MinSizeRel)$")
-    set(PYCO_SCRIPT_BREAK_AT_FRAME "frame #1: ")
-else()
-    set(PYCO_SCRIPT_BREAK_AT_FRAME "frame #[0-9]+: .*_deliberate_break_at")
-endif()
+# the row only requires that the backtrace ran. Read by configuration, so a multi-configuration generator's builds each
+# get their own (AQ509).
+set(PYCO_SCRIPT_BREAK_AT_FRAME "$<IF:$<CONFIG:Release,MinSizeRel>,frame #1: ,frame #[0-9]+: .*_deliberate_break_at>")
 if(PYCO_SCRIPT_LLDB)
     add_test(NAME pyco-script-break-at-traps
         COMMAND "${CMAKE_COMMAND}"
@@ -525,6 +538,8 @@ pyco_script_configure_target(pyco-script-kernel-listing)
 # level 1, by hand, on release and debug; never in ctest.
 add_executable(pyco-script-constant-measure "${PROJECT_SOURCE_DIR}/tools/constant_measure.cpp")
 target_link_libraries(pyco-script-constant-measure PRIVATE pyco_script)
+# The header whose rates it holds each to a kind, by its text (AQ516).
+target_compile_definitions(pyco-script-constant-measure PRIVATE "PYCO_SCRIPT_RATES_HEADER=\"${PROJECT_SOURCE_DIR}/pyco-script/src/vm/vm_compile_time.h\"")
 pyco_script_configure_target(pyco-script-constant-measure)
 
 # pyco-script-reference-check: the reference held to a file of results written apart from it, the auditor's format
@@ -611,6 +626,24 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release")
             "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
             -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
 endif()
+# Compile-time evaluation's step limit at the language's own value (plans/006-abstraction 04 R30's test mode), where
+# every other case runs at the tests' lowered limit: the minimal loop's last count compiles and one more is E9903. Built
+# on every preset, so it keeps compiling; its ctest entry is release's, where each of its two long compiles takes a
+# few seconds (25 times that on debug). Its time limit is the hang guard's, twice its time at least.
+add_executable(pyco-script-step-limit-edge api/step_limit_edge.cpp)
+target_include_directories(pyco-script-step-limit-edge PRIVATE "${PROJECT_SOURCE_DIR}")
+target_link_libraries(pyco-script-step-limit-edge PRIVATE pyco_script)
+pyco_script_configure_target(pyco-script-step-limit-edge)
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    add_test(NAME pyco-script-step-limit-edge
+        COMMAND "${CMAKE_COMMAND}"
+            "-DBINARY=$<TARGET_FILE:pyco-script-step-limit-edge>"
+            -DEXPECTED_EXIT=0
+            "-DEXPECTED_OUTPUT_1=pyco-script-step-limit-edge: the limit [0-9]+, .*: held"
+            "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
+            -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_expect_run.cmake")
+    set_tests_properties(pyco-script-step-limit-edge PROPERTIES TIMEOUT 120)
+endif()
 add_test(NAME pyco-script-float-tables-match
     COMMAND "${CMAKE_COMMAND}"
         "-DPROGRAM=$<TARGET_FILE:pyco-script-float-tables>"
@@ -635,7 +668,14 @@ pyco_script_configure_target(pyco-script-vm-override)
 # Built as the library's VM is, its dispatch and its own options the VM target's.
 target_compile_definitions(pyco-script-vm-override PRIVATE $<TARGET_PROPERTY:pyco-script-vm,COMPILE_DEFINITIONS>)
 target_compile_options(pyco-script-vm-override PRIVATE $<TARGET_PROPERTY:pyco-script-vm,COMPILE_OPTIONS>)
-set(PYCO_SCRIPT_OVERRIDE_OBJECTS "$<TARGET_OBJECTS:pyco-script-vm-override>")
+# And its compile-time twin (R25), from the wrapper with the same configuration, as the library's is built: a
+# constant's run is the compile-time VM's, so the edge it holds is that one's.
+add_library(pyco-script-vm-override-compile-time OBJECT "${PROJECT_SOURCE_DIR}/pyco-script/src/vm/vm_compile_time.cpp")
+target_include_directories(pyco-script-vm-override-compile-time PRIVATE "${PROJECT_SOURCE_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/config/override")
+pyco_script_configure_target(pyco-script-vm-override-compile-time)
+target_compile_definitions(pyco-script-vm-override-compile-time PRIVATE $<TARGET_PROPERTY:pyco-script-vm-compile-time,COMPILE_DEFINITIONS>)
+target_compile_options(pyco-script-vm-override-compile-time PRIVATE $<TARGET_PROPERTY:pyco-script-vm-compile-time,COMPILE_OPTIONS>)
+set(PYCO_SCRIPT_OVERRIDE_OBJECTS "$<TARGET_OBJECTS:pyco-script-vm-override>" "$<TARGET_OBJECTS:pyco-script-vm-override-compile-time>")
 foreach(module IN LISTS PYCO_SCRIPT_MODULES)
     if(NOT module STREQUAL "vm")
         list(APPEND PYCO_SCRIPT_OVERRIDE_OBJECTS "$<TARGET_OBJECTS:pyco-script-${module}>")

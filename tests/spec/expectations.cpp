@@ -97,7 +97,7 @@ namespace pyco_script
         // methods are a script's until the built-in types' methods are built (R16); from 006/02-2, the limit E9922
         // (R15); from 006/03-1, 14's E1401 to E1404, E1408 and E1409, and the limits E9923 and E9924 (03 R7, R12);
         // from 006/03-2, E1407 for a generic type's method (R8); from 006/04-1, E9903 for a module constant's run's
-        // steps and depth (04 R4, R7), as its folds' memory before.
+        // steps and depth (04 R4, R7), as its folds' memory before; from 006/04-3, 09's E0917 (AQ504).
         static bool _checker_reports(code_t code)
         {
             if (_within(code, code_t::e0201, code_t::e0213) || _within(code, code_t::e0301, code_t::e0310) || _within(code, code_t::e0315, code_t::e0318) || _within(code, code_t::e0401, code_t::e0409) ||
@@ -193,6 +193,7 @@ namespace pyco_script
             case code_t::e0909:
             case code_t::e0915:
             case code_t::e0916:
+            case code_t::e0917:
             case code_t::e1101:
             case code_t::e1102:
             case code_t::e1103:
@@ -610,7 +611,7 @@ namespace pyco_script
             // The root's file is main.pyco, the text before the first file marker (README "Programs of several files").
             bool kept = semantic::resolve(source, specification->files.data[shown.first_file].path, &compiled->registry, &compiled->interner, &compiled->diagnostics, &compiled->program);
             // A constant's run, as every driver of the check gives one (plans/006-abstraction 04 R18).
-            compile_time::state_t running = compile_time::state(allocator, &compiled->program, &compiled->registry, 0, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0});
+            compile_time::state_t running = compile_time::state(allocator, &compiled->program, &compiled->registry, 0, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0}, compile_time::TEST_STEPS);
             kept = kept && semantic::check(&compiled->program, &compiled->registry, &compiled->interner, &compiled->diagnostics, &compiled->model, {.required_entry = core::text("main"), .runner = compile_time::runner(&running)});
             compile_time::destroy(&running);
             // E9908 is the builder's, reported before the list is finished. A build that faulted is the example's

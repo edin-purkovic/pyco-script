@@ -671,7 +671,7 @@ static bool _compile_seeded(const spec::specification_t *specification, const sp
     ir::program_t built = {.allocator = allocator, .functions = {.allocator = allocator}, .types = {.allocator = allocator}, .modes = {.allocator = allocator}, .module_paths = {.allocator = allocator}, ._by_symbol = {.allocator = allocator}, .entry = -1, .map_seed = 0};
     core::string_builder_t message = {.bytes = {.allocator = allocator}};
     // A constant's run, as every driver of the check gives one (plans/006-abstraction 04 R18).
-    compile_time::state_t running = compile_time::state(allocator, &program, &registry, seed, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0});
+    compile_time::state_t running = compile_time::state(allocator, &program, &registry, seed, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0}, compile_time::TEST_STEPS);
     bool kept = semantic::resolve(source, specification->files.data[example->first_file].path, &registry, &interner, &list, &program, {.map_seed = seed}) &&
                 semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main"), .map_seed = seed, .runner = compile_time::runner(&running)});
     compile_time::destroy(&running);
@@ -823,7 +823,7 @@ static void _check_one(test::context_t *context, semantic::resolver_source_t sou
     semantic::model_t model = {.allocator = context->allocator};
     ir::program_t built_ir = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, .modes = {.allocator = context->allocator}, .module_paths = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
     core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
-    compile_time::state_t running = compile_time::state(context->allocator, &program, &registry, 0, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0});
+    compile_time::state_t running = compile_time::state(context->allocator, &program, &registry, 0, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0}, compile_time::TEST_STEPS);
     *sound = semantic::resolve(source, root, &registry, &interner, &list, &program) && semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main"), .runner = compile_time::runner(&running)});
     compile_time::destroy(&running);
     *compiled = *sound && model.status == semantic::status_t::compiled && !diagnostics::has_errors(&list);
@@ -1228,7 +1228,7 @@ void ir_survives_mutated_programs(test::context_t *context)
         semantic::program_t program = {.allocator = context->allocator};
         semantic::model_t model = {.allocator = context->allocator};
         ir::program_t built_ir = {.allocator = context->allocator, .functions = {.allocator = context->allocator}, .types = {.allocator = context->allocator}, .modes = {.allocator = context->allocator}, .module_paths = {.allocator = context->allocator}, ._by_symbol = {.allocator = context->allocator}, .entry = -1};
-        compile_time::state_t compiling = compile_time::state(context->allocator, &program, &registry, 0, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0});
+        compile_time::state_t compiling = compile_time::state(context->allocator, &program, &registry, 0, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0}, compile_time::TEST_STEPS);
         sound = built && semantic::resolve(source, specification.files.data[example.first_file].path, &registry, &interner, &list, &program) &&
                 semantic::check(&program, &registry, &interner, &list, &model, {.required_entry = core::text("main"), .runner = compile_time::runner(&compiling)});
         compile_time::destroy(&compiling);

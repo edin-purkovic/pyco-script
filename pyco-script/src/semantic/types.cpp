@@ -869,6 +869,14 @@ namespace pyco_script
             return written && core::append(out, core::text(")"));
         }
 
+        // A type where an operand of `?`, `[]`, `[N]` or `or` goes (grammar.md `type_operand`): a result in its
+        // parentheses, since `?int or fault` is another type than `?(int or fault)`.
+        static bool _append_operand_name(core::string_builder_t *out, const type_table_t *table, type_t type)
+        {
+            bool grouped = kind_of(table, type) == type_kind_t::result;
+            return (!grouped || core::append(out, core::text("("))) && append_type_name(out, table, type) && (!grouped || core::append(out, core::text(")")));
+        }
+
         bool append_type_name(core::string_builder_t *out, const type_table_t *table, type_t type)
         {
             type_kind_t kind = kind_of(table, type);
@@ -889,11 +897,11 @@ namespace pyco_script
             }
             if (kind == type_kind_t::optional)
             {
-                return core::append(out, core::text("?")) && append_type_name(out, table, optional_value(table, type));
+                return core::append(out, core::text("?")) && _append_operand_name(out, table, optional_value(table, type));
             }
             if (kind == type_kind_t::array)
             {
-                return core::append(out, core::text("[]")) && append_type_name(out, table, array_element(table, type));
+                return core::append(out, core::text("[]")) && _append_operand_name(out, table, array_element(table, type));
             }
             if (kind == type_kind_t::span)
             {
@@ -914,7 +922,7 @@ namespace pyco_script
             }
             if (kind == type_kind_t::fixed)
             {
-                return core::append(out, core::text("[")) && core::append_unsigned(out, fixed_length(table, type)) && core::append(out, core::text("]")) && append_type_name(out, table, fixed_element(table, type));
+                return core::append(out, core::text("[")) && core::append_unsigned(out, fixed_length(table, type)) && core::append(out, core::text("]")) && _append_operand_name(out, table, fixed_element(table, type));
             }
             if (kind == type_kind_t::map)
             {
@@ -924,7 +932,7 @@ namespace pyco_script
             if (kind == type_kind_t::result)
             {
                 // `int or parse_error`, `(layout, int) or parse_error`: its success as a signature writes its results.
-                return append_type_name(out, table, result_success(table, type)) && core::append(out, core::text(" or ")) && append_type_name(out, table, result_error(table, type));
+                return _append_operand_name(out, table, result_success(table, type)) && core::append(out, core::text(" or ")) && _append_operand_name(out, table, result_error(table, type));
             }
             if (kind != type_kind_t::signature)
             {

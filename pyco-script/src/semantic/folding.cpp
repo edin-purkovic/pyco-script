@@ -6,6 +6,8 @@
 
 #include "checker.h"
 
+#include <pyco-script/src/vm/vm_compile_time.h>
+
 namespace pyco_script
 {
     namespace semantic
@@ -56,6 +58,12 @@ namespace pyco_script
             _limit_passed(checker, diagnostics::code_t::e9903, range, memory ? core::text("memory limit") : core::text("step limit"),
                           memory ? core::text("a constant's computation passes compile-time evaluation's memory limit") : core::text("a constant's computation passes compile-time evaluation's step limit"));
             return false;
+        }
+
+        bool _fold_compared(_checker_t *checker, uint64_t bytes, source::range_t range)
+        {
+            uint64_t steps = vm::compile_time::steps_added(&checker->folded_compared, bytes, vm::compile_time::STEPS_PER_1024_BYTE);
+            return steps == 0 || _fold_within(checker, _fold_limit_t::steps, steps, range);
         }
 
         value_t _string_value(_checker_t *checker, core::string_view_t text)

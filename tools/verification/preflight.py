@@ -153,6 +153,7 @@ OPEN_SITES = {
     ("tests/generator/generator_tests.cpp", 'FILE *file = fopen(named, "w");'): "a writer: the per-program counts beside PYCO_SCRIPT_CODE_COUNTS's file, the coverage preset's",
     ("tests/generator/generator_tests.cpp", 'FILE *file = fopen(chapter_path, "wb");'): "an argument: --chapter=<path>, written",
     ("tests/coverage/codes.cpp", 'FILE *file = fopen(unreached_path, "r");'): "an argument: --unreached=<file>, the coverage run's list",
+    ("tests/coverage/codes.cpp", 'FILE *file = fopen(compile_time_path, "r");'): "an argument: --compile-time-unreached=<file>, the compile-time VM's list (006/04 R25)",
     ("tests/coverage/codes.cpp", 'file = fopen(programs_path, "r");'): "an argument: --programs=<file>, the generator's per-program counts",
     ("tests/coverage/codes.cpp", 'FILE *file = fopen(path, "w");'): "a writer: the self-test's planted files in TMPDIR, removed after",
     ("tests/coverage/codes.cpp", 'const char *directory = getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";'): "the environment: TMPDIR, where the self-test plants its files",

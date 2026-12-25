@@ -4,7 +4,7 @@
 # (gated.sh), takes a claim here before it starts and gives it back when it ends, so the drivers and development work
 # are counted in one place and their sum never passes pyco-script's two (CLAUDE.md, the machine section's last bullet;
 # 2026-11-10: a long fuzz at limit:2 beside 06-1's builds and suites, which no count saw, made three).
-# - **The room:** every heavy process of ours, by path under ROOTS: a test binary (`.../pyco-script-<name>-tests`), a
+# - **The room:** each heavy process of ours, by path under its roots: a test binary (`.../pyco-script-<name>-tests`), a
 #   `cmake --build` naming one of our directories, and a compile of our sources (`c++ ... <our path>`). Each belongs to
 #   its nearest ancestor that holds a claim, or to no one (lldb and debugserver start the program as their child). A
 #   holder counts the greater of its claims and its heavy processes, and the processes of no one count as they are, so
@@ -47,9 +47,11 @@
 #   raised to 2 when that work stops, or lowered back, without a restart. `long-limit N` writes it, refused above what
 #   pyco-script's total leaves beside the claims of ours outside `long-fuzz` held as it is asked; `long-limit clear`
 #   removes it.
+# - **The roots** `<gate>/roots` (AQ503): the repository and its sessions' scratchpads, which `install` writes from
+#   the repository the installing tree is in, so no machine's path is written in this file.
 # The gate's directory is PYCO_SCRIPT_GATE, else DIRECTORY below; PYCO_SCRIPT_GATE_TOTAL, PYCO_SCRIPT_GATE_ROOTS
-# (colon-separated, in ROOTS' place, so a run of ours elsewhere changes no count it expects) and PYCO_SCRIPT_GATE_LEVEL
-# (the pressure level read) are for the self-test.
+# (colon-separated, in the roots' place, so a run of ours elsewhere changes no count it expects) and
+# PYCO_SCRIPT_GATE_LEVEL (the pressure level read) are for the self-test.
 # Usage: python3 -I tools/verification/gate.py acquire <what> <group> <limit> <holder pid> [<log>]: waits, each wait
 #   said to the log (or stderr), then prints the claim's path; `release <claim>`; `used`: the count and what makes it;
 #   `pause`, `unpause`, `hold`, `hold now`, `unhold`, `ends`; `total <N>` or `total clear` (the total every claimant
@@ -60,14 +62,14 @@
 import fcntl, hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DIRECTORY = "/private/tmp/claude-501/pyco-script-gate"
-# The repository, the scratchpads of the sessions working in it (both share this prefix), and the tree this file is in
-# (a frozen copy's) when it is in one: the copy installed beside the gate's state (AQ338) is in none, and its parent's
-# parent, /private/tmp, holds other projects' runs.
+# AQ503: no machine's path is written here. The sessions' scratchpads are under the user's own directory of the
+# sessions' temporary space, named by the user's id; the gate's directory is beside them, the same for every tree, so
+# a run on a frozen copy claims where the repository's runs do.
+SCRATCH = f"/private/tmp/claude-{os.getuid()}"
+DIRECTORY = os.path.join(SCRATCH, "pyco-script-gate")
+# The tree this file is in (a frozen copy's) when it is in one: the copy installed beside the gate's state (AQ338) is
+# in none.
 _TREE = os.path.realpath(os.path.join(HERE, "..", ".."))
-ROOTS = ["/path/to/pyco-script/",
-         "/private/tmp/claude-501/-path-to-pyco-script/"] + \
-        ([_TREE + "/"] if os.path.exists(os.path.join(_TREE, "tools", "verification", "gated.sh")) else [])
 TEST = re.compile(r"/pyco-script-[a-z-]+-tests(-switch)?$")
 COMPILERS = {"c++", "cc", "clang", "clang++", "ld", "ar", "ranlib", "libtool"}
 
@@ -106,10 +108,61 @@ def _level_admits(level, group):
         return False
     return int(level) <= (1 if group in TIMED_GROUPS else _ceiling())
 
-def _roots():
+def _in_tree(directory):
+    return os.path.exists(os.path.join(directory, "tools", "verification", "gated.sh"))
+
+# AQ503: the roots of the repository at `repository`: itself, and the scratchpads of the sessions working in it, both
+# keyed by its path with every character that is no letter or digit written as a hyphen, as the sessions name them
+# (audit/watchdog.sh's key), each to its end so the projects beside it never match.
+def roots_of(repository, scratch=SCRATCH):
+    repository = repository.rstrip("/")
+    return [repository + "/", os.path.join(scratch, re.sub(r"[^A-Za-z0-9]", "-", repository)) + "/"]
+
+# The repository a tree is in: the outermost directory from the tree up that holds the tools, where it is a git
+# repository, so an audit copy inside the repository gives the repository; None for a tree in the sessions' scratch
+# (a frozen copy, a clone), whose path keys no scratchpad of the repository's, and for a tree in no repository.
+def repository_of(tree, scratch=SCRATCH):
+    tree = os.path.realpath(tree)
+    scratch = os.path.realpath(scratch)
+    if tree == scratch or tree.startswith(scratch + "/"):
+        return None
+    found = None
+    directory = tree
+    while True:
+        if _in_tree(directory):
+            found = directory
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            break
+        directory = parent
+    return found if found and os.path.exists(os.path.join(found, ".git")) else None
+
+# The roots `install` wrote beside the gate's state, one a line, read at every count as the total and the ceiling are.
+def _written_roots():
+    try:
+        return [line.strip() for line in open(os.path.join(_gate(), "roots")) if line.strip()]
+    except OSError:
+        return []
+
+def _write_roots(repository, scratch=SCRATCH):
+    os.makedirs(_gate(), exist_ok=True)
+    with open(os.path.join(_gate(), "roots.new"), "w") as out:
+        out.write("".join(root + "\n" for root in roots_of(repository, scratch)))
+    os.replace(os.path.join(_gate(), "roots.new"), os.path.join(_gate(), "roots"))
+
+# Ours: PYCO_SCRIPT_GATE_ROOTS when given (the self-test's), else the roots install wrote, else, for a gate in a tree
+# with none installed, its repository's; and the tree this file is in. A gate that finds no roots refuses to count,
+# since counting none of ours would admit any claim.
+def _roots(tree=_TREE, scratch=SCRATCH):
     given = [root.rstrip("/") + "/" for root in os.environ.get("PYCO_SCRIPT_GATE_ROOTS", "").split(":") if root]
+    roots = given
+    if not roots:
+        repository = repository_of(tree, scratch) if _in_tree(tree) else None
+        roots = _written_roots() or (roots_of(repository, scratch) if repository else [])
+        roots = roots + ([tree + "/"] if _in_tree(tree) else [])
+    if not roots:
+        sys.exit(f"gate: no roots in {_gate()}/roots: run `gate.py install` from the repository (AQ503)")
     # A path given as /tmp/... is /private/tmp/... on macOS; both spellings are ours.
-    roots = given or ROOTS
     return roots + [root[len("/private"):] for root in roots if root.startswith("/private/")]
 
 def _ours(token, roots):
@@ -461,6 +514,45 @@ def self_test():
     main(["total", "clear"])
     if _total() != 2:
         failures.append(f"the cleared total read as {_total()}, not the environment's 2")
+    # AQ503: the roots. A repository's are itself and its scratchpads' key; a copy inside it gives the repository, a
+    # tree in the scratch or in no repository none; the roots written beside the gate are read in the environment's
+    # absence, with the tree this file is in, and a gate with none of either refuses to count.
+    scratch = os.path.join(work, "scratch")
+    if roots_of("/a/b.c-d_e/", scratch) != ["/a/b.c-d_e/", os.path.join(scratch, "-a-b-c-d-e") + "/"]:
+        failures.append(f"a repository's roots must be itself and its key: {roots_of('/a/b.c-d_e/', scratch)}")
+    repository = os.path.realpath(os.path.join(work, "repository"))
+    for tree in (repository, os.path.join(repository, "audit", "copy"), os.path.join(scratch, "copy")):
+        os.makedirs(os.path.join(tree, "tools", "verification"))
+        open(os.path.join(tree, "tools", "verification", "gated.sh"), "w").close()
+    # Each a git repository but the last: a clone in the scratch is refused by its place, a tree in no repository by
+    # the want of one.
+    os.makedirs(os.path.join(repository, ".git"))
+    os.makedirs(os.path.join(scratch, "copy", ".git"))
+    os.makedirs(os.path.join(work, "nowhere", "tools", "verification"))
+    open(os.path.join(work, "nowhere", "tools", "verification", "gated.sh"), "w").close()
+    for tree, expected in ((repository, repository), (os.path.join(repository, "audit", "copy"), repository),
+                           (os.path.join(scratch, "copy"), None), (os.path.join(work, "nowhere"), None)):
+        if repository_of(tree, scratch) != expected:
+            failures.append(f"the repository of {tree} must be {expected}, not {repository_of(tree, scratch)}")
+    # Written for another repository than the copy's, so the written roots are seen to be read over the copy's own.
+    _write_roots("/written/repository", scratch)
+    if _written_roots() != roots_of("/written/repository", scratch):
+        failures.append(f"the roots written must read back: {_written_roots()}")
+    del os.environ["PYCO_SCRIPT_GATE_ROOTS"]
+    try:
+        copy = os.path.join(repository, "audit", "copy")
+        if _roots(copy, scratch)[:3] != roots_of("/written/repository", scratch) + [copy + "/"]:
+            failures.append(f"the written roots and the tree must be read with no roots given: {_roots(copy, scratch)}")
+        os.remove(os.path.join(_gate(), "roots"))
+        if _roots(copy, scratch)[:3] != roots_of(repository, scratch) + [copy + "/"]:
+            failures.append(f"a tree's gate with none installed must take its repository's: {_roots(copy, scratch)}")
+        try:
+            _roots(work, scratch)
+            failures.append("a gate in no tree with no roots written must refuse to count")
+        except SystemExit:
+            pass
+    finally:
+        os.environ["PYCO_SCRIPT_GATE_ROOTS"] = ours
     # One sleeper, any arguments, run under the names of the heavy kinds: a test binary of ours, one of another tree's,
     # a build naming our build directory, a compile of our source. Given `--then <program> <arguments...>`, it starts
     # that as its child first, as a build starts its compiles.
@@ -816,6 +908,11 @@ def install():
     if os.path.realpath(HERE) == os.path.realpath(_gate()):
         print("gate: install runs from a tree's copy, never the installed one")
         return 1
+    repository = repository_of(_TREE)
+    if repository is None:
+        print(f"gate: install runs from the repository or a copy inside it, not {_TREE} (AQ503: its roots are written "
+              "from the repository's path)")
+        return 1
     test = subprocess.run([sys.executable, "-I", source, "self-test"], capture_output=True, text=True)
     if test.returncode != 0 or "gate self-test: passed" not in test.stdout:
         print(test.stdout[-2000:] + test.stderr[-1000:])
@@ -830,7 +927,9 @@ def install():
         with open(os.path.join(_gate(), "installed.new"), "w") as out:
             out.write(f"{digest} {source} {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
         os.replace(os.path.join(_gate(), "installed.new"), os.path.join(_gate(), "installed"))
-    print(f"gate: installed {target} from {source}, sha256 {digest}, its self-test passed")
+        _write_roots(repository)
+    print(f"gate: installed {target} from {source}, sha256 {digest}, its self-test passed; its roots "
+          f"{' '.join(roots_of(repository))}")
     return 0
 
 def main(arguments):

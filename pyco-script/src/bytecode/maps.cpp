@@ -87,11 +87,17 @@ namespace pyco_script
             return keys.wide != nullptr ? keys.wide[row.first + field] : keys.narrow[row.first + field];
         }
 
-        static bool _next_part(const map_keys_t &keys, _open_t *walk, uint32_t *depth, _part_t *part)
+        // COUNTED adds each turn to `visits` (map_key_size), and any other walk leaves it null and unread.
+        template <bool COUNTED = false>
+        static bool _next_part(const map_keys_t &keys, _open_t *walk, uint32_t *depth, _part_t *part, uint64_t *visits = nullptr)
         {
             const program_t *program = keys.program;
             while (*depth > 0)
             {
+                if constexpr (COUNTED)
+                {
+                    (*visits)++;
+                }
                 _open_t &top = walk[*depth - 1];
                 record_t row = record(program, top.record);
                 if (row.kind == record_kind_t::string)
@@ -359,6 +365,29 @@ namespace pyco_script
         bool map_keys_equal(const verified_program_t *verified, uint32_t type, const uint8_t *left, const uint8_t *right)
         {
             return map_keys_order(verified, type, left, right) == 0;
+        }
+
+        map_key_size_t map_key_size(const verified_program_t *verified, uint32_t type, const uint8_t *key)
+        {
+            if (type < TYPE_COUNT)
+            {
+                return {.bytes = 8, .visits = 0};
+            }
+            map_keys_t keys = map_keys_of(verified);
+            if (bytecode::record(keys.program, type - RECORD_BASE).kind == record_kind_t::string)
+            {
+                return {.bytes = _text_view(keys, key).count, .visits = 0};
+            }
+            _open_t walk[RECORD_DEPTH_MAXIMUM + 1];
+            uint32_t depth = 0;
+            walk[depth++] = {.at = key, .record = type - RECORD_BASE, .next = 0};
+            map_key_size_t size = {.bytes = 0, .visits = 0};
+            _part_t part = {};
+            while (_next_part<true>(keys, walk, &depth, &part, &size.visits))
+            {
+                size.bytes += part.text ? part.bytes.count : 8;
+            }
+            return size;
         }
 
         void map_entry_layout(const verified_program_t *verified, uint32_t key, uint32_t value, uint32_t *entry_bytes, uint32_t *value_offset)

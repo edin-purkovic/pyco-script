@@ -129,6 +129,13 @@ void array_methods_and_loops_are_checked(test::context_t *context)
         _one("a `&mutable` loop over a constant", "BASE :: [1, 2]\n\nmain :: function() int {\n    for &mutable value in BASE {\n        value += 1\n    }\n    return 0\n}\n", "E0915 main.pyco:4 `BASE`\n"),
         _one("a `&mutable` loop over a constant's field", "pile :: struct { cells []int }\n\nORIGIN :: pile{ .cells = [1, 2] }\n\nmain :: function() int {\n    for &mutable cell in ORIGIN.cells {\n        cell += 1\n    }\n    return 0\n}\n", "E0915 main.pyco:6 `ORIGIN.cells`\n"),
         _one("a scalar iterated", "main :: function() int {\n    for item in 5 {\n    }\n    return 0\n}\n", "E0907 main.pyco:2 `5`\n"),
+        // A range's values live nowhere, so a reference loop over one has no place (E0909), and its value is its own
+        // position, so it takes one name (E0917); a subject that can't be iterated is its E0907 alone (AQ504).
+        _one("a reference loop over a range", "main :: function() int {\n    total := 0\n    for &value in 0 ..< 3 {\n        total += value\n    }\n    return total\n}\n", "E0909 main.pyco:3 `0 ..< 3`\n"),
+        _one("a `&mutable` loop over a range by a step", "main :: function() int {\n    for &mutable value in 0 ..= 6 by 2 {\n        value += 1\n    }\n    return 0\n}\n", "E0909 main.pyco:2 `0 ..= 6 by 2`\n"),
+        _one("two names over a range", "main :: function() int {\n    total := 0\n    for index, value in 0 ..< 3 {\n        total += value\n    }\n    return total\n}\n", "E0917 main.pyco:3 `index`\n"),
+        _one("a reference loop over a scalar", "main :: function() int {\n    for &item in 5 {\n    }\n    return 0\n}\n", "E0907 main.pyco:2 `5`\n"),
+        _one("two names over a scalar", "main :: function() int {\n    for index, item in 5 {\n    }\n    return 0\n}\n", "E0907 main.pyco:2 `5`\n"),
         _one("split", "main :: function() []string {\n    text := \"a,b\"\n    return text.split(\",\")\n}\n", ""),
         _one("split by nothing", "main :: function() []string {\n    text := \"a,b\"\n    return text.split(\"\")\n}\n", "E1005 main.pyco:3 `\"\"`\n"),
     };

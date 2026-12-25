@@ -320,6 +320,8 @@ void body_fixes_say_what_was_meant(test::context_t *context)
         {"f :: function(&steps int) {\n    steps = 1\n}\n", code_t::e0512, "manual `make it `&mutable``\nf :: function(&mutable steps int) {\n    steps = 1\n}\n"},
         {"reset :: function(&mutable value int) {\n    value = 0\n}\n\nf :: function() {\n    count := 1\n    reset(count)\n}\n", code_t::e0508, "machine `mark it`\nreset :: function(&mutable value int) {\n    value = 0\n}\n\nf :: function() {\n    count := 1\n    reset(&mutable count)\n}\n"},
         {"reset :: function(&mutable value int) {\n    value = 0\n}\n\nf :: function() {\n    count := 1\n    reset(&count)\n}\n", code_t::e0522, "machine `the parameter is `&mutable``\nreset :: function(&mutable value int) {\n    value = 0\n}\n\nf :: function() {\n    count := 1\n    reset(&mutable count)\n}\n"},
+        // A range's second name dropped (E0917, AQ504).
+        {"f :: function() int {\n    total := 0\n    for index, value in 0 ..< 3 {\n        total += value\n    }\n    return total\n}\n", code_t::e0917, "machine `drop the first name`\nf :: function() int {\n    total := 0\n    for value in 0 ..< 3 {\n        total += value\n    }\n    return total\n}\n"},
         {"twice :: function(value int) int {\n    return value * 2\n}\n\nf :: function() int {\n    count := 1\n    return twice(&mutable count)\n}\n", code_t::e0509, "machine `remove it: the parameter takes a value`\ntwice :: function(value int) int {\n    return value * 2\n}\n\nf :: function() int {\n    count := 1\n    return twice(count)\n}\n"},
     };
     uint32_t rows = 0;
@@ -357,11 +359,10 @@ void bodies_go_on_past_what_m3_lacks(test::context_t *context)
     };
     const case_t CASES[] = {
         // A map's reference loop compiles since 07-2 (R7), and a function's type where a value goes is E0607 since
-        // 006/01-2; a task type's value stands for what is still beyond the subset since 006/03 made generics whole.
+        // 006/01-2; a task type's value stands for what is still beyond the subset since 006/03 made generics whole. A
+        // range's `&` and second name are E0909 and E0917 since 006/04-3 (AQ504).
         {"f :: function() {\n    step := async[int]{}\n    count := missing + 1\n}\n", "coroutines", "E0202 main.pyco:3 `missing`\n"},
         {"f :: function() {\n    step := async[int]{}\n    for value in 0 ..< 2 {\n        count := missing + value\n    }\n}\n", "coroutines", "E0202 main.pyco:4 `missing`\n"},
-        {"f :: function() {\n    for &value in 0 ..< 10 {\n    }\n}\n", "arrays", ""},
-        {"f :: function() {\n    for index, value in 0 ..< 10 {\n    }\n}\n", "arrays", ""},
         {"f :: function() {\n    shape :: interface { area :: function() int }\n    spot := shape\n}\n", "interfaces", "E0212 main.pyco:2 `shape`\n"},
         // A map literal of type names: its parts' own errors are found (05 R9), each a type where a value goes (06),
         // beside a construct still unsupported.

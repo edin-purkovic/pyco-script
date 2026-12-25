@@ -757,6 +757,68 @@ void struct_fields_scale_linearly(test::context_t *context)
     _scales_linearly(context, "struct fields", _phase_t::check, _write_struct_fields, _struct_fields_end_right, semantic::STRUCT_FIELDS_MAXIMUM);
 }
 
+// `count` structs of an enum, each a type of its own, held by one struct that a constant's function writes as text.
+static void _write_text_types(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "wide :: struct {");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, index == 0 ? " f" : ", f");
+        _put_number(written, index);
+        _put(written, " t");
+        _put_number(written, index);
+    }
+    _put(written, " }\n\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "t");
+        _put_number(written, index);
+        _put(written, " :: struct { v level }\n\n");
+    }
+    _put(written, "level :: enum { low = BASE, high }\n\nBASE :: 3\n\nX :: made(false)\n\nmade :: function(whole bool) string {\n    given := wide{}\n    return if whole then \"{given}\" else \"\"\n}\n\n"
+                  "main :: function() int {\n    return X.length()\n}\n");
+    _end_part(written);
+}
+
+void text_forms_of_many_types_scale_linearly(test::context_t *context)
+{
+    // A text form's check walks every type its value holds, for an interface value and for the enums whose cases it
+    // reads (AQ521): each type is met by its mark, never by a scan of those met, up to a struct of 65,535 types.
+    _scales_linearly(context, "a text form of many types", _phase_t::check, _write_text_types, _struct_fields_end_right, semantic::STRUCT_FIELDS_MAXIMUM);
+}
+
+// A chain of `count` structs, each holding an array of the next, whose first a constant's function compares and writes
+// as text.
+static void _write_type_chain(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "X :: made()\n\nmade :: function() string {\n    given := t0{}\n    other := t0{}\n    if given == other {\n        return \"{given}\"\n    }\n    return \"\"\n}\n\n"
+                  "main :: function() int {\n    return X.length()\n}\n");
+    for (uint32_t index = 0; index + 1 < count; index++)
+    {
+        _put(written, "\nt");
+        _put_number(written, index);
+        _put(written, " :: struct { next []t");
+        _put_number(written, index + 1);
+        _put(written, " }\n");
+    }
+    _put(written, "\nt");
+    _put_number(written, count - 1);
+    _put(written, " :: struct { v int }\n");
+    _end_part(written);
+}
+
+void type_chains_scale_linearly(test::context_t *context)
+{
+    // AQ523: a walk's depth is never a type's (06 R46), so 20,000 structs, each a level under the one before it by an
+    // array, are compared, written as text and lowered, and the constant's run does both, on the native stack any
+    // program has.
+    _scales_linearly(context, "a chain of types", _phase_t::check, _write_type_chain, _struct_fields_end_right, 20000);
+}
+
 // A struct of one field and `count` methods, each calling the one before it, and main calling the last: methods
 // collected into the member table and its chain, each call's member found by one lookup (02 R1).
 static void _write_methods(_written_t *written, uint32_t count)

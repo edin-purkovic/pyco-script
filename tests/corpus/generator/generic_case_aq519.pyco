@@ -1,0 +1,28 @@
+# broke: crash at 006-03-2, by the auditor's probe (AQ519, fixed at 006-04-3; written by hand)
+maybe[T] :: enum { some(value T), nothing }
+
+none_of :: function[T]() maybe[T] {
+    return maybe[T].nothing
+}
+
+made :: function() []maybe[string] {
+    return [maybe[string].nothing, maybe[string].some("a"), none_of[string]()]
+}
+
+S :: none_of[int]()
+
+ALL :: made()
+
+X :: count()
+
+count :: function() int {
+    held := maybe[int].nothing
+    all := made()
+    alike := held == S && S == maybe[int].nothing && all == ALL && ALL[0] == maybe[string].nothing && all[1] != ALL[2]
+    return if alike then all.length() else 0
+}
+
+main :: function() (int, bool) {
+    held := none_of[int]()
+    return X, held == maybe[int].nothing && held == S
+}

@@ -5,7 +5,7 @@
 #   -ffp-contract=off  no fused multiply-add anywhere: the specification promises the same float results on every
 #                      machine (docs/language/03), and clang fuses a*b+c by default on arm64.
 #   PYCO_SCRIPT_ASSERTS       0 or 1, the build's assert setting, which PYCO_SCRIPT_ASSERT (pyco-script/src/internal.h)
-#   compiles against.
+#   compiles against; on a multi-configuration generator with the option unset, each configuration's (AQ509).
 #
 # And PYCO_SCRIPT_COVERAGE, 0 or 1: the coverage preset's VM counts its dispatches by code and the test runner writes
 # them out (plans/003 10 R5); every program it links takes the profile runtime, which the library's instrumented modules
@@ -45,7 +45,13 @@ function(pyco_script_configure_target target)
             target_link_options(${target} PRIVATE -fsanitize=address,undefined)
         endif()
     endif()
-    target_compile_definitions(${target} PRIVATE PYCO_SCRIPT_ASSERTS=$<BOOL:${PYCO_SCRIPT_ASSERTS}> PYCO_SCRIPT_COVERAGE=$<BOOL:${PYCO_SCRIPT_COVERAGE}>)
+    if(PYCO_SCRIPT_ASSERTS_BY_CONFIGURATION)
+        # A multi-configuration generator's, the option unset: each configuration's own (AQ509).
+        target_compile_definitions(${target} PRIVATE PYCO_SCRIPT_ASSERTS=$<IF:$<CONFIG:Release,MinSizeRel>,0,1>)
+    else()
+        target_compile_definitions(${target} PRIVATE PYCO_SCRIPT_ASSERTS=$<BOOL:${PYCO_SCRIPT_ASSERTS}>)
+    endif()
+    target_compile_definitions(${target} PRIVATE PYCO_SCRIPT_COVERAGE=$<BOOL:${PYCO_SCRIPT_COVERAGE}>)
     if(PYCO_SCRIPT_COVERAGE)
         target_link_options(${target} PRIVATE -fprofile-instr-generate)
     endif()

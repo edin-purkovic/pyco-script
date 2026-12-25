@@ -1,0 +1,26 @@
+# broke: holds at 006-04-1, 12/21 of 006-05-1's draft (AQ518, fixed at 006-04-3; written by hand)
+point :: struct { x int, y int }
+
+P :: point { .x = 1, .y = 2 }
+
+shape :: enum { circle(radius int), empty }
+
+placed :: enum { nowhere, at(held shape, x int) }
+
+make :: function() shape {
+    return shape.empty
+}
+
+place :: function() []placed {
+    return [placed.at(shape.empty, 4), placed.nowhere, placed.at(shape.circle(2), 5)]
+}
+
+S :: make()
+
+ALL :: place()
+
+main :: function() int {
+    assert(S == make())
+    assert(ALL == place())
+    return P.x
+}

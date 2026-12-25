@@ -170,7 +170,7 @@ what the fix does, and which kind it is.
 |---|---|---|---|
 | E0601 | Two fields of one struct with the same name | | [Struct definitions](06-structs-and-methods.md#struct-definitions) |
 | E0602 | Retired in 001/03: a field default that is not a constant expression. Since compile-time calls, every expression a default can hold is constant or is one of E1801, E1803 and E0613 | | [Struct definitions](06-structs-and-methods.md#struct-definitions) |
-| E0603 | A struct or enum that contains itself by value, directly or through an optional, a fixed array or a generic type's instance; a generic type that holds an instance of itself by value: once per cycle, at its first field in program order, labels at the other structs' fields in it | | [Struct definitions](06-structs-and-methods.md#struct-definitions) |
+| E0603 | A struct or enum that contains itself by value, directly or through an optional, a fixed array, a result or a generic type's instance; a generic type that holds an instance of itself by value: once per cycle, at its first field in program order, labels at the other structs' fields in it | | [Struct definitions](06-structs-and-methods.md#struct-definitions) |
 | E0604 | A field or method the type does not have; the note names the nearest one, or for a distinct type over an array or a fixed array the conversion to its base | manual: the nearest name | [Fields](06-structs-and-methods.md#fields) |
 | E0605 | A field named twice in a literal | | [Struct literals](06-structs-and-methods.md#struct-literals) |
 | E0606 | A literal value without its field's `.name =` | machine where the field is clear: add the names | [Struct literals](06-structs-and-methods.md#struct-literals) |
@@ -230,7 +230,7 @@ what the fix does, and which kind it is.
 | E0906 | A constant key written twice in a map literal | | [Types and literals](09-arrays-and-maps.md#types-and-literals) |
 | E0907 | A `for` over something that can't be iterated; for a distinct type over an array or a fixed array, the note writes the conversion to its base | | [Iteration](09-arrays-and-maps.md#iteration) |
 | E0908 | A `by` step that is a constant zero | | [Iteration](09-arrays-and-maps.md#iteration) |
-| E0909 | A reference loop over something that is not a variable, or a field or element of one, or a reference binding into such a map | | [Iteration](09-arrays-and-maps.md#iteration) |
+| E0909 | A reference loop over something that is not a variable, or a field or element of one, such as a temporary or a range, or a reference binding into such a map | | [Iteration](09-arrays-and-maps.md#iteration) |
 | E0910 | An index that is not an integer | | [Indexing and slicing](09-arrays-and-maps.md#indexing-and-slicing) |
 | E0911 | `len()`, `size()`, `count` or `length` without parentheses | machine: `length()` | [Operations](09-arrays-and-maps.md#operations) |
 | E0912 | An empty array literal `[]` | machine where the context gives the type: `[]T{}` | [Types and literals](09-arrays-and-maps.md#types-and-literals) |
@@ -238,6 +238,7 @@ what the fix does, and which kind it is.
 | E0914 | An index or a slice of a value of no array, fixed array, string or map type; for a distinct type over an array or a fixed array, the note writes the conversion to its base, or through an alias of a written base | | [Indexing and slicing](09-arrays-and-maps.md#indexing-and-slicing) |
 | E0915 | A `&mutable` loop over a collection that can't be assigned, or a `&mutable` binding into such a map: a `&` or by-value parameter, a by-value or `&` loop's variable, a constant, or `this` in a plain method, or a field or element of one | | [Iteration](09-arrays-and-maps.md#iteration) |
 | E0916 | A reference binding, `if &name :=` or `if &mutable name :=`, of anything but a map's index | | [Indexing and slicing](09-arrays-and-maps.md#indexing-and-slicing) |
+| E0917 | A `for` over a range with two names: a range's value is its own position | machine: drop the first name and its comma | [Iteration](09-arrays-and-maps.md#iteration) |
 
 ## 10 Strings
 

@@ -20,7 +20,7 @@ row("CZ2 the layout walk stopping at an optional (AQ271)", CON,
     '                if (kind == syntax::node_kind_t::optional_type)\n',
     '                if (false && kind == syntax::node_kind_t::optional_type)\n', suite_name='semantic')
 row("CZ3 the layout walk not into a struct's fields' types (AQ271)", CON,
-    '                        kept = core::push(&pending, pending_t{.at = defined, .node = _field_type_node(checker, defined, _row(checker, {field}).node)});',
+    '                        kept = core::push(&pending, _pending_type_t{.at = defined, .node = _field_type_node(checker, defined, _row(checker, {field}).node)});',
     '                        kept = true;', suite_name='semantic')
 
 # ---- AQ270: the census's two draws ------------------------------------------------------------------------------

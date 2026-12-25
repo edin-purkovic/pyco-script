@@ -2290,7 +2290,8 @@ namespace pyco_script
             case syntax::node_kind_t::postfix:
             {
                 // A qualified name means the export it reaches, `shapes.circle`; after it, or after a name, a bracket
-                // makes a generic type's instance of a type.
+                // makes a generic type's instance of a type. What follows the bracket makes a value of that instance,
+                // `outcome[int].done(3)` or `maybe[int].nothing` (14), so the definition is a constant (AQ520).
                 symbol_t module = {0};
                 bool qualified = _is_qualified(checker, context, right, &module);
                 uint32_t after = qualified ? 2 : 1;
@@ -2301,7 +2302,7 @@ namespace pyco_script
                 {
                     return _class_of_symbol(checker, symbol, next);
                 }
-                bool bracket = after < count && _kind(context, syntax::child(context.tree, right, after)) == syntax::node_kind_t::bracket;
+                bool bracket = after + 1 == count && _kind(context, syntax::child(context.tree, right, after)) == syntax::node_kind_t::bracket;
                 return symbol._value != 0 && (_row(checker, symbol).flags & SYMBOL_TYPE) && bracket ? _definition_class_t::alias : _definition_class_t::constant;
             }
             default:
@@ -2739,9 +2740,9 @@ namespace pyco_script
 
         type_t _map_type(_checker_t *checker, const _context_t &context, uint32_t node)
         {
-            uint32_t key_node = syntax::child(context.tree, node, 0);
+            uint32_t key_node = syntax::map_type_part(context.tree, node, 0);
             type_t key = _resolve_type(checker, context, key_node);
-            type_t value = _resolve_type(checker, context, syntax::child(context.tree, node, 1));
+            type_t value = _resolve_type(checker, context, syntax::map_type_part(context.tree, node, 1));
             if (same(key, TYPE_ERROR) || same(value, TYPE_ERROR))
             {
                 return TYPE_ERROR;
@@ -3583,7 +3584,7 @@ namespace pyco_script
                 _shape_item_t item = stack->data[--stack->count];
                 _context_t context = _context(checker, item.file);
                 context.generic = {item.generic};
-                switch (_kind(context, item.node))
+                switch (syntax::type_kind(context.tree, item.node))
                 {
                 case syntax::node_kind_t::optional_type:
                     kept = core::push(stack, _shape_item_t{.file = item.file, .node = syntax::child(context.tree, item.node, 0), .added = item.added + 2, .generic = item.generic});
@@ -5403,6 +5404,7 @@ namespace pyco_script
                     _resolve_constant(checker, {index});
                 }
             }
+            checker->cases_resolved = true;
             for (uint32_t index = model->first_declared; index < collected && !checker->refused; index++)
             {
                 const symbol_row_t &row = core::at(&model->symbols, index);
@@ -5628,6 +5630,7 @@ namespace pyco_script
             core::destroy(&checker->definitions_path);
             core::destroy(&checker->layouts);
             core::destroy(&checker->shape_marks);
+            core::destroy(&checker->type_marks);
             core::destroy(&checker->shape_depths);
             core::destroy(&checker->shape_road_walks);
             core::destroy(&checker->shape_road_added);
@@ -5733,6 +5736,7 @@ namespace pyco_script
                 .instance_draining = 0,
                 .deferring_instances = false,
                 .instances_laid_out = false,
+                .cases_resolved = false,
                 .checking_type = false,
                 .laying_depth = 0,
                 .instance_bytes = 0,
@@ -5772,6 +5776,8 @@ namespace pyco_script
                 .shape_marks = {.allocator = allocator},
                 .shape_walks = 0,
                 .shape_depths = {.allocator = allocator},
+                .type_marks = {.allocator = allocator},
+                .type_walks = 0,
                 .shape_road_walks = {.allocator = allocator},
                 .shape_road_added = {.allocator = allocator},
                 .shape_offsets = {.allocator = allocator},
@@ -5784,6 +5790,8 @@ namespace pyco_script
                 .folded_bytes = 0,
                 .folded_pairs = 0,
                 .fold_limited = false,
+                .folded_compared = 0,
+                .keys_compared = 0,
             };
             checker.current = &checker.body;
             if (!_start(&checker))

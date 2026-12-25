@@ -1,0 +1,270 @@
+// tests/semantic/kind_limit_tests.cpp - each kind of work reaches the step limit (18, plans/006-abstraction 04 R24,
+// R27): the measure's own programs (tools/constant_kinds.inc), each a constant `K :: work(k)` with k one iteration past
+// the limit, end E9903 at the constant, once; and the loop's one iteration within it compiles, so the limit's edge is
+// the compiler's as the VM counts it. The limit is the tests' lowered one (R30's test mode, `compile_time_steps`),
+// where every kind's count is quick; the step option held to the language's own on one kind, and the language's limit
+// itself held by `pyco-script-step-limit-edge` on release.
+//
+// A kind's steps are counted exactly first, on the compile-time VM, from its `work` compiled with no constant,
+// unoptimized as a constant's functions are, and run at 1, 2 and 3 iterations: its setup's steps and its steps an
+// iteration, which are the same at each. A kind whose setup alone passes the limit reaches it at one iteration, and
+// the case says so: its E9903 is its setup's. Each kind's steps an iteration are held to what it states
+// (constant_kind_check), as the measure holds them.
+//
+// R30's reading is held in code (AQ515): every row and every table's selecting value has its kinds or its reason
+// (tools/constant_rows.inc), so a row added without a measure fails here.
+
+#include "cases.h"
+
+#include <pyco-script/pyco_script.h>
+#include <pyco-script/src/api/api.h>
+#include <pyco-script/src/bytecode/bytecode.h>
+#include <pyco-script/src/compile_time/compile_time.h>
+#include <pyco-script/src/vm/vm_compile_time.h>
+
+#include <stdio.h>
+#include <string.h>
+
+using namespace pyco_script;
+
+#include "../../tools/constant_kinds.inc"
+#include "../../tools/constant_rows.inc"
+
+namespace
+{
+    char _text[CONSTANT_KIND_ROOM];
+
+    // `text` compiled: whether it compiled, and its listing's E9903s and errors of any code.
+    struct _compiled_t
+    {
+        bool compiled;
+        uint32_t limits;
+        uint32_t errors;
+    };
+
+    // `text` compiled as a host compiles it, or, with `counting`, as constant_kind_steps counts it; at the tests'
+    // lowered step limit, or at `limit` when it is given (0 the language's).
+    _compiled_t _compile(compiler_t *compiler, const char *text, program_t **program, bool counting, const uint64_t *limit = nullptr)
+    {
+        compile_options_t options = constant_kind_counting_options();
+        options.unoptimized = counting;
+        options.compile_time_steps = limit != nullptr ? *limit : options.compile_time_steps;
+        program_t *made = nullptr;
+        compiled_t ended = compile_text(compiler, {.data = text, .length = static_cast<uint32_t>(strlen(text))}, options, &made);
+        _compiled_t result = {.compiled = ended == compiled_t::compiled, .limits = 0, .errors = 0};
+        if (!result.compiled)
+        {
+            // The listing is a text of its length, with no zero after it.
+            text_t listing = diagnostics_text(compiler);
+            core::string_view_t left = {listing.data, listing.length};
+            uint32_t at = 0;
+            while (core::find_bytes(left, core::text("error E"), &at))
+            {
+                left = core::slice(left, at, left.length);
+                result.errors++;
+                result.limits += core::starts_with(left, core::text("error E9903")) ? 1 : 0;
+                left = core::slice(left, 1, left.length);
+            }
+            if (result.limits != 1 || result.errors != 1)
+            {
+                printf("%.*s\n", static_cast<int>(listing.length), listing.data);
+            }
+        }
+        if (program != nullptr)
+        {
+            *program = made;
+        }
+        else if (made != nullptr)
+        {
+            destroy(made);
+        }
+        return result;
+    }
+}
+
+void each_kind_of_work_reaches_the_step_limit(test::context_t *context)
+{
+    compiler_t *compiler = create_compiler();
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+    uint32_t by_setup = 0;
+    for (const constant_kind_t &kind : CONSTANT_KINDS)
+    {
+        PYCO_SCRIPT_REQUIRE(context, constant_kind_program(kind, 0, true, _text, sizeof _text));
+        program_t *program = nullptr;
+        _compiled_t counting = _compile(compiler, _text, &program, true);
+        PYCO_SCRIPT_CHECK(context, counting.compiled);
+        if (!counting.compiled)
+        {
+            continue;
+        }
+        uint64_t counted[3] = {};
+        for (uint32_t steps = 1; steps <= 3; steps++)
+        {
+            counted[steps - 1] = constant_kind_steps(program, steps);
+        }
+        destroy(program);
+        uint64_t iteration = counted[1] - counted[0];
+        bool linear = counted[0] != UINT64_MAX && counted[2] != UINT64_MAX && counted[1] > counted[0] && counted[2] - counted[1] == iteration;
+        if (!linear)
+        {
+            printf("%s: its steps at 1, 2 and 3 iterations %llu, %llu, %llu\n", kind.name, static_cast<unsigned long long>(counted[0]), static_cast<unsigned long long>(counted[1]), static_cast<unsigned long long>(counted[2]));
+        }
+        PYCO_SCRIPT_CHECK(context, linear);
+        if (!linear)
+        {
+            continue;
+        }
+        // Its steps an iteration are what it states (AQ511): its instructions (R30) and its charges at
+        // vm_compile_time.h's rates, and a map's probes within their bound, so a charge or codegen changed without its
+        // kind is seen here too.
+        constant_check_t check = constant_kind_check(kind, iteration, 1, 1);
+        if (!check.held)
+        {
+            printf("%s: %llu steps an iteration, %llu charged; %llu instructions stated, %lld given by its steps less its charges\n", kind.name, static_cast<unsigned long long>(iteration),
+                   static_cast<unsigned long long>(check.charged), static_cast<unsigned long long>(kind.instructions), static_cast<long long>(kind.instructions) + static_cast<long long>(check.rest));
+        }
+        PYCO_SCRIPT_CHECK(context, check.held);
+        // Its setup's steps, and the iterations past the limit: within at `within`, past at one more.
+        uint64_t setup = counted[0] - iteration;
+        bool setup_passes = setup >= compile_time::TEST_STEPS;
+        uint64_t within = setup_passes ? 0 : (compile_time::TEST_STEPS - setup) / iteration;
+        by_setup += setup_passes ? 1 : 0;
+        PYCO_SCRIPT_REQUIRE(context, within < UINT32_MAX);
+        PYCO_SCRIPT_REQUIRE(context, constant_kind_program(kind, static_cast<uint32_t>(within + 1), false, _text, sizeof _text));
+        _compiled_t past = _compile(compiler, _text, nullptr, false);
+        bool limited = !past.compiled && past.limits == 1 && past.errors == 1;
+        printf("pyco-script-semantic-tests: %-17s setup %llu steps, %llu an iteration; %llu iterations %s%s\n", kind.name, static_cast<unsigned long long>(setup), static_cast<unsigned long long>(iteration),
+               static_cast<unsigned long long>(within + 1), limited ? "E9903" : "NOT E9903", setup_passes ? ", by its setup alone" : "");
+        PYCO_SCRIPT_CHECK(context, limited);
+        // The loop's edge: within the limit by its last iteration, it compiles.
+        if (kind.charges[0].rate == nullptr)
+        {
+            PYCO_SCRIPT_REQUIRE(context, constant_kind_program(kind, static_cast<uint32_t>(within), false, _text, sizeof _text));
+            _compiled_t edge = _compile(compiler, _text, nullptr, false);
+            printf("pyco-script-semantic-tests: the loop at %llu iterations, %llu steps: %s\n", static_cast<unsigned long long>(within), static_cast<unsigned long long>(setup + within * iteration), edge.compiled ? "compiled" : "NOT COMPILED");
+            PYCO_SCRIPT_CHECK(context, edge.compiled);
+        }
+    }
+    printf("pyco-script-semantic-tests: %u kinds of %u reach the limit by their setup alone\n", by_setup, static_cast<uint32_t>(PYCO_SCRIPT_COUNT_OF(CONSTANT_KINDS)));
+    destroy(compiler);
+}
+
+// R30's test mode on one kind, the loop: the option set to the language's limit gives the verdicts and the counts that
+// 0 gives, within the tests' lowered limit and one iteration past it, where the lowered limit alone is E9903.
+void the_step_option_at_the_languages_limit_is_the_language(test::context_t *context)
+{
+    compiler_t *compiler = create_compiler();
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+    const constant_kind_t &kind = CONSTANT_KINDS[0];
+    PYCO_SCRIPT_REQUIRE(context, kind.charges[0].rate == nullptr);
+    PYCO_SCRIPT_REQUIRE(context, constant_kind_program(kind, 0, true, _text, sizeof _text));
+    program_t *program = nullptr;
+    PYCO_SCRIPT_REQUIRE(context, _compile(compiler, _text, &program, true).compiled);
+    uint64_t one = constant_kind_steps(program, 1);
+    uint64_t iteration = constant_kind_steps(program, 2) - one;
+    destroy(program);
+    uint64_t past = (compile_time::TEST_STEPS - (one - iteration)) / iteration + 1;
+    PYCO_SCRIPT_REQUIRE(context, past < UINT32_MAX);
+    const uint64_t LIMITS[] = {0, compile_time::STEPS, compile_time::TEST_STEPS};
+    const uint64_t COUNTS[] = {1000, past};
+    for (uint64_t count : COUNTS)
+    {
+        PYCO_SCRIPT_REQUIRE(context, constant_kind_program(kind, static_cast<uint32_t>(count), false, _text, sizeof _text));
+        _compiled_t verdicts[3] = {};
+        uint64_t steps[3] = {};
+        for (uint32_t index = 0; index < 3; index++)
+        {
+            verdicts[index] = _compile(compiler, _text, nullptr, false, &LIMITS[index]);
+            steps[index] = compiler->constant_steps;
+        }
+        bool alike = verdicts[0].compiled == verdicts[1].compiled && verdicts[0].limits == verdicts[1].limits && verdicts[0].errors == verdicts[1].errors && steps[0] == steps[1];
+        bool lowered = count == past ? !verdicts[2].compiled && verdicts[2].limits == 1 && verdicts[2].errors == 1 : verdicts[2].compiled && steps[2] == steps[0];
+        printf("pyco-script-semantic-tests: the loop at %llu iterations: %s and %llu steps by 0, %s and %llu by the language's %llu, %s by the lowered %llu\n", static_cast<unsigned long long>(count),
+               verdicts[0].compiled ? "compiled" : "refused", static_cast<unsigned long long>(steps[0]), verdicts[1].compiled ? "compiled" : "refused", static_cast<unsigned long long>(steps[1]),
+               static_cast<unsigned long long>(compile_time::STEPS), verdicts[2].compiled ? "compiled" : "E9903", static_cast<unsigned long long>(compile_time::TEST_STEPS));
+        // Past the lowered limit, the language's compiles it once its limit is the higher (R27's measure sets it).
+        bool language = count == past ? verdicts[0].compiled == (compile_time::STEPS > compile_time::TEST_STEPS) : verdicts[0].compiled;
+        PYCO_SCRIPT_CHECK(context, language && alike && lowered);
+    }
+    destroy(compiler);
+}
+
+namespace
+{
+    // Whether `kind` states a FIXED charge of `entry` (a table's), or of `row` (1 + its opcode) when `entry` is null.
+    bool _charges(const constant_kind_t &kind, const uint32_t *entry, uint32_t row)
+    {
+        bool found = false;
+        for (uint32_t index = 0; index < CONSTANT_CHARGES && kind.charges[index].rate != nullptr; index++)
+        {
+            const constant_charge_t &charge = kind.charges[index];
+            found = found || (charge.rate == &constant_rates::FIXED && (entry != nullptr ? charge.entry == entry : charge.row == row));
+        }
+        return found;
+    }
+
+    // `table`'s entries checked: each at its value's index, its kinds or its reason and not both, its kinds exactly
+    // the kinds whose FIXED charges name it (`entries`, the table's own, or the rows' when null), and a row with a
+    // reason charged no fixed steps (`fixed[index]`, its fixed charge). Each fault printed; the count returned.
+    uint32_t _rows_faults(const char *table, const constant_row_t *rows, uint32_t count, const uint32_t *fixed, const uint32_t *entries)
+    {
+        uint32_t faults = 0;
+        for (uint32_t index = 0; index < count; index++)
+        {
+            const constant_row_t &row = rows[index];
+            bool kinds = row.kinds[0] != 0;
+            bool reason = row.reason[0] != 0;
+            const char *fault = row.value != index ? "not at its value's index, or listed twice" : kinds == reason ? "neither kinds nor a reason, or both" : reason && fixed[index] != 0 ? "a reason, and a fixed charge" : nullptr;
+            const uint32_t *entry = entries != nullptr ? &entries[index] : nullptr;
+            uint32_t named = 0;
+            for (const char *at = row.kinds; fault == nullptr && *at != 0;)
+            {
+                const char *end = strstr(at, ", ");
+                size_t length = end != nullptr ? static_cast<size_t>(end - at) : strlen(at);
+                const constant_kind_t *found = nullptr;
+                for (const constant_kind_t &kind : CONSTANT_KINDS)
+                {
+                    found = found == nullptr && strlen(kind.name) == length && memcmp(kind.name, at, length) == 0 ? &kind : found;
+                }
+                fault = found == nullptr ? "a kind CONSTANT_KINDS does not have" : !_charges(*found, entry, index + 1) ? "a kind named whose charges do not name it" : nullptr;
+                named++;
+                at = end != nullptr ? end + 2 : at + length;
+            }
+            uint32_t charging = 0;
+            for (const constant_kind_t &kind : CONSTANT_KINDS)
+            {
+                charging += _charges(kind, entry, index + 1) ? 1 : 0;
+            }
+            fault = fault == nullptr && charging != named ? "a kind whose charges name it, not named" : fault;
+            if (fault != nullptr)
+            {
+                printf("pyco-script-semantic-tests: %s's entry %u (%s): %s\n", table, index, row.name, fault);
+                faults++;
+            }
+        }
+        return faults;
+    }
+} // namespace
+
+// AQ515: every row a compile-time run dispatches, and every value that selects a fixed table's entry, has the kinds
+// that measure it or the reason it costs at most 4 instructions (tools/constant_rows.inc), each at its value's index;
+// its kinds are exactly those whose FIXED charges name it, and a row with a reason pays no fixed charge.
+void every_row_has_its_kind_or_its_reason(test::context_t *context)
+{
+    uint32_t opcode_fixed[CONSTANT_OPCODE_COUNT] = {};
+    for (uint32_t index = 0; index < CONSTANT_OPCODE_COUNT; index++)
+    {
+        opcode_fixed[index] = vm::compile_time::fixed_row(static_cast<bytecode::opcode_t>(index));
+    }
+    PYCO_SCRIPT_CHECK(context, CONSTANT_OPCODE_COUNT == bytecode::opcode_count());
+    uint32_t faults = _rows_faults("the rows", CONSTANT_OPCODE_ROWS, CONSTANT_OPCODE_COUNT, opcode_fixed, nullptr);
+    faults += _rows_faults("FIXED_MATH_FLOAT32", CONSTANT_MATH_FLOAT32_ROWS, core::MATH_FUNCTION_COUNT, vm::compile_time::FIXED_MATH_FLOAT32, vm::compile_time::FIXED_MATH_FLOAT32);
+    faults += _rows_faults("FIXED_MATH_FLOAT64", CONSTANT_MATH_FLOAT64_ROWS, core::MATH_FUNCTION_COUNT, vm::compile_time::FIXED_MATH_FLOAT64, vm::compile_time::FIXED_MATH_FLOAT64);
+    faults += _rows_faults("FIXED_VECTOR_MATH", CONSTANT_VECTOR_MATH_ROWS, core::MATH_FUNCTION_COUNT, vm::compile_time::FIXED_VECTOR_MATH, vm::compile_time::FIXED_VECTOR_MATH);
+    faults += _rows_faults("FIXED_MATRIX", CONSTANT_MATRIX_ROWS, core::MATRIX_FUNCTION_COUNT, vm::compile_time::FIXED_MATRIX, vm::compile_time::FIXED_MATRIX);
+    faults += _rows_faults("FIXED_STRINGS", CONSTANT_STRINGS_ROWS, bytecode::BUILT_IN_COUNT, vm::compile_time::FIXED_STRINGS, vm::compile_time::FIXED_STRINGS);
+    faults += _rows_faults("FIXED_ARRAY", CONSTANT_ARRAY_ROWS, bytecode::ARRAY_METHOD_COUNT, vm::compile_time::FIXED_ARRAY, vm::compile_time::FIXED_ARRAY);
+    printf("pyco-script-semantic-tests: R30's reading: %u rows and %u table entries, %u faults\n", CONSTANT_OPCODE_COUNT,
+           3 * core::MATH_FUNCTION_COUNT + core::MATRIX_FUNCTION_COUNT + bytecode::BUILT_IN_COUNT + bytecode::ARRAY_METHOD_COUNT, faults);
+    PYCO_SCRIPT_CHECK(context, faults == 0);
+}

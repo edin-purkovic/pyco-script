@@ -56,7 +56,7 @@ static void _check_files(const allocator_t *allocator, const allocator_t *model_
     }
     // A constant's run, as every driver of the check gives one (plans/006-abstraction 04 R18), unless the case gives
     // its own.
-    compile_time::state_t running = compile_time::state(model_allocator, &checked->program, &checked->registry, 0, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0});
+    compile_time::state_t running = compile_time::state(model_allocator, &checked->program, &checked->registry, 0, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0}, compile_time::TEST_STEPS);
     semantic::check_options_t given = options;
     given.runner = given.runner.run != nullptr ? given.runner : compile_time::runner(&running);
     checked->checked = built && semantic::check(&checked->program, &checked->registry, &checked->interner, &checked->diagnostics, &checked->model, given) &&
@@ -272,6 +272,10 @@ static const _folding_t FOLDINGS[] = {
     {"X :: float64(0.1) + float64(0.2) == float64(0.3)", "bool false"},
     {"X :: -7.5 % 2.0", "untyped float -1.5 | -1.5"},
     {"BIG :: 1 << 100\nX :: BIG > 0", "bool true"},
+    // AQ532: a default that is a result's `ok`, in a generic's instance, made of what stands below it.
+    {"pair[T] :: struct { first T, second T or fault }\n\nONE :: pair[size]{}\n\nTWO :: pair[level]{}\n\nX :: (ONE.second ?? size{ .width = 0, .height = 0 }) == size{ .width = 3, .height = 0 } && ONE.first == size{} && (TWO.second ?? level.high) == level.low\n\nsize :: struct { width int = 3, height int }\n\nlevel :: enum { low = 3, high }\n\nfault :: enum { worse, bad(code int) }\n", "bool true"},
+    // AQ536: a type's text keeps the parentheses of a result inside it, folded as a run writes it.
+    {"fault :: enum { worse, bad(code int) }\n\nROWS :: [](int or fault){}\n\nDEEP :: []((int or fault) or fault){}\n\nNAMED :: [int: int or fault]{}\n\nMAYBE :: [int: ?(int or fault)]{}\n\nPLAIN :: [](?int or fault){}\n\nFIXED :: [0](int or fault){}\n\nX :: \"{ROWS} {DEEP} {NAMED} {MAYBE} {PLAIN} {FIXED}\" == \"[](int or fault){{}} []((int or fault) or fault){{}} [int: int or fault]{{}} [int: ?(int or fault)]{{}} [](?int or fault){{}} [0](int or fault){{}}\"\n", "bool true"},
     {"X :: 16777217 > 16777216", "bool true"}, // exact: as floats they would be one value, and the first E0304
     {"BIG :: 1 << 100\nX :: int64(BIG >> 70)", "int64 1073741824"},
     {"SPEED :: 4\nHALF :: 0.5\nX :: SPEED * HALF", "untyped float 2.0 | 2.0"},
@@ -535,6 +539,11 @@ static const _diagnosis_t FIXES[] = {
     {"main :: function() int {\n    items := [1]\n    return items.len()\n}", "machine: main :: function() int {\n    items := [1]\n    return items.length()\n}\n"},
     {"main :: function() int {\n    items := [1]\n    return items.length\n}", "machine: main :: function() int {\n    items := [1]\n    return items.length()\n}\n"},
 
+    // AQ538: a map's type in a header takes its default in parentheses; a result's type where a value goes has no fix.
+    {"main :: function() int {\n    total := 0\n    for key, _ in [int: int] {\n        total += key\n    }\n    return total\n}",
+     "machine: main :: function() int {\n    total := 0\n    for key, _ in ([int: int]{}) {\n        total += key\n    }\n    return total\n}\n"},
+    {"fault :: enum { worse, bad(code int) }\n\nmain :: function() int {\n    items := [1, 2]\n    return items[int or fault]\n}",
+     ""},
     // 005/07 R4: E0905's fix assigns the value read with a default, the value type's zero as a literal writes it, an
     // increment's or a decrement's 1 added or taken.
     {"main :: function() [string: int] {\n    counts := [\"a\": 1]\n    counts[\"a\"] += 2\n    return counts\n}", "machine: main :: function() [string: int] {\n    counts := [\"a\": 1]\n    counts[\"a\"] = (counts[\"a\"] ?? 0) + 2\n    return counts\n}\n"},

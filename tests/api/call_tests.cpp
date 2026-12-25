@@ -522,6 +522,92 @@ void an_interrupt_from_another_thread_stops_a_run(test::context_t *context)
     _close(&calls);
 }
 
+// One program shared by threads (pyco_script.h: a program is immutable and shared across threads, a context one
+// thread's): `work` reads a struct constant and makes and sorts an array, a map and a string, so each run reads the
+// program's constants, records and code while the other thread's does.
+static const char *const SHARED = "pair :: struct { name string, count int }\nBASE :: pair { .name = \"base\", .count = 3 }\n\n"
+                                  "work :: function(seed int) int {\n    values := [seed]\n    for i in 0 ..< 300 {\n        values.push((i * 7919 + seed) % 1009)\n    }\n"
+                                  "    values.sort()\n    counts := [int: int]{}\n    for v in values {\n        counts[v % 17] = (counts[v % 17] ?? 0) + 1\n    }\n"
+                                  "    held := BASE\n    for i in 0 ..< 50 {\n        held.name += \"x\"\n    }\n"
+                                  "    return values[0] + values[values.length() - 1] + counts.length() + held.name.length() + held.count + seed\n}\n";
+
+struct _shared_t
+{
+    function_t work;
+    const int32_t *expected; // `work(seed)` for each seed, run alone first
+    uint32_t seeds;
+    uint32_t rounds;
+    uint32_t wrong; // runs that did not return their expected result
+};
+
+// Calls `work` for every seed, `rounds` times, on a context of its own, its allocator the heap by name (thread-safe,
+// unlike the case's tracking allocator).
+static void _work_rounds(void *argument)
+{
+    _shared_t *shared = static_cast<_shared_t *>(argument);
+    context_t *machine = create_context({.allocator = heap_allocator(), .recursion_limit = 0, .step_budget = 0, .register_capacity = 0});
+    if (machine == nullptr)
+    {
+        shared->wrong = shared->seeds * shared->rounds;
+        return;
+    }
+    for (uint32_t round = 0; round < shared->rounds; round++)
+    {
+        for (uint32_t seed = 0; seed < shared->seeds; seed++)
+        {
+            const value_t argument_value[] = {_int32(static_cast<int32_t>(seed))};
+            value_t result = {};
+            bool right = call(machine, shared->work, argument_value, 1, &result, 1) == call_status_t::returned && result.type == value_type_t::int32 && result.as.int32 == shared->expected[seed];
+            shared->wrong += right ? 0 : 1;
+        }
+    }
+    destroy(machine);
+}
+
+void one_program_runs_on_two_threads_at_once(test::context_t *context)
+{
+    // AQ508: the header's promise held, two threads each calling one program on a context of its own at once, every
+    // result the one a run alone gives. The sanitize preset sees a race between the two, should a run write anything
+    // the program or another context holds.
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+    program_t *program = compile_printed(compiler, SHARED);
+    PYCO_SCRIPT_REQUIRE(context, program != nullptr);
+    function_t work = find(program, text_of("work"), _signature(ONE_INT32, 1, INT32));
+    PYCO_SCRIPT_REQUIRE(context, work._program != nullptr);
+    constexpr uint32_t SEEDS = 16;
+    int32_t expected[SEEDS] = {};
+    context_t *alone = create_context({.allocator = heap_allocator(), .recursion_limit = 0, .step_budget = 0, .register_capacity = 0});
+    PYCO_SCRIPT_REQUIRE(context, alone != nullptr);
+    bool ran = true;
+    for (uint32_t seed = 0; seed < SEEDS; seed++)
+    {
+        const value_t argument_value[] = {_int32(static_cast<int32_t>(seed))};
+        value_t result = {};
+        ran = ran && call(alone, work, argument_value, 1, &result, 1) == call_status_t::returned && result.type == value_type_t::int32;
+        expected[seed] = result.as.int32;
+    }
+    destroy(alone);
+    PYCO_SCRIPT_CHECK(context, ran);
+    _shared_t first = {.work = work, .expected = expected, .seeds = SEEDS, .rounds = 40, .wrong = 0};
+    _shared_t second = first;
+    test::thread_t thread = {};
+    bool started = test::start_thread(&thread, _work_rounds, &first);
+    PYCO_SCRIPT_CHECK(context, started);
+    _work_rounds(&second);
+    if (started)
+    {
+        test::join_thread(&thread);
+    }
+    if (first.wrong != 0 || second.wrong != 0)
+    {
+        printf("runs not returning their result alone's: %u on the thread, %u on the case's\n", first.wrong, second.wrong);
+    }
+    PYCO_SCRIPT_CHECK(context, first.wrong == 0 && second.wrong == 0);
+    destroy(program);
+    destroy(compiler);
+}
+
 // A program of two files: `first` in the root calls alpha's `divide`, which no host can call (20).
 static const api_file_t TWO_FILES[] = {
     {"main.pyco", "import alpha\n\nfirst :: function(d int) int {\n    return alpha.divide(d) + 1\n}\n\nmain :: function() int {\n    return 0\n}\n"},

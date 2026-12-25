@@ -88,6 +88,15 @@ static const test::case_t CASES[] = {
     {"entries_run_in_pycos_float_environment", entries_run_in_pycos_float_environment},
     {"a_float64_past_float32s_range_narrows_to_an_infinity", a_float64_past_float32s_range_narrows_to_an_infinity},
     {"step_costs_are_measured_when_asked", step_costs_are_measured_when_asked},
+    {"a_struct_keys_bytes_are_its_parts", a_struct_keys_bytes_are_its_parts},
+    {"a_lookup_among_keys_of_one_place_is_charged_its_probes", a_lookup_among_keys_of_one_place_is_charged_its_probes},
+    {"a_walk_past_dead_entries_is_charged_them", a_walk_past_dead_entries_is_charged_them},
+    {"a_compactions_placements_are_charged_their_probes", a_compactions_placements_are_charged_their_probes},
+    {"a_growths_placements_are_charged_their_probes", a_growths_placements_are_charged_their_probes},
+    {"a_reversal_in_place_is_charged_its_swapped_bytes", a_reversal_in_place_is_charged_its_swapped_bytes},
+    {"a_rows_step_is_spent_before_its_own_trap", a_rows_step_is_spent_before_its_own_trap},
+    {"a_block_made_is_charged_at_the_next_row", a_block_made_is_charged_at_the_next_row},
+    {"a_rows_own_trap_stands_over_its_blocks_made", a_rows_own_trap_stands_over_its_blocks_made},
 };
 
 int main(int argument_count, char **arguments)

@@ -79,6 +79,84 @@ namespace pyco_script
             return core::at(&tree->extra, shown.first + shown.second + index - 1);
         }
 
+        bool type_shaped(const tree_t *tree, uint32_t node)
+        {
+            node_kind_t made = kind(core::at(&tree->nodes, node));
+            switch (made)
+            {
+            case node_kind_t::name:
+            case node_kind_t::array_type:
+            case node_kind_t::fixed_array_type:
+            case node_kind_t::map_type:
+            case node_kind_t::optional_type:
+            case node_kind_t::result_type:
+            case node_kind_t::function_type:
+            case node_kind_t::task_type:
+                return true;
+            case node_kind_t::map_literal:
+            {
+                // `[K: V]` read where an expression could stand, with no `{` after it: a map type wherever a type is
+                // required (`type_kind`).
+                if (child_count(tree, node) != 1)
+                {
+                    return false;
+                }
+                uint32_t entry = child(tree, node, 0);
+                return type_shaped(tree, child(tree, entry, 0)) && type_shaped(tree, child(tree, entry, 1));
+            }
+            case node_kind_t::postfix:
+            {
+                uint32_t count = child_count(tree, node);
+                if (count > 3 || kind(core::at(&tree->nodes, child(tree, node, 0))) != node_kind_t::name)
+                {
+                    return false;
+                }
+                uint32_t index = 1;
+                uint32_t suffix = child(tree, node, index);
+                if (kind(core::at(&tree->nodes, suffix)) == node_kind_t::selector)
+                {
+                    if (kind(core::at(&tree->tokens.tokens, core::at(&tree->nodes, suffix).first_token)) != token_kind_t::dot)
+                    {
+                        return false;
+                    }
+                    index++;
+                    if (index == count)
+                    {
+                        return true;
+                    }
+                    suffix = child(tree, node, index);
+                }
+                if (index + 1 != count || kind(core::at(&tree->nodes, suffix)) != node_kind_t::bracket)
+                {
+                    return false;
+                }
+                for (uint32_t item = 0; item < child_count(tree, suffix); item++)
+                {
+                    if (!type_shaped(tree, child(tree, suffix, item)))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            default:
+                return false;
+            }
+        }
+
+        node_kind_t type_kind(const tree_t *tree, uint32_t node)
+        {
+            node_kind_t made = kind(core::at(&tree->nodes, node));
+            return made == node_kind_t::map_literal && type_shaped(tree, node) ? node_kind_t::map_type : made;
+        }
+
+        uint32_t map_type_part(const tree_t *tree, uint32_t node, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(type_kind(tree, node) == node_kind_t::map_type && index < 2, "a map type's key or value");
+            bool literal = kind(core::at(&tree->nodes, node)) == node_kind_t::map_literal;
+            return child(tree, literal ? child(tree, node, 0) : node, index);
+        }
+
         // Whether `written` is an operator a node of `made` may hold (the parser's reading of each, E0312's, E0313's
         // and E0314's trees included).
         static bool _operator_of_kind(node_kind_t made, token_kind_t written)

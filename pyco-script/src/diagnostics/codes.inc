@@ -183,6 +183,7 @@ PYCO_SCRIPT_CODE(e0913, "a fixed array's length must be an integer of 0 or more"
 PYCO_SCRIPT_CODE(e0914, "this has no elements to index or slice")
 PYCO_SCRIPT_CODE(e0915, "a `&mutable` loop's collection or binding's map must be assignable")
 PYCO_SCRIPT_CODE(e0916, "a reference binding needs a map's index")
+PYCO_SCRIPT_CODE(e0917, "a range's value is its own position: the loop takes one name")
 
 // 10 Strings
 PYCO_SCRIPT_CODE(e1001, "a string can't be indexed")

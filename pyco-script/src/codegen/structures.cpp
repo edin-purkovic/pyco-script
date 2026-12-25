@@ -196,7 +196,7 @@ namespace pyco_script
                     continue;
                 }
                 bool pending = false;
-                for (uint32_t field = 0; field < row.field_count && !pending; field++)
+                for (uint32_t &field = state->record_waited.data[top]; field < row.field_count && !pending; field += pending ? 0 : 1)
                 {
                     ir::type_t field_type = ir->fields.data[row.first_field + field];
                     if (ir::is_structure(field_type) && state->structure_records.data[_structure_index(field_type)] == _NONE)
@@ -430,7 +430,7 @@ namespace pyco_script
                         return false;
                     }
                 }
-                for (uint32_t child = 0; child < (map ? held_child : row.child_count) && row.kind != ir::text_kind_t::enumeration && !array && !pending; child++)
+                for (uint32_t &child = state->text_waited.data[top]; child < (map ? held_child : row.child_count) && row.kind != ir::text_kind_t::enumeration && !array && !pending; child += pending ? 0 : 1)
                 {
                     uint32_t named = ir::text_child(ir, row, child).text_type;
                     if (state->text_forms.data[named] == _NONE)

@@ -7,6 +7,7 @@
 // from the float's exact decimal expansion, in big integers, rounded as a string.
 
 #include "../internal.h"
+#include "counted_numbers.h"
 
 #include <string.h>
 
@@ -591,8 +592,9 @@ namespace pyco_script
         }
 
         // The sign of v - h, where v is the decimal and h the point halfway between the float with bits `bits` and
-        // the next one up, in exact big-integer arithmetic.
-        static int32_t _compare_with_halfway(const _binary_t &binary, const decimal_number_t &number, uint64_t bits)
+        // the next one up, in exact big-integer arithmetic. With `places`, its work added there: the digits it reads
+        // into the big integer and the power of five it multiplies by, saturating (counted_numbers.h).
+        static int32_t _compare_with_halfway(const _binary_t &binary, const decimal_number_t &number, uint64_t bits, uint64_t *places)
         {
             // The float as m * 2^e, and the halfway point as (2m + 1) * 2^(e - 1).
             uint64_t biased = bits >> binary.mantissa_bits;
@@ -652,6 +654,11 @@ namespace pyco_script
             }
             // v = digits * 10^power (and a little more when sticky).
             int64_t power = number.written_exponent - static_cast<int64_t>(number.fraction_digits) + (total - used);
+            if (places != nullptr)
+            {
+                uint64_t work = uint64_t{used} + static_cast<uint64_t>(power >= 0 ? power : -power);
+                *places = *places > UINT64_MAX - work ? UINT64_MAX : *places + work;
+            }
             _big_t halfway;
             _big_set(&halfway, 2 * mantissa + 1);
             int64_t digits_twos = 0;
@@ -679,7 +686,7 @@ namespace pyco_script
         }
 
         // The correctly rounded bits for `number`, from a candidate within an ulp or two of them.
-        static uint64_t _exact_bits(const _binary_t &binary, const decimal_number_t &number, uint64_t candidate)
+        static uint64_t _exact_bits(const _binary_t &binary, const decimal_number_t &number, uint64_t candidate, uint64_t *places)
         {
             // Far outside the range there is nothing to compare: the decimal's magnitude settles it.
             uint64_t infinite = static_cast<uint64_t>(binary.infinite_power) << binary.mantissa_bits;
@@ -708,7 +715,7 @@ namespace pyco_script
             {
                 if (bits < infinite)
                 {
-                    int32_t above = _compare_with_halfway(binary, number, bits);
+                    int32_t above = _compare_with_halfway(binary, number, bits, places);
                     if (above > 0 || (above == 0 && (bits & 1)))
                     {
                         bits++;
@@ -717,7 +724,7 @@ namespace pyco_script
                 }
                 if (bits > 0)
                 {
-                    int32_t below = _compare_with_halfway(binary, number, bits - 1);
+                    int32_t below = _compare_with_halfway(binary, number, bits - 1, places);
                     if (below < 0 || (below == 0 && !((bits - 1) & 1)))
                     {
                         bits--;
@@ -730,7 +737,7 @@ namespace pyco_script
             return bits;
         }
 
-        static uint64_t _round(const _binary_t &binary, const decimal_number_t &number)
+        static uint64_t _round(const _binary_t &binary, const decimal_number_t &number, uint64_t *places)
         {
             if (number.significand == 0)
             {
@@ -744,12 +751,12 @@ namespace pyco_script
                 answer.decided = above.decided && above.mantissa == answer.mantissa && above.power2 == answer.power2;
             }
             uint64_t bits = _bits_of(binary, answer);
-            return answer.decided ? bits : _exact_bits(binary, number, bits);
+            return answer.decided ? bits : _exact_bits(binary, number, bits, places);
         }
 
         float64_t round_to_float64(const decimal_number_t &number)
         {
-            uint64_t bits = _round(_BINARY64, number) | (number.negative ? uint64_t{1} << 63 : 0);
+            uint64_t bits = _round(_BINARY64, number, nullptr) | (number.negative ? uint64_t{1} << 63 : 0);
             float64_t value = 0;
             memcpy(&value, &bits, sizeof(value));
             return value;
@@ -757,7 +764,7 @@ namespace pyco_script
 
         float32_t round_to_float32(const decimal_number_t &number)
         {
-            uint32_t bits = static_cast<uint32_t>(_round(_BINARY32, number)) | (number.negative ? uint32_t{1} << 31 : 0);
+            uint32_t bits = static_cast<uint32_t>(_round(_BINARY32, number, nullptr)) | (number.negative ? uint32_t{1} << 31 : 0);
             float32_t value = 0;
             memcpy(&value, &bits, sizeof(value));
             return value;
@@ -844,7 +851,7 @@ namespace pyco_script
             return true;
         }
 
-        bool parse_float64(string_view_t text, float64_t *value)
+        bool parse_float64(string_view_t text, float64_t *value, uint64_t *places)
         {
             decimal_number_t number = {};
             float_special_t special = float_special_t::none;
@@ -854,7 +861,8 @@ namespace pyco_script
             }
             if (special == float_special_t::none)
             {
-                *value = round_to_float64(number);
+                uint64_t rounded = _round(_BINARY64, number, places) | (number.negative ? uint64_t{1} << 63 : 0);
+                memcpy(value, &rounded, sizeof(*value));
                 return true;
             }
             uint64_t bits = special == float_special_t::infinity ? 0x7FF0000000000000ull : 0x7FF8000000000000ull;
@@ -863,7 +871,12 @@ namespace pyco_script
             return true;
         }
 
-        bool parse_float32(string_view_t text, float32_t *value)
+        bool parse_float64(string_view_t text, float64_t *value)
+        {
+            return parse_float64(text, value, nullptr);
+        }
+
+        bool parse_float32(string_view_t text, float32_t *value, uint64_t *places)
         {
             decimal_number_t number = {};
             float_special_t special = float_special_t::none;
@@ -873,13 +886,19 @@ namespace pyco_script
             }
             if (special == float_special_t::none)
             {
-                *value = round_to_float32(number);
+                uint32_t rounded = static_cast<uint32_t>(_round(_BINARY32, number, places)) | (number.negative ? uint32_t{1} << 31 : 0);
+                memcpy(value, &rounded, sizeof(*value));
                 return true;
             }
             uint32_t bits = special == float_special_t::infinity ? 0x7F800000u : 0x7FC00000u;
             bits |= special == float_special_t::infinity && number.negative ? uint32_t{1} << 31 : 0;
             memcpy(value, &bits, sizeof(*value));
             return true;
+        }
+
+        bool parse_float32(string_view_t text, float32_t *value)
+        {
+            return parse_float32(text, value, nullptr);
         }
 
         // ---- shortest digits (Schubfach) ----------------------------------------------------------------------------

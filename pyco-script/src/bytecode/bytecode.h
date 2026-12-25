@@ -1789,6 +1789,10 @@ namespace pyco_script
         {
             const allocator_t *allocator;       // 0 = the heap
             bool debug;                         // whether the program keeps debug info (R7), which changes no other byte
+            // With debug info, an entry for every instruction, not only those that can trap: the compile-time
+            // program's, each of whose instructions can trap by the budget (plans/006-abstraction 04 R30). Set by
+            // codegen's `open_generation` alone, since no host's block holds such entries.
+            bool every_row;
             const source::registry_t *registry; // with debug info, the sources the ranges are in, which the positions are of
             uint32_t function_words_maximum;    // a function's code words, at most FUNCTION_WORDS_MAXIMUM
             uint64_t program_bytes_maximum;     // the block's bytes, at most PROGRAM_BYTES_MAXIMUM
@@ -2072,6 +2076,10 @@ namespace pyco_script
             // parts' room. Set only by `verify_resumable`, which no host reaches: a host's block with room is refused
             // (`layout`).
             bool room;
+            // Every instruction a debug entry (`builder_t::every_row`): the compile-time program's, each of whose
+            // instructions can trap by the budget (04 R30). Set only by `verify_resumable` and the suites' cases; a
+            // host's block keeps an entry for each instruction that can trap and none for another.
+            bool every_row;
         };
 
         // Whether the VM can run `program` with no check but those plans/003 08 R1 leaves it: an accepted program
@@ -2339,6 +2347,16 @@ namespace pyco_script
         // Whether two keys of `type` are equal (R3's kinds): their scalars' bits, their strings' bytes, an enum's tag
         // and then its case's fields.
         bool map_keys_equal(const verified_program_t *verified, uint32_t type, const uint8_t *left, const uint8_t *right);
+        // What a key's hash or comparison reads, by the same walk (plans/006-abstraction 04 R24, AQ502, AQ517): its
+        // bytes, 8 for each scalar part, an enum's tag included, and each string part's length; and the turns the walk
+        // takes over a record's parts, a scalar's or a string's own key taking none. What the compile-time VM charges
+        // for a key hashed, and twice of for one compared; it reads the key and changes nothing.
+        struct map_key_size_t
+        {
+            uint64_t bytes;
+            uint64_t visits;
+        };
+        map_key_size_t map_key_size(const verified_program_t *verified, uint32_t type, const uint8_t *key);
         // Two keys' order, -1, 0 or 1, a total order whose 0 is `map_keys_equal`'s: part by part, a scalar's bits as
         // unsigned, a string by its length and then its bytes, or, indexed and ranked, by its rank (R15, AQ247).
         int32_t map_keys_order(const verified_program_t *verified, uint32_t type, const uint8_t *left, const uint8_t *right);

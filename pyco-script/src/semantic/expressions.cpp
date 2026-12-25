@@ -176,20 +176,120 @@ namespace pyco_script
             return true;
         }
 
-        static bool _held_interface(_checker_t *checker, type_t type, core::array_t<uint32_t> *met, core::string_builder_t *path, type_t *found);
-
-        // One step of `_held_interface`'s walk: the path cut back to `mark`, `first` and `second` written after it,
-        // then `inner` walked.
-        static bool _held_step(_checker_t *checker, uint32_t mark, core::string_view_t first, core::string_view_t second, type_t inner, core::array_t<uint32_t> *met, core::string_builder_t *path,
-                               type_t *found)
+        bool _type_walk(_checker_t *checker)
         {
-            path->bytes.count = mark;
-            if (!core::append(path, first) || !core::append(path, second))
+            uint32_t types = static_cast<uint32_t>(checker->model->types.rows.count);
+            if (checker->type_marks.count < types && (!core::reserve_grown(&checker->type_marks, types) || !core::resize(&checker->type_marks, types)))
             {
                 _refused(checker);
                 return false;
             }
-            return _held_interface(checker, inner, met, path, found);
+            checker->type_walks++;
+            return true;
+        }
+
+        bool _type_met(_checker_t *checker, type_t type)
+        {
+            uint32_t &mark = core::at(&checker->type_marks, type._value);
+            bool met = mark == checker->type_walks;
+            mark = checker->type_walks;
+            return met;
+        }
+
+        // A part of a value's type that `_held_interface` has yet to open: its type, and how the part that holds it
+        // reaches it, a field, a case's field, an element or a key.
+        struct _held_part_t
+        {
+            type_t type;
+            uint32_t above;    // the part that holds it, by its place among the walk's, itself for the first
+            symbol_t one;      // the case of a payload's field
+            symbol_t field;    // a struct's field, or a payload's
+            const char *place; // `[_]` for an element or a map's value, `{key}` for a map's key
+        };
+
+        static bool _part_held(core::array_t<_held_part_t> *parts, _held_part_t part)
+        {
+            return part.type._value < BUILT_IN_TYPE_COUNT || core::push(parts, part); // a scalar, a string and the error type hold none
+        }
+
+        // The parts `type` holds, in their order, added to `parts`; `above` is its own place there.
+        static bool _parts_held(_checker_t *checker, type_t type, uint32_t above, core::array_t<_held_part_t> *parts)
+        {
+            const type_table_t *types = &checker->model->types;
+            switch (kind_of(types, type))
+            {
+            case type_kind_t::distinct:
+                return _part_held(parts, {.type = distinct_base(types, type), .above = above, .one = {0}, .field = {0}, .place = ""});
+            case type_kind_t::optional:
+                return _part_held(parts, {.type = optional_value(types, type), .above = above, .one = {0}, .field = {0}, .place = ""});
+            case type_kind_t::array:
+                return _part_held(parts, {.type = array_element(types, type), .above = above, .one = {0}, .field = {0}, .place = "[_]"});
+            case type_kind_t::fixed:
+                return _part_held(parts, {.type = fixed_element(types, type), .above = above, .one = {0}, .field = {0}, .place = "[_]"});
+            case type_kind_t::map:
+                return _part_held(parts, {.type = map_key(types, type), .above = above, .one = {0}, .field = {0}, .place = "{key}"}) &&
+                       _part_held(parts, {.type = map_value(types, type), .above = above, .one = {0}, .field = {0}, .place = "[_]"});
+            case type_kind_t::result:
+            {
+                type_t success = result_success(types, type);
+                bool several = kind_of(types, success) == type_kind_t::results;
+                uint32_t count = several ? result_count(types, success) : 1;
+                bool kept = true;
+                for (uint32_t index = 0; index < count && kept; index++)
+                {
+                    kept = _part_held(parts, {.type = several ? result_at(types, success, index) : success, .above = above, .one = {0}, .field = {0}, .place = ""});
+                }
+                return kept && _part_held(parts, {.type = result_error(types, type), .above = above, .one = {0}, .field = {0}, .place = ""});
+            }
+            case type_kind_t::structure:
+            {
+                uint32_t definition = structure_symbol(types, type);
+                uint32_t fields = _row(checker, {definition}).field_count;
+                bool kept = true;
+                for (uint32_t field = definition + 1; field <= definition + fields && kept; field++)
+                {
+                    kept = _part_held(parts, {.type = _row(checker, {field}).type, .above = above, .one = {0}, .field = {field}, .place = ""});
+                }
+                return kept;
+            }
+            case type_kind_t::enumeration:
+            {
+                uint32_t definition = enumeration_symbol(types, type);
+                uint32_t cases = _row(checker, {definition}).field_count;
+                bool kept = true;
+                for (uint32_t one = definition + 1; one <= definition + cases && kept; one++)
+                {
+                    const symbol_row_t &row = _row(checker, {one});
+                    for (uint32_t field = row.first_field; field < row.first_field + row.field_count && kept; field++)
+                    {
+                        kept = _part_held(parts, {.type = _row(checker, {field}).type, .above = above, .one = {one}, .field = {field}, .place = ""});
+                    }
+                }
+                return kept;
+            }
+            default:
+                return true;
+            }
+        }
+
+        // The path to the part at `at`, from the walk's first.
+        static bool _path_written(_checker_t *checker, const core::array_t<_held_part_t> *parts, uint32_t at, core::string_builder_t *path)
+        {
+            core::array_t<uint32_t> steps = {.allocator = checker->allocator};
+            bool kept = true;
+            for (uint32_t step = at; parts->data[step].above != step && kept; step = parts->data[step].above)
+            {
+                kept = core::push(&steps, step);
+            }
+            for (uint32_t index = steps.count; index > 0 && kept; index--)
+            {
+                const _held_part_t &part = parts->data[steps.data[index - 1]];
+                kept = part.one._value == 0 || (core::append(path, core::text(".")) && core::append(path, core::text_of(checker->interner, _row(checker, part.one).name)));
+                kept = kept && (part.field._value == 0 || (core::append(path, core::text(".")) && core::append(path, core::text_of(checker->interner, _row(checker, part.field).name))));
+                kept = kept && core::append(path, core::text(part.place));
+            }
+            core::destroy(&steps);
+            return kept;
         }
 
         // The first place a value of `type` holds an interface value by value (plans/006-abstraction 02 R20), through
@@ -197,118 +297,55 @@ namespace pyco_script
         // and a map's elements, a map's key, an optional's value, a result's success values and its error, a distinct
         // type's base. Its path is written to `path`, `.field` for a field, `.case.field` for a payload's, `[_]` for an
         // element or a map's value and `{key}` for a map's key, and the interface to `*found`. A type met before on the
-        // way, as a struct holding an array of itself is, holds nothing more there.
-        static bool _held_interface(_checker_t *checker, type_t type, core::array_t<uint32_t> *met, core::string_builder_t *path, type_t *found)
+        // way, as a struct holding an array of itself is, holds nothing more there. An explicit stack, its depth no
+        // type's: arrays hold types as deep as a program writes them (AQ523, once a call a type).
+        static bool _held_interface(_checker_t *checker, type_t type, core::string_builder_t *path, type_t *found)
         {
             const type_table_t *types = &checker->model->types;
-            if (same(type, TYPE_ERROR) || type._value < BUILT_IN_TYPE_COUNT || checker->refused)
+            core::array_t<_held_part_t> parts = {.allocator = checker->allocator};
+            core::array_t<uint32_t> pending = {.allocator = checker->allocator};
+            bool kept = _part_held(&parts, {.type = type, .above = 0, .one = {0}, .field = {0}, .place = ""});
+            kept = kept && (parts.count == 0 || core::push(&pending, 0u));
+            bool held = false;
+            while (kept && !held && pending.count > 0 && !checker->refused)
             {
-                return false;
-            }
-            // A type parameter holds what its constraints say it may (plans/006-abstraction 03 R2): it blocks unless it
-            // has the constraint the walk's caller needs, `held_needs`, and the caller reports E1404 for it.
-            if (is_interface(types, type) || (is_parameter(types, type) && !_parameter_has(checker, type, checker->held_needs)))
-            {
-                *found = type;
-                return true;
-            }
-            if (is_parameter(types, type))
-            {
-                return false;
-            }
-            for (uint32_t index = 0; index < met->count; index++)
-            {
-                if (met->data[index] == type._value)
+                uint32_t at = pending.data[--pending.count];
+                type_t opened = parts.data[at].type;
+                // A type parameter holds what its constraints say it may (plans/006-abstraction 03 R2): it blocks
+                // unless it has the constraint the walk's caller needs, `held_needs`, and the caller reports E1404.
+                if (is_interface(types, opened) || (is_parameter(types, opened) && !_parameter_has(checker, opened, checker->held_needs)))
                 {
-                    return false;
+                    *found = opened;
+                    held = true;
+                    kept = _path_written(checker, &parts, at, path);
+                }
+                else if (!is_parameter(types, opened) && !_type_met(checker, opened))
+                {
+                    // Its parts are opened before what is pending, the first of them next.
+                    uint32_t first = parts.count;
+                    kept = _parts_held(checker, opened, at, &parts);
+                    for (uint32_t part = parts.count; part > first && kept; part--)
+                    {
+                        kept = core::push(&pending, part - 1);
+                    }
                 }
             }
-            if (!core::push(met, type._value))
+            core::destroy(&parts);
+            core::destroy(&pending);
+            if (!kept)
             {
                 _refused(checker);
-                return false;
             }
-            uint32_t mark = path->bytes.count;
-            switch (kind_of(types, type))
-            {
-            case type_kind_t::distinct:
-                return _held_step(checker, mark, {}, {}, distinct_base(types, type), met, path, found);
-            case type_kind_t::optional:
-                return _held_step(checker, mark, {}, {}, optional_value(types, type), met, path, found);
-            case type_kind_t::array:
-                return _held_step(checker, mark, core::text("[_]"), {}, array_element(types, type), met, path, found);
-            case type_kind_t::fixed:
-                return _held_step(checker, mark, core::text("[_]"), {}, fixed_element(types, type), met, path, found);
-            case type_kind_t::map:
-                return _held_step(checker, mark, core::text("{key}"), {}, map_key(types, type), met, path, found) ||
-                       _held_step(checker, mark, core::text("[_]"), {}, map_value(types, type), met, path, found);
-            case type_kind_t::result:
-            {
-                type_t success = result_success(types, type);
-                uint32_t count = kind_of(types, success) == type_kind_t::results ? result_count(types, success) : 1;
-                for (uint32_t index = 0; index < count; index++)
-                {
-                    type_t one = count == 1 && kind_of(types, success) != type_kind_t::results ? success : result_at(types, success, index);
-                    if (_held_step(checker, mark, {}, {}, one, met, path, found))
-                    {
-                        return true;
-                    }
-                }
-                return _held_step(checker, mark, {}, {}, result_error(types, type), met, path, found);
-            }
-            case type_kind_t::structure:
-            {
-                uint32_t definition = structure_symbol(types, type);
-                uint32_t fields = _row(checker, {definition}).field_count;
-                for (uint32_t field = definition + 1; field <= definition + fields; field++)
-                {
-                    const symbol_row_t &row = _row(checker, {field});
-                    if (_held_step(checker, mark, core::text("."), core::text_of(checker->interner, row.name), row.type, met, path, found))
-                    {
-                        return true;
-                    }
-                }
-                return false;
-            }
-            case type_kind_t::enumeration:
-            {
-                uint32_t definition = enumeration_symbol(types, type);
-                uint32_t cases = _row(checker, {definition}).field_count;
-                for (uint32_t one = definition + 1; one <= definition + cases; one++)
-                {
-                    const symbol_row_t &row = _row(checker, {one});
-                    path->bytes.count = mark;
-                    if (!core::append(path, core::text(".")) || !core::append(path, core::text_of(checker->interner, row.name)))
-                    {
-                        _refused(checker);
-                        return false;
-                    }
-                    uint32_t named = path->bytes.count;
-                    for (uint32_t field = row.first_field; field < row.first_field + row.field_count; field++)
-                    {
-                        const symbol_row_t &payload = _row(checker, {field});
-                        if (_held_step(checker, named, core::text("."), core::text_of(checker->interner, payload.name), payload.type, met, path, found))
-                        {
-                            return true;
-                        }
-                    }
-                }
-                return false;
-            }
-            default:
-                return false;
-            }
+            return held && kept;
         }
 
         // Whether R20's walk finds nothing in `type` that refuses, a parameter it meets asked for `needs`.
         static bool _walk_holds_nothing(_checker_t *checker, type_t type, uint32_t needs)
         {
             checker->held_needs = needs;
-            core::array_t<uint32_t> met = {.allocator = checker->allocator};
             core::string_builder_t path = {.bytes = {.allocator = checker->allocator}};
             type_t found = TYPE_NONE;
-            bool held = _held_interface(checker, type, &met, &path, &found);
-            core::destroy(&met);
+            bool held = _type_walk(checker) && _held_interface(checker, type, &path, &found);
             core::destroy(&path);
             return !held;
         }
@@ -326,14 +363,13 @@ namespace pyco_script
         bool _interface_held(_checker_t *checker, type_t type, code_t code, source::range_t range, core::string_view_t lacking)
         {
             const type_table_t *types = &checker->model->types;
-            core::array_t<uint32_t> met = {.allocator = checker->allocator};
             core::string_builder_t path = {.bytes = {.allocator = checker->allocator}};
             type_t found = TYPE_NONE;
             // What a parameter needs here (03 R2, R15): `==` comparable, a text form printable; a constant's form none,
             // since no value of a parameter's type is constant.
             uint32_t needs = code == code_t::e0302 ? CONSTRAINT_COMPARABLE : code == code_t::e1004 ? CONSTRAINT_PRINTABLE : 0;
             checker->held_needs = needs;
-            bool held = _held_interface(checker, type, &met, &path, &found);
+            bool held = _type_walk(checker) && _held_interface(checker, type, &path, &found);
             if (held && is_parameter(types, found))
             {
                 _parameter_lacks(checker, found, needs, range);
@@ -352,7 +388,6 @@ namespace pyco_script
                 }
                 diagnostics::note(checker->diagnostics, core::view(note));
             }
-            core::destroy(&met);
             core::destroy(&path);
             return held;
         }
@@ -1912,8 +1947,9 @@ namespace pyco_script
         // payload, field by field (005/03 R9). Nested records are walked on a stack of their own (K3), whatever their
         // depth, each level's pairs pushed last first so they are compared in order, as a run compares them, stopping
         // at the first difference. Each pair of an array's or a fixed array's elements counts one of compile-time
-        // evaluation's steps when it is compared (R38: a repeated form's pair once, R35), past the limit E9903 at
-        // `range` and `*within` false.
+        // evaluation's steps when it is compared (R38: a repeated form's pair once, R35), and two strings' bytes when
+        // their lengths agree, both read (006/04 R24, `_fold_compared`), past the limit E9903 at `range` and `*within`
+        // false.
         bool _equal_values(_checker_t *checker, value_t first, value_t second, source::range_t range, bool *within)
         {
             const model_t *model = checker->model;
@@ -1976,7 +2012,15 @@ namespace pyco_script
                 }
                 if (is_string(&model->types, constant.type))
                 {
-                    equal = core::equal(string_constant(model, left), string_constant(model, right)); // by its bytes (005/05)
+                    core::string_view_t one = string_constant(model, left);
+                    core::string_view_t other = string_constant(model, right);
+                    if (one.length == other.length && !_fold_compared(checker, 2 * uint64_t{one.length}, range))
+                    {
+                        *within = false;
+                        equal = false;
+                        break;
+                    }
+                    equal = core::equal(one, other); // by its bytes (005/05)
                     continue;
                 }
                 if (is_fixed(&model->types, constant.type))
@@ -2201,6 +2245,10 @@ namespace pyco_script
                 core::string_view_t first_text = string_constant(checker->model, left.operand.value);
                 core::string_view_t second_text = string_constant(checker->model, right.operand.value);
                 size_t shorter = first_text.length < second_text.length ? first_text.length : second_text.length;
+                if (!_fold_compared(checker, 2 * uint64_t{shorter}, range))
+                {
+                    return ERROR_OPERAND; // E9903 (006/04 R24)
+                }
                 int order = shorter == 0 ? 0 : memcmp(first_text.data, second_text.data, shorter);
                 order = order != 0 ? order : (first_text.length < second_text.length ? -1 : (first_text.length > second_text.length ? 1 : 0));
                 bool result = false;
@@ -2799,7 +2847,7 @@ namespace pyco_script
             source::range_t range = _range(context, node);
             bool span_parameter = checker->span_parameter;
             checker->span_parameter = false;
-            switch (_kind(context, node))
+            switch (syntax::type_kind(context.tree, node))
             {
             case syntax::node_kind_t::name:
             {
@@ -3768,6 +3816,7 @@ namespace pyco_script
                     // length read no byte; their bytes only when the hashes are equal.
                     uint64_t hash = _key_string_hash(checker, pair.left);
                     uint64_t other_hash = _key_string_hash(checker, pair.right);
+                    checker->keys_compared += hash == other_hash ? 2 * uint64_t{one.length} : 0; // charged by the sort's caller (R28)
                     int compared = hash != other_hash ? (hash < other_hash ? -1 : 1) : (one.length > 0 ? memcmp(one.data, other.data, one.length) : 0);
                     order = compared < 0 ? -1 : compared > 0 ? 1 : 0;
                     continue;
@@ -3844,7 +3893,13 @@ namespace pyco_script
                 const _keyed_t &later = keyed.data[at];
                 twice.data[later.entry] = earlier.hash == later.hash && _constant_key_order(checker, earlier.value, later.value) == 0;
             }
-            for (uint32_t index = 0; index < keys.count && kept; index++)
+            // The bytes the sort and the neighbours' test compared, charged after them (R28's after kind: a literal's
+            // string keys are its constants, each under 18's memory, and the sort reads at most 2 x ceil(log2 n) x
+            // their bytes); past the limit E9903 at the literal, and no E0906 then.
+            uint64_t compared = checker->keys_compared;
+            checker->keys_compared = 0;
+            bool within = !kept || _fold_compared(checker, compared, _range(context, node));
+            for (uint32_t index = 0; index < keys.count && kept && within; index++)
             {
                 if (twice.data[index])
                 {
@@ -4041,10 +4096,23 @@ namespace pyco_script
                 return ERROR_OPERAND;
             case syntax::node_kind_t::map_type:
             case syntax::node_kind_t::result_type:
+                // Types where a value goes (AQ538), E0607 as an array's. A map's is one only before a header's `{`:
+                // with none after it `[string: int]` is a map literal, its parts reported (grammar.md). So its fix
+                // writes the default value in parentheses, as a header takes a literal (E0612). A result's has no fix,
+                // since no expression writes its default. A type in error is reported already.
+                if (!same(_resolve_type(checker, context, node), TYPE_ERROR))
+                {
+                    diagnostics::report(checker->diagnostics, code_t::e0607, range);
+                    if (_kind(context, node) == syntax::node_kind_t::map_type)
+                    {
+                        diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("the type's default value"));
+                        diagnostics::edit(checker->diagnostics, {.start = range.start, .end = range.start}, core::text("("));
+                        diagnostics::edit(checker->diagnostics, {.start = range.end, .end = range.end}, core::text("{})"));
+                    }
+                }
+                return ERROR_OPERAND;
             case syntax::node_kind_t::task_type:
-                // A type's form where a value goes, `[string: int]`, is 06's E0607, M4's: unsupported by its form's
-                // feature, as where a type goes, so `[string: int]` is maps'. A result type there, `values[ready or
-                // done]`, is E0313 when its operands are values (08), M4's too.
+                // `async[int]` marks its feature wherever it stands, so the compilation ends unsupported by it.
                 _resolve_type(checker, context, node);
                 return ERROR_OPERAND;
             default:

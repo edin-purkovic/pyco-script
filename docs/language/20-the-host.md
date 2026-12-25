@@ -395,6 +395,12 @@ main :: function() int {
 - **An async function or method can be an entry**, which the host starts and then resumes as often as the coroutine
   waits ([23](23-coroutines.md#async-entries)). A registration says whether the entry is async, and an entry of the
   other kind is E2007.
+- *Pending user review (AQ505):* **a call's values may take their memory from an allocator the host gives that call
+  alone**, such as an arena. Every value the call makes takes its memory from it (strings, arrays, maps, interface
+  values), and so does the scratch of its sorts, equality walks and text forms. Each is given back by the time the
+  call returns or traps, so the host may reset the arena after every call. The context's stacks, its frames' memory
+  and a trap's message stay with the context's own allocator. A value that needs more than the arena has left traps
+  with `out_of_memory` ([05](05-functions.md#limits-the-host-sets)).
 - **A host that registers nothing** can still look up any function of a root module when it runs the program. The
   lookup checks the function's signature against the host's typed binding, and fails the lookup on a mismatch: a call is
   never made with the wrong types.

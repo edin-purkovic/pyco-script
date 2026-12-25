@@ -416,6 +416,41 @@ void one_text_compiles_as_its_files_do(test::context_t *context)
     destroy(compiler);
 }
 
+// Constants whose runs take a loop, calls, a string's work and a map's (R30): each instruction a step at compile time.
+static const char CONSTANT_WORK[] = "import strings\n\nsquare :: function(x int) int {\n    return x * x\n}\n\n"
+                                    "work :: function(count int) int {\n    total := 0\n    held := [int: int]{}\n    for step in 0 ..< count {\n"
+                                    "        total += square(step % 7)\n        held[step] = step\n    }\n"
+                                    "    return total + strings.repeat(\"x\", count).length() + held.length()\n}\n\n"
+                                    "K :: work(100)\nL :: work(7) + square(3)\n\nmain :: function() int {\n    return K + L\n}\n";
+
+void a_constants_steps_are_alike_under_every_option(test::context_t *context)
+{
+    // plans/006-abstraction 04 R30: the compile-time program is generated one way whatever the host asked, so its
+    // constants' steps are the same under each compile option, `unoptimized` and `without_debug_info` included.
+    uint64_t first = 0;
+    for (uint32_t form = 0; form < 4; form++)
+    {
+        compiler_t *compiler = create_compiler({.allocator = context->allocator});
+        PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+        program_t *program = nullptr;
+        compile_options_t options = {.root = {}, .files = {}, .required_entry = {}, .unoptimized = (form & 1) != 0, .without_debug_info = (form & 2) != 0, .warnings_as_errors = false};
+        compiled_t compiled = compile_text(compiler, text_of(CONSTANT_WORK), options, &program);
+        uint64_t steps = compiler->constant_steps;
+        first = form == 0 ? steps : first;
+        if (compiled != compiled_t::compiled || steps == 0 || steps != first)
+        {
+            printf("unoptimized %d, without debug info %d: compiled %u, the constants' steps %llu, %llu with no option\n", form & 1, (form >> 1) & 1, static_cast<uint32_t>(compiled),
+                   static_cast<unsigned long long>(steps), static_cast<unsigned long long>(first));
+        }
+        PYCO_SCRIPT_CHECK(context, compiled == compiled_t::compiled && steps > 0 && steps == first);
+        if (program != nullptr)
+        {
+            destroy(program);
+        }
+        destroy(compiler);
+    }
+}
+
 static const char FLOATS[] = "folded :: function() float64 {\n    return 1.0 / 10.0\n}\n\nunfolded :: function(one float64, ten float64) float64 {\n    return one / ten\n}\n\n"
                              "tiny :: function() float64 {\n    return 1.0e-300 * 1.0e-10\n}\n\nuntiny :: function(a float64, b float64) float64 {\n    return a * b\n}\n\nmain :: function() int {\n    return 0\n}\n";
 

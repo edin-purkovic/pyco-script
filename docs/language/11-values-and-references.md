@@ -89,10 +89,16 @@ same storage**, or the function would see one thing under two names, one of them
   order with the call's other arguments, and the element itself only once every argument has been, so an index out of
   bounds traps (`index_out_of_bounds`) after every argument's value is made. A method's element receiver,
   `cells[i].grow()`, is found last the same way, after the call's arguments ([06](06-structs-and-methods.md#methods)).
+- **A path in parentheses is a value.** So it is wherever the parentheses stand, around the whole path, `(cells[i])`,
+  or around where it starts, `(cells)[i]` and `(player).name`. Passed by reference, or as a method's receiver, a value
+  is what it was where it is written, in its order with the call's other arguments: it overlaps nothing, and what the
+  call writes does not change it. So is every other value read from a variable, such as a conversion or `try maybe`.
 - **Reference loops.** A `for &item` or `for &mutable item` loop holds its collection exclusively while it runs: any
   other use of a path that overlaps it, inside the body, is an error (E1101), reads included. That is what lets `item`
-  be the element itself ([09](09-arrays-and-maps.md#iteration)). An `if &value := scores[key]` binding holds its map
-  the same way in its first block ([09](09-arrays-and-maps.md#indexing-and-slicing)).
+  be the element itself ([09](09-arrays-and-maps.md#iteration)). A path apart from it may be read and written, another
+  field of the element that holds the collection too: inside `for &item in rooms[0].items`, `rooms[0].total += 1`. An
+  `if &value := scores[key]` binding holds its map the same way in its first block
+  ([09](09-arrays-and-maps.md#indexing-and-slicing)).
 
 ```pyco
 add_into :: function(&mutable target int, &amount int) {
@@ -104,6 +110,22 @@ main :: function() int {
     add_into(&mutable totals[0], totals[1])   # expect error E0511 at "totals[1]"
     return totals[0]
 }
+```
+
+In parentheses the variable is a value, so it overlaps nothing, and the call reads what it held:
+
+```pyco
+add_into :: function(&mutable target int, &amount int) {
+    target += amount
+    target += amount
+}
+
+main :: function() int {
+    total := 3
+    add_into(&mutable total, (total))
+    return total
+}
+# expect: 9
 ```
 
 Two fields of one variable are two paths that do not overlap, and a variable overlaps each of its fields:
@@ -123,6 +145,24 @@ main :: function() (int, int) {
     return spot.x, spot.y
 }
 # expect: 2, 1
+```
+
+Two fields of one element are apart in the same way, and so are a field and an element of an array in another field:
+
+```pyco
+body :: struct { position vec3, velocity vec3, pushes []vec3 }
+
+step :: function(&mutable value vec3, &change vec3, seconds float) {
+    value += change * seconds
+}
+
+main :: function() (float, float) {
+    bodies := [body { .velocity = vec3(1.0, 2.0, 0.0), .pushes = [vec3(5.0, 0.0, 0.0)] }, body{}]
+    step(&mutable bodies[0].position, bodies[0].velocity, 2.0)
+    step(&mutable bodies[0].velocity, bodies[0].pushes[0], 1.0)
+    return bodies[0].position.y, bodies[0].velocity.x
+}
+# expect: 4.0, 6.0
 ```
 
 ```pyco
@@ -168,13 +208,19 @@ provides, which is what a host's batches are built on ([20](20-the-host.md#batch
   `zero_first(&mutable numbers[2 ..< 4])` writes them. A part outside its array traps with `index_out_of_bounds`, as
   a slice does ([09](09-arrays-and-maps.md#indexing-and-slicing)). A fixed array and a span bind to a span parameter
   the same way, whole or in part. Only a part written as the whole argument is passed where it stands: in
-  parentheses it is a value, so `total((numbers[1 ..< 3]))` binds a copy of those elements, and a part of a span in
-  parentheses, `total((values[1 ..< 2]))`, is the escaping error (E1103) at the slice.
+  parentheses it is a value, so `total((numbers[1 ..< 3]))` binds a copy of those elements. A span in parentheses
+  would be a span outside a parameter, so it is the escaping error (E1103): a whole one, `total((values))`, at the
+  parentheses, and a part, `total((values[1 ..< 2]))`, at the slice.
 - **A by-value loop over a span holds it against writes.** A by-value loop over an array walks a snapshot that costs
   O(1), since the storage is shared ([09](09-arrays-and-maps.md#iteration)); a span shares nothing, so inside
   `for value in values` and `for index, value in values` over a span, a write of the span is an error (E1101): an
-  element assigned, a `&mutable` use of it or of a part, a reference loop over it. Reads are allowed, and the loop
-  walks the span where it is, with no copy.
+  element assigned, a `&mutable` use of it or of a part, a method that writes either, a reference loop over it. Reads
+  are allowed, and the loop walks the span where it is, with no copy.
+- **An index that reads a span's element may not write the span.** `values[next(&mutable values)]` is an error (E0511)
+  at the write, and so is reading a field of the element or a step on from it: an array's index gives the element the
+  array had before the call, and a span has no storage to keep it in. Where the element's place is taken and not its
+  value, an array finds it after its index too, so a span allows the same: an assignment's target, an argument passed
+  by reference, a method's receiver.
 - **Two parts of one array overlap,** whatever their bounds, as two elements do: passing one by `&mutable` and another
   to the same call is E0511 ([exclusivity](#exclusivity)).
 - **Why a separate type.** A `&mutable []T` parameter can still push to its array and replace it (the old engine's
@@ -254,6 +300,37 @@ second_part :: function(&values span[int]) int {
 main :: function() int {
     numbers := [1, 2, 3]
     return total((numbers[1 ..< 3])) + second_part(numbers)
+}
+```
+
+```pyco
+total :: function(&values span[int]) int {
+    return values.length()
+}
+
+all_of :: function(&values span[int]) int {
+    return total((values))   # expect error E1103 at "(values)"
+}
+
+main :: function() int {
+    return all_of([1, 2])
+}
+```
+
+```pyco
+next :: function(&mutable values span[int]) int {
+    values[0] += 1
+    return values[0]
+}
+
+skipped :: function(&mutable values span[int]) int {
+    values[next(&mutable values)] = 7
+    return values[next(&mutable values)]   # expect error E0511 at "values" (2)
+}
+
+main :: function() int {
+    numbers := [0, 0, 0]
+    return skipped(&mutable numbers)
 }
 ```
 

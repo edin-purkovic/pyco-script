@@ -798,10 +798,11 @@ namespace pyco_script
             source::range_t range = _range(context, node);
             diagnostics::report(checker->diagnostics, code_t::e0802, range);
             type_t value = result ? result_success(types, operand.type) : optional_value(types, operand.type);
-            if (kind_of(types, value) == type_kind_t::results || is_result(types, value))
+            if (kind_of(types, value) == type_kind_t::results || is_result(types, value) || !_type_name_fits(checker, value))
             {
-                // A success of several values, which `??` does not take (E0811), or a value that is a result itself,
-                // whose default no expression writes: before braces `or` is an operator (grammar.md).
+                // A success of several values, which `??` does not take (E0811), a value that is a result itself, whose
+                // default no expression writes: before braces `or` is an operator (grammar.md), or a type no diagnostic
+                // writes whole (AQ562).
                 return ERROR_OPERAND;
             }
             core::string_builder_t *fallback = _scratch(checker);
@@ -996,7 +997,15 @@ namespace pyco_script
             case symbol_kind_t::binding:
                 if (row.flags & SYMBOL_CONSTANT_BINDING)
                 {
-                    // A constant expression's arm's binding (R23): a typed constant, its value where its arm is taken.
+                    // A constant expression's arm's binding (R23): a typed constant, its value where its arm is taken,
+                    // but for a length or a constant written inside the arm, which needs its own before that one is
+                    // evaluated, whichever arm is taken and whether or not its value is known by then (AQ602).
+                    if (!(row.flags & SYMBOL_ERRONEOUS) && _outside_constant(checker, symbol))
+                    {
+                        diagnostics::report(checker->diagnostics, code_t::e0209, range);
+                        diagnostics::note(checker->diagnostics, core::text("a binding of a `match` is known when its constant is evaluated: a length or a constant in the arm needs it before"));
+                        return ERROR_OPERAND;
+                    }
                     return !(row.flags & SYMBOL_ERRONEOUS) ? _operand_t{.type = row.type, .value = row.value} : ERROR_OPERAND;
                 }
                 [[fallthrough]];
@@ -3723,7 +3732,7 @@ namespace pyco_script
             if (count == 0)
             {
                 diagnostics::report(checker->diagnostics, code_t::e0912, range);
-                if (!same(element, TYPE_NONE))
+                if (!same(element, TYPE_NONE) && _type_name_fits(checker, expected))
                 {
                     core::string_builder_t *written = _scratch(checker);
                     if (!append_type_name(written, types, expected) || !core::append(written, core::text("{}")))
@@ -4413,9 +4422,28 @@ namespace pyco_script
 
         using _form_t = _operand_t (*)(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected);
 
+        // A span in parentheses, whole as in part (11, AQ632): what they hold is a value, and a span is none outside a
+        // parameter, so it is the escaping error at them (E1103), whose fix drops them.
+        PYCO_SCRIPT_NOINLINE static _operand_t _span_in_parentheses(_checker_t *checker, const _context_t &context, uint32_t node)
+        {
+            source::range_t range = _range(context, node);
+            source::range_t inner = _range(context, syntax::child(context.tree, node, 0));
+            diagnostics::report(checker->diagnostics, code_t::e1103, range);
+            diagnostics::label(checker->diagnostics, range, core::text("in parentheses it would be a value"));
+            diagnostics::fix(checker->diagnostics, diagnostics::applicability_t::machine, core::text("remove the parentheses"));
+            diagnostics::edit(checker->diagnostics, {.start = range.start, .end = inner.start}, core::text(""));
+            diagnostics::edit(checker->diagnostics, {.start = inner.end, .end = range.end}, core::text(""));
+            return ERROR_OPERAND;
+        }
+
         PYCO_SCRIPT_NOINLINE static _operand_t _parenthesized_form(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
         {
-            return _expression(checker, context, syntax::child(context.tree, node, 0), expected);
+            _operand_t value = _expression(checker, context, syntax::child(context.tree, node, 0), expected);
+            if (is_span(&checker->model->types, value.type))
+            {
+                return _span_in_parentheses(checker, context, node);
+            }
+            return value;
         }
 
         PYCO_SCRIPT_NOINLINE static _operand_t _comparison_form(_checker_t *checker, const _context_t &context, uint32_t node, type_t)
@@ -4451,7 +4479,9 @@ namespace pyco_script
 
         PYCO_SCRIPT_NOINLINE static _operand_t _inline_function_form(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
         {
-            return _inline_function(checker, context, node, is_signature(&checker->model->types, expected));
+            // An argument of a call in error already has no place to be judged against (AQ570): its body's errors
+            // alone.
+            return _inline_function(checker, context, node, is_signature(&checker->model->types, expected) || same(expected, TYPE_ERROR));
         }
 
         // A built-in's name takes its form from a function type expected there (R18).
@@ -4509,6 +4539,11 @@ namespace pyco_script
         // nothing else in its frame (K3, AQ427).
         _operand_t _expression(_checker_t *checker, const _context_t &context, uint32_t node, type_t expected)
         {
+            if (_ended(checker))
+            {
+                _record(context, node, TYPE_ERROR, value_t{0});
+                return ERROR_OPERAND;
+            }
             if (checker->binding._value != 0 && context.side == checker->instance_table)
             {
                 // In an instance's check, what its generic's own check folded is the generic's (006/04 R22), computed

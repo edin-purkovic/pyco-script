@@ -28,9 +28,23 @@
 #     to (an argument, or a string builder made on it), an allocation from the heap (`heap_allocator()`, a null
 #     allocator), which the counting allocator would not see;
 # Usage: python3 -I tools/verification/compile_time_lines.py [--source <library's src>] <vm.cpp> [<header>...]
+#        python3 -I tools/verification/compile_time_lines.py --coverage <export.json> --reasons <file> <vm.cpp>
 #        python3 -I tools/verification/compile_time_lines.py --self-test [<tree>]
 # The library's sources, where the files handed the run's allocator are found, default to vm.cpp's grandparent.
+#
+# `--coverage` (006/05 R2) holds the charge sites, every use of a form that runs, to the generated programs:
+# <export.json> is `llvm-cov export` of the generator run's own profile. A site's count is the sum over the function
+# records of the compile-time object (their mangled names hold its namespace; the run object's, whose lines are the
+# same, never count): of the expansion region at the form's own line and column, where its macro begins a statement, or
+# of the innermost code region around it, where it stands among a call's arguments. A routine made for several types has
+# a record for each, and they sum. A site at none fails unless <file> names it with its reason, a line
+# `<routine> <form> <reason>`, the form without its prefix and with `#<k>` after it when the routine uses it more than
+# once (the k-th use, so no line number is kept); a site so named that ran fails as stale, and a name of no site fails.
+# DECLARING's forms declare a parameter or a member: nothing of theirs runs, and they are no sites.
+import contextlib
 import functools
+import io
+import json
 import os
 import re
 import sys
@@ -63,6 +77,14 @@ FORMS = {
     'PYCO_SCRIPT_VM_OWED_UNITS': {'unstepped'},
     'PYCO_SCRIPT_VM_OWE': {'unstepped'},
 }
+# The forms that declare and do not run (`--coverage`), and those that stand among a call's arguments.
+DECLARING = ('PYCO_SCRIPT_VM_STEPS_PARAMETERS', 'PYCO_SCRIPT_VM_UNITS_PARAMETER', 'PYCO_SCRIPT_VM_ORDER_MEMBERS')
+AMONG_ARGUMENTS = ('PYCO_SCRIPT_VM_STEPS_ARGUMENTS', 'PYCO_SCRIPT_VM_STEPS_PASSED', 'PYCO_SCRIPT_VM_UNITS_ARGUMENT', 'PYCO_SCRIPT_VM_ORDER_FIELDS')
+# The compile-time object's namespace in a mangled name.
+COMPILE_TIME_RECORD = 'N11pyco_script2vm12compile_time'
+# llvm-cov's region: its start's line and column, its end's, its count, its file's index in the record's files, the
+# file it expands to, and its kind, 0 code and 1 an expansion.
+CODE_REGION, EXPANSION_REGION = 0, 1
 # The macros whose lines stand elsewhere than where they are defined: each with the place it expands in. A row's
 # handler is made in `_execute` by `PYCO_SCRIPT_OPCODE`'s definition there, the dispatch; the vector rows' cases, by
 # `PYCO_SCRIPT_VM_VECTOR_CASE_extended`, in `_vector_rows`, a routine given the steps and the budget.
@@ -165,6 +187,7 @@ class _Reader:
         self.lines = open(path).read().split('\n')
         self.failures = []
         self.listed = []
+        self.sites = []  # each use of a form: (line, column, routine, form)
         self.writes = []
 
     def fail(self, number, why):
@@ -271,9 +294,11 @@ class _Reader:
             # forms
             if defining and defining in FORMS:
                 continue
-            for form in FORM_USE.findall(code):
+            for use in FORM_USE.finditer(code):
+                form = use.group(1)
                 if form not in FORMS:
                     continue
+                self.sites.append((number, use.start() + 1, routine, form))
                 kind = 'signature' if in_signature else place
                 if kind not in FORMS[form]:
                     self.fail(number, f'{form} in {routine}, a place of kind {kind}, where it may not stand ({", ".join(sorted(FORMS[form]))})')
@@ -535,6 +560,158 @@ def check(paths, source=None):
     return 1 if failures else 0
 
 
+class _Site:
+    def __init__(self, line, column, routine, form):
+        self.line, self.column, self.routine, self.form = line, column, routine, form
+        self.short = form[len('PYCO_SCRIPT_VM_'):]
+        self.name = ''   # `<routine> <form>`, with `#<k>` where the routine uses the form more than once
+        self.count = 0
+        self.held = False  # in any record of the compile-time object
+
+
+def _sites(vm):
+    # The charge sites of vm.cpp, in its order, each named.
+    sites = [_Site(*use) for use in _Reader(vm, False).run().sites if use[3] not in DECLARING]
+    uses = {}
+    for site in sites:
+        uses.setdefault((site.routine, site.short), []).append(site)
+    for (routine, short), of_one in uses.items():
+        for index, site in enumerate(of_one, 1):
+            site.name = f'{routine} {short}' + (f'#{index}' if len(of_one) > 1 else '')
+    return sites
+
+
+def _count_sites(sites, export, vm):
+    # Each site's count, summed over the compile-time object's records. How many such records the export holds.
+    ending = '/'.join(os.path.abspath(vm).split(os.sep)[-4:])  # pyco-script/src/vm/vm.cpp
+    records = 0
+    for function in export['data'][0]['functions']:
+        if COMPILE_TIME_RECORD not in function['name']:
+            continue
+        records += 1
+        files = {index for index, name in enumerate(function['filenames']) if name == ending or name.endswith('/' + ending)}
+        expansions = {}
+        code = {}
+        for region in function['regions']:
+            line, column, end_line, end_column, count, file, _, kind = region[:8]
+            if file not in files:
+                continue
+            if kind == EXPANSION_REGION:
+                expansions.setdefault((line, column), []).append(count)
+            elif kind == CODE_REGION:
+                code.setdefault(file, []).append(((line, column), (end_line, end_column), count))
+        for site in sites:
+            at = (site.line, site.column)
+            if site.form in AMONG_ARGUMENTS:
+                # The innermost region of each file: one macro's body is a file for each place it is expanded.
+                found = []
+                for regions in code.values():
+                    around = [r for r in regions if r[0] <= at < r[1]]
+                    if around:
+                        found.append(max(around, key=lambda r: r[0])[2])
+            else:
+                found = expansions.get(at, [])
+            site.held = site.held or bool(found)
+            site.count += sum(found)
+    return records
+
+
+def _read_reasons(path, sites, failures):
+    # The reasons by the site's name; a line that names no site, or one of several without saying which, fails.
+    known = {site.name for site in sites}
+    reasons = {}
+    for number, raw in enumerate(open(path).read().split('\n'), 1):
+        if raw.strip() == '' or raw.startswith('#'):
+            continue
+        parts = raw.split(None, 2)
+        name = ' '.join(parts[:2])
+        if len(parts) < 3:
+            failures.append(f'{path}:{number}: `{raw}` gives no reason')
+        elif name in reasons:
+            failures.append(f'{path}:{number}: `{name}` is named above')
+        elif name not in known:
+            many = sum(1 for k in known if k.startswith(name + '#'))
+            failures.append(f'{path}:{number}: `{name}` names no charge site' + (f': its routine uses it {many} times, #1 to #{many}' if many else ''))
+        else:
+            reasons[name] = parts[2]
+    return reasons
+
+
+def coverage(export_path, reasons_path, vm):
+    failures = []
+    sites = _sites(vm)
+    records = _count_sites(sites, json.load(open(export_path)), vm)
+    if records == 0:
+        failures.append(f'{export_path} holds no function of the compile-time object')
+    reasons = _read_reasons(reasons_path, sites, failures)
+    for site in sites:
+        reason = reasons.get(site.name)
+        if site.count == 0 and reason is None:
+            failures.append(f'{vm}:{site.line}: the charge site `{site.name}` ran for no generated program, and no reason names it' + ('' if site.held else ' (the export holds no region of it)'))
+        if site.count > 0 and reason is not None:
+            failures.append(f'{vm}:{site.line}: the charge site `{site.name}` ran {site.count} times, and a reason names it: stale')
+        print(f'{site.line:6} {site.name}: {site.count}' + (f' (named: {reason})' if reason is not None else ''))
+    for failure in failures:
+        print(f'REFUSED {failure}')
+    none = sum(1 for site in sites if site.count == 0)
+    print(f'compile_time_lines coverage: {len(sites)} charge sites over {records} records of the compile-time object, {none} at none, {len(reasons)} named with a reason: ' + (f'refused, {len(failures)} finding(s)' if failures else 'held'))
+    return 1 if failures else 0
+
+
+def _coverage_self_test(tree, scratch, failed):
+    # The coverage mode on exports written from the tree's own parse, each case breaking one rule or none.
+    vm = os.path.join(tree, 'pyco-script', 'src', 'vm', 'vm.cpp')
+    source = '/elsewhere/pyco-script/src/vm/vm.cpp'
+    sites = _sites(vm)
+    record = '_ZN11pyco_script2vm12compile_timeL9_plantedEv'
+    of_run = '_ZN11pyco_script2vmL9_plantedEv'
+    once = [s for s in sites if '#' not in s.name and s.form not in AMONG_ARGUMENTS]
+    among = [s for s in sites if s.form in AMONG_ARGUMENTS]
+    many = [s for s in sites if s.name.endswith('#2')]
+    if not once or not among or not many:
+        failed.append('coverage: the tree holds no site of one of the kinds the self-test plants')
+        return
+    one, argument = once[0], among[0]
+
+    def function(name, counted, only=None, file=source):
+        regions = []
+        for site in only or sites:
+            count = counted(site)
+            kind = CODE_REGION if site.form in AMONG_ARGUMENTS else EXPANSION_REGION
+            # A site among arguments is given its region whole, around it, with a larger one that ran around both.
+            first = 1 if kind == CODE_REGION else site.column
+            regions.append([site.line, first, site.line, 400, count, 0, 0, kind])
+        return {'name': name, 'filenames': [file], 'regions': [[1, 1, 99999, 1, 1, 0, 0, CODE_REGION]] + regions}
+
+    ran = lambda site: 1
+    but_one = lambda site: 0 if site is one else 1
+    cases = [
+        ('every site at 1', [function(record, ran)], '', None),
+        ('a site at none', [function(record, but_one)], '', f'`{one.name}` ran for no generated program'),
+        ('a site among arguments at none', [function(record, lambda site: 0 if site is argument else 1)], '', f'`{argument.name}` ran for no generated program'),
+        ('a site at none, named', [function(record, but_one)], f'{one.name} a reason\n', None),
+        ('a reason of a site that ran', [function(record, ran)], f'{one.name} a reason\n', 'a reason names it: stale'),
+        ('a reason of no site', [function(record, ran)], '_no_routine CHARGE a reason\n', 'names no charge site'),
+        ('a reason of several sites', [function(record, ran)], many[0].name[:-2] + ' a reason\n', 'its routine uses it'),
+        ('a name with no reason', [function(record, but_one)], f'{one.name}\n', 'gives no reason'),
+        ('a site the run object alone ran', [function(record, but_one), function(of_run, ran)], '', f'`{one.name}` ran for no generated program'),
+        ('a routine made twice, one of them run', [function(record, but_one), function(record, ran, [one])], '', None),
+        ('a site\'s line run in another file', [function(record, but_one), function(record, ran, [one], '/elsewhere/other.cpp')], '', f'`{one.name}` ran for no generated program'),
+        ('no record of the compile-time object', [function(of_run, ran)], '', 'holds no function of the compile-time object'),
+    ]
+    export_path = os.path.join(scratch, 'export.json')
+    reasons_path = os.path.join(scratch, 'reasons.txt')
+    for label, functions, reasons, expect in cases:
+        json.dump({'data': [{'functions': functions}]}, open(export_path, 'w'))
+        open(reasons_path, 'w').write('# planted\n' + reasons)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            result = coverage(export_path, reasons_path, vm)
+        refused = [line for line in out.getvalue().split('\n') if line.startswith('REFUSED ')]
+        if (result == 0) != (expect is None) or (expect is not None and not any(expect in line for line in refused)):
+            failed.append(f'coverage: {label}: ' + (f'refused: {refused[:3]}' if expect is None else f'not refused for "{expect}": {refused[:3]}'))
+
+
 def self_test(tree=None):
     here = os.path.dirname(os.path.abspath(__file__))
     tree = tree or os.path.normpath(os.path.join(here, '..', '..'))
@@ -655,6 +832,7 @@ def self_test(tree=None):
             found, _ = handed_files(copied_vm, copy)
             if not any('a heap allocation' in f and 'text_writer.cpp' in f for f in found):
                 failed.append(f'a heap allocation in the text writer: not refused: {found[:3]}')
+        _coverage_self_test(tree, scratch, failed)
     for failure in failed:
         print(f'compile_time_lines self-test: FAILED: {failure}')
     print('compile_time_lines self-test: ' + ('passed' if not failed else 'FAILED'))
@@ -665,10 +843,12 @@ if __name__ == '__main__':
     if len(sys.argv) in (2, 3) and sys.argv[1] in ('--self-test', 'self-test'):
         sys.exit(self_test(sys.argv[2] if len(sys.argv) == 3 else None))
     arguments = sys.argv[1:]
+    if len(arguments) == 5 and arguments[0] == '--coverage' and arguments[2] == '--reasons':
+        sys.exit(coverage(arguments[1], arguments[3], arguments[4]))
     given_source = None
     if len(arguments) >= 2 and arguments[0] == '--source':
         given_source, arguments = arguments[1], arguments[2:]
     if not arguments:
-        print('usage: compile_time_lines.py [--source <src>] <vm.cpp> [<header>...] | --self-test [<tree>]')
+        print('usage: compile_time_lines.py [--source <src>] <vm.cpp> [<header>...] | --coverage <export.json> --reasons <file> <vm.cpp> | --self-test [<tree>]')
         sys.exit(2)
     sys.exit(check(arguments, given_source))

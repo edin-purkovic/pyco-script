@@ -167,6 +167,28 @@ namespace pyco_script
             uint32_t count;
         };
 
+        // A target a function's references are of, past its slots, as the verifier interns it (`_intern_target`, plans/
+        // 005-data 01 R22a, 006/05 AQ622): what its root is reached by (`base`), its offset there and its record,
+        // marked within an optional a writable reference reached; `next`, another record at the same base and offset.
+        struct _target_t
+        {
+            uint32_t base;
+            uint32_t offset;
+            uint32_t record;
+            uint32_t next;
+        };
+
+        // A place a reference is taken of: its target (a slot's index, or past them one of the function's `targets`),
+        // that target's base, offset and record as `_target_t` holds them, and whether it is reached for writing.
+        struct _place_t
+        {
+            uint32_t target;
+            uint32_t base;
+            uint32_t offset;
+            uint32_t record;
+            bool writable;
+        };
+
         struct _moves_t;
 
         // R7's tests in existing rows (expansion.cpp, plans/005-data 04 R16): whether a function holds one, and a copy
@@ -321,7 +343,11 @@ namespace pyco_script
             core::array_t<uint32_t> entry_values;   // the value each parameter register holds at the entry
             uint32_t counted_first; // the frame slots that hold strings, side by side from here (plans/005-data 05 R19)
             uint32_t counted_count;
-            bool slots_past; // more slots than SLOTS_MAXIMUM (E9917)
+            core::array_t<_target_t> targets;       // the targets of the references the function takes (AQ622)
+            core::array_t<_place_t> element_places; // an element slot's place, by its IR slot, once its binding is met
+            uint32_t slots_maximum; // SLOTS_MAXIMUM, or a case's lower limit (`options_t`)
+            uint32_t *places;       // null, or where the generated form's count goes, for a case (`options_t`)
+            bool slots_past; // more slots and references' targets than `slots_maximum` (E9917)
             bool memory_past; // a frame's memory past MEMORY_BYTES_MAXIMUM (E9916)
 
             // The program's structs as bytecode records, made once, on demand, in containment order (R6), and its
@@ -395,8 +421,9 @@ namespace pyco_script
         uint64_t _path_offset(const _function_state_t *state, const ir::access_t &access);
         // One `address_field` of a reference's field path from `level` on, its fields' offsets' sum (R22a): the
         // verifier's descent stops at the last level whose field begins past zero, the shallowest record there,
-        // `reach`; its struct, `reached`. Each step after it is a level at offset 0.
-        void _field_step(const _function_state_t *state, const ir::access_t &access, ir::type_t from, uint32_t level, uint64_t *offset, uint32_t *reach, ir::type_t *reached);
+        // `reach`; its struct, `reached`. Each step after it is a level at offset 0. Whether the step goes into an
+        // optional's value.
+        bool _field_step(const _function_state_t *state, const ir::access_t &access, ir::type_t from, uint32_t level, uint64_t *offset, uint32_t *reach, ir::type_t *reached);
         // The bytecode text form of an IR text type (005/05 R25), added with every form it names first; false when the
         // builder refused, or `records_past` when the encoding names no more.
         [[nodiscard]] bool _text_form_of(_function_state_t *state, uint32_t text, uint32_t *form);

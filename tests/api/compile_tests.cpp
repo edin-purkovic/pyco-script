@@ -121,6 +121,85 @@ void an_unsupported_construct_is_named(test::context_t *context)
     destroy(compiler);
 }
 
+// A construct this version doesn't support in what a constant's call reaches (AQ648), `made` the function called.
+struct _reached_t
+{
+    const char *name;
+    const char *feature;
+    const char *text;
+};
+static const _reached_t _REACHED[] = {
+    {"a function", "annotations", "@test_note(text = \"x\")\nstep :: function(n int) int {\n    return n + 1\n}\n\nmade :: function() int {\n    return step(1)\n}\n"},
+    {"the function called", "annotations", "step :: function[T: numeric](n T) T {\n    return n\n}\n\n@test_note(text = \"x\")\nmade :: function() int {\n    return step(2)\n}\n"},
+    {"a function above two", "annotations", "@test_level(3)\n@test_note @test_note(text = \"y\")\nstep :: function(n int) int {\n    return n + 1\n}\n\nmade :: function() int {\n    return step(1)\n}\n"},
+    {"a generic function", "annotations", "@test_note\nstep :: function[T: numeric](n T) T {\n    return n\n}\n\nmade :: function() int {\n    return step(2)\n}\n"},
+    {"a parameter", "annotations", "step :: function(@test_range(0, 9) n int) int {\n    return n + 1\n}\n\nmade :: function() int {\n    return step(1)\n}\n"},
+    {"a method", "annotations", "kept :: struct { n int }\n\n@test_note(text = \"x\")\nkept.more :: function(step int) int {\n    return this.n + step\n}\n\nmade :: function() int {\n    return kept { .n = 1 }.more(1)\n}\n"},
+    {"a method's parameter", "annotations", "kept :: struct { n int }\n\nkept.more :: function(@test_note step int) int {\n    return this.n + step\n}\n\nmade :: function() int {\n    return kept { .n = 1 }.more(1)\n}\n"},
+    {"a struct", "annotations", "@test_note(text = \"x\")\nkept :: struct { n int = 2 }\n\nmade :: function() int {\n    return kept{}.n\n}\n"},
+    {"a field", "annotations", "kept :: struct {\n    @test_range(0, 9) n int = 2,\n    m int,\n}\n\nmade :: function() int {\n    return kept{}.n\n}\n"},
+    {"a field beside it", "annotations", "kept :: struct {\n    n int = 2,\n    @test_note m int,\n}\n\nmade :: function() int {\n    return kept{}.n\n}\n"},
+    {"an enum", "annotations", "@test_note\nlevel :: enum { low, high = 2 }\n\nmade :: function() int {\n    return int(level.high)\n}\n"},
+    {"a case", "annotations", "level :: enum {\n    low,\n    @test_note high = 2,\n}\n\nmade :: function() int {\n    return int(level.high)\n}\n"},
+    {"a constant", "annotations", "@test_note\nBASE :: 2\n\nmade :: function() int {\n    return BASE\n}\n"},
+    {"an interface", "annotations", "@test_note\nsized :: interface { size :: function() int }\n\nbox :: struct { n int }\n\nbox.size :: function() int {\n    return this.n\n}\n\nsize_of :: function(held sized) int {\n    return held.size()\n}\n\n"
+                                     "made :: function() int {\n    return size_of(box { .n = 2 })\n}\n"},
+    {"a member", "annotations", "sized :: interface { @test_note size :: function() int }\n\nbox :: struct { n int }\n\nbox.size :: function() int {\n    return this.n\n}\n\nsize_of :: function(held sized) int {\n    return held.size()\n}\n\n"
+                                "made :: function() int {\n    return size_of(box { .n = 2 })\n}\n"},
+    {"a type definition", "annotations", "@test_note\nmetres :: distinct int\n\nmade :: function() int {\n    return int(metres(2))\n}\n"},
+    {"a task started", "coroutines", "later :: async function(n int) int {\n    return n\n}\n\nmade :: function() int {\n    task := async later(1)\n    return 2\n}\n"},
+    {"a task awaited", "coroutines", "later :: async function(n int) int {\n    return n\n}\n\nmade :: function() int {\n    return await later(2)\n}\n"},
+    {"a task held", "coroutines", "kept :: struct { n int = 2, task ?async[int] }\n\nmade :: function() int {\n    return kept{}.n\n}\n"},
+    {"an event", "events", "made :: function() int {\n    emit happened(1)\n    return 2\n}\n"},
+    {"nothing of it", "annotations", "made :: function() int {\n    return 2\n}\n\n@test_note\nunused :: function() int {\n    return 1\n}\n"},
+};
+
+void no_constant_is_run_beside_an_unsupported_construct(test::context_t *context)
+{
+    // A program that holds a construct this version doesn't support ends `unsupported` by its name, whatever a
+    // constant's call would have run: nothing is built below the checker for it, at compile time either, so no fault
+    // of ours is met (AQ648: the builder read an annotated function's children at another's places). Each construct a
+    // call reaches, where each place that requires a constant calls, before its definition and after it. (A host
+    // module's needs a host to declare it: the spec suite's examples of 18 and 20.)
+    static const char *const PLACES[] = {"HELD :: made()\n\nmain :: function() int {\n    return HELD\n}\n",
+                                         "row :: struct { cells [made()]int }\n\nmain :: function() int {\n    return row{}.cells.length()\n}\n",
+                                         "main :: function() int {\n    return [made()]int{}.length()\n}\n",
+                                         "tuned :: struct { grade int = made() }\n\nmain :: function() int {\n    return tuned{}.grade\n}\n",
+                                         "rank :: enum { first = made(), second }\n\nmain :: function() int {\n    return int(rank.second)\n}\n",
+                                         "main :: function() int {\n    HELD :: made()\n    return HELD\n}\n"};
+    compiler_t *compiler = create_compiler({.allocator = context->allocator});
+    PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
+    uint32_t programs = 0;
+    for (const _reached_t &reached : _REACHED)
+    {
+        for (uint32_t which = 0; which < 2 * PYCO_SCRIPT_COUNT_OF(PLACES); which++)
+        {
+            const char *place = PLACES[which / 2];
+            char text[2048] = {};
+            snprintf(text, sizeof(text), "%s\n%s", which % 2 == 0 ? reached.text : place, which % 2 == 0 ? place : reached.text);
+            program_t *program = nullptr;
+            const api_file_t file = {"main.pyco", text};
+            const api_files_t files = {&file, 1};
+            compiled_t compiled = compile(compiler, {.root = text_of("main.pyco"), .files = source_files(&files), .required_entry = text_of("main"), .unoptimized = false, .without_debug_info = false, .warnings_as_errors = false}, &program);
+            text_t feature = unsupported_feature(compiler);
+            text_t said = fault(compiler);
+            bool held = compiled == compiled_t::unsupported && program == nullptr && same_text(feature, reached.feature) && said.length == 0;
+            if (!held)
+            {
+                text_t shown = diagnostics_text(compiler);
+                printf("a constant reaching %s: ended %u, `%.*s`, fault `%.*s`\n%s%.*s\n", reached.name, static_cast<uint32_t>(compiled), static_cast<int>(feature.length), feature.data, static_cast<int>(said.length), said.data, text,
+                       static_cast<int>(shown.length), shown.data);
+            }
+            PYCO_SCRIPT_CHECK(context, held);
+            destroy(program);
+            programs++;
+        }
+    }
+    printf("pyco-script-api-tests: %u programs whose constants reach a construct beyond this version, each unsupported\n", programs);
+    PYCO_SCRIPT_CHECK_EQUAL(context, programs, 2 * PYCO_SCRIPT_COUNT_OF(PLACES) * PYCO_SCRIPT_COUNT_OF(_REACHED));
+    destroy(compiler);
+}
+
 void a_function_with_a_struct_is_found_by_no_host(test::context_t *context)
 {
     // R10 (005/01): a root function whose signature holds a struct, a parameter or a result, compiles but is no
@@ -550,6 +629,28 @@ void nested_optionals_compile_to_their_limit(test::context_t *context)
                 printf("%s of %u: compiled %u, E9918 at line %u %s\n", form.name, count, static_cast<uint32_t>(compiled), form.line, limited ? "reported" : "not reported");
             }
             PYCO_SCRIPT_CHECK(context, right);
+            destroy(program);
+        }
+    }
+    // A definition past a limit is in error, so its uses are quiet: a call that gives a parameter of it a `none` says
+    // nothing more, where the definition's own error is said. One element fewer, 2^31 - 4 bytes, and the call's error
+    // is said alone (AQ115).
+    static const char *const DEFINITIONS[] = {"t :: ", "t :: distinct "};
+    for (const char *definition : DEFINITIONS)
+    {
+        for (uint32_t count = 536870911; count <= 536870912; count++)
+        {
+            char used[256];
+            snprintf(used, sizeof(used), "%s[%u]int\n\ntake :: function(p t) int {\n    return 0\n}\n\nmain :: function() int {\n    return take(none)\n}\n", definition, count);
+            compiled_t compiled = compiled_t::none;
+            program_t *program = compile_printed(compiler, used, {}, &compiled);
+            const char *expected = count == 536870911 ? "E0801" : "E9915";
+            bool alone = compiled == compiled_t::failed && program == nullptr && diagnostic_count(compiler) == 1 && same_text(diagnostic(compiler, 0).code, expected);
+            if (!alone)
+            {
+                printf("%s[%u]int misused: compiled %u, %u reported, not %s alone\n", definition, count, static_cast<uint32_t>(compiled), diagnostic_count(compiler), expected);
+            }
+            PYCO_SCRIPT_CHECK(context, alone);
             destroy(program);
         }
     }

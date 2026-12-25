@@ -745,8 +745,9 @@ void references_name_elements(test::context_t *context)
 {
     // AQ589: a fixed array's row has one field for all its elements, and a reference to any but the first was found in
     // no field, so a constant list of structs past the inline bytes was refused. As built, held: an element's node
-    // between two zero ones. Violated: the node a leaf past its element's first; and that leaf with the type of the
-    // element's own array, which starts at the next one.
+    // between two zero ones. Violated: the node a leaf past its element's first, no reference after it, so only the
+    // element it does not start is wrong; and that leaf with the type of the element's own array, which starts at the
+    // next one.
     const char *const TEXT = "set :: struct { depth int, tiles [300]int }\n\nsets :: struct { all [3]set }\n\nSETS :: sets { .all = [set{}, set { .depth = 4 }, set{}] }\n\nmain :: function() int {\n    at := 1\n    return SETS.all[at].depth\n}\n";
     for (uint32_t trial = 0; trial < 3; trial++)
     {
@@ -754,16 +755,19 @@ void references_name_elements(test::context_t *context)
         build_text(context->allocator, TEXT, &built);
         PYCO_SCRIPT_REQUIRE(context, built.built);
         ir::program_t *ir = &built.ir;
+        ir::structure_constant_t *holder = nullptr;
         ir::constant_reference_t *held = nullptr;
         for (uint32_t constant = 0; constant < ir->constants.count; constant++)
         {
-            const ir::structure_constant_t &node = ir->constants.data[constant];
+            ir::structure_constant_t &node = ir->constants.data[constant];
+            holder = node.reference_count == 3 ? &node : holder;
             held = node.reference_count == 3 ? &ir->constant_references.data[node.first_reference + 1] : held;
         }
         PYCO_SCRIPT_REQUIRE(context, held != nullptr && held->constant != ir::CONSTANT_ZERO && held->leaf == ir::leaf_count(ir, held->type));
         if (trial == 1)
         {
             held->leaf++;
+            holder->reference_count = 2;
         }
         else if (trial == 2)
         {
@@ -772,7 +776,9 @@ void references_name_elements(test::context_t *context)
         }
         core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
         ir::verified_t verified = ir::verify_program(ir, &message);
-        bool right = trial == 0 ? verified == ir::verified_t::held : verified == ir::verified_t::violated;
+        uint32_t at = 0;
+        bool named = core::find(core::view(&message), core::text("its references are not its fields held apart"), &at);
+        bool right = trial == 0 ? verified == ir::verified_t::held : verified == ir::verified_t::violated && named;
         if (!right)
         {
             printf("references of elements, trial %u: verified %u, %.*s\n", trial, static_cast<uint32_t>(verified), static_cast<int>(message.bytes.count), message.bytes.data);
@@ -845,9 +851,10 @@ static bool _one_slot(ir::function_t *function)
 
 void the_verifier_holds_an_elements_pin(test::context_t *context)
 {
-    // R43's pin in the IR: from an element's binding to its slot's last access, its array is never written, moved,
-    // bound for writing or passed `&mutable`, and under a writable binding never copied or passed `&`; a read, a read
-    // binding and a pass by `&` beside a read binding are allowed (`f(values[0], values)` to two `&` parameters). Each
+    // R43's pin in the IR: from an element's binding to its slot's last access, its array is never written, moved or
+    // passed `&mutable`, and under a writable binding never copied or passed `&`, under a read one never bound for
+    // writing; a read, a read binding and a pass by `&` beside a read binding are allowed (`f(values[0], values)` to
+    // two `&` parameters), and so is a further writable binding under a writable one (AQ623). Each
     // program verifies as built; each change of one access, or of one binding, then verifies or fails as the row says,
     // naming the rule. The changes reach a write in a block the element is live through, one after its last access, a
     // call's arguments, a binding under another, a nested element's outer array (its pin's chain), the bindings' own
@@ -874,7 +881,8 @@ void the_verifier_holds_an_elements_pin(test::context_t *context)
         change_t change;
         const char *rule; // nullptr: it verifies
     };
-    static const char WRITES[] = "it writes, moves, binds for writing or passes by `&mutable` a place an element's reference pins";
+    static const char WRITES[] = "it writes, moves or passes by `&mutable` a place an element's reference pins";
+    static const char BINDS[] = "it binds for writing a place an element's reference bound for reading pins";
     static const char COPIES[] = "it copies, or passes by `&`, a place a writable element's reference pins";
 #define PYCO_SCRIPT_CELL "cell :: struct {\n    x int\n}\n\n"
 #define PYCO_SCRIPT_CELLS "    cells := [cell{ .x = 1 }, cell{ .x = 2 }]\n    others := [cell{ .x = 3 }]\n    total := 0\n"
@@ -894,7 +902,7 @@ void the_verifier_holds_an_elements_pin(test::context_t *context)
         {"a pass by `&` under a read pin", PYCO_SCRIPT_CELL "look :: function(&items []cell) int {\n    return items.length()\n}\n\nmain :: function() int {\n" PYCO_SCRIPT_CELLS "    for &c in cells {\n        total += c.x + look(others)\n    }\n    return total\n}\n", change_t::call, nullptr},
         {"a pass by `&mutable` beside a read element argument", PYCO_SCRIPT_CELL "both :: function(&mutable items []cell, &first cell) int {\n    return first.x + items.length()\n}\n\nmain :: function() int {\n" PYCO_SCRIPT_CELLS "    return both(&mutable others, cells[0])\n}\n", change_t::call, WRITES},
         {"an element and its array, both by `&`", PYCO_SCRIPT_CELL "both :: function(&first cell, &items []cell) int {\n    return first.x + items.length()\n}\n\nmain :: function() int {\n" PYCO_SCRIPT_CELLS "    return both(cells[0], cells) + others.length()\n}\n", change_t::none, nullptr},
-        {"a writable binding under a read one", PYCO_SCRIPT_CELL "pair :: function(&first cell, &mutable second cell) int {\n    second.x += first.x\n    return second.x\n}\n\nmain :: function() int {\n" PYCO_SCRIPT_CELLS "    return pair(cells[0], &mutable others[0])\n}\n", change_t::bind, WRITES},
+        {"a writable binding under a read one", PYCO_SCRIPT_CELL "pair :: function(&first cell, &mutable second cell) int {\n    second.x += first.x\n    return second.x\n}\n\nmain :: function() int {\n" PYCO_SCRIPT_CELLS "    return pair(cells[0], &mutable others[0])\n}\n", change_t::bind, BINDS},
         {"two read bindings of one array", PYCO_SCRIPT_CELL "pair :: function(&first cell, &second cell) int {\n    return first.x + second.x\n}\n\nmain :: function() int {\n" PYCO_SCRIPT_CELLS "    return pair(cells[0], others[0])\n}\n", change_t::bind, nullptr},
         {"one element slot bound in two arrays", PYCO_SCRIPT_CELL "main :: function() int {\n" PYCO_SCRIPT_CELLS "    for &c in cells {\n        total += c.x\n    }\n    for &c in others {\n        total += c.x\n    }\n    return total\n}\n", change_t::one_slot, "an element slot is bound by more than one instruction"},
         {"one element slot bound twice to one place, for reading each time (AQ208)", PYCO_SCRIPT_CELL "main :: function() int {\n" PYCO_SCRIPT_CELLS "    for &c in cells {\n        total += c.x\n    }\n    for &c in cells {\n        total += c.x\n    }\n    return total + others.length()\n}\n", change_t::one_slot, "an element slot is bound by more than one instruction"},
@@ -986,6 +994,185 @@ void the_verifier_holds_an_elements_pin(test::context_t *context)
             core::destroy(&message.bytes);
             destroy(&built);
         }
+    }
+}
+
+// The two accesses a change moves: the first call's first and second, whichever kind of call it is.
+static ir::instruction_t *_first_call(ir::function_t *function)
+{
+    for (uint32_t index = 0; index < function->instructions.count; index++)
+    {
+        ir::instruction_t &row = function->instructions.data[index];
+        ir::form_t form = ir::operation_info(row.opcode).form;
+        if ((form == ir::form_t::call || form == ir::form_t::call_indirect || form == ir::form_t::member_call) && row.access_count >= 2)
+        {
+            return &row;
+        }
+    }
+    return nullptr;
+}
+
+// Every access of the second made span's slot made the first's: one slot two instructions make.
+static bool _one_made(ir::function_t *function)
+{
+    uint32_t slots[2] = {UINT32_MAX, UINT32_MAX};
+    uint32_t found = 0;
+    for (uint32_t index = 0; index < function->instructions.count; index++)
+    {
+        const ir::instruction_t &row = function->instructions.data[index];
+        if (row.opcode == ir::opcode_t::span_make && found < 2)
+        {
+            slots[found++] = function->accesses.data[row.first_access].slot;
+        }
+    }
+    for (uint32_t index = 0; index < function->accesses.count && found == 2; index++)
+    {
+        function->accesses.data[index].slot = function->accesses.data[index].slot == slots[1] ? slots[0] : function->accesses.data[index].slot;
+    }
+    return found == 2 && slots[0] != slots[1];
+}
+
+void the_verifier_holds_a_calls_references_apart(test::context_t *context)
+{
+    // AQ623: a reference a call writes through lies in the place of no other of its references, and holds none: two
+    // elements of one array one place, an element's fields apart by their paths, a made span its source's place. Each
+    // program verifies as built, both arguments into one struct or one array where it can be written; then its second
+    // reference is moved onto the first's place, or into it, and it fails unless both are read.
+    enum class move_t : uint32_t
+    {
+        bind, // the second element's binding, to the first's array
+        copy, // the second access made the first, slot and path
+        path, // its path alone: another binding of the array, the same field
+        slot, // its slot alone: a place inside the first's
+        span, // the first made span's source, to the first element's array
+        made, // the second made span's slot, the first's at every access
+        whole, // the second access's slot, a struct result's, the first's at every access
+        captured, // the second access, to the first field of the first's function value's captures
+    };
+    struct row_t
+    {
+        const char *name;
+        const char *functions;
+        const char *body; // main's, before its `return b.left.x`
+        move_t move;
+        bool held; // after the move too: neither is written
+        const char *rule = nullptr; // another than the overlap's
+    };
+    static const char HEAD[] = "cell :: struct { x int }\n\nbox :: struct { left cell, right cell }\n\ncase_of :: struct { inner box, other cell }\n\nsteps :: interface { mix :: mutable function(&mutable other steps) int }\n\n"
+                               "cell.mix :: mutable function(&mutable other steps) int {\n    this.x += 1\n    return this.x\n}\n\npair_of :: struct { first steps, second steps }\n\n";
+    static const char LOCALS[] = "main :: function() int {\n    b := box{}\n    c := case_of{}\n    d := case_of{}\n    cells := [cell{ .x = 1 }, cell{ .x = 2 }]\n    others := [cell{ .x = 3 }]\n    boxes := [box{}, box{}]\n";
+    static const char OVERLAP[] = "a call writes through a reference that overlaps another of its arguments";
+    static const char WRITTEN[] = "two :: function(&mutable one cell, &mutable other cell) int {\n    one.x += 1\n    other.x += 2\n    return one.x + other.x\n}\n\n";
+    static const char READ_FIRST[] = "two :: function(&one cell, &mutable other cell) int {\n    other.x += one.x\n    return other.x\n}\n\n";
+    static const char READ_BOTH[] = "two :: function(&one cell, &other cell) int {\n    return one.x + other.x\n}\n\n";
+    const row_t ROWS[] = {
+        {"two elements of two arrays, both written", WRITTEN, "    b.left.x = two(&mutable cells[0], &mutable others[0])\n", move_t::bind, false},
+        {"two fields of one struct, both written", WRITTEN, "    b.left.x = two(&mutable b.left, &mutable b.right)\n", move_t::copy, false},
+        {"two fields of one struct, one written", READ_FIRST, "    b.left.x = two(b.left, &mutable b.right)\n", move_t::copy, false},
+        {"two fields of one struct, both read", READ_BOTH, "    b.left.x = two(b.left, b.right)\n", move_t::copy, true},
+        {"two fields of one element, both written", WRITTEN, "    b.left.x = two(&mutable boxes[0].left, &mutable boxes[0].right)\n", move_t::path, false},
+        {"two fields of two elements of one array, one written", READ_FIRST, "    b.left.x = two(boxes[0].left, &mutable boxes[1].right)\n", move_t::path, false},
+        {"two fields of one element, both read", READ_BOTH, "    b.left.x = two(boxes[0].left, boxes[0].right)\n", move_t::path, true},
+        {"a cell inside another's box", "two :: function(&one box, &mutable other cell) int {\n    other.x += one.left.x\n    return other.x\n}\n\n", "    b.left.x = two(c.inner, &mutable d.inner.left)\n", move_t::slot, false},
+        {"a box around another's cell", "two :: function(&mutable one cell, &other box) int {\n    one.x += other.left.x\n    return one.x\n}\n\n", "    b.left.x = two(&mutable c.inner.left, d.inner)\n", move_t::slot, false},
+        {"a span of an array beside another's element", "two :: function(&mutable some span[cell], &mutable other cell) int {\n    some[0].x += 1\n    other.x += 2\n    return some[0].x + other.x\n}\n\n", "    b.left.x = two(&mutable cells[0 ..< 1], &mutable others[0])\n",
+         move_t::span, false},
+        {"a span's slot made by two instructions", "two :: function(&mutable some span[cell], &mutable other cell) int {\n    some[0].x += 1\n    other.x += 2\n    return some[0].x + other.x\n}\n\n",
+         "    b.left.x = two(&mutable cells[0 ..< 1], &mutable others[0])\n    b.left.x += two(&mutable cells[1 ..< 2], &mutable others[0])\n", move_t::made, false, "a span's or a function value's slot is made by more than one instruction"},
+        {"a member's receiver and its argument", "", "    p := pair_of { .first = cell { .x = 1 }, .second = cell { .x = 2 } }\n    b.left.x = p.first.mix(&mutable p.second)\n", move_t::copy, false},
+        {"a struct by value and one written", "two :: function(one cell, &mutable other cell) int {\n    other.x += one.x\n    return other.x\n}\n\n", "    b.left.x = two(b.left, &mutable b.right)\n", move_t::copy, false},
+        {"a function value and what it captured", "two :: function(work function(int) int, &mutable other cell) int {\n    other.x += work(1)\n    return other.x\n}\n\n",
+         "    held := cell { .x = 4 }\n    b.left.x = two(function(n int) int { return held.x + n }, &mutable b.right)\n", move_t::captured, false},
+        {"a struct result and an argument", "two :: function(&one cell) cell {\n    return cell { .x = one.x + 1 }\n}\n\n", "    given := cell { .x = 3 }\n    taken := two(given)\n    b.left.x = taken.x\n", move_t::whole, false},
+    };
+    for (const row_t &row : ROWS)
+    {
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        PYCO_SCRIPT_REQUIRE(context, core::append(&text, core::text(HEAD)) && core::append(&text, core::text(row.functions)) && core::append(&text, core::text(LOCALS)) && core::append(&text, core::text(row.body)) &&
+                                         core::append(&text, core::text("    return b.left.x\n}\n")) && core::append_byte(&text, '\0'));
+        for (uint32_t trial = 0; trial < 2; trial++)
+        {
+            built_program_t built = {};
+            build_text(context->allocator, text.bytes.data, &built);
+            if (!built.built || built.ir.functions.count == 0)
+            {
+                printf("%s: not built (compiled %d): %.*s\n", row.name, built.compiled ? 1 : 0, static_cast<int>(built.violation.bytes.count), built.violation.bytes.data);
+                PYCO_SCRIPT_CHECK(context, false);
+                destroy(&built);
+                break;
+            }
+            uint32_t entry = built.ir.functions.count - 1; // main: the one function that takes nothing, its methods built after it
+            while (entry > 0 && built.ir.functions.data[entry].signature.parameter_count != 0)
+            {
+                entry--;
+            }
+            ir::function_t *main = &built.ir.functions.data[entry];
+            bool changed = trial == 0;
+            ir::instruction_t *call = trial == 0 ? nullptr : _first_call(main);
+            if (call != nullptr)
+            {
+                const ir::access_t &one = main->accesses.data[call->first_access];
+                ir::access_t &other = main->accesses.data[call->first_access + 1];
+                switch (row.move)
+                {
+                case move_t::bind:
+                    changed = _retarget(main, ir::opcode_t::element_reference, 1);
+                    break;
+                case move_t::copy:
+                    changed = true;
+                    other = one;
+                    break;
+                case move_t::path:
+                    changed = other.index_count == one.index_count && other.index_count > 0;
+                    other.first_index = one.first_index;
+                    break;
+                case move_t::slot:
+                    changed = other.slot != one.slot;
+                    other.slot = one.slot;
+                    break;
+                case move_t::span:
+                    changed = _retarget(main, ir::opcode_t::span_make, 1);
+                    break;
+                case move_t::made:
+                    changed = _one_made(main);
+                    break;
+                case move_t::captured:
+                    for (uint32_t index = 0; index < main->instructions.count; index++)
+                    {
+                        const ir::instruction_t &made = main->instructions.data[index];
+                        if (made.opcode == ir::opcode_t::function_make && made.access_count == 2)
+                        {
+                            other = {.slot = main->accesses.data[made.first_access + 1].slot, .first_index = main->path.count, .index_count = 1};
+                            changed = core::push(&main->path, 0u);
+                        }
+                    }
+                    break;
+                case move_t::whole:
+                {
+                    uint32_t kept = one.slot;
+                    uint32_t replaced = other.slot;
+                    changed = kept != replaced;
+                    for (uint32_t index = 0; index < main->accesses.count; index++)
+                    {
+                        main->accesses.data[index].slot = main->accesses.data[index].slot == replaced ? kept : main->accesses.data[index].slot;
+                    }
+                    break;
+                }
+                }
+            }
+            core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+            ir::verified_t verified = ir::verify(&built.ir, entry, &message);
+            uint32_t at = 0;
+            bool held = changed && (trial == 0 || row.held ? verified == ir::verified_t::held : verified == ir::verified_t::violated && core::find(core::view(&message), core::text(row.rule != nullptr ? row.rule : OVERLAP), &at));
+            if (!held)
+            {
+                printf("%s, trial %u: %s verified %u, %.*s\n", row.name, trial, changed ? "" : "not changed;", static_cast<uint32_t>(verified), static_cast<int>(message.bytes.count), message.bytes.data);
+            }
+            PYCO_SCRIPT_CHECK(context, held);
+            core::destroy(&message.bytes);
+            destroy(&built);
+        }
+        core::destroy(&text.bytes);
     }
 }
 

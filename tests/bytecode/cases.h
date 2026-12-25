@@ -275,6 +275,10 @@ void spans_live_from_their_make_to_their_call(pyco_script::test::context_t *cont
 void a_spans_elements_hold_inside_its_callee(pyco_script::test::context_t *context);
 void no_record_holds_a_span(pyco_script::test::context_t *context);
 void a_made_span_is_apart_from_every_reference(pyco_script::test::context_t *context);
+void two_references_into_one_array_are_apart_by_their_places(pyco_script::test::context_t *context);
+void a_reference_within_an_optional_pins_as_it_was_reached(pyco_script::test::context_t *context);
+void a_members_receiver_is_apart_from_its_arguments(pyco_script::test::context_t *context);
+void the_evaluator_holds_a_calls_arguments_apart(pyco_script::test::context_t *context);
 // Function values below the checker (plans/006-abstraction 01 R1, R3, R5, R17): function_tests.cpp.
 void function_values_hold_their_pins_and_records(pyco_script::test::context_t *context);
 // Interface values below the checker (plans/006-abstraction 02 R1 to R6): interface_tests.cpp.

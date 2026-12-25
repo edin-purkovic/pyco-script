@@ -41,6 +41,7 @@ static const test::case_t CASES[] = {
     {"the_drawn_work_ends_far_under_the_limit", the_drawn_work_ends_far_under_the_limit},
     {"the_drawn_seeds_write_every_production", the_drawn_seeds_write_every_production},
     {"the_census_holds_over_drawn_seeds", the_census_holds_over_drawn_seeds},
+    {"every_place_meets_every_use_of_it", every_place_meets_every_use_of_it},
     {"the_programs_written_as_a_chapter", the_programs_written_as_a_chapter},
     {"an_identity_assertion_reads_its_value_once", an_identity_assertion_reads_its_value_once},
     {"a_program_with_generics_ends_as_its_twin", a_program_with_generics_ends_as_its_twin},

@@ -653,12 +653,80 @@ static bool _bytes_of(const bytecode::verified_program_t *program, core::string_
     return block->block == nullptr || core::append(out, {.data = reinterpret_cast<const char *>(block->block), .length = block->size});
 }
 
+// Each function's places as E9917 counts them, codegen's count held to the verifier's at both levels, when a case asks
+// for it (plans/006-abstraction 05 AQ622): `most`, a level's largest; `functions`, how many have any; `differs`, what
+// was wrong and in which function, or null.
+struct _places_t
+{
+    uint32_t most[2];
+    uint32_t functions;
+    const char *differs;
+    uint32_t function;
+    uint32_t codegen;
+    uint32_t verifier;
+};
+
+// The program `options` generated at `level` generated again with its functions' places counted, held to the verifier's
+// count of the same bytecode, function by function; then under lower limits of codegen's: as built, its largest
+// function's places generate and one less is E9917, and the optimized level, which decides E9917 by the forms as
+// built, generates under the largest of those, a function past it in its form as built (AQ628). False when an
+// allocator refused.
+static bool _places_counted(const allocator_t *allocator, const ir::program_t *ir, const source::registry_t *registry, const codegen::options_t &options, uint32_t level, _places_t *places)
+{
+    core::array_t<uint32_t> counts = {.allocator = allocator};
+    uint32_t functions = ir->functions.count;
+    bool kept = core::resize(&counts, 2 * functions); // codegen's, then the verifier's
+    for (uint32_t run = 0; run < 3 && kept && places->differs == nullptr; run++)
+    {
+        // Run 0 has no limit; run 1 the largest of the forms as built; run 2, as built alone, one less.
+        uint32_t limit = run == 0 ? 0 : places->most[0] - (run - 1);
+        if ((run > 0 && limit == 0) || (run == 2 && level == 1))
+        {
+            break;
+        }
+        codegen::options_t counted = options;
+        counted.slots_maximum = limit;
+        counted.places = counts.data;
+        diagnostics::list_t list = {.allocator = allocator};
+        core::string_builder_t message = {.bytes = {.allocator = allocator}};
+        bytecode::verified_program_t program = {};
+        codegen::generated_t outcome = codegen::generate(allocator, ir, registry, &list, &program, &message, counted);
+        bytecode::rejection_t rejection = {};
+        bytecode::verified_t verified = outcome != codegen::generated_t::generated ? bytecode::verified_t::accepted
+                                                                                   : bytecode::verify(allocator, bytecode::program(&program), &rejection, bytecode::verify_options_t{.audit_pins = false, .places = counts.data + functions});
+        kept = outcome != codegen::generated_t::refused && verified != bytecode::verified_t::refused;
+        if (outcome != (run == 2 ? codegen::generated_t::limited : codegen::generated_t::generated) || verified != bytecode::verified_t::accepted)
+        {
+            *places = {.most = {places->most[0], places->most[1]}, .functions = places->functions, .differs = run == 2 ? "one place short of the largest function's was no E9917" : "it did not generate", .function = functions, .codegen = limit, .verifier = 0};
+        }
+        for (uint32_t function = 0; function < functions && kept && outcome == codegen::generated_t::generated && places->differs == nullptr; function++)
+        {
+            uint32_t count = counts.data[function];
+            bool over = limit != 0 && count > limit;
+            if (count != counts.data[functions + function] || over)
+            {
+                places->differs = over ? "a function of more places than the limit was generated" : "codegen's count of a function's places is not the verifier's";
+                places->function = function;
+                places->codegen = count;
+                places->verifier = counts.data[functions + function];
+            }
+            places->most[level] = run == 0 && count > places->most[level] ? count : places->most[level];
+            places->functions += run == 0 && count > 0 ? 1 : 0;
+        }
+        bytecode::destroy(&program);
+        core::destroy(&message.bytes);
+        diagnostics::destroy(&list);
+    }
+    core::destroy(&counts);
+    return kept;
+}
+
 // `example` compiled through the internal pipeline as the API compiles, every map the compilation makes seeded with
 // `seed` and everything allocated from `allocator`: resolved, checked with `main` required, built, each function
 // verified as built (api/compiler.cpp), generated with debug info, then optimized and generated again. False when an
 // allocator refused, or when the verifier refused a function, its message printed, so codegen never reads a program
-// the API would not give it (AQ113).
-static bool _compile_seeded(const spec::specification_t *specification, const spec::example_t *example, const allocator_t *allocator, uint64_t seed, _seeded_t *out)
+// the API would not give it (AQ113). With `places`, its functions' places are held to the verifier's count.
+static bool _compile_seeded(const spec::specification_t *specification, const spec::example_t *example, const allocator_t *allocator, uint64_t seed, _seeded_t *out, _places_t *places)
 {
     _mutated_example_t files = {.specification = specification, .example = example, .mutated_file = UINT32_MAX, .mutated_text = {}};
     semantic::resolver_source_t source = {.user_data = &files, .list = _example_list, .read = _example_read, .is_host_module = _example_host};
@@ -703,6 +771,7 @@ static bool _compile_seeded(const spec::specification_t *specification, const sp
         bytecode::verified_program_t generated = {};
         codegen::generated_t outcome = codegen::generate(allocator, &built, &registry, level == 0 ? &list : &again, &generated, &message, options);
         kept = kept && outcome != codegen::generated_t::refused && _bytes_of(&generated, level == 0 ? &out->built : &out->optimized);
+        kept = kept && (places == nullptr || outcome != codegen::generated_t::generated || _places_counted(allocator, &built, &registry, options, level, places));
         bytecode::destroy(&generated);
     }
     kept = kept && diagnostics::finish(&list, &registry) && diagnostics::render_text(&list, &registry, &out->text) && diagnostics::render_json(&list, &registry, &out->json);
@@ -782,7 +851,7 @@ void compilations_are_the_same_under_any_map_seed(test::context_t *context)
         for (uint32_t run = 0; run < 2 && kept; run++)
         {
             runs[run] = {.text = {.bytes = {.allocator = context->allocator}}, .json = {.bytes = {.allocator = context->allocator}}, .built = {.bytes = {.allocator = context->allocator}}, .optimized = {.bytes = {.allocator = context->allocator}}};
-            kept = _compile_seeded(&specification, &example, differential::filling(&fills[run]), SEEDS[run], &runs[run]);
+            kept = _compile_seeded(&specification, &example, differential::filling(&fills[run]), SEEDS[run], &runs[run], nullptr);
         }
         PYCO_SCRIPT_CHECK(context, kept);
         const char *differs = !core::equal(core::view(&runs[0].text), core::view(&runs[1].text))             ? "the diagnostics' text"
@@ -804,6 +873,221 @@ void compilations_are_the_same_under_any_map_seed(test::context_t *context)
     }
     printf("pyco-script-spec-tests: the map seed: %u examples compiled under two seeds alike, %u with bytecode, %u with diagnostics\n", compared, with_bytes, with_diagnostics);
     PYCO_SCRIPT_CHECK(context, same && compared > 400 && with_bytes > 100 && with_diagnostics > 100);
+    _destroy_generated(&generated);
+    core::destroy(&added);
+    spec::destroy(&specification);
+}
+
+// A program whose functions take a reference of every kind the verifier tells apart (`_intern_target`): one record at
+// many offsets, records that begin where their holder does, an interface within an optional called to write and to
+// read, elements for reading and for writing, their own fields, elements of elements, one read in another for writing,
+// a map's values, a fixed array's elements and a span's, of records and of scalars, inline functions' captures, and
+// constants read in place.
+static const _own_file_t _REFERENCES[] = {
+    {"main.pyco", R"(POINTS :: [3, 1, 4]
+NAME :: "a name of some length"
+
+point :: struct { x int, y int }
+inner :: struct { first point, second point }
+
+outer :: struct {
+    near inner,
+    far inner,
+    points []point,
+    inners []inner,
+    fixed [3]point,
+    by_name [string: point],
+    maybe ?inner,
+}
+
+add :: function(&mutable spot point, n int) {
+    if n > 0 {
+        spot.x += 1
+        add(&mutable spot, n - 1)
+    }
+}
+
+seen :: function(&spot point, n int) int {
+    return if n <= 0 then spot.x else seen(spot, n - 1) + spot.y
+}
+
+both :: function(&held inner, n int) int {
+    return if n <= 0 then seen(held.first, 1) + seen(held.second, 1) else both(held, n - 1)
+}
+
+counter :: interface { bump :: mutable function(step int) int, count :: function() int }
+tally :: struct { total int }
+
+tally.bump :: mutable function(step int) int {
+    this.total += step
+    return this.total
+}
+
+tally.count :: function() int {
+    return this.total
+}
+
+pair :: struct { left ?counter, right ?counter }
+holder :: struct { spare int, held ?counter, deep pair, list []pair }
+
+fields :: function(&mutable whole outer, &other outer) int {
+    add(&mutable whole.near.first, 1)
+    add(&mutable whole.near.second, 1)
+    add(&mutable whole.far.first, 1)
+    add(&mutable whole.far.second, 1)
+    return both(whole.near, 1) + both(whole.far, 1) + both(other.near, 1) + both(other.far, 1) + seen(other.near.first, 1)
+}
+
+elements :: function(&mutable whole outer, &other outer) int {
+    add(&mutable whole.points[0], 1)
+    add(&mutable whole.points[1], 1)
+    add(&mutable whole.inners[0].first, 1)
+    add(&mutable whole.inners[1].second, 1)
+    add(&mutable whole.fixed[1], 1)
+    total := seen(whole.points[0], 1) + both(whole.inners[0], 1) + seen(whole.inners[0].second, 1) + seen(other.fixed[2], 1)
+    for &mutable held in whole.inners {
+        add(&mutable held.first, 1)
+        total += seen(held.second, 1)
+    }
+    for &held in other.points {
+        total += seen(held, 1)
+    }
+    for _, &held in other.by_name {
+        total += seen(held, 1)
+    }
+    if found := whole.by_name["a"] {
+        total += seen(found, 1)
+    }
+    if held := other.maybe {
+        total += both(held, 1)
+    }
+    return total
+}
+
+counted :: function(&mutable held holder, &other holder) int {
+    total := 0
+    if held.held != none && held.deep.right != none {
+        total += held.held?.bump(1) ?? 0
+        total += held.deep.right?.bump(2) ?? 0
+    }
+    total += (other.held?.count() ?? 0) + (other.deep.left?.count() ?? 0) + (held.held?.count() ?? 0)
+    for &one in held.list {
+        total += one.left?.count() ?? 0
+    }
+    for &mutable one in held.list {
+        total += one.left?.bump(1) ?? 0
+    }
+    return total
+}
+
+nested :: function(&mutable rows [][]inner, &spare [][]inner) int {
+    total := 0
+    for &mutable row in rows {
+        for &cell in row {
+            total += both(cell, 1)
+        }
+        for &mutable cell in row {
+            add(&mutable cell.second, 1)
+        }
+    }
+    for &row in spare {
+        for &cell in row {
+            total += seen(cell.second, 1)
+        }
+    }
+    return total
+}
+
+spans :: function(&values span[int], &mutable spots span[point]) int {
+    total := 0
+    for index in 0 ..< values.length() {
+        total += values[index]
+    }
+    for &mutable spot in spots {
+        add(&mutable spot, 1)
+        total += seen(spot, 1)
+    }
+    return total
+}
+
+doubled :: function(&mutable values span[int]) {
+    for index in 0 ..< values.length() {
+        values[index] = values[index] * 2
+    }
+}
+
+each :: function(count int, take function(int) int) int {
+    return if count <= 0 then 0 else take(count) + each(count - 1, take)
+}
+
+captured :: function(given outer) int {
+    return each(2, function(index int) int { return both(given.near, 1) + seen(given.far.second, index) })
+}
+
+constants :: function(index int) int {
+    return POINTS[index] + POINTS.length() + NAME.length()
+}
+
+main :: function() int {
+    one := inner{ .first = point{ .x = 1, .y = 2 }, .second = point{ .x = 3, .y = 4 } }
+    whole := outer{ .near = one, .far = one, .points = [point{}, point{}], .inners = [one, one], .maybe = one }
+    whole.by_name["a"] = point{ .x = 5 }
+    other := whole
+    total := fields(&mutable whole, other) + elements(&mutable whole, other)
+    held := holder{ .held = tally{}, .deep = pair{ .right = tally{} }, .list = [pair{ .left = tally{ .total = 7 } }] }
+    spare := held
+    total += counted(&mutable held, spare)
+    rows := [[one], [one, one]]
+    kept := rows
+    total += nested(&mutable rows, kept)
+    values := [1, 2, 3]
+    doubled(&mutable values)
+    total += spans(values, &mutable whole.points)
+    return total + captured(whole) + constants(1)
+}
+)"},
+};
+
+void a_functions_places_are_counted_as_the_verifier_counts_them(test::context_t *context)
+{
+    // E9917's limit is the verifier's, on a function's slots and the targets of its references together, so codegen has
+    // to count what the verifier interns (006/05 AQ622: it counted a record once for a slot, so a function past the
+    // limit by one record's many fields was a program its verifier refused). Every function of every example of
+    // docs/language, of 40 generated programs and of the case's own, at both levels (_places_counted).
+    spec::specification_t specification = {};
+    PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
+    test::random_t random = {.state = test::seed(context)};
+    core::array_t<generator::program_t> generated = {.allocator = context->allocator};
+    core::array_t<uint32_t> added = {.allocator = context->allocator};
+    PYCO_SCRIPT_REQUIRE(context, _add_generated(context, &specification, &random, &generated, &added));
+    PYCO_SCRIPT_REQUIRE(context, _add_own(&specification, _REFERENCES, PYCO_SCRIPT_COUNT_OF(_REFERENCES)));
+    uint32_t counted = 0;
+    uint32_t most = 0;
+    _places_t own = {};
+    for (uint32_t index = 0; index < specification.examples.count; index++)
+    {
+        const spec::example_t &example = specification.examples.data[index];
+        if (example.file_count == 0)
+        {
+            continue;
+        }
+        _seeded_t run = {.text = {.bytes = {.allocator = context->allocator}}, .json = {.bytes = {.allocator = context->allocator}}, .built = {.bytes = {.allocator = context->allocator}}, .optimized = {.bytes = {.allocator = context->allocator}}};
+        _places_t places = {};
+        bool kept = _compile_seeded(&specification, &example, context->allocator, 1, &run, &places);
+        if (!kept || places.differs != nullptr)
+        {
+            const core::string_view_t text = specification.files.data[example.first_file].text;
+            printf("example %u (#%.*s): %s: function %u, %u places by codegen and %u by the verifier:\n%.*s\n", index, static_cast<int>(example.anchor.length), example.anchor.data, kept ? places.differs : "not compiled", places.function, places.codegen, places.verifier,
+                   static_cast<int>(text.length), text.data);
+        }
+        PYCO_SCRIPT_CHECK(context, kept && places.differs == nullptr);
+        counted += places.functions;
+        most = places.most[0] > most ? places.most[0] : most;
+        own = places; // the case's own is the last
+        _destroy_seeded(&run);
+    }
+    printf("pyco-script-spec-tests: E9917's count: %u functions' places alike by codegen and the verifier at both levels, the most %u; %u functions' of the case's own\n", counted, most, own.functions);
+    PYCO_SCRIPT_CHECK(context, counted > 1000 && own.functions > 20 && own.most[0] > 20 && own.most[1] > 20);
     _destroy_generated(&generated);
     core::destroy(&added);
     spec::destroy(&specification);
@@ -895,6 +1179,181 @@ void checker_survives_mutated_examples(test::context_t *context)
     core::destroy(&mutated);
     core::destroy(&added);
     _destroy_generated(&generated);
+    spec::destroy(&specification);
+}
+
+// ---- a list its limit closed (AQ595) --------------------------------------------------------------------------------
+
+// A program resolved and checked with a list of the limits given, `main` required: the list in the order its reports
+// were made, and the check's end.
+struct _listed_t
+{
+    source::registry_t registry;
+    core::interner_t interner;
+    diagnostics::list_t list;
+    semantic::status_t status;
+    bool checked;
+};
+
+static void _check_listed(test::context_t *context, const _mutated_example_t *files, core::string_view_t root, uint32_t count_maximum, uint64_t text_maximum, _listed_t *listed)
+{
+    const allocator_t *allocator = context->allocator;
+    *listed = {.registry = {.allocator = allocator}, .interner = {.allocator = allocator}, .list = {.allocator = allocator, .count_maximum = count_maximum, .text_maximum = text_maximum}, .status = {}, .checked = false};
+    semantic::resolver_source_t source = {.user_data = const_cast<_mutated_example_t *>(files), .list = _example_list, .read = _example_read, .is_host_module = _example_host};
+    semantic::program_t program = {.allocator = allocator};
+    semantic::model_t model = {.allocator = allocator};
+    compile_time::state_t running = compile_time::state(allocator, &program, &listed->registry, 0, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0}, compile_time::TEST_STEPS);
+    listed->checked = semantic::resolve(source, root, &listed->registry, &listed->interner, &listed->list, &program) &&
+                      semantic::check(&program, &listed->registry, &listed->interner, &listed->list, &model, {.required_entry = core::text("main"), .runner = compile_time::runner(&running)});
+    listed->status = model.status;
+    compile_time::destroy(&running);
+    semantic::destroy(&model);
+    semantic::destroy(&program);
+}
+
+static void _destroy_listed(_listed_t *listed)
+{
+    diagnostics::destroy(&listed->list);
+    core::destroy(&listed->interner);
+    source::destroy(&listed->registry);
+}
+
+// The bytes of an entry's text, its message and every part added to it.
+static uint64_t _entry_text(const diagnostics::list_t *list, const diagnostics::_entry_t &entry, uint32_t *first_edit)
+{
+    uint64_t length = entry.message.length;
+    for (uint32_t label = 0; label < entry.label_count; label++)
+    {
+        length += list->_labels.data[entry.first_label + label].message.length;
+    }
+    for (uint32_t note = 0; note < entry.note_count; note++)
+    {
+        length += list->_notes.data[entry.first_note + note].length;
+    }
+    for (uint32_t fix = 0; fix < entry.fix_count; fix++)
+    {
+        const diagnostics::fix_t &held = list->_fixes.data[entry.first_fix + fix];
+        length += held.message.length;
+        for (uint32_t edit = 0; edit < held.edits.count; edit++)
+        {
+            length += list->_edits.data[(*first_edit)++].replacement.length;
+        }
+    }
+    return length;
+}
+
+// Whether the program's check with a list closed after its report `kept`, by its count or by its text, leaves what the
+// whole check's list begins with: those reports as they were, then the first error after them as E9905, at its place,
+// and nothing else; ended `failed` where the whole ended so. `*closed` counts the lists that closed.
+static bool _closes_alike(test::context_t *context, const _mutated_example_t *files, core::string_view_t root, const _listed_t &whole, uint32_t kept, uint64_t text, bool by_text, uint32_t *closed)
+{
+    uint32_t past = kept;
+    while (past < whole.list._entries.count && whole.list._entries.data[past].severity != diagnostics::severity_t::error)
+    {
+        past++;
+    }
+    bool closes = past < whole.list._entries.count;
+    _listed_t listed = {};
+    _check_listed(context, files, root, by_text ? 0 : kept, by_text ? text - 1 : 0, &listed);
+    bool alike = listed.checked && listed.status == whole.status && diagnostics::closed(&listed.list) == closes && listed.list._entries.count == kept + (closes ? 1 : 0) && diagnostics::has_errors(&listed.list) == diagnostics::has_errors(&whole.list);
+    for (uint32_t index = 0; index < listed.list._entries.count && alike; index++)
+    {
+        const diagnostics::_entry_t &one = listed.list._entries.data[index];
+        const diagnostics::_entry_t &other = whole.list._entries.data[index < kept ? index : past];
+        alike = one.range.start._value == other.range.start._value && one.range.end._value == other.range.end._value;
+        if (index < kept)
+        {
+            alike = alike && one.code == other.code && core::equal(one.message, other.message) && one.label_count == other.label_count && one.note_count == other.note_count && one.fix_count == other.fix_count;
+        }
+        else
+        {
+            alike = alike && one.code == diagnostics::code_t::e9905 && one.label_count == 0 && one.note_count == 0 && one.fix_count == 0;
+        }
+    }
+    if (!alike)
+    {
+        printf("a list closed after report %u by its %s: checked %u, ended %u, %u reports, closed %u; the whole ended %u with %u, its next error the %u\n", kept, by_text ? "text" : "count", listed.checked ? 1u : 0u, static_cast<uint32_t>(listed.status),
+               listed.list._entries.count, diagnostics::closed(&listed.list) ? 1u : 0u, static_cast<uint32_t>(whole.status), whole.list._entries.count, past + 1);
+    }
+    *closed += closes ? 1 : 0;
+    _destroy_listed(&listed);
+    return alike;
+}
+
+// Each place the program's list can close, its first `most`, by its count and by its text. A program the checker ends
+// `unsupported` is passed over: it met what a later milestone builds, which a check that ended early may not have
+// reached.
+static bool _closes_alike_anywhere(test::context_t *context, const _mutated_example_t *files, core::string_view_t root, uint32_t most, uint32_t *closed)
+{
+    _listed_t whole = {};
+    _check_listed(context, files, root, UINT32_MAX, UINT64_MAX, &whole);
+    bool alike = whole.checked;
+    uint64_t text = 0;
+    uint32_t first_edit = 0;
+    for (uint32_t kept = 1; kept < whole.list._entries.count && kept <= most && alike && whole.status != semantic::status_t::unsupported; kept++)
+    {
+        text += _entry_text(&whole.list, whole.list._entries.data[kept - 1], &first_edit);
+        alike = _closes_alike(context, files, root, whole, kept, text, false, closed) && _closes_alike(context, files, root, whole, kept, text, true, closed);
+    }
+    _destroy_listed(&whole);
+    return alike;
+}
+
+void a_closed_list_is_the_whole_ones_start(test::context_t *context)
+{
+    // A check ends once its list has closed (AQ595), its later work never seen: over every example of docs/language and
+    // over examples mutated in four places, since an example shows one error, each list closed after its first report,
+    // its second and on, the check then ends as it would have with every report made, its list what those began with,
+    // and E9905.
+    spec::specification_t specification = {};
+    PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification) && specification.examples.count > 400);
+    bool alike = true;
+    uint32_t closed = 0;
+    for (uint32_t index = 0; index < specification.examples.count && alike; index++)
+    {
+        const spec::example_t &example = specification.examples.data[index];
+        if (example.file_count == 0)
+        {
+            continue;
+        }
+        const _mutated_example_t files = {.specification = &specification, .example = &example, .mutated_file = UINT32_MAX, .mutated_text = {}};
+        alike = _closes_alike_anywhere(context, &files, specification.files.data[example.first_file].path, 8, &closed);
+        if (!alike)
+        {
+            printf("example #%.*s closes otherwise\n", static_cast<int>(example.anchor.length), example.anchor.data);
+        }
+    }
+    uint32_t whole_closed = closed;
+    test::random_t random = {.state = test::seed(context)};
+    core::array_t<char> mutated = {.allocator = context->allocator};
+    core::array_t<char> again = {.allocator = context->allocator};
+    uint32_t count = test::iterations(context, 400);
+    for (uint32_t step = 0; step < count && alike; step++)
+    {
+        const spec::example_t &example = specification.examples.data[test::below(&random, specification.examples.count)];
+        if (example.file_count == 0)
+        {
+            continue;
+        }
+        uint32_t file = example.first_file + test::below(&random, example.file_count);
+        for (uint32_t place = 0; place < 4; place++)
+        {
+            core::array_t<char> *from = place % 2 == 0 ? &again : &mutated;
+            core::array_t<char> *into = place % 2 == 0 ? &mutated : &again;
+            core::string_view_t text = place == 0 ? specification.files.data[file].text : core::string_view_t{.data = from->data, .length = from->count};
+            PYCO_SCRIPT_REQUIRE(context, _mutate(context->allocator, &random, text, into));
+        }
+        const _mutated_example_t files = {.specification = &specification, .example = &example, .mutated_file = file, .mutated_text = {.data = again.data, .length = again.count}};
+        alike = _closes_alike_anywhere(context, &files, specification.files.data[example.first_file].path, 4, &closed);
+        if (!alike)
+        {
+            printf("%.*s closes otherwise, mutated to:\n%.*s\n", static_cast<int>(specification.files.data[file].path.length), specification.files.data[file].path.data, static_cast<int>(again.count), again.data);
+        }
+    }
+    printf("pyco-script-spec-tests: a list closed at each of its first reports: %u closed in the examples, %u in %u mutated\n", whole_closed, closed - whole_closed, count);
+    PYCO_SCRIPT_CHECK(context, alike && whole_closed > 0 && closed - whole_closed >= count / 4);
+    core::destroy(&again);
+    core::destroy(&mutated);
     spec::destroy(&specification);
 }
 
@@ -1068,43 +1527,79 @@ static bool _refused_at_every_allocation(test::context_t *context, core::view_t<
     return clean && allocations > 10;
 }
 
-void compile_time_runs_end_refused_at_any_allocation(test::context_t *context)
+// Every example of the chapter whose file's name begins with `chapter`, each allocation of its compile refused in turn:
+// a refusal is carried to the compile's end on every path the specification's examples reach. `least` holds the chapter
+// read whole. A case a chapter, so each has the time its own examples take, and a refusal lost is named by its chapter.
+static void _chapter_ends_refused(test::context_t *context, const char *chapter, uint32_t least)
 {
-    // plans/006-abstraction 04 R5: every example of 18 and 06 (06's defaults, its calls 04-2's), each allocation of
-    // its compile refused in turn, the allocations of a constant's run inside the compile among them: the compile's
-    // allocator refusing is the compile `refused`, through the run's wrapper's record, on every path the examples
-    // reach. Then one program for each end a run's allocation can have (R5): its value made, the language's memory
-    // limit (E9903, the context's count refusing), the copy of its trap's message (E1802, AQ588), and the run's own
-    // `out_of_memory` (E1802, a length past R1's bound, refused before any count), each swept so too.
     spec::specification_t specification = {};
     PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification));
+    core::array_t<differential::hosted_file_t> files = {.allocator = context->allocator};
     uint32_t swept = 0;
     bool clean = true;
     for (uint32_t index = 0; index < specification.examples.count && clean; index++)
     {
         const spec::example_t &example = specification.examples.data[index];
-        core::string_view_t path = specification.documents.data[specification.fences.data[example.fence].document].path;
-        bool chapter = core::starts_with(path, core::text("docs/language/18-")) || core::starts_with(path, core::text("docs/language/06-"));
-        if (!chapter || example.file_count == 0 || example.bytes)
+        core::string_view_t document = specification.documents.data[specification.fences.data[example.fence].document].path;
+        if (!core::starts_with(document, core::text(chapter)) || example.file_count == 0 || example.bytes)
         {
             continue;
         }
-        core::array_t<differential::hosted_file_t> files = {.allocator = context->allocator};
-        bool kept = true;
-        for (uint32_t file = 0; file < example.file_count && kept; file++)
+        files.count = 0;
+        for (uint32_t file = 0; file < example.file_count; file++)
         {
             const spec::example_file_t &one = specification.files.data[example.first_file + file];
-            kept = core::push(&files, {.path = one.path, .text = one.text});
+            PYCO_SCRIPT_REQUIRE(context, core::push(&files, {.path = one.path, .text = one.text}));
         }
-        PYCO_SCRIPT_REQUIRE(context, kept);
         char name[256];
-        snprintf(name, sizeof(name), "%.*s:%u", static_cast<int>(path.length), path.data, specification.fences.data[example.fence].line);
+        snprintf(name, sizeof(name), "%.*s:%u", static_cast<int>(document.length), document.data, specification.fences.data[example.fence].line);
         clean = _refused_at_every_allocation(context, {.data = files.data, .count = files.count}, name);
         swept++;
-        core::destroy(&files);
     }
-    printf("pyco-script-spec-tests: every allocation refused in turn in %u examples of 18 and 06\n", swept);
-    PYCO_SCRIPT_CHECK(context, clean && swept > 25);
+    printf("pyco-script-spec-tests: every allocation refused in turn in %u examples of %s\n", swept, chapter);
+    PYCO_SCRIPT_CHECK(context, clean && swept >= least);
+    core::destroy(&files);
+    spec::destroy(&specification);
+}
+
+// plans/006-abstraction 04 R5: 18's and 06's examples (06's defaults, its calls 04-2's), the allocations of a
+// constant's run inside the compile among them: the compile's allocator refusing is the compile `refused`, through the
+// run's wrapper's record, on every path the examples reach.
+
+void structs_end_refused_at_any_allocation(test::context_t *context)
+{
+    _chapter_ends_refused(context, "docs/language/06-", 20);
+}
+
+void compile_time_examples_end_refused_at_any_allocation(test::context_t *context)
+{
+    _chapter_ends_refused(context, "docs/language/18-", 12);
+}
+
+// M4b's chapters. Three refusals stage 02's code did not carry (AQ444, AQ446, and l0620's in E0615's walk) were each
+// found by one fuzzed draw, while the checker's own sweep held programs that reached none of their paths.
+
+void functions_as_parameters_end_refused_at_any_allocation(test::context_t *context)
+{
+    _chapter_ends_refused(context, "docs/language/12-", 12);
+}
+
+void interfaces_end_refused_at_any_allocation(test::context_t *context)
+{
+    _chapter_ends_refused(context, "docs/language/13-", 4);
+}
+
+void generics_end_refused_at_any_allocation(test::context_t *context)
+{
+    _chapter_ends_refused(context, "docs/language/14-", 10);
+}
+
+void compile_time_runs_end_refused_at_any_allocation(test::context_t *context)
+{
+    // One program for each end a constant's run's allocation can have (plans/006-abstraction 04 R5): its value made,
+    // the language's memory limit (E9903, the context's count refusing), the copy of its trap's message (E1802, AQ588),
+    // and the run's own `out_of_memory` (E1802, a length past R1's bound, refused before any count), each swept as the
+    // chapters are.
     static const char *const ENDS[][2] = {
         {"a run's value made", "squares :: function(count int) []int {\n    made := []int{}\n    for at in 0 ..< count {\n        made.push(at * at)\n    }\n    return made\n}\n\nSQUARES :: squares(8)\n\nmain :: function() int {\n    return SQUARES[7]\n}\n"},
         {"a run past the memory limit (E9903)", "big :: function() int {\n    made := []int{}\n    made.reserve(20000000)\n    return made.length()\n}\n\nN :: big()\n\nmain :: function() int {\n    return N\n}\n"},
@@ -1116,45 +1611,12 @@ void compile_time_runs_end_refused_at_any_allocation(test::context_t *context)
         const differential::hosted_file_t file = {.path = core::text("main.pyco"), .text = core::text(end[1])};
         PYCO_SCRIPT_CHECK(context, _refused_at_every_allocation(context, {.data = &file, .count = 1}, end[0]));
     }
-    spec::destroy(&specification);
 }
 
-void the_abstraction_chapters_end_refused_at_any_allocation(test::context_t *context)
+void mutated_examples_end_refused_at_any_allocation(test::context_t *context)
 {
-    // Every example of 12, 13 and 14 (M4b's chapters), each allocation of its compile refused in turn: a refusal is
-    // carried to the compile's end on every path the specification's examples reach. Three refusals stage 02's code did
-    // not carry (AQ444, AQ446, and l0620's in E0615's walk) were each found by one fuzzed draw, while the checker's own
-    // sweep held programs that reached none of their paths; here every path an example reaches is swept. Then
-    // l0620's program, 13's E0615 example mutated, the walk's reproduction.
-    spec::specification_t specification = {};
-    PYCO_SCRIPT_REQUIRE(context, read_docs(context, &specification));
-    uint32_t swept = 0;
-    bool clean = true;
-    for (uint32_t index = 0; index < specification.examples.count && clean; index++)
-    {
-        const spec::example_t &example = specification.examples.data[index];
-        core::string_view_t path = specification.documents.data[specification.fences.data[example.fence].document].path;
-        bool chapter = core::starts_with(path, core::text("docs/language/12-")) || core::starts_with(path, core::text("docs/language/13-")) || core::starts_with(path, core::text("docs/language/14-"));
-        if (!chapter || example.file_count == 0 || example.bytes)
-        {
-            continue;
-        }
-        core::array_t<differential::hosted_file_t> files = {.allocator = context->allocator};
-        bool kept = true;
-        for (uint32_t file = 0; file < example.file_count && kept; file++)
-        {
-            const spec::example_file_t &one = specification.files.data[example.first_file + file];
-            kept = core::push(&files, {.path = one.path, .text = one.text});
-        }
-        PYCO_SCRIPT_REQUIRE(context, kept);
-        char name[256];
-        snprintf(name, sizeof(name), "%.*s:%u", static_cast<int>(path.length), path.data, specification.fences.data[example.fence].line);
-        clean = _refused_at_every_allocation(context, {.data = files.data, .count = files.count}, name);
-        swept++;
-        core::destroy(&files);
-    }
-    printf("pyco-script-spec-tests: every allocation refused in turn in %u examples of 12, 13 and 14\n", swept);
-    PYCO_SCRIPT_CHECK(context, clean && swept > 25);
+    // The mutated examples whose refusals were lost, found by the checker's fuzz: 13's E0615 example (l0620), the
+    // walk's reproduction, and three of 14's (l0631).
     static const char MUTATED[] = "sized :: interface {\n    size :: function() int,\n}\n\nline :: struct { lengthlength int }\n\nline.size :: function() int {\n    return this.length\n}\n\n"
                                   "holder :: struct { item sized, tag int }\n\nmain :: function() int {\n    given := holder { .item = line { .length = 3 }, .tag = 1 }\n"
                                   "    blank := holder { .tag = 2 }\n    return given.item.size() + blank.tag\n}\n";
@@ -1182,7 +1644,6 @@ void the_abstraction_chapters_end_refused_at_any_allocation(test::context_t *con
                                    "main :: function() (int, int8) {\n    numbers := [3, 1, 3, 2]\n    small := [int8(5), int8(-2)]\n    return distinct_count(numbers), smallest(small)\n}\n";
     const differential::hosted_file_t smallest = {.path = core::text("main.pyco"), .text = core::text(SMALLEST)};
     PYCO_SCRIPT_CHECK(context, _refused_at_every_allocation(context, {.data = &smallest, .count = 1}, "14's third example mutated (l0631, process 3)"));
-    spec::destroy(&specification);
 }
 
 void ir_survives_mutated_programs(test::context_t *context)

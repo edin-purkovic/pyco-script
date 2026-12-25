@@ -1,8 +1,8 @@
 # The coverage run (plans/003 10 R5, Q5), the `pyco-script-coverage` ctest entry of the coverage preset:
 #
 #   cmake -DBIN=<the suites' directory> -DWORK=<a scratch directory> -DROOT=<the repository> -DSEED=<standing seed>
-#         -DPROFDATA=<llvm-profdata> -DCOV=<llvm-cov> -DCODES=<pyco-script-coverage-codes> [-DDEBUGGER=<lldb>]
-#         -P pyco_script_coverage.cmake
+#         -DPROFDATA=<llvm-profdata> -DCOV=<llvm-cov> -DCODES=<pyco-script-coverage-codes> -DPYTHON=<python3>
+#         [-DDEBUGGER=<lldb>] -P pyco_script_coverage.cmake
 #
 # Every fuzz on its standing seed, as ctest's standing-seed entries run them, each process with a profile and a count
 # file of its own, the generator's and the bytecode fuzz's at 10 times their default inputs: at their defaults, 500
@@ -29,7 +29,7 @@
 # left without writes `default.profraw` where it runs.
 
 include("${CMAKE_CURRENT_LIST_DIR}/pyco_script_lldb.cmake")
-foreach(name IN ITEMS BIN WORK ROOT SEED PROFDATA COV CODES)
+foreach(name IN ITEMS BIN WORK ROOT SEED PROFDATA COV CODES PYTHON)
     if(NOT DEFINED ${name} OR "${${name}}" STREQUAL "")
         message(FATAL_ERROR "pyco_script_coverage.cmake needs -D${name}=...")
     endif()
@@ -97,6 +97,9 @@ foreach(run IN LISTS runs)
     # 005/11 R4: the generator's process writes each name's count of the programs that dispatched it beside its counts.
     if(suite STREQUAL "pyco-script-generator-tests")
         set(generator_programs "${WORK}/codes${index}.txt.programs")
+        # 006/05 R2: its own profile and program, which the charge sites' coverage reads alone.
+        set(generator_profile "${WORK}/run${index}.profraw")
+        set(generator_program "${program}")
     endif()
     math(EXPR index "${index} + 1")
 endforeach()
@@ -189,8 +192,8 @@ string(APPEND report "pyco_script coverage: the verifier's rejections by rule: $
 string(APPEND report "pyco_script coverage: the verifier's rules no mutant broke: ${unbroken}\n")
 
 # R4 (005/11): the generator's own reach, each name it dispatched in fewer than 5 of its programs listed with its
-# reason in tests/coverage/generator_unreached.txt, or the tool fails. R25 (006/04): the compile-time VM's, each name
-# it never dispatched listed with its reason in tests/coverage/compile_time_unreached.txt, or the tool fails.
+# reason in tests/coverage/generator_unreached.txt, or the tool fails. R1 (006/05): the compile-time VM's over the same
+# programs, by the same floor, its list tests/coverage/compile_time_unreached.txt.
 pyco_script_lldb_run(run TIMEOUT 600 STDOUT "${WORK}/codes-report.txt" ENVIRONMENT "LLVM_PROFILE_FILE=${WORK}/codes.profraw"
                      COMMAND "${CODES}" "--programs=${generator_programs}" "--unreached=${ROOT}/tests/coverage/generator_unreached.txt"
                              "--compile-time-unreached=${ROOT}/tests/coverage/compile_time_unreached.txt" ${code_files})
@@ -198,12 +201,41 @@ set(codes "")
 if(EXISTS "${WORK}/codes-report.txt")
     file(READ "${WORK}/codes-report.txt" codes)
 endif()
-# AQ330: the tool fails on a row, a built-in or a parser's type no process dispatched, its names in its report; and R4,
-# on a name the generator's programs reached in fewer than 5 and its list does not hold.
+# AQ330: the tool fails on a row, a built-in or a parser's type no process dispatched, its names in its report; and R4
+# and R1, on a name the generator's programs reached in fewer than 5 on either VM and its list does not hold.
 if(NOT run_RESULT STREQUAL "0")
     message(FATAL_ERROR "pyco_script coverage: pyco-script-coverage-codes failed (${run_RESULT}):\n${codes}${run_OUTPUT}")
 endif()
 string(APPEND report "${codes}")
+
+# R2 (006/05): the compile-time VM's charge sites over the generator's programs, each run by none named with its reason
+# in tests/coverage/charge_sites_unreached.txt, or the tool fails. The suites' cases reach more, so their profiles are
+# never merged in. The export goes to a file: its records hold every region of every function.
+execute_process(
+    COMMAND "${PROFDATA}" merge -sparse "${generator_profile}" -o "${WORK}/generator.profdata"
+    RESULT_VARIABLE result
+    ERROR_VARIABLE errors)
+if(NOT result EQUAL 0)
+    message(FATAL_ERROR "pyco_script coverage: llvm-profdata merge of the generator's profile failed: ${errors}")
+endif()
+execute_process(
+    COMMAND "${COV}" export "-instr-profile=${WORK}/generator.profdata" "${generator_program}"
+    OUTPUT_FILE "${WORK}/generator-export.json"
+    RESULT_VARIABLE result
+    ERROR_VARIABLE errors)
+if(NOT result EQUAL 0)
+    message(FATAL_ERROR "pyco_script coverage: llvm-cov export of the generator's profile failed: ${errors}")
+endif()
+execute_process(
+    COMMAND "${PYTHON}" -I "${ROOT}/tools/verification/compile_time_lines.py" --coverage "${WORK}/generator-export.json"
+            --reasons "${ROOT}/tests/coverage/charge_sites_unreached.txt" "${ROOT}/pyco-script/src/vm/vm.cpp"
+    OUTPUT_VARIABLE sites
+    RESULT_VARIABLE result
+    ERROR_VARIABLE errors)
+if(NOT result EQUAL 0)
+    message(FATAL_ERROR "pyco_script coverage: compile_time_lines.py --coverage failed (${result}):\n${sites}${errors}")
+endif()
+string(APPEND report "${sites}")
 
 string(TIMESTAMP ended "%s" UTC)
 math(EXPR seconds "${ended} - ${started}")

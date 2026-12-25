@@ -27,7 +27,8 @@
 #   [reading]
 # The scratch directory holds the hash lists, the unpacked copy and the dispatch check's copy and logs. A whole cut
 # installs the tree's gate last (gate.py install, AQ338). Before anything, format_check.py holds the saved format's version
-# to its fingerprint against HEAD's (AQ378): a cut that changes the fingerprint and not the version is refused.
+# to its fingerprint against HEAD's (AQ378): a cut that changes the fingerprint and not the version is refused. Then the
+# preflight, its ctest entries included (AQ596).
 set -u
 export LC_ALL=C
 NAME=$1
@@ -59,6 +60,14 @@ echo "$format"
 case "$format" in
     "format: held"*) ;;
     *) echo "the saved format's version does not follow its fingerprint: the cut is refused"; exit 1 ;;
+esac
+# Every ctest entry that reads the sources and needs no program (AQ596: 006-05-1 was cut with two of them failing on
+# every preset): a whole cut that fails one is refused, and a reading cut says it.
+entries=$(python3 -I tools/verification/preflight.py . entries)
+echo "$entries" | grep -v "^preflight: .* open sites"
+case "$entries" in
+    *"PREFLIGHT PASSED"*) ;;
+    *) [ "$READING" = reading ] || { echo "the preflight failed: the cut is refused"; exit 1; } ;;
 esac
 # The bytes, before anything waits: the manifest, the tar and the diff, the tar unpacked and held to the manifest.
 B=$D/cut_$NAME

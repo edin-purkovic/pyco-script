@@ -205,6 +205,10 @@ namespace pyco_script
         // `?T` of `value`, interned: one type however it is spelled (005/04 R1).
         [[nodiscard]] bool intern_optional(type_table_t *table, type_t value, type_t *optional);
         bool is_optional(const type_table_t *table, type_t type);
+        // Whether a `?.` step's result of `type` is the step's own optional, "not nested further" (08): an optional. A
+        // distinct type over one is a type of its own (16), wrapped as any other is: `?d`. The checker's and the IR
+        // builder's one answer (AQ638: the builder asked it of the lowered type, where a distinct type is its base).
+        bool is_step_optional(const type_table_t *table, type_t type);
         type_t optional_value(const type_table_t *table, type_t optional); // its value's type, itself an optional for `??T`
         // A result (005/04 R1): its success, one type or a `results` type of several values, and its error, interned by
         // both, so two spellings are one type; its cases, `ok` and `failed`, are its kind's, with no symbol.
@@ -298,11 +302,19 @@ namespace pyco_script
         uint32_t bit_width(const type_table_t *table, type_t type); // a scalar's bits; bool's 8
 
         // A type as diagnostics and the dump write it: `int`, `float`, `untyped integer`,
-        // `function(int, &mutable float) (int, int)`.
+        // `function(int, &mutable float) (int, int)`. One longer than TYPE_NAME_BYTES is cut (AQ562): it is written by
+        // its own form, `[K: V]`, `T or E`, each part that no longer fits as `...`, a list of parameters, results or
+        // an instance's arguments ending at its first such part, so what is written passes the bound by that form's
+        // own marks alone. A part's text is never cut inside.
         [[nodiscard]] bool append_type_name(core::string_builder_t *out, const type_table_t *table, type_t type);
         // The same where an operand of `?`, `[]`, `[N]` or `or` goes (grammar.md `type_operand`): a result in its
         // parentheses, since `?int or fault` is another type than `?(int or fault)`.
         [[nodiscard]] bool append_operand_name(core::string_builder_t *out, const type_table_t *table, type_t type);
+
+        // Whether append_type_name writes `type` whole, in `*fits`: a fix that writes a type is given only then. False
+        // when the allocator refuses.
+        [[nodiscard]] bool type_name_fits(const type_table_t *table, type_t type, bool *fits);
+        constexpr uint32_t TYPE_NAME_BYTES = 1024;
 
         // ---- symbols ------------------------------------------------------------------------------------------------
 
@@ -578,6 +590,10 @@ namespace pyco_script
             // A by-value `for` over a fixed array whose body writes nothing in place from its subject's variable, on
             // the `for`: the loop walks the array where it is, with no copy (005/06 R6, AQ188).
             fixed_walk_in_place,
+            // An index of a reference loop's or a reference binding's path, on its bracket: the block writes another
+            // part of this array's element, so the held path binds the element for writing too, and its storage is the
+            // array's own before anything is held in it (11 "Exclusivity", plans/006-abstraction 05, AQ630).
+            held_beside_write,
             // A map's methods (09, 005/07 R5), on the arguments: `length()` an `int`, `contains(key)` a `bool`,
             // `remove(key)` writing its receiver, a `?V`; `clear()` writing it, no value; `keys()` a `[]K` and
             // `values()` a `[]V`, in insertion order.
@@ -595,6 +611,39 @@ namespace pyco_script
         constexpr bool is_string_method(resolution_t resolution)
         {
             return resolution >= resolution_t::string_length && resolution <= resolution_t::string_split;
+        }
+
+        // An array's, a fixed array's and a span's own methods, and a map's (09).
+        constexpr bool is_array_method(resolution_t resolution)
+        {
+            return resolution >= resolution_t::array_length && resolution <= resolution_t::array_swap;
+        }
+
+        constexpr bool is_map_method(resolution_t resolution)
+        {
+            return resolution >= resolution_t::map_length && resolution <= resolution_t::map_values;
+        }
+
+        // Whether an array's or a map's method writes its receiver, then a `&mutable` argument (09).
+        constexpr bool writes_receiver(resolution_t resolution)
+        {
+            switch (resolution)
+            {
+            case resolution_t::array_push:
+            case resolution_t::array_pop:
+            case resolution_t::array_insert:
+            case resolution_t::array_remove:
+            case resolution_t::array_clear:
+            case resolution_t::array_reserve:
+            case resolution_t::array_sort:
+            case resolution_t::array_sort_by:
+            case resolution_t::array_swap:
+            case resolution_t::map_remove:
+            case resolution_t::map_clear:
+                return true;
+            default:
+                return false;
+            }
         }
 
         // A converted node's value before its conversion (plans/006-abstraction 02 R19): its type, and its constant
@@ -810,8 +859,8 @@ namespace pyco_script
             core::array_t<uint8_t> string_bytes; // the string constants' bytes, a run for each (005/05 R1)
             core::array_t<file_model_t> files;   // the program's files, in its order
             status_t status;
-            // A constant's run broke on a fault of ours, whatever else was reported: an error beside it ends the
-            // program `failed`, so what judges a check holds this false (AQ577: the error hid the fault).
+            // A constant's run broke on a fault of ours: the check is `faulted`, whatever else was reported or met
+            // (AQ577: an error hid the fault; AQ648: a construct beyond the subset did).
             bool run_faulted;
             symbol_t entry;    // the required entry point (20 "Entry points"), 0 when none was asked, found, or can run
             feature_t feature; // when unsupported
@@ -970,6 +1019,12 @@ namespace pyco_script
         type_t type_of(const model_t *model, uint32_t file, uint32_t node);
         value_t value_of(const model_t *model, uint32_t file, uint32_t node);
         resolution_t resolution_of(const model_t *model, uint32_t file, uint32_t node);
+        // The name a path starts at (11 "Exclusivity"): `node` when it is a name or `this`, or postfix `node`'s first
+        // part when each suffix before `end` is a plain selector, `.x`, or an index; 0 for anything else, which is a
+        // value: a call's, a conversion's, a `?.` step's, a slice's, and a path whose whole, root or middle stands in
+        // parentheses (AQ632). The one answer to what may be passed where it stands: the checker holds a path by it,
+        // and the IR's builder takes a reference by it.
+        uint32_t path_name(const syntax::tree_t *tree, uint32_t node, uint32_t end);
         // A chain node's folded untyped prefix, in the chain's type; 0 when it has none.
         value_t prefix_of(const model_t *model, uint32_t file, uint32_t node);
         // The type a wrapped node's value has before its wrapping into the optional `type_of` gives; TYPE_NONE for a
@@ -1025,13 +1080,22 @@ namespace pyco_script
                                      const core::format_specifier_t *specifier, uint64_t limit);
 
         // A type as a text form writes it, the empty array's `[]gfx.point{}` among them (10, 005/06 R12): as
-        // append_type_name writes it, but a struct, an enum or a distinct type of a module other than the root module
-        // after that module's path, as the text form writes a value of one. Every writer of an empty array's type takes
-        // it: the checker's, the IR's text names, and the test suites' outcomes.
+        // append_type_name writes it, but a struct, an enum, an interface or a distinct type of a module other than the
+        // root module after that module's path, as the text form writes a value of one, those paths counted against the
+        // bound too. Every writer of an empty array's type takes it: the checker's, the IR's text names, and the test
+        // suites' outcomes.
         [[nodiscard]] bool append_written_type(core::string_builder_t *out, const model_t *model, const program_t *program, type_t type);
         // The same where an operand of `?`, `[]`, `[N]` or `or` goes (grammar.md `type_operand`): a result in
         // parentheses, since `[]int or fault` is another type than `[](int or fault)`.
         [[nodiscard]] bool append_written_operand(core::string_builder_t *out, const model_t *model, const program_t *program, type_t type);
+
+        // An instance's name, `largest[int]`, `box[geometry.point]` (14), its arguments as a text form writes them:
+        // `whole` for the name it keeps, which its charge paid for (E9924), else held to the bound as any type a
+        // diagnostic writes.
+        [[nodiscard]] bool append_instance_name(core::string_builder_t *out, const model_t *model, const program_t *program, core::string_view_t generic, core::view_t<const type_t> arguments, bool whole);
+        // The bytes of that whole name, or UINT64_MAX when it is longer than `most`, which its walk never passes. False
+        // when the allocator refuses.
+        [[nodiscard]] bool instance_name_bytes(const model_t *model, const program_t *program, core::string_view_t generic, core::view_t<const type_t> arguments, uint64_t most, uint64_t *bytes);
 
         // ---- the dump (semantic_dump.cpp) ---------------------------------------------------------------------------
 

@@ -88,8 +88,9 @@ static grown_counts_t _grown_counts = {};
 
 // The processor time `phase` takes compiling `count` items, and whether the compilation ended as it must; false when
 // writing was refused. A constants' case (`grown`) runs its compile-time program with no equality, which verifies the
-// program from nothing after every growth.
-static bool _run(test::context_t *context, _phase_t phase, write_t write, ends_right_t ends_right, uint32_t count, clock_t *ticks, bool *right, bool grown = false)
+// program from nothing after every growth; one whose every item is an error in a body (`open`) has a list that never
+// closes, since a check ends once its list has (AQ595), and with it the work the case times.
+static bool _run(test::context_t *context, _phase_t phase, write_t write, ends_right_t ends_right, uint32_t count, clock_t *ticks, bool *right, bool grown = false, bool open = false)
 {
     _written_t written = _written(context->allocator);
     write(&written, count);
@@ -98,6 +99,10 @@ static bool _run(test::context_t *context, _phase_t phase, write_t write, ends_r
     if (kept && grown)
     {
         compile_grown(context->allocator, written.files.data, written.files.count, "main", {}, &compiled, &_grown_counts);
+    }
+    else if (kept && open)
+    {
+        compile_open(context->allocator, written.files.data, written.files.count, "main", &compiled);
     }
     else if (kept)
     {
@@ -122,6 +127,7 @@ struct _measured_t
     uint32_t count; // the whole size, whose compilation must end right
     bool right;
     bool grown; // a constants' case's (`_run`)
+    bool open;  // a case's of errors in a body (`_run`)
 };
 
 static bool _measure(test::context_t *context, void *user_data, uint32_t count, double *seconds)
@@ -129,16 +135,16 @@ static bool _measure(test::context_t *context, void *user_data, uint32_t count, 
     _measured_t *measured = static_cast<_measured_t *>(user_data);
     clock_t ticks = 0;
     bool right = false;
-    bool kept = _run(context, measured->phase, measured->write, measured->ends_right, count, &ticks, &right, measured->grown);
+    bool kept = _run(context, measured->phase, measured->write, measured->ends_right, count, &ticks, &right, measured->grown, measured->open);
     seconds[0] = static_cast<double>(ticks) / CLOCKS_PER_SEC;
     measured->right = count == measured->count ? right : measured->right;
     return kept;
 }
 
 // The program of `count` items up the ladder, `phase` timed, the whole size ending as it must.
-static void _scales_linearly(test::context_t *context, const char *name, _phase_t phase, write_t write, ends_right_t ends_right, uint32_t count)
+static void _scales_linearly(test::context_t *context, const char *name, _phase_t phase, write_t write, ends_right_t ends_right, uint32_t count, bool open = false)
 {
-    _measured_t measured = {.phase = phase, .write = write, .ends_right = ends_right, .count = count, .right = false, .grown = false};
+    _measured_t measured = {.phase = phase, .write = write, .ends_right = ends_right, .count = count, .right = false, .grown = false, .open = open};
     if (test::grows_linearly(context, &name, 1, _measure, &measured, count))
     {
         PYCO_SCRIPT_CHECK(context, measured.right);
@@ -509,15 +515,14 @@ static void _write_undefined_names(_written_t *written, uint32_t count)
 
 static bool _undefined_names_end_right(const compiled_program_t *compiled, uint32_t count)
 {
-    PYCO_SCRIPT_UNUSED(count); // past the limit, every size ends alike
-    return _full_of(compiled, code_t::e0202);
+    return _ends(compiled, semantic::status_t::failed, count) && diagnostics::diagnostic(&compiled->diagnostics, 0).code == code_t::e0202;
 }
 
 void undefined_names_scale_linearly(test::context_t *context)
 {
     // A body of 100,000 statements, each using a name nothing declares: E0203's search reads each open block's
     // declarations once, into a map, never the rest of every open block once per undefined name.
-    _scales_linearly(context, "undefined names", _phase_t::check, _write_undefined_names, _undefined_names_end_right, 100000);
+    _scales_linearly(context, "undefined names", _phase_t::check, _write_undefined_names, _undefined_names_end_right, 100000, true);
 }
 
 static void _write_large_body(_written_t *written, uint32_t count)
@@ -1496,6 +1501,8 @@ static const _link_t LINKS[] = {
     {"a literal of an optional's instance", "export g[T] :: struct { held T, m int = 1 }\n\n", "export s# :: struct { n int = if g[?s@]{ .held = s@{} }.held == none then 4 else s@{}.n }\n\n"},
     {"an enum's default, its first case's payload", "export e[T] :: enum { some(held T), none_of }\n\n", "export s# :: struct { a []e[s@] = [e[s@]{}], n int = 3 }\n\n"},
     {"an enum's case", "export e[T] :: enum { none_of = 3, some = 4 }\n\n", "export s# :: struct { n int = int(e[s@].none_of) + s@{}.n - 3 }\n\n"},
+    {"an enum's case, its value the next's", "", "export e#[T] :: enum { high = s@{}.n }\n\nexport s# :: struct { n int = int(e#[int].high) }\n\n"},
+    {"the same through an alias", "", "export e#[T] :: enum { high = s@{}.n }\n\nexport r# :: e#[int]\n\nexport s# :: struct { n int = int(r#.high) }\n\n"},
     {"a conversion to an enum's instance (AQ604)", "", "export e#[T] :: enum { high = s@{}.n }\n\nexport s# :: struct { n int = int(e#[int](3)) }\n\n"},
     {"the same through an alias (AQ604)", "", "export e#[T] :: enum { high = s@{}.n }\n\nexport r# :: e#[int]\n\nexport s# :: struct { n int = int(r#(3)) }\n\n"},
     {"a deliberate conversion's (AQ604)", "", "export e#[T] :: enum { high = s@{}.n }\n\nexport s# :: struct { n int = if checked_convert[e#[int]](3) == none then 4 else 3 }\n\n"},
@@ -1541,6 +1548,67 @@ static void _write_read_chain(_written_t *written, uint32_t count)
 
 // The least depth past which a chain of needs, each a check nested in the one before, meets E9925 whatever its link:
 // the chains here are longer, and compile as the same types written out do.
+// A check run on a stack of its own, for what it takes of it.
+struct _stack_run_t
+{
+    test::context_t *context;
+    const _written_t *written;
+    compiled_program_t compiled;
+};
+
+static void _check_on_its_own_stack(void *argument)
+{
+    _stack_run_t *run = static_cast<_stack_run_t *>(argument);
+    compile_program(run->context->allocator, run->context->allocator, run->written->files.data, run->written->files.count, "main", &run->compiled);
+}
+
+// `depth` generics, each a struct of an array of the next's instance at its own argument, and a body that makes the
+// first's: asked for once the records are laid out, each instance's fields ask for the next.
+static void _write_body_chain(_written_t *written, uint32_t depth)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    for (uint32_t level = 0; level < depth; level++)
+    {
+        _put(written, "g");
+        _put_number(written, level);
+        _put(written, "[T] :: struct { held []g");
+        _put_number(written, level + 1);
+        _put(written, "[T] }\n\n");
+    }
+    _put(written, "g");
+    _put_number(written, depth);
+    _put(written, "[T] :: struct { held T }\n\nmain :: function() int {\n    made := g0[int]{}\n    return made.held.length()\n}\n");
+    _end_part(written);
+}
+
+// What checking a chain of `depth` takes of the stack; 0 when it did not compile, or no stack could be had.
+static size_t _chain_stack(test::context_t *context, uint32_t depth)
+{
+    _written_t written = _written(context->allocator);
+    _write_body_chain(&written, depth);
+    size_t used = 0;
+    if (_files(&written))
+    {
+        _stack_run_t run = {.context = context, .written = &written, .compiled = {}};
+        used = test::stack_used(_check_on_its_own_stack, &run, 16u << 20);
+        used = run.compiled.checked && _instances_compiled(&run.compiled, depth) ? used : 0;
+        destroy_program(&run.compiled);
+    }
+    _destroy(&written);
+    return used;
+}
+
+void a_chain_of_instances_takes_no_more_stack(test::context_t *context)
+{
+    // AQ472: an instance its asker's fields need is made on the drain's list and never inside its asker's making, so a
+    // chain of 60 takes the stack of one of 4. Nested, each link took 5,664 bytes on debug.
+    size_t few = _chain_stack(context, 4);
+    size_t many = _chain_stack(context, 60);
+    printf("a chain of 4 instances takes %zu bytes of stack, one of 60 %zu\n", few, many);
+    PYCO_SCRIPT_CHECK(context, few > 0 && many > 0 && many <= few + 1024);
+}
+
 void chains_through_instances_compile(test::context_t *context)
 {
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(LINKS); index++)
@@ -1805,33 +1873,33 @@ void constant_runs_scale_linearly(test::context_t *context)
     // checker's part of a run (its closure from what is new, its reach of the new nodes and types), the IR's growth,
     // codegen's and the block's (written into its room, `verify_more`) each cost what a run adds, so the whole is
     // linear; the shared function is built once, every block's layout anew geometric.
-    _measured_t own = {.phase = _phase_t::check, .write = _write_own_runs, .ends_right = _own_runs_grown, .count = 4096, .right = false, .grown = true};
+    _measured_t own = {.phase = _phase_t::check, .write = _write_own_runs, .ends_right = _own_runs_grown, .count = 4096, .right = false, .grown = true, .open = false};
     const char *own_name = "constants' runs, each over its own function";
     if (test::grows_linearly(context, &own_name, 1, _measure, &own, own.count))
     {
         PYCO_SCRIPT_CHECK(context, own.right);
     }
-    _measured_t shared = {.phase = _phase_t::check, .write = _write_shared_runs, .ends_right = _shared_runs_grown, .count = 4096, .right = false, .grown = true};
+    _measured_t shared = {.phase = _phase_t::check, .write = _write_shared_runs, .ends_right = _shared_runs_grown, .count = 4096, .right = false, .grown = true, .open = false};
     const char *shared_name = "constants' runs of one function";
     if (test::grows_linearly(context, &shared_name, 1, _measure, &shared, shared.count))
     {
         PYCO_SCRIPT_CHECK(context, shared.right);
     }
-    _measured_t instances = {.phase = _phase_t::check, .write = _write_instance_runs, .ends_right = _instance_runs_grown, .count = 4096, .right = false, .grown = true};
+    _measured_t instances = {.phase = _phase_t::check, .write = _write_instance_runs, .ends_right = _instance_runs_grown, .count = 4096, .right = false, .grown = true, .open = false};
     const char *instances_name = "constants' runs, each over an instance of its own";
     if (test::grows_linearly(context, &instances_name, 1, _measure, &instances, instances.count))
     {
         PYCO_SCRIPT_CHECK(context, instances.right);
     }
     // AQ548: 4,096 lengths, each one's run reaching the same 4,097 records that stand after them all.
-    _measured_t reaching = {.phase = _phase_t::check, .write = _write_reaching_lengths, .ends_right = _own_runs_grown, .count = 4096, .right = false, .grown = true};
+    _measured_t reaching = {.phase = _phase_t::check, .write = _write_reaching_lengths, .ends_right = _own_runs_grown, .count = 4096, .right = false, .grown = true, .open = false};
     const char *reaching_name = "lengths' runs, each reaching every record";
     if (test::grows_linearly(context, &reaching_name, 1, _measure, &reaching, reaching.count))
     {
         PYCO_SCRIPT_CHECK(context, reaching.right);
     }
     // R20: 4,096 root bodies in a chain, the last one's constant running the first, one cycle walked once a body.
-    _measured_t chain = {.phase = _phase_t::check, .write = _write_root_chain, .ends_right = _root_chain_cycle, .count = 4096, .right = false, .grown = false};
+    _measured_t chain = {.phase = _phase_t::check, .write = _write_root_chain, .ends_right = _root_chain_cycle, .count = 4096, .right = false, .grown = false, .open = false};
     const char *chain_name = "a chain of root bodies, the last one's constant running the first";
     if (test::grows_linearly(context, &chain_name, 1, _measure, &chain, chain.count))
     {
@@ -2033,7 +2101,7 @@ static void _write_shared_faces(_written_t *written, uint32_t count)
 }
 
 // Structs and enums that hold the one before twice, the last of each given its default: each one's is asked for, and
-// made, once.
+// made, once, and so is whether it has one, which a generic's `defaulted` asks of the last (SHP5).
 static void _write_shared_defaults(_written_t *written, uint32_t count)
 {
     uint32_t steps = _chain_steps(count);
@@ -2066,7 +2134,17 @@ static void _write_shared_defaults(_written_t *written, uint32_t count)
         _put_step(written, "e", chain, steps);
         _put(written, "{}\n\n");
     }
-    _put(written, "main :: function() int {\n    return 0\n}\n");
+    _put(written, "given :: function[T: defaulted]() int {\n    return 1\n}\n\nmain :: function() int {\n    y := 0\n");
+    for (uint32_t chain = 0; chain < count / 16; chain++)
+    {
+        for (uint32_t kind = 0; kind < 2; kind++)
+        {
+            _put(written, "    y += given[");
+            _put_step(written, kind == 0 ? "s" : "e", chain, steps);
+            _put(written, "]()\n");
+        }
+    }
+    _put(written, "    return y\n}\n");
     _end_part(written);
 }
 
@@ -2126,6 +2204,119 @@ static bool _one_too_deep(const compiled_program_t *compiled, uint32_t count)
     return right;
 }
 
+// `count / 16` texts of a result held twice a step: each is as long as a type's may be, however many the steps (AQ562).
+static void _write_shared_names(_written_t *written, uint32_t count)
+{
+    uint32_t steps = _chain_steps(count);
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "wrong :: struct { n int }\n\n");
+    for (uint32_t chain = 0; chain < count / 16; chain++)
+    {
+        _put_step(written, "r", chain, 0);
+        _put(written, " :: int or wrong\n");
+        for (uint32_t step = 1; step <= steps; step++)
+        {
+            _put_step(written, "r", chain, step);
+            _put(written, " :: []");
+            _put_step(written, "r", chain, step - 1);
+            _put(written, " or []");
+            _put_step(written, "r", chain, step - 1);
+            _put(written, "\n");
+        }
+        _put(written, "\nHELD");
+        _put_number(written, chain);
+        _put(written, " :: \"{[]");
+        _put_step(written, "r", chain, steps);
+        _put(written, "{}}\"\n\n");
+    }
+    _put(written, "main :: function() int {\n    return HELD0.length()\n}\n");
+    _end_part(written);
+}
+
+// ---- reports as long as the source (AQ595) --------------------------------------------------------------------------
+
+// A distinct type whose name is `count` bytes long, and a line of `y = x + z` for each eighth byte, whose report holds
+// the name twice.
+static void _write_long_name(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    for (uint32_t use = 0; use < 2; use++)
+    {
+        _put(written, use == 0 ? "" : " :: distinct int\n\nmain :: function() int {\n    x := ");
+        for (uint32_t index = 0; index < count; index++)
+        {
+            _put(written, "t");
+        }
+    }
+    _put(written, "(2)\n    z := 2.5\n    y := x\n");
+    for (uint32_t index = 0; index < count / 8; index++)
+    {
+        _put(written, "    y = x + z\n");
+    }
+    _put(written, "    return 0\n}\n");
+    _end_part(written);
+}
+
+// An enum of `count` cases and as many matches on it with one arm, each of whose E0704 names every other case.
+static void _write_uncovered_matches(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "mode :: enum { first");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, ", c");
+        _put_number(written, index);
+    }
+    _put(written, " }\n\nmain :: function() int {\n    m := mode.first\n    y := 0\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "    match m { .first => y = 1 }\n");
+    }
+    _put(written, "    return y\n}\n");
+    _end_part(written);
+}
+
+// An interface of 250 members and `count` arguments of a struct that has none, each of whose E1301 names them all.
+static void _write_unmet_members(_written_t *written, uint32_t count)
+{
+    _put(written, "main.pyco");
+    _end_part(written);
+    _put(written, "shape :: interface {\n");
+    for (uint32_t index = 0; index < 250; index++)
+    {
+        _put(written, "    member");
+        _put_number(written, index);
+        _put(written, " :: function(first int, second float, third string) int,\n");
+    }
+    _put(written, "}\n\nrow :: struct { n int }\n\ntake :: function(&held shape) int {\n    return held.member0(1, 2.0, \"\")\n}\n\nmain :: function() int {\n    r := row{}\n    y := 0\n");
+    for (uint32_t index = 0; index < count; index++)
+    {
+        _put(written, "    y += take(r)\n");
+    }
+    _put(written, "    return y\n}\n");
+    _end_part(written);
+}
+
+// The list is closed by its text, long before its count, its last report by position E9905.
+static bool _closed_by_its_text(const compiled_program_t *compiled, uint32_t count)
+{
+    PYCO_SCRIPT_UNUSED(count); // the whole size and each past the limit end alike
+    uint32_t reports = diagnostics::count(&compiled->diagnostics);
+    return compiled->model.status == semantic::status_t::failed && reports > 1 && reports < FULL && diagnostics::diagnostic(&compiled->diagnostics, reports - 1).code == code_t::e9905;
+}
+
+void long_reports_scale_linearly(test::context_t *context)
+{
+    // A report may hold a text as long as the source, and a source as many reports as lines, so the reports of a
+    // program grow with its square unless their text is bounded and the check ends once it is passed.
+    _scales_linearly(context, "a long name's reports", _phase_t::check, _write_long_name, _closed_by_its_text, 256000);
+    _scales_linearly(context, "matches that miss every case", _phase_t::check, _write_uncovered_matches, _closed_by_its_text, 16000);
+    _scales_linearly(context, "arguments that miss every member", _phase_t::check, _write_unmet_members, _closed_by_its_text, 80000);
+}
+
 void shared_parts_scale_linearly(test::context_t *context)
 {
     _scales_linearly(context, "results held twice a step", _phase_t::check, _write_shared_results, _compiles_but_for_warnings, 8192);
@@ -2133,4 +2324,5 @@ void shared_parts_scale_linearly(test::context_t *context)
     _scales_linearly(context, "defaults held twice a step", _phase_t::check, _write_shared_defaults, _compiles_but_for_warnings, 8192);
     _scales_linearly(context, "aliases of optionals past the depth", _phase_t::check, _write_nested_aliases, _one_too_deep, 100000);
     _scales_linearly(context, "fields that each have a default", _phase_t::check, _write_fields_with_defaults, _compiles_but_for_warnings, 32768);
+    _scales_linearly(context, "names held twice a step", _phase_t::check, _write_shared_names, _compiles_but_for_warnings, 8192);
 }

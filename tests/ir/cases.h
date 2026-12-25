@@ -44,6 +44,7 @@ void arrays_run_as_values(pyco_script::test::context_t *context);
 void compound_writes_through_an_element_keep_04s_order(pyco_script::test::context_t *context);
 void a_deep_tree_is_written_whole(pyco_script::test::context_t *context);
 void a_listed_fixed_constant_of_one_scalar_is_filled(pyco_script::test::context_t *context);
+void a_listed_arrays_filled_elements_are_filled(pyco_script::test::context_t *context);
 void maps_run_as_values(pyco_script::test::context_t *context);
 void a_map_grows_and_shrinks_through_many_keys(pyco_script::test::context_t *context);
 void a_position_naming_no_entry_traps(pyco_script::test::context_t *context);
@@ -54,6 +55,7 @@ void fixed_arrays_run_to_their_values(pyco_script::test::context_t *context);
 void comparisons_spend_steps_at_every_level(pyco_script::test::context_t *context);
 void array_methods_run_to_their_values(pyco_script::test::context_t *context);
 void fixed_walks_copy_only_when_written(pyco_script::test::context_t *context);
+void a_hold_binds_for_writing_what_its_block_writes_beside_it(pyco_script::test::context_t *context);
 
 // ir/interpreter_tests.cpp: the builder's IR run, the host's limits, and two runs compared.
 void the_interpreter_runs_what_the_builder_makes(pyco_script::test::context_t *context);
@@ -69,6 +71,7 @@ void references_name_fields_of_leaves(pyco_script::test::context_t *context);
 void references_name_elements(pyco_script::test::context_t *context);
 void the_verifier_judges_dominance_on_random_graphs(pyco_script::test::context_t *context);
 void the_verifier_holds_an_elements_pin(pyco_script::test::context_t *context);
+void the_verifier_holds_a_calls_references_apart(pyco_script::test::context_t *context);
 void the_verifier_refuses_a_record_from_its_arrays_holder(pyco_script::test::context_t *context);
 void the_verifier_holds_a_span_to_its_rows(pyco_script::test::context_t *context);
 void the_verifier_holds_a_quaternion_to_its_rows(pyco_script::test::context_t *context);
@@ -103,6 +106,9 @@ void a_target_lacking_a_capability_is_told_where(pyco_script::test::context_t *c
 
 // ir/refusal_tests.cpp: a refusal at every allocation of the IR's pipeline.
 void a_refusal_anywhere_in_the_ir_ends_clean(pyco_script::test::context_t *context);
+void a_refusal_in_every_optional_step_ends_clean(pyco_script::test::context_t *context);
+void a_refusal_in_every_containers_path_ends_clean(pyco_script::test::context_t *context);
+void a_step_the_checker_left_unresolved_is_a_fault(pyco_script::test::context_t *context);
 
 // ir/scale_tests.cpp: the verifier's and each pass's time on long inputs.
 void verifying_an_else_if_chain_scales_linearly(pyco_script::test::context_t *context);
@@ -113,6 +119,7 @@ void optimizing_an_else_if_chain_scales_linearly(pyco_script::test::context_t *c
 void optimizing_a_loop_of_breaks_scales_linearly(pyco_script::test::context_t *context);
 void optimizing_deciding_ifs_scales_linearly(pyco_script::test::context_t *context);
 void building_and_verifying_compared_structs_scales_linearly(pyco_script::test::context_t *context);
+void a_types_text_in_a_program_scales_linearly(pyco_script::test::context_t *context);
 
 // ir/limit_tests.cpp: E9908, the builder's stack, and a function built alone.
 void functions_past_e9908_are_not_built(pyco_script::test::context_t *context);

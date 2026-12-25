@@ -126,6 +126,23 @@ namespace pyco_script
 #endif
         };
 
+#if PYCO_SCRIPT_MOVED_BELOW
+        // In this build the room past both an array's count and what room was asked for is poisoned (AQ592): the
+        // library reads `data[index]` itself on most of its paths, and a word past the count lies in the array's own
+        // block, so no sanitizer sees a read of it otherwise. Room that was asked for stays open, since whoever asked
+        // writes there before it sets the count. A count made less leaves what it held open until the next growth or
+        // move: less is seen there, and nothing sound is stopped on.
+        template <typename T>
+        void _close_room(array_t<T> *array)
+        {
+            uint32_t open = array->count > array->_reserved ? array->count : array->_reserved;
+            if (open < array->capacity)
+            {
+                poison(array->data + open, sizeof(T) * (static_cast<size_t>(array->capacity) - open));
+            }
+        }
+#endif
+
         // Gives the array room for `capacity` elements in all, by exactly that much.
         template <typename T>
         [[nodiscard]] bool _set_capacity(array_t<T> *array, uint32_t capacity)
@@ -138,13 +155,22 @@ namespace pyco_script
             {
                 return false;
             }
+#if PYCO_SCRIPT_MOVED_BELOW
+            unpoison(array->data, old_bytes); // the reallocation copies the room whole
+#endif
             void *data = reallocate(array->allocator, array->data, old_bytes, new_bytes, alignof(T));
             if (!data)
             {
+#if PYCO_SCRIPT_MOVED_BELOW
+                _close_room(array);
+#endif
                 return false;
             }
             array->data = static_cast<T *>(data);
             array->capacity = capacity;
+#if PYCO_SCRIPT_MOVED_BELOW
+            _close_room(array);
+#endif
             return true;
         }
 
@@ -159,7 +185,17 @@ namespace pyco_script
             {
                 return false;
             }
-            array->_reserved = asked && count > array->_reserved ? static_cast<uint32_t>(count) : array->_reserved;
+            if (asked && count > array->_reserved)
+            {
+                // Only what this asks for besides: a caller asking for one more each time would pay for all of it.
+                uint32_t open = array->count > array->_reserved ? array->count : array->_reserved;
+                uint32_t end = count < array->capacity ? static_cast<uint32_t>(count) : array->capacity;
+                if (open < end)
+                {
+                    unpoison(array->data + open, sizeof(T) * (static_cast<size_t>(end) - open));
+                }
+                array->_reserved = static_cast<uint32_t>(count);
+            }
             return true;
         }
 #endif
@@ -174,12 +210,18 @@ namespace pyco_script
                 return false;
             }
 #endif
-            if (array->count < array->capacity)
+            if (array->count == array->capacity)
             {
-                return true;
+                uint32_t capacity = grown_capacity(array->capacity, static_cast<uint64_t>(array->count) + 1);
+                if (capacity == 0 || !_set_capacity(array, capacity))
+                {
+                    return false;
+                }
             }
-            uint32_t capacity = grown_capacity(array->capacity, static_cast<uint64_t>(array->count) + 1);
-            return capacity != 0 && _set_capacity(array, capacity);
+#if PYCO_SCRIPT_MOVED_BELOW
+            unpoison(array->data + array->count, sizeof(T)); // the caller writes it, then counts it
+#endif
+            return true;
         }
 
         template <typename T>
@@ -332,6 +374,9 @@ namespace pyco_script
         template <typename T>
         void destroy(array_t<T> *array)
         {
+#if PYCO_SCRIPT_MOVED_BELOW
+            unpoison(array->data, sizeof(T) * array->capacity); // the allocator has the block back open (AQ592)
+#endif
             free(array->allocator, array->data, sizeof(T) * array->capacity, alignof(T));
             *array = {.allocator = array->allocator};
         }
@@ -547,6 +592,17 @@ namespace pyco_script
             return alignof(V) > alignment ? alignof(V) : alignment;
         }
 
+#if PYCO_SCRIPT_MOVED_BELOW
+        // As an array's room past its count: an empty slot's key and value are poisoned, by the 8 bytes the sanitizer
+        // keeps, so a small one beside an entry's stays open (AQ592).
+        template <typename K, typename V>
+        void _close_slot(hash_map_t<K, V> *map, uint32_t slot)
+        {
+            poison(&map->_keys[slot], sizeof(K));
+            poison(&map->_values[slot], sizeof(V));
+        }
+#endif
+
         // Places an entry known to be absent, in Robin Hood order; the map has room for it.
         template <typename K, typename V>
         void _place(hash_map_t<K, V> *map, uint32_t stored, K key, V value)
@@ -574,6 +630,10 @@ namespace pyco_script
                 slot = (slot + 1) & mask;
                 distance++;
             }
+#if PYCO_SCRIPT_MOVED_BELOW
+            unpoison(&map->_keys[slot], sizeof(K));
+            unpoison(&map->_values[slot], sizeof(V));
+#endif
             map->_hashes[slot] = stored;
             map->_keys[slot] = key;
             map->_values[slot] = value;
@@ -603,6 +663,9 @@ namespace pyco_script
             map->_keys = reinterpret_cast<K *>(block + keys_offset);
             map->_values = reinterpret_cast<V *>(block + values_offset);
             map->_modifications++;
+#if PYCO_SCRIPT_MOVED_BELOW
+            poison(block + keys_offset, size - keys_offset); // every slot is empty, `_place` opening each it fills
+#endif
             for (uint32_t slot = 0; slot < old._capacity; slot++)
             {
                 if (old._hashes[slot])
@@ -616,6 +679,9 @@ namespace pyco_script
                 size_t old_values_offset = 0;
                 size_t old_size = 0;
                 _layout<K, V>(old._capacity, &old_keys_offset, &old_values_offset, &old_size);
+#if PYCO_SCRIPT_MOVED_BELOW
+                unpoison(old._hashes, old_size);
+#endif
                 free(map->allocator, old._hashes, old_size, _block_alignment<K, V>());
             }
             return true;
@@ -648,14 +714,25 @@ namespace pyco_script
                 size_t values_offset = 0;
                 size_t size = 0;
                 _layout<K, V>(map->_capacity, &keys_offset, &values_offset, &size);
+                unpoison(map->_hashes, size);
                 uint8_t *block = static_cast<uint8_t *>(reallocate(map->allocator, map->_hashes, size, size, _block_alignment<K, V>()));
+                if (block)
+                {
+                    map->_hashes = reinterpret_cast<uint32_t *>(block);
+                    map->_keys = reinterpret_cast<K *>(block + keys_offset);
+                    map->_values = reinterpret_cast<V *>(block + values_offset);
+                }
+                for (uint32_t slot = 0; slot < map->_capacity; slot++)
+                {
+                    if (map->_hashes[slot] == 0)
+                    {
+                        _close_slot(map, slot);
+                    }
+                }
                 if (!block)
                 {
                     return false;
                 }
-                map->_hashes = reinterpret_cast<uint32_t *>(block);
-                map->_keys = reinterpret_cast<K *>(block + keys_offset);
-                map->_values = reinterpret_cast<V *>(block + values_offset);
             }
             map->_reserved = asked && count > map->_reserved ? static_cast<uint32_t>(count) : map->_reserved;
             return true;
@@ -776,6 +853,9 @@ namespace pyco_script
             map->_hashes[slot] = 0;
             memset(static_cast<void *>(&map->_keys[slot]), 0, sizeof(K));
             memset(static_cast<void *>(&map->_values[slot]), 0, sizeof(V));
+#if PYCO_SCRIPT_MOVED_BELOW
+            _close_slot(map, slot);
+#endif
             map->count--;
             map->_modifications++;
             return true;
@@ -788,6 +868,12 @@ namespace pyco_script
             if (map->_hashes)
             {
                 memset(map->_hashes, 0, sizeof(uint32_t) * map->_capacity);
+#if PYCO_SCRIPT_MOVED_BELOW
+                for (uint32_t slot = 0; slot < map->_capacity; slot++)
+                {
+                    _close_slot(map, slot);
+                }
+#endif
             }
             map->count = 0;
             map->_modifications++;
@@ -803,6 +889,9 @@ namespace pyco_script
                 size_t values_offset = 0;
                 size_t size = 0;
                 _layout<K, V>(map->_capacity, &keys_offset, &values_offset, &size);
+#if PYCO_SCRIPT_MOVED_BELOW
+                unpoison(map->_hashes, size);
+#endif
                 free(map->allocator, map->_hashes, size, _block_alignment<K, V>());
             }
             *map = {.allocator = map->allocator, .seed = map->seed};

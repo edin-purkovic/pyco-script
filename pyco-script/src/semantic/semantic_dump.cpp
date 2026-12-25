@@ -333,6 +333,8 @@ namespace pyco_script
                 return core::text("array_swap");
             case resolution_t::fixed_walk_in_place:
                 return core::text("fixed_walk_in_place");
+            case resolution_t::held_beside_write:
+                return core::text("held_beside_write");
             case resolution_t::map_length:
                 return core::text("map_length");
             case resolution_t::map_contains:

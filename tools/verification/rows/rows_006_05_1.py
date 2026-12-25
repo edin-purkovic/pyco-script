@@ -676,7 +676,7 @@ row("WRT1 a target's indexes evaluated after its values (AQ618, _assign)", 'pyco
 row("WRT2 a written path's elements bound as its indexes are taken (AQ616, _written_place)", 'pyco-script/src/ir/builder.cpp',
     'bool own = indexes == nullptr && !read;', 'bool own = indexes == nullptr && !read && false;', suite_name='vm')
 row("WRT3 an element target's own index taken once its array is bound (AQ616, _element_target)", 'pyco-script/src/ir/builder.cpp',
-    '            bool own = indexes == nullptr;\n            if (own)\n', '            if (indexes == nullptr)\n            {\n                found->array = _written_place(builder, target, end - 1);\n                found->index = _value(builder, _child(builder, suffix, 0));\n                return true;\n            }\n            bool own = indexes == nullptr;\n            if (own)\n', suite_name='vm')
+    '            bool own = indexes == nullptr;\n            if (own && !_path_indexes(builder, target, end', '            if (indexes == nullptr)\n            {\n                found->array = _written_place(builder, target, end - 1);\n                found->index = _value(builder, _child(builder, suffix, 0));\n                return true;\n            }\n            bool own = indexes == nullptr;\n            if (own && !_path_indexes(builder, target, end', suite_name='vm')
 row("WRT4 a map's record key not kept from what its value changes (AQ618, _target_parts)", 'pyco-script/src/ir/builder.cpp',
     'bool changes = _count(builder, names) > 1 || _later_changes(builder, expressions, 0, _count(builder, expressions));', 'bool changes = _count(builder, names) > 1 || (_later_changes(builder, expressions, 0, _count(builder, expressions)) && false);', suite_name='vm')
 row("WRT5 nor from what an earlier target writes (AQ621, _target_parts)", 'pyco-script/src/ir/builder.cpp',
@@ -710,3 +710,26 @@ row("BU19 each target assigned as its value is", 'pyco-script/src/ir/builder.cpp
     '                    _push_value(builder, _child(builder, expressions, index), count > 1, index < targets ? _child(builder, names, index) : 0);\n                    if (index < targets)\n                    {\n                        _assign(builder, _child(builder, names, index), core::at(&builder->targets, first + index), core::at(&builder->scratch, base + index), core::at(&builder->places, places + index));\n                    }\n                }\n', suite_name="ir", rewritten=True)
 row("OPT1 a step's optional not sent with a run (AQ608, _optional_step)", 'pyco-script/src/semantic/semantic_calls.cpp',
     '            _owned(checker, checker->owner, _owned_t::stepped, value.type._value); // its type, which no node of its own records\n', '')
+
+# ---- a refusal as a `?.` step's path grows (AQ646) ----
+
+row("QST1 a `?.` step's field asked of a place a refusal left with no type (AQ646, _optional_step)", 'pyco-script/src/ir/builder.cpp',
+    '                _place_t value = _optional_value(builder, reached);\n                if (_stopped(builder))\n', '                _place_t value = _optional_value(builder, reached);\n                if (_stopped(builder) && false)\n', flagged=True, suite_name='ir', preset='sanitize')
+row("QST2 a container's method through `?.` on a place with no type (AQ646, _optional_step)", 'pyco-script/src/ir/builder.cpp',
+    ' : _optional_value(builder, reached);\n                if (_stopped(builder))\n', ' : _optional_value(builder, reached);\n                if (_stopped(builder) && false)\n', flagged=True, suite_name='ir', preset='sanitize')
+row("QST3 a string's method through `?.` on a place with no type (AQ646, _optional_step)", 'pyco-script/src/ir/builder.cpp',
+    '                _place_t value = _optional_value(builder, optional);\n                if (_stopped(builder))\n', '                _place_t value = _optional_value(builder, optional);\n                if (_stopped(builder) && false)\n', flagged=True, suite_name='ir', preset='sanitize')
+row("QST4 a method through `?.` on its value's copy with no type (AQ646, _optional_step)", 'pyco-script/src/ir/builder.cpp',
+    '                        value = _step_taken(builder, reached, &some, range);\n                        if (_stopped(builder))\n', '                        value = _step_taken(builder, reached, &some, range);\n                        if (_stopped(builder) && false)\n', flagged=True, suite_name='ir', preset='sanitize')
+
+# ---- a refusal among a path's indexes (AQ647) ----
+
+row("IDX1 a path's indexes said to stand once one was refused, so a compound write reads past them (AQ647, _path_indexes)", 'pyco-script/src/ir/builder.cpp',
+    '            return !_stopped(builder);\n        }\n\n        // A target\'s place', '            return true;\n        }\n\n        // A target\'s place', flagged=True, suite_name='ir', preset='sanitize')
+
+# ---- a constant beside a construct beyond this version (AQ648) ----
+
+row("UNS1 a constant run beside a construct this version doesn't support (AQ648, _run_constant)", 'pyco-script/src/semantic/constants.cpp',
+    'checker->fold_limited || _beyond_subset(checker) ||', 'checker->fold_limited || (_beyond_subset(checker) && false) ||', flagged=True, suite_name='api')
+row("UNS2 a run's fault hidden by what else the program is (AQ577, AQ648, check)", 'pyco-script/src/semantic/declarations.cpp',
+    '            if (checker.run_faulted)\n', '            if (checker.run_faulted && model->feature == feature_t::none && !diagnostics::has_errors(diagnostics))\n', suite_name='semantic')

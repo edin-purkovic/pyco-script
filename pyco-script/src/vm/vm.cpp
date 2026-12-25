@@ -7612,11 +7612,7 @@ namespace pyco_script
                     destroy(context);
                     return false;
                 }
-                context->chunks[0] = {.bytes = bytes, .size = context->memory_chunk_size};
-                if constexpr (_POISONS_CHUNKS)
-                {
-                    core::poison(bytes, context->memory_chunk_size);
-                }
+                context->chunks[0] = {.bytes = bytes, .size = context->memory_chunk_size}; // open until `run` closes it
                 context->chunk_count = 1;
                 context->first_chunks = 1;
             }

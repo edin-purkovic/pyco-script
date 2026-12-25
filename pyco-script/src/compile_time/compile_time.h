@@ -59,6 +59,9 @@ namespace pyco_script
             vm::counter_t counter; // the context's compile-time count (R6), 18's memory limit
             vm::context_t machine;
             bool machine_made;
+            // What a verifier or codegen said of the growth that faulted, for the compile's own reason; empty when the
+            // builder faulted, which says nothing (AQ648).
+            core::string_builder_t fault;
             // Every run's steps, summed, saturating: the count R30's case holds alike under every compile option, since
             // the compile-time program is generated one way whatever the host asked.
             uint64_t steps_run;

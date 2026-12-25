@@ -72,10 +72,12 @@ void e9909_is_met_at_its_number(pyco_script::test::context_t *context);
 void e9910_is_met_at_its_number(pyco_script::test::context_t *context);
 void e9916_is_met_at_its_number(pyco_script::test::context_t *context);
 void e9917_is_met_at_its_number(pyco_script::test::context_t *context);
+void e9917_counts_every_place_a_reference_reaches(pyco_script::test::context_t *context);
 void a_functions_length_alone_never_meets_e9917(pyco_script::test::context_t *context);
 void a_return_needs_no_register_past_its_values(pyco_script::test::context_t *context);
 void e9912_and_e9913_are_met_at_small_maxima(pyco_script::test::context_t *context);
 void a_function_left_unbuilt_is_never_generated(pyco_script::test::context_t *context);
+void a_text_type_waiting_on_itself_is_a_fault(pyco_script::test::context_t *context);
 void codegen_stack_at_the_nesting_limit(pyco_script::test::context_t *context);
 
 // codegen/allocation_tests.cpp: coalescing, values live through loops, hoisting, and hints past r127.

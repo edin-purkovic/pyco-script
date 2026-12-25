@@ -57,6 +57,7 @@
 // Each production of an operation is one row of `productions()`, which a case holds to the IR's table
 // (ir::operation_info) and its conversions to 03's (ir::converts), so a new operation the generator lacks fails a case.
 
+#include "generator/places.h"
 #include "test/test.h"
 
 #include <pyco-script/src/internal.h>
@@ -113,7 +114,10 @@ namespace pyco_script
         // admits and the twin of each written by hand, both called with one draw; the oracle holds each instance's
         // bytecode to its twin's (X7).
         constexpr uint64_t FEATURE_GENERICS = uint64_t{1} << 34;
-        constexpr uint64_t FEATURE_ALL = (uint64_t{1} << 35) - 1; // every bit a feature, FEATURE_GENERICS the 35th
+        // The places family (plans/006-abstraction 05): functions that each take one use of one place or value, and the
+        // text of a type that holds itself (generator/places.h), each called by `main` under an assertion of its own.
+        constexpr uint64_t FEATURE_PLACES = uint64_t{1} << 35;
+        constexpr uint64_t FEATURE_ALL = (uint64_t{1} << 36) - 1; // every bit a feature, FEATURE_PLACES the 36th
 
         struct options_t
         {
@@ -441,6 +445,9 @@ namespace pyco_script
             constant_work_parse,    // integers or floats read from text
             reversed_declarations,  // a program whose files hold their declarations last first, so uses stand above (02)
             shuffled_declarations,  // one whose files hold them in a drawn order
+            place_use,              // one use of one place or value, `pairs` counting which (006/05)
+            place_constant,         // one of those run as a constant too
+            cycle_text,             // the text of a type that holds itself, `cycles` counting which (AQ625)
             count,
         };
 
@@ -477,6 +484,8 @@ namespace pyco_script
             uint64_t operations[OPCODE_SLOTS];          // by ir::opcode_t, each production written
             uint64_t types[ir::TYPE_COUNT];             // each value declared, by its type
             uint64_t planted[TRAP_KINDS];               // each trap planted, by its kind
+            uint32_t pairs[PLACE_COUNT][USE_COUNT];     // the places family's functions, by the place and the use
+            uint32_t cycles[CYCLE_STEP_COUNT][2][2];    // its texts, by the type written, its holder an enum, a constant
             uint64_t float_constants[OPCODE_SLOTS];     // by ir::opcode_t, float productions over constants taken back
             uint32_t most_live;                         // the most values a pressure function keeps live
             ir::type_t main_results[MAIN_RESULTS_MOST]; // `main`'s results, which a host's signature for it names

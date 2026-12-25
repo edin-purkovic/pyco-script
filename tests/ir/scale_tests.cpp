@@ -190,13 +190,58 @@ static bool _write_compared_structs(core::string_builder_t *out, uint32_t count)
     return written && core::append_byte(out, '\0');
 }
 
-// The program of `count` structs checked, untimed; then built, timed, and verified, its tables and every function,
-// timed: false when it did not build or the verifier failed.
+// `count` maps, each of the one before, the last's text asked for: a text function a type, each writing its type's own
+// text in the empty form (10), which its bound cuts from the twelfth level on, its key's name being long (AQ581).
+static bool _write_nested_map_texts(core::string_builder_t *out, uint32_t count)
+{
+#define PYCO_SCRIPT_LONG_KEY "a_key_of_a_name_so_long_that_a_map_of_maps_a_dozen_deep_has_a_type_past_the_bytes_a_types_text_is_cut_at"
+    bool written = core::append(out, core::text(PYCO_SCRIPT_LONG_KEY " :: distinct int\n\na0 :: [" PYCO_SCRIPT_LONG_KEY ": int]\n"));
+    for (uint32_t index = 1; index < count && written; index++)
+    {
+        written = core::append(out, core::text("a")) && core::append_unsigned(out, index) && core::append(out, core::text(" :: [" PYCO_SCRIPT_LONG_KEY ": a")) && core::append_unsigned(out, index - 1) && core::append(out, core::text("]\n"));
+    }
+#undef PYCO_SCRIPT_LONG_KEY
+    return written && core::append(out, core::text("\nmain :: function() int {\n    held := a")) && core::append_unsigned(out, count - 1) && core::append(out, core::text("{}\n    return \"{held}\".length()\n}\n")) &&
+           core::append_byte(out, '\0');
+}
+
+// `count / 16` functions, each a text of an array of a result held twice a step, 16 steps: written whole, a type's
+// name doubles at each step (AQ581).
+static bool _write_doubled_result_texts(core::string_builder_t *out, uint32_t count)
+{
+    constexpr uint32_t STEPS = 16;
+    bool written = core::append(out, core::text("wrong :: struct { n int }\n"));
+    for (uint32_t chain = 0; chain < count / STEPS && written; chain++)
+    {
+        for (uint32_t step = 0; step < STEPS && written; step++)
+        {
+            written = core::append(out, core::text("r")) && core::append_unsigned(out, chain) && core::append_byte(out, '_') && core::append_unsigned(out, step) && core::append(out, core::text(" :: "));
+            for (uint32_t side = 0; side < 2 && step > 0 && written; side++)
+            {
+                written = core::append(out, core::text(side == 0 ? "[]r" : " or []r")) && core::append_unsigned(out, chain) && core::append_byte(out, '_') && core::append_unsigned(out, step - 1);
+            }
+            written = written && core::append(out, core::text(step == 0 ? "int or wrong\n" : "\n"));
+        }
+        written = written && core::append(out, core::text("\nf")) && core::append_unsigned(out, chain) && core::append(out, core::text(" :: function() int {\n    held := []r")) && core::append_unsigned(out, chain) &&
+                  core::append_byte(out, '_') && core::append_unsigned(out, STEPS - 1) && core::append(out, core::text("{}\n    return \"{held}\".length()\n}\n\n"));
+    }
+    return written && core::append_byte(out, '\0');
+}
+
+// A program to measure, and whether it must build into a function for each of its `count`.
+struct _measured_program_t
+{
+    write_t write;
+    bool function_each;
+};
+
+// The program checked, untimed; then built, timed, and verified, its tables and every function, timed: false when it
+// did not build or the verifier failed.
 static bool _measure_program(test::context_t *context, void *user_data, uint32_t count, double *seconds)
 {
-    write_t write = reinterpret_cast<write_t>(user_data);
+    const _measured_program_t *measured = static_cast<const _measured_program_t *>(user_data);
     core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
-    bool kept = write(&text, count);
+    bool kept = measured->write(&text, count);
     built_program_t built = {};
     const ir_file_t file = {"main.pyco", text.bytes.data};
     core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
@@ -204,7 +249,7 @@ static bool _measure_program(test::context_t *context, void *user_data, uint32_t
     {
         compile_program(context->allocator, context->allocator, &file, 1, false, &built);
         clock_t started = clock();
-        kept = built.compiled && build_ir(&built) && built.ir.functions.count == count;
+        kept = built.compiled && build_ir(&built) && (!measured->function_each || built.ir.functions.count == count);
         seconds[0] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
         started = clock();
         kept = kept && ir::verify_program(&built.ir, &message) == ir::verified_t::held;
@@ -228,5 +273,17 @@ void building_and_verifying_compared_structs_scales_linearly(test::context_t *co
 {
     // AQ447: each struct's equality mark made once a program, never once a function's check or a comparison's build.
     const char *const names[2] = {"building structs compared", "verifying every function of structs compared"};
-    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 2, _measure_program, reinterpret_cast<void *>(_write_compared_structs), 16000));
+    _measured_program_t measured = {.write = _write_compared_structs, .function_each = true};
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 2, _measure_program, &measured, 16000));
+}
+
+void a_types_text_in_a_program_scales_linearly(test::context_t *context)
+{
+    // AQ581: the empty form's type is written to its bound, however long the type's own text is.
+    const char *const nested[2] = {"building texts of maps nested", "verifying texts of maps nested"};
+    _measured_program_t measured = {.write = _write_nested_map_texts, .function_each = false};
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, nested, 2, _measure_program, &measured, 8000));
+    const char *const doubled[2] = {"building texts of results held twice a step", "verifying texts of results held twice a step"};
+    measured.write = _write_doubled_result_texts;
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, doubled, 2, _measure_program, &measured, 4096));
 }

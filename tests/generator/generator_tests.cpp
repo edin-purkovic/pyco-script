@@ -280,10 +280,31 @@ struct _census_t
     uint64_t steps_most; // the most steps an O0 run that returned took
     uint64_t twin_types[ir::TYPE_COUNT];
     uint64_t twin_outcomes[TWIN_OUTCOMES];
+    uint64_t pairs[generator::PLACE_COUNT][generator::USE_COUNT]; // the places family's, by the place and the use
+    uint64_t cycles[generator::CYCLE_STEP_COUNT][2][2];
     uint64_t constants_trapped; // Q11's constants met E1802, each held to its call's run
     uint64_t constants_limited; // and those met E9903 for their work, each held to its call's (AQ593)
     uint64_t constant_steps_most; // the most a program's constants ran at compile time (006/05 R4)
 };
+
+// A program's pairs and texts of the places family added to a run's; how many pairs it had.
+static uint32_t _add_pairs(const generator::program_t *program, uint64_t (*pairs)[generator::USE_COUNT], uint64_t (*cycles)[2][2])
+{
+    uint32_t added = 0;
+    for (uint32_t place = 0; place < generator::PLACE_COUNT; place++)
+    {
+        for (uint32_t use = 0; use < generator::USE_COUNT; use++)
+        {
+            pairs[place][use] += program->pairs[place][use];
+            added += program->pairs[place][use];
+        }
+    }
+    for (uint32_t cell = 0; cell < generator::CYCLE_STEP_COUNT * 4; cell++)
+    {
+        cycles[cell / 4][cell / 2 % 2][cell % 2] += program->cycles[cell / 4][cell / 2 % 2][cell % 2];
+    }
+    return added;
+}
 
 static void _add(_census_t *census, const generator::program_t *program, const oracle_report_t *report, uint64_t milliseconds)
 {
@@ -305,6 +326,7 @@ static void _add(_census_t *census, const generator::program_t *program, const o
     {
         census->planted[index] += program->planted[index];
     }
+    _add_pairs(program, census->pairs, census->cycles);
     census->pressure_limited += report->pressure_limited ? 1 : 0;
     if (program->most_live > 0)
     {
@@ -378,6 +400,51 @@ static bool _mix_holds(const _census_t &census, _mix_gate_t gate)
     return false;
 }
 
+// The places family's pairs, how many no program drew and which was drawn least, and its texts, printed; whether every
+// pair the language takes was drawn, and every text of a type that holds itself.
+static bool _print_pairs(const char *program_name, const uint64_t (*pairs)[generator::USE_COUNT], const uint64_t (*cycles)[2][2])
+{
+    uint32_t taken = 0;
+    uint32_t missing = 0;
+    uint64_t least = UINT64_MAX;
+    uint32_t least_place = 0;
+    uint32_t least_use = 0;
+    for (uint32_t place = 0; place < generator::PLACE_COUNT; place++)
+    {
+        for (uint32_t use = 0; use < generator::USE_COUNT; use++)
+        {
+            if (!generator::pair_exists(place, use))
+            {
+                continue;
+            }
+            taken++;
+            if (pairs[place][use] < least)
+            {
+                least = pairs[place][use];
+                least_place = place;
+                least_use = use;
+            }
+            missing += pairs[place][use] == 0 ? 1 : 0;
+        }
+    }
+    core::string_view_t place = generator::place_name(least_place);
+    core::string_view_t use = generator::use_name(least_use);
+    printf("%s: the generator's census, the pairs of a place and a use of it: %u, %u of them drawn by no program, the least %llu of %.*s by %.*s\n", program_name, taken, missing,
+           static_cast<unsigned long long>(least), static_cast<int>(place.length), place.data, static_cast<int>(use.length), use.data);
+    printf("%s: the generator's census, the texts of a type that holds itself, by the type written (in a struct, as a constant; in an enum, as a constant):", program_name);
+    uint32_t untold = 0;
+    for (uint32_t step = 0; step < generator::CYCLE_STEP_COUNT; step++)
+    {
+        core::string_view_t name = generator::cycle_step_name(step);
+        const uint64_t (*drawn)[2] = cycles[step];
+        printf("%s %.*s %llu, %llu; %llu, %llu", step > 0 ? ";" : "", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(drawn[0][0]),
+               static_cast<unsigned long long>(drawn[0][1]), static_cast<unsigned long long>(drawn[1][0]), static_cast<unsigned long long>(drawn[1][1]));
+        untold += (drawn[0][0] == 0 ? 1 : 0) + (drawn[0][1] == 0 ? 1 : 0) + (drawn[1][0] == 0 ? 1 : 0) + (drawn[1][1] == 0 ? 1 : 0);
+    }
+    printf("\n");
+    return missing == 0 && untold == 0;
+}
+
 static void _print_census(const char *program_name, const _census_t *census)
 {
     printf("%s: the generator's census: %u programs, %llu bytes, %llu runs held alike, the slowest %llu ms (input %u), the most steps a run that returned took %llu, the most values live %u, the largest frame %u, E9909 at a pressure function %u\n", program_name, census->programs, static_cast<unsigned long long>(census->bytes),
@@ -406,7 +473,9 @@ static void _print_census(const char *program_name, const _census_t *census)
     }
     printf("\n%s: the generator's census, Q11's constants that met E1802, each held to its call's run trapping alike: %llu, and E9903, each held to its call's work (AQ593): %llu; the most steps a program's constants ran, %llu of the tests' %llu", program_name,
            static_cast<unsigned long long>(census->constants_trapped), static_cast<unsigned long long>(census->constants_limited), static_cast<unsigned long long>(census->constant_steps_most), static_cast<unsigned long long>(compile_time::TEST_STEPS));
-    printf("\n%s: the generator's census, the values by type:", program_name);
+    printf("\n");
+    PYCO_SCRIPT_UNUSED(_print_pairs(program_name, census->pairs, census->cycles)); // a run may draw too few to meet each
+    printf("%s: the generator's census, the values by type:", program_name);
     for (uint32_t index = 1; index < ir::TYPE_COUNT; index++)
     {
         core::string_view_t name = ir::type_name({index});
@@ -1411,6 +1480,39 @@ void the_census_holds_over_drawn_seeds(test::context_t *context)
         printf("%s %.*s %llu", index == 0 ? "" : ",", static_cast<int>(each.length), each.data, static_cast<unsigned long long>(least[index]));
     }
     printf("\n");
+}
+
+void every_place_meets_every_use_of_it(test::context_t *context)
+{
+    // 006/05: how two forms meet, not whether each is drawn. Programs of the places family alone, from the run's seed,
+    // until each pair is due 21 times: every pair the language takes is drawn, and every text of a type that holds
+    // itself. A pair is left out by chance less than once in a million runs. Generation alone; the programs run in
+    // generated_programs_run_alike, as part of its own.
+    constexpr uint32_t DUE = 21;
+    generator::options_t options = generator::DEFAULT_OPTIONS;
+    options.features = generator::FEATURE_PLACES;
+    test::random_t random = {.state = test::seed(context)};
+    uint64_t pairs[generator::PLACE_COUNT][generator::USE_COUNT] = {};
+    uint64_t cycles[generator::CYCLE_STEP_COUNT][2][2] = {};
+    uint32_t taken = 0;
+    for (uint32_t place = 0; place < generator::PLACE_COUNT; place++)
+    {
+        for (uint32_t use = 0; use < generator::USE_COUNT; use++)
+        {
+            taken += generator::pair_exists(place, use) ? 1 : 0;
+        }
+    }
+    uint64_t drawn = 0;
+    uint32_t programs = 0;
+    for (; drawn < uint64_t{DUE} * taken; programs++)
+    {
+        generator::program_t program = {.allocator = context->allocator};
+        PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, options, &program));
+        drawn += _add_pairs(&program, pairs, cycles);
+        generator::destroy(&program);
+    }
+    printf("pyco-script-generator-tests: %u programs of the places family\n", programs);
+    PYCO_SCRIPT_CHECK(context, _print_pairs("pyco-script-generator-tests", pairs, cycles));
 }
 
 const char *chapter_path = nullptr;

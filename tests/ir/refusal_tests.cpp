@@ -31,6 +31,42 @@ static const char EVERY_PATH[] = "mixed :: function(a int, b float, c bool, d in
                                  "        if count == 2 {\n            continue\n        }\n        if count > 3 {\n            break\n        }\n    }\n"
                                  "    assert(count == 4)\n    return sum + total + count + find(10) + mixed(1, 2.0, true, 4, 5, 6.0, true, 8, 9, 10.0, true, 12, 13, 14.0, true, 16)\n}\n";
 
+void a_step_the_checker_left_unresolved_is_a_fault(test::context_t *context)
+{
+    // The builder decides a `?.` step by what the checker resolved it to (AQ637): one left with nothing, here by
+    // taking its resolution or its symbol away, ends the build faulted, and reads no row a method's would be.
+    static const char *const STEPS[] = {"o?.v?.x ?? 1.0", "(o?.v?.xy ?? vec2{}).x", "float(o?.n ?? 1)", "float(o?.at() ?? 1)"};
+    for (const char *step : STEPS)
+    {
+        char text[512];
+        snprintf(text, sizeof text, "held :: struct { v vec3, n int }\n\nheld.at :: function() int {\n    return this.n\n}\n\nmain :: function() float {\n    o := ?held{}\n    o = held{}\n    return %s\n}\n", step);
+        for (uint32_t pass = 0; pass < 2; pass++)
+        {
+            const bool taken = pass == 1;
+            const ir_file_t file = {.path = "main.pyco", .text = text};
+            built_program_t built = {};
+            compile_program(context->allocator, context->allocator, &file, 1, true, &built);
+            PYCO_SCRIPT_REQUIRE(context, built.compiled);
+            const syntax::tree_t *tree = core::at(&built.program.files, 0);
+            semantic::file_model_t &side = core::at(&built.model.files, 0);
+            uint32_t steps = 0;
+            for (uint32_t node = 0; node < tree->nodes.count && taken; node++)
+            {
+                const syntax::node_t &row = core::at(&tree->nodes, node);
+                if (syntax::kind(row) == syntax::node_kind_t::selector && syntax::kind(core::at(&tree->tokens.tokens, row.first_token)) == syntax::token_kind_t::question_dot)
+                {
+                    core::at(&side.resolutions, node) = semantic::resolution_t::none;
+                    core::at(&side.symbols, node) = {0};
+                    steps++;
+                }
+            }
+            ir::built_t ended = ir::build_program(&built.model, &built.program, &built.registry, &built.diagnostics, &built.ir);
+            PYCO_SCRIPT_CHECK(context, taken == (steps > 0) && ended == (taken ? ir::built_t::faulted : ir::built_t::built));
+            destroy(&built);
+        }
+    }
+}
+
 enum class _ended_t : uint32_t
 {
     whole,
@@ -80,8 +116,13 @@ static ir::program_t _empty_ir(const allocator_t *allocator)
     return {.allocator = allocator, .functions = {.allocator = allocator}, .types = {.allocator = allocator}, .modes = {.allocator = allocator}, .module_paths = {.allocator = allocator}, ._by_symbol = {.allocator = allocator}, .entry = -1};
 }
 
-// `text` through the pipeline from an allocator refused at each allocation in turn: true when every refusal ends clean.
-static bool _sweep(test::context_t *context, const char *text)
+static constexpr int64_t _ANY_RESULT = INT64_MIN;
+
+// `text` through the pipeline from an allocator refused at each allocation in turn, and with `moves` at each move of an
+// array, which a build that moves them at every growth (`sanitize`) makes of every push: true when every refusal ends
+// clean, and when nothing is refused and `result` is given, `main` returns it. A program laid out so that an array
+// grows at one push of it asks for no moves.
+static bool _sweep(test::context_t *context, const char *text, bool moves, int64_t result = _ANY_RESULT)
 {
     const ir_file_t file = {"main.pyco", text};
     built_program_t built = {};
@@ -102,11 +143,17 @@ static bool _sweep(test::context_t *context, const char *text)
     bool whole = _through(&built, &built.ir, &expected, &optimized, &why) == _ended_t::whole;
     PYCO_SCRIPT_CHECK(context, whole && expected.trap == ir::trap_t::none && interpreter::same(&expected, &optimized, &why));
     interpreter::destroy(&optimized);
+    PYCO_SCRIPT_CHECK(context, !whole || result == _ANY_RESULT || (expected.results.count == 1 && static_cast<int64_t>(expected.results.data[0]) == result));
     bool clean = whole;
     uint64_t refused = 1;
     for (; refused < 100000 && clean; refused++)
     {
         core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = refused};
+#if PYCO_SCRIPT_MOVED_BELOW
+        tracking.counts_moves = moves;
+#else
+        PYCO_SCRIPT_UNUSED(moves);
+#endif
         const allocator_t *allocator = core::allocator_of(&tracking);
         ir::program_t ir = _empty_ir(allocator);
         interpreter::outcome_t before = {.allocator = allocator};
@@ -246,19 +293,114 @@ static const char FUNCTION_VALUE_PATHS[] = "counter :: struct { step int, label 
                                            "twice :: function(value int) int {\n    return value * 2\n}\n\n"
                                            "main :: function() int {\n    tens := counter { .step = 10, .label = \"x\" }\n    values := tens.added([3, -1, 2])\n    values.sort_by(abs)\n    doubled := each(values, twice)\n    return doubled[0]\n}\n";
 
+// Every kind of `?.` step (08), whose result is worked out by hand (AQ646: a refusal as a step's path grew left its
+// place with no type, which the step then asked): a scalar's field, a struct's, a string's and a fixed array's, a `?T`
+// field and one that is `none`, a component, a swizzle, a column and a chain of them, each on a variable and on a
+// call's value; a method that reads, that writes with a result and without, of a distinct type held as a scalar, and
+// an interface's members, on a variable and on an optional in an array's element; every string method; and every method
+// of a dynamic array, a fixed array and a map, those that write among them.
+static const char STEP_FIELDS[] = "point :: struct { x int, y int }\nheld :: struct { place point, label string, back ?int, force vec3, turn mat3, cells [3]int }\n\n"
+                                  "made :: function(some bool) ?held {\n    if !some {\n        return none\n    }\n"
+                                  "    turn := mat3(vec3(1.0, 2.0, 3.0), vec3(4.0, 5.0, 6.0), vec3(7.0, 8.0, 9.0))\n"
+                                  "    return held { .place = point { .x = 3, .y = 4 }, .label = \"abcd\", .back = 7, .force = vec3(1.0, 2.0, 5.0), .turn = turn }\n}\n\n"
+                                  "main :: function() int {\n    whole := made(true)\n    empty := made(false)\n"
+                                  "    total := (whole?.place?.x ?? 100) + (whole?.place ?? point{}).y + (whole?.back ?? 100) + (made(true)?.back ?? 100)\n"
+                                  "    total += (whole?.label ?? \"\").length() + (whole?.cells ?? [3]int{}).length()\n"
+                                  "    total += int((whole?.force?.z ?? 100.0) + (whole?.force?.zy ?? vec2{}).x)\n"
+                                  "    total += int((made(true)?.turn?.c2 ?? vec3{}).y + (whole?.turn?.c0?.xz?.y ?? 100.0))\n"
+                                  "    return total * 10 + (empty?.place?.x ?? 1) + (empty?.back ?? 2) + int((empty?.force?.xy ?? vec2(3.0, 0.0)).x)\n}\n";
+static const char STEP_METHODS[] = "counter :: struct { value int, seen []int }\nmetres :: distinct int\n"
+                                   "shape :: interface { area :: function() int, grow :: mutable function(step int), side :: function() ?int }\nsquare :: struct { edge int }\n"
+                                   "box :: struct { first ?counter, second ?shape }\n\n"
+                                   "counter.current :: function() int {\n    return this.value\n}\n\n"
+                                   "counter.raised :: function(step int) counter {\n    return counter { .value = this.value + step, .seen = this.seen }\n}\n\n"
+                                   "counter.half :: function() ?int {\n    return if this.value % 2 == 0 then this.value / 2 else none\n}\n\n"
+                                   "counter.advance :: mutable function(step int) {\n    this.value += step\n    this.seen.push(step)\n}\n\n"
+                                   "counter.taken :: mutable function() int {\n    this.value += 1\n    return this.value\n}\n\n"
+                                   "metres.doubled :: function() int {\n    return int(this) * 2\n}\n\n"
+                                   "metres.stretch :: mutable function() {\n    this += metres(1)\n}\n\n"
+                                   "square.area :: function() int {\n    return this.edge * this.edge\n}\n\n"
+                                   "square.grow :: mutable function(step int) {\n    this.edge += step\n}\n\n"
+                                   "square.side :: function() ?int {\n    return this.edge\n}\n\n"
+                                   "main :: function() int {\n    maybe := ?counter{}\n    maybe?.advance(1)\n    maybe = counter { .value = 3, .seen = [1] }\n    maybe?.advance(5)\n"
+                                   "    total := (maybe?.current() ?? 100) + (maybe?.taken() ?? 100) + (maybe?.raised(4)?.current() ?? 100)\n"
+                                   "    total += (maybe?.half() ?? 1) + (maybe?.raised(1)?.half() ?? 100) + (maybe?.seen?.length() ?? 100)\n    length := ?metres{}\n"
+                                   "    length = metres(6)\n    length?.stretch()\n    total += length?.doubled() ?? 100\n"
+                                   "    boxes := [box { .first = counter { .value = 2 }, .second = square { .edge = 3 } }]\n    boxes[0].first?.advance(3)\n    boxes[0].second?.grow(2)\n"
+                                   "    total += (boxes[0].first?.taken() ?? 100) + (boxes[0].second?.area() ?? 100) + (boxes[0].second?.side() ?? 100)\n    return total\n}\n";
+static const char STEP_TEXTS[] = "main :: function() int {\n    text := ?string{}\n    total := (text?.length() ?? 1) + (text?.find(\"b\") ?? 2)\n    text = \" ab,b \"\n"
+                                 "    total += (text?.length() ?? 100) + int(text?.byte(1) ?? 0) + (text?.find(\"b\") ?? 100) + (text?.find(\"z\") ?? 3)\n"
+                                 "    total += (text?.trim()?.length() ?? 100) + (text?.trim()?.split(\",\") ?? []string{}).length()\n"
+                                 "    total += if text?.contains(\"b,\") ?? false then 1 else 100\n    total += if text?.trim()?.starts_with(\"ab\") ?? false then 1 else 100\n"
+                                 "    total += if text?.ends_with(\" \") ?? false then 1 else 100\n    return total\n}\n";
+static const char STEP_CONTAINERS[] = "turned :: function(value int) int {\n    return -value\n}\n\n"
+                                      "triple :: function(a int, b int, c int) [3]int {\n    cells := [3]int{}\n    cells[0] = a\n    cells[1] = b\n    cells[2] = c\n    return cells\n}\n\n"
+                                      "main :: function() int {\n    numbers := ?[]int{}\n    numbers?.push(9)\n    numbers = [3, 1, 2]\n    numbers?.push(5)\n    numbers?.insert(1, 4)\n"
+                                      "    total := (numbers?.pop() ?? 100) + (numbers?.remove(0) ?? 100)\n    numbers?.sort()\n    numbers?.swap(0, 2)\n"
+                                      "    total += (numbers?.last() ?? 100) + (numbers?.index_of(2) ?? 100) + (numbers?.reversed()?.length() ?? 100)\n"
+                                      "    total += if numbers?.contains(4) ?? false then 1 else 100\n    numbers?.reserve(20)\n    numbers?.sort_by(turned)\n"
+                                      "    total += (numbers ?? []int{})[0]\n    numbers?.clear()\n    total += numbers?.length() ?? 100\n    cells := ?[3]int{}\n"
+                                      "    cells = triple(6, 4, 5)\n    cells?.sort()\n    cells?.swap(0, 1)\n"
+                                      "    total += (cells ?? [3]int{})[0] + (cells?.index_of(6) ?? 100) + (cells?.reversed() ?? [3]int{})[0]\n    cells?.sort_by(turned)\n"
+                                      "    total += (cells ?? [3]int{})[2] + (cells?.length() ?? 100) + (if cells?.contains(7) ?? true then 100 else 1)\n    words := ?[]string{}\n"
+                                      "    words = [\"a\", \"bcd\"]\n    total += (words?.last()?.length() ?? 100) + (words?.pop() ?? \"\").length()\n    ages := ?[string: int]{}\n"
+                                      "    ages = [\"ana\": 7, \"bo\": 8]\n    total += (ages?.length() ?? 100) + (ages?.remove(\"ana\") ?? 100) + (ages?.remove(\"cy\") ?? 1)\n"
+                                      "    total += (ages?.keys() ?? []string{}).length() + (ages?.values() ?? []int{})[0] + (if ages?.contains(\"bo\") ?? false then 1 else 100)\n"
+                                      "    ages?.clear()\n    return total + (ages?.length() ?? 100)\n}\n";
+
+// Every use of a path's indexes, evaluated before what they lead to is bound (06 R4, AQ616), its result worked out by
+// hand (AQ647: a refusal among them left one short, and a compound write read past the rest): a compound write of an
+// element, a field, a string's, a vector and a swizzle; `++`; a write of several targets and of a map's key; a method's
+// receiver, a user's, an array's, a map's, `sort_by`'s and a `?.` step's; an element's argument by `&` and by
+// `&mutable`, a record's and a scalar's; a span's, whole and sliced; and a binding and a loop in place.
+static const char INDEX_PATHS[] = "point :: struct { x int, y int }\n"
+                                  "body :: struct { items []int, place point, force vec3, name string, mass int, spare ?point, ages [int: int], twins []point }\n\n"
+                                  "point.raised :: mutable function(step int) int {\n    this.x += step\n    return this.x\n}\n\n"
+                                  "turned :: function(value int) int {\n    return -value\n}\n\n"
+                                  "sum_of :: function(&values span[int], &mutable calls int) int {\n    calls += 1\n    sum := 0\n    for value in values {\n        sum += value\n"
+                                  "    }\n    return sum\n}\n\n"
+                                  "grown :: function(&mutable place point, &values []int) int {\n    place.y += values[0]\n    return place.y\n}\n\n"
+                                  "filled :: function(&mutable values span[int]) {\n    values[0] = 9\n}\n\n"
+                                  "main :: function() int {\n    one := 1\n    others := [2]\n"
+                                  "    full := body { .items = [1, 2, 3], .place = point { .x = 1, .y = 2 }, .force = vec3(1.0, 2.0, 3.0), .name = \"ab\", .mass = 4, .spare = point { .x = 5 }, .ages = [7: 8] }\n"
+                                  "    full.twins = [point{}, point { .x = 6 }]\n    bodies := [body{}, full]\n    bodies[one].items[one + 1] += 10\n    bodies[one].items[one]++\n"
+                                  "    bodies[one].mass += bodies[one].items[0]\n    bodies[one].name += \"cd\"\n    bodies[one].force *= 2.0\n"
+                                  "    bodies[one].force.xy += vec2(1.0, 1.0)\n    bodies[one].items[0], bodies[one].place.y = bodies[one].mass, 3\n    bodies[one].ages[one] = 6\n"
+                                  "    total := bodies[one].place.raised(2) + bodies[one].twins[one].raised(bodies[one].items[0])\n"
+                                  "    total += sum_of(bodies[one].items[0 ..< 2], &mutable bodies[one].mass)\n    total += sum_of(bodies[one].items, &mutable bodies[one].twins[0].x)\n"
+                                  "    total += grown(&mutable bodies[one].place, others)\n    filled(&mutable bodies[one].items)\n    total += bodies[one].spare?.raised(one) ?? 100\n"
+                                  "    bodies[one].items.push(one)\n    bodies[one].items.sort_by(turned)\n    total += bodies[one].ages.remove(7) ?? 100\n"
+                                  "    if &mutable age := bodies[one].ages[one] {\n        age += 3\n    }\n    total += bodies[one].ages[one] ?? 100\n"
+                                  "    for &mutable item in bodies[one].items {\n        item += 1\n    }\n"
+                                  "    total += bodies[one].items[0] + bodies[one].mass + bodies[one].name.length() + int(bodies[one].force.x + bodies[one].force.y)\n"
+                                  "    return total + bodies[one].twins[0].x\n}\n";
+
+void a_refusal_in_every_optional_step_ends_clean(test::context_t *context)
+{
+    PYCO_SCRIPT_CHECK(context, _sweep(context, STEP_FIELDS, true, 496));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, STEP_METHODS, true, 88));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, STEP_TEXTS, true, 120));
+}
+
+void a_refusal_in_every_containers_path_ends_clean(test::context_t *context)
+{
+    PYCO_SCRIPT_CHECK(context, _sweep(context, STEP_CONTAINERS, true, 65));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, INDEX_PATHS, true, 104));
+}
+
 void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
 {
-    PYCO_SCRIPT_CHECK(context, _sweep(context, FUNCTION_VALUE_PATHS));
-    PYCO_SCRIPT_CHECK(context, _sweep(context, TEXT_PATHS));
-    PYCO_SCRIPT_CHECK(context, _sweep(context, EVERY_PATH));
-    PYCO_SCRIPT_CHECK(context, _sweep(context, FIELD_PATHS));
-    PYCO_SCRIPT_CHECK(context, _sweep(context, RESULT_PATHS));
-    PYCO_SCRIPT_CHECK(context, _sweep(context, OPTIONAL_PATHS));
-    PYCO_SCRIPT_CHECK(context, _sweep(context, STRING_PATHS));
-    PYCO_SCRIPT_CHECK(context, _sweep(context, ARRAY_PATHS));
-    PYCO_SCRIPT_CHECK(context, _sweep(context, ARRAY_FIRST));
-    PYCO_SCRIPT_CHECK(context, _sweep(context, FIXED_FIRST));
-    PYCO_SCRIPT_CHECK(context, _sweep(context, NODE_PATHS_TEXT));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, FUNCTION_VALUE_PATHS, true));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, TEXT_PATHS, true));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, EVERY_PATH, true));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, FIELD_PATHS, true));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, RESULT_PATHS, true));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, OPTIONAL_PATHS, true));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, STRING_PATHS, true));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, ARRAY_PATHS, true));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, ARRAY_FIRST, true));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, FIXED_FIRST, true));
+    PYCO_SCRIPT_CHECK(context, _sweep(context, NODE_PATHS_TEXT, true));
     // A `for` after `selections` choices of three blocks and `plain` of two, so across them its header is the block
     // whose push grows the blocks (the 16th): a refused header is never read as made (AQ32's class, I1).
     bool clean = true;
@@ -276,7 +418,7 @@ void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
                 strcat(text, "    if total > 5 {\n        total += 2\n    }\n");
             }
             strcat(text, "    for index in 0 ..< 3 {\n        total += index\n    }\n    return total\n}\n");
-            clean = _sweep(context, text);
+            clean = _sweep(context, text, false);
         }
     }
     PYCO_SCRIPT_CHECK(context, clean);
@@ -291,7 +433,7 @@ void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
             strcat(text, "    if total > 3 {\n        total += 1\n    } else {\n        total -= 1\n    }\n");
         }
         strcat(text, "    return total + (maybe?.x ?? 0)\n}\n");
-        clean = _sweep(context, text);
+        clean = _sweep(context, text, false);
     }
     PYCO_SCRIPT_CHECK(context, clean);
     // A string `for` after `selections` choices of three blocks, so across them the push that grows the blocks lands
@@ -306,7 +448,7 @@ void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
             strcat(text, "    if total > 3 {\n        total += 1\n    } else {\n        total -= 1\n    }\n");
         }
         strcat(text, "    for offset, character in text {\n        total += character + offset\n    }\n    return total\n}\n");
-        clean = _sweep(context, text);
+        clean = _sweep(context, text, false);
     }
     for (uint32_t strings = 0; strings < 16 && clean; strings++)
     {
@@ -318,7 +460,7 @@ void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
             strcat(text, line);
         }
         strcat(text, "    joined := text + text\n    return joined[total ..< 3].length() + int(joined.byte(total))\n}\n");
-        clean = _sweep(context, text);
+        clean = _sweep(context, text, false);
     }
     // A string `match` and `is` after `selections` choices of three blocks, so the blocks' growth lands in its chain of
     // tests, and after `strings` locals, so the slots' growth lands in an arm's constant's temporary (005/05-2 R23).
@@ -334,7 +476,7 @@ void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
                 strcat(text, line);
             }
             strcat(text, "    total += match text {\n        \"a\" | \"ab\" => 1\n        \"\" => 2\n        _ => 3\n    }\n    return total + (if text is \"b\" | \"c\" then 1 else 0)\n}\n");
-            clean = _sweep(context, text);
+            clean = _sweep(context, text, false);
         }
     }
     // An interpolation, a method, directly and through `?.`, and `must`'s and `assert`'s messages after `count` choices
@@ -367,7 +509,7 @@ void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
             strcat(text, "    made := \"{word}{total:3}{check(1)}\"\n    assert(made.length() > 0, \"made {total}\")\n"
                          "    total += must(check(2), \"two {word}\") + (made.find(\"b\") ?? 0) + made.trim().length()\n    held := ?string{}\n    held = made\n"
                          "    total += (held?.find(\"b\") ?? 0) + (held?.trim()?.length() ?? 0)\n    return total\n}\n");
-            clean = _sweep(context, text);
+            clean = _sweep(context, text, false);
         }
     }
     PYCO_SCRIPT_CHECK(context, clean);
@@ -396,7 +538,7 @@ void a_refusal_anywhere_in_the_ir_ends_clean(test::context_t *context)
             strcat(text, kind == 0 ? "    at := 1\n    items[at] = items[0] + total\n    spots[0] = spots[0]\n    return items[at] + items[0 ..< at].length() + spots[0].x\n}\n"
                                    : "    items.push(total)\n    spots.push(point { .x = total })\n    for value in items {\n        total += value\n    }\n"
                                      "    for spot in spots {\n        total += spot.x\n    }\n    return total\n}\n");
-            clean = _sweep(context, text);
+            clean = _sweep(context, text, false);
         }
     }
     PYCO_SCRIPT_CHECK(context, clean);

@@ -82,65 +82,6 @@ namespace pyco_script
             return _write_name(writer, row.name);
         }
 
-        bool append_written_operand(core::string_builder_t *out, const model_t *model, const program_t *program, type_t type)
-        {
-            bool grouped = kind_of(&model->types, type) == type_kind_t::result;
-            return (!grouped || core::append_byte(out, '(')) && append_written_type(out, model, program, type) && (!grouped || core::append_byte(out, ')'));
-        }
-
-        bool append_written_type(core::string_builder_t *out, const model_t *model, const program_t *program, type_t type)
-        {
-            const type_table_t *table = &model->types;
-            type_t whole = type;
-            bool written = true;
-            for (type_kind_t kind = kind_of(table, type); written && (kind == type_kind_t::optional || kind == type_kind_t::array || kind == type_kind_t::fixed); kind = kind_of(table, type))
-            {
-                if (kind == type_kind_t::fixed)
-                {
-                    // `[N]` (005/06 R12).
-                    written = core::append(out, core::text("[")) && core::append_unsigned(out, fixed_length(table, type)) && core::append(out, core::text("]"));
-                    type = fixed_element(table, type);
-                    continue;
-                }
-                written = core::append(out, core::text(kind == type_kind_t::optional ? "?" : "[]"));
-                type = kind == type_kind_t::optional ? optional_value(table, type) : array_element(table, type);
-            }
-            type_kind_t kind = kind_of(table, type);
-            if (written && kind == type_kind_t::result && !same(whole, type))
-            {
-                return append_written_operand(out, model, program, type);
-            }
-            if (written && kind == type_kind_t::map)
-            {
-                // `[K: V]`, each written as a type is; a type's nesting is the parser's, which bounds the recursion.
-                return core::append_byte(out, '[') && append_written_type(out, model, program, map_key(table, type)) && core::append(out, core::text(": ")) &&
-                       append_written_type(out, model, program, map_value(table, type)) && core::append_byte(out, ']');
-            }
-            if (written && (kind == type_kind_t::structure || kind == type_kind_t::distinct || kind == type_kind_t::enumeration))
-            {
-                uint32_t definition = kind == type_kind_t::structure ? structure_symbol(table, type) : kind == type_kind_t::distinct ? distinct_symbol(table, type) : enumeration_symbol(table, type);
-                uint32_t module = symbol(model, {definition}).module;
-                written = module == 0 || (core::append(out, core::at(&program->modules, module).path) && core::append_byte(out, '.'));
-                return written && core::append(out, core::at(&table->names, type._value));
-            }
-            if (written && kind == type_kind_t::result)
-            {
-                // `(layout, gfx.point) or parse_error`: its success as a signature writes its results; a result's
-                // nesting is the parser's, which bounds the recursion.
-                type_t success = result_success(table, type);
-                bool several = kind_of(table, success) == type_kind_t::results;
-                uint32_t count = several ? result_count(table, success) : 1;
-                written = !several || core::append_byte(out, '(');
-                for (uint32_t index = 0; index < count && written; index++)
-                {
-                    written = (index == 0 || core::append(out, core::text(", "))) && (several ? append_written_type(out, model, program, result_at(table, success, index)) : append_written_operand(out, model, program, success));
-                }
-                written = written && (!several || core::append_byte(out, ')'));
-                return written && core::append(out, core::text(" or ")) && append_written_operand(out, model, program, result_error(table, type));
-            }
-            return written && append_type_name(out, table, type);
-        }
-
         // A string inside another value: its quoted literal, a piece at a time.
         static bool _write_quoted(_text_writer_t *writer, core::string_view_t text)
         {

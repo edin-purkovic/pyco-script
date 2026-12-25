@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-# preflight.py <source tree> [rows:<rows file>]: the checks that need no compile, run on the source tree itself before
-# a run copies or builds from it (pyco-62's guard, after table102c's void base builds): the tree's own column check, its
-# file list the build's own (cmake/pyco_script_column_files.cmake, read by the check when no FILES is given); and, given
-# a rows file, every row's edit and each of its `also` edits applying exactly once to the tree; and every file the tests
-# and the benchmarks open, each listed with where its path comes from (OPEN_SITES, below). Prints PREFLIGHT PASSED,
-# or PREFLIGHT FAILED and each failure by its file and line or its row, and exits 0 or 1. A run refuses to start on 1.
+# preflight.py <source tree> [rows:<rows file>] [entries]: the checks that need no compile, run on the source tree
+# itself before a run copies or builds from it (pyco-62's guard, after table102c's void base builds): the tree's own
+# column check, its file list the build's own (cmake/pyco_script_column_files.cmake, read by the check when no FILES is
+# given); and, given a rows file, every row's edit and each of its `also` edits applying exactly once to the tree; and
+# every file the tests and the benchmarks open, each listed with where its path comes from (OPEN_SITES, below). Given
+# `entries`, which the cut tool gives (snapshot.sh, AQ596), every ctest entry that reads the sources and needs no
+# program too, so no cut is made that ctest would refuse without a build. Prints PREFLIGHT PASSED, or PREFLIGHT FAILED
+# and each failure by its file and line, its row or its entry, and exits 0 or 1. A run refuses to start on 1.
+import concurrent.futures
 import os
 import re
 import subprocess
 import sys
+import tempfile
 
 source = os.path.abspath(sys.argv[1])
 rows_file = next((argument[5:] for argument in sys.argv[2:] if argument.startswith("rows:")), None)
@@ -141,7 +145,7 @@ OPEN_SITES = {
     ("tests/spec/coverage_runs.cpp", "bool read = _long_run.debugger && fuzzer::read_mapped(_long_run.reduce, &input);"): "an argument: the input to reduce",
     ("tests/spec/coverage_runs.cpp", "made = made && fuzzer::write_corpus(written, {&kept, 1});"): "an argument: the reduced input, written",
     ("tests/test/test.cpp", 'FILE *file = path ? fopen(path, "w") : nullptr;'): "the environment: PYCO_SCRIPT_CODE_COUNTS, the coverage preset's counts, written",
-    ("tests/coverage/codes.cpp", 'FILE *file = fopen(path, "r");'): "an argument: the coverage run's count files",
+    ("tests/coverage/codes.cpp", 'FILE *file = fopen(path, "r");'): "arguments: the coverage run's count files, the lists of --unreached=<file> and --compile-time-unreached=<file> (006/04 R25), and --programs=<file>, the generator's per-program counts",
     ("tests/generator/generator_tests.cpp", 'FILE *file = made ? fopen(path, "wb") : nullptr;'): "a writer: a failure's corpus entry into --corpus-out=<directory> (R11), and the case's own into TMPDIR, removed after",
     ("tests/generator/generator_tests.cpp", 'const char *scratch = getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";'): "the environment: TMPDIR, where a_failure_is_written_as_a_corpus_entry writes its entry",
     ("tests/generator/generator_tests.cpp", 'FILE *entry = written ? test::open_input(path, "rb") : nullptr;'): "the case's own corpus entry, written into a directory of its own under TMPDIR just before and removed with it after",
@@ -152,14 +156,12 @@ OPEN_SITES = {
     ("tests/generator/generator_tests.cpp", 'const char *path = getenv("PYCO_SCRIPT_CODE_COUNTS");'): "the environment: PYCO_SCRIPT_CODE_COUNTS, which the carry's fixed environment never sets",
     ("tests/generator/generator_tests.cpp", 'FILE *file = fopen(named, "w");'): "a writer: the per-program counts beside PYCO_SCRIPT_CODE_COUNTS's file, the coverage preset's",
     ("tests/generator/generator_tests.cpp", 'FILE *file = fopen(chapter_path, "wb");'): "an argument: --chapter=<path>, written",
-    ("tests/coverage/codes.cpp", 'FILE *file = fopen(unreached_path, "r");'): "an argument: --unreached=<file>, the coverage run's list",
-    ("tests/coverage/codes.cpp", 'FILE *file = fopen(compile_time_path, "r");'): "an argument: --compile-time-unreached=<file>, the compile-time VM's list (006/04 R25)",
-    ("tests/coverage/codes.cpp", 'file = fopen(programs_path, "r");'): "an argument: --programs=<file>, the generator's per-program counts",
     ("tests/coverage/codes.cpp", 'FILE *file = fopen(path, "w");'): "a writer: the self-test's planted files in TMPDIR, removed after",
     ("tests/coverage/codes.cpp", 'const char *directory = getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";'): "the environment: TMPDIR, where the self-test plants its files",
 }
 # A site whose line is written alike more than once in its file, by how many times.
 OPEN_REPEATS = {
+    ("tests/coverage/codes.cpp", 'FILE *file = fopen(path, "r");'): 3,
     ("tests/fuzzer/engine.cpp", 'FILE *file = fopen(path, "rb");'): 2,
     ("tests/fuzzer/self_tests.cpp", "PYCO_SCRIPT_REQUIRE(context, fuzzer::write_corpus(path, {entries, 3}));"): 2,
     ("tests/spec/coverage_runs.cpp", 'FILE *opened = test::open_input(path, "rb");'): 3,
@@ -195,6 +197,31 @@ for path, text in (("tests/test/test.cpp", '_record_input("file", path, nullptr)
         failures.append(f"{path}: the reader no longer records its input (AQ95): {text}")
 library = sum(count for (path, _), count in found.items() if path.startswith("pyco-script/"))
 print(f"preflight: {sum(found.values())} open sites, each with its path's origin; {library} in the library")
+
+# `entries`: each entry of tests/CMakeLists.txt whose command is Python over the source tree alone, read from there at
+# each run, so an entry added is one more here. One that names a program or an object of the build (`$<...>`, or a
+# variable other than the two below) is left out, and named.
+ENTRY = re.compile(r'add_test\(NAME (\S+)\s+COMMAND "\$\{Python3_EXECUTABLE\}"((?:[^()"]|"[^"]*")*)\)')
+if "entries" in sys.argv[2:]:
+    listed = open(os.path.join(source, "tests", "CMakeLists.txt"), encoding="utf-8").read()
+    entries = ENTRY.findall(listed)
+    written = len(re.findall(r'add_test\(NAME \S+\s+COMMAND "\$\{Python3_EXECUTABLE\}"', listed))
+    if not entries or len(entries) != written:
+        failures.append(f"tests/CMakeLists.txt: {written} entries run Python, and {len(entries)} of them were read")
+    with tempfile.TemporaryDirectory() as built:
+        commands = {}
+        for name, words in entries:
+            words = [quoted or bare for quoted, bare in re.findall(r'"([^"]*)"|(\S+)', words)]
+            commands[name] = [word.replace("${PROJECT_SOURCE_DIR}", source).replace("${CMAKE_CURRENT_BINARY_DIR}", built) for word in words]
+        needing = [name for name, words in commands.items() if any("$<" in word or "${" in word for word in words)]
+        alone = [name for name in commands if name not in needing]
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            ended = pool.map(lambda name: subprocess.run([sys.executable] + commands[name], capture_output=True, text=True, stdin=subprocess.DEVNULL), alone)
+            for name, run in zip(alone, ended):
+                if run.returncode != 0:
+                    said = [line.strip() for line in (run.stdout + run.stderr).split("\n") if line.strip()]
+                    failures.append(f"the entry {name}: exit {run.returncode}: " + " | ".join(said[-4:])[:600])
+    print(f"preflight: {len(alone)} ctest entries that read the sources alone: " + ", ".join(alone) + f"; {len(needing)} need the build: " + ", ".join(needing))
 
 if failures:
     print("PREFLIGHT FAILED")

@@ -203,7 +203,7 @@ namespace pyco_script
                 uint64_t offset = 0;
                 uint32_t reach = level;
                 ir::type_t reached = type;
-                _field_step(state, access, type, level, &offset, &reach, &reached);
+                PYCO_SCRIPT_UNUSED(_field_step(state, access, type, level, &offset, &reach, &reached));
                 if (!_put(state, {.opcode = bytecode::opcode_t::address_field, .a = target, .b = _register(state, source), .c = 0, .d = 0, .word = static_cast<uint32_t>(offset)}, {}))
                 {
                     return false;
@@ -1765,7 +1765,7 @@ namespace pyco_script
                 uint32_t format = 0;
                 if (!_text_form_of(state, row.immediate, &form) || bytecode::add_text_format(state->builder, form, ir::unpack_specifier(row.specifier), &format) != bytecode::built_t::kept)
                 {
-                    state->refused = true;
+                    state->refused = !state->faulted;
                     return false;
                 }
                 uint32_t value = row.access_count == 2 ? state->access_feeds.data[row.first_access + 1] : _feed(state, row, 0);

@@ -1,23 +1,11 @@
 # run_tokens.py's allowance: the declarations whose run tokens this cut changes on purpose. It counts only for the
 # cut named below, and only when that cut changes this file (run_tokens.py's head).
-# 006-05-1 (AQ586): a build with the address sanitizer poisons the VM's chunks but the bytes a frame in use holds.
-# core declares `poison` and `unpoison`, empty in every other build; vm.cpp declares `_POISONS_CHUNKS`, and each place
-# that makes, hands out, takes back or frees a chunk's bytes gains an `if constexpr` on it: `_hold_memory`,
-# `_next_chunk`, `_free_relocated`, `_release_memory`, `create`, `shrink`, `_free_chunks` and `run`. Every token is an
-# insert, and no object but the address sanitizer's has a trace of one (compare_code.py on the VM's object).
-# 006-05-1: containers.h declares `reserve_each`, room in several arrays before any is written, for the checker's
-# lists; the insert's tokens begin on `reserve_grown`'s last template line, so both are named. vm.cpp names neither.
-cut 006-05-1c
-poison
-unpoison
-_POISONS_CHUNKS
-_hold_memory
-_next_chunk
-_free_relocated
-_release_memory
+# 006-05-1-2 (AQ592): on sanitize a container's room past its count is poisoned, so containers.h's `_grow_by_one`
+# has one way out, where that build opens the word it gives. It asks and gives the same in every build.
+# 006-05-1-2 (AQ586's rest): `create` no longer poisons the first chunk, which stays open until the first `run` closes
+# it. The two lines were an `if constexpr` that is false in every build but the address sanitizer's.
+# 006-05-1-2 (AQ622): bytecode.h's `verify_options_t` gains `places`, which the VM never sets.
+cut 006-05-1-2b
+_grow_by_one
 create
-shrink
-_free_chunks
-run
-reserve_grown
-reserve_each
+verify_options_t.places

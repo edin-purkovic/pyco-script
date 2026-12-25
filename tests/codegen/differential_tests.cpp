@@ -883,6 +883,9 @@ void fixed_arrays_run_alike_on_bytecode(test::context_t *context)
         // Floats are no plain record's, so `==` walks the elements, the last one telling them apart.
         {"floats compared element by element", "main :: function() (bool, bool) {\n    a := [3]float{}\n    b := a\n    b[2] = 1.5\n    c := a\n    return a == b, a == c\n}\n"},
         {"a listed literal of values made at run time", "make :: function(first int) [3]int {\n    return [first, first + 1, first * 2]\n}\n\nmain :: function() ([3]int, int) {\n    made := make(5)\n    return made, made[2]\n}\n"},
+        // The IR's interpreter moves its frames' leaves as they grow, and what is lent is followed there (AQ642).
+        {"an element lent to a call that needs room of its own",
+         "cell :: struct { x int = 1, y int = 2 }\n\ndeeper :: function(&mutable c cell, n int) int {\n    room := [32]int{}\n    room[n] = n\n    if n == 0 {\n        c.x += 5\n        return room[0]\n    }\n    return deeper(&mutable c, n - 1) + room[n]\n}\n\nmain :: function() ([3]cell, int) {\n    cells := [3]cell{}\n    at := 1\n    got := deeper(&mutable cells[at], 20)\n    return cells, got\n}\n"},
         {"its text form", "point :: struct { x int = 1 }\n\nmain :: function() (string, string, string) {\n    grid := [3]int{}\n    grid[1] = 4\n    cells := [2]point{}\n    empty := [0]int{}\n    return \"{grid}\", \"{cells}\", \"{empty}\"\n}\n"},
         {"strings filled", "named :: struct { name string = \"ab\", count int = 1 }\n\nmain :: function() (string, int) {\n    all := [2048]named{}\n    all[3] = named { .name = \"c\" }\n    return all[2000].name + all[3].name, all[3].count\n}\n"},
         // AQ186: a fixed array through an alias, its literal `row{}` and a field of its type; AQ185: a loop's value

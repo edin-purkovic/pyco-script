@@ -189,7 +189,7 @@ namespace pyco_script
             uint32_t subject; // the loop's subject, where E1101 labels it
             symbol_t element; // its variable, the element itself: a write of it is read by the array (no W0202)
             bool binding;     // an `if`'s reference binding's (07 R20), which E1101's label names
-            bool writes_only; // a by-value loop over a span's (07 R24): its reads are allowed, its writes E1101
+            bool writes_only; // a by-value loop over a span's (07 R24): its reads are allowed, its writes E1101 (`_wrote_in_place`)
         };
 
         // A function body's scope (05 R1): one map from name to symbol, since the shadowing ban lets at most one
@@ -217,9 +217,12 @@ namespace pyco_script
             core::hash_map_t<core::name_t, bool> undefined; // E0202 and E0203, once per name of a body (V3)
             bool dead;                                      // the statement being checked can never run, which a block's W0401 has said already
             bool writing_target;                            // an assignment's target is being checked: a write through a map's element is E0905 (005/07 R4)
-            bool writing_use;                               // a `&mutable` argument or a reference loop's subject is being checked, a write (07 R24)
             bool map_insert;                                // the target just checked is a map's index, `scores[key]`, an insert (R4)
             uint32_t span_argument;                         // the argument bound to a span parameter being checked, or 0 (AQ266)
+            // An expression whose place is taken, not its value: a target's, a reference argument's or loop's; and
+            // where the index of the span's element being read writes the span, or 0 (AQ635).
+            uint32_t in_place;
+            uint32_t index_wrote;
             // E0203's search (05 R1) by lookup: each block's declarations, read at its first failed lookup, by the
             // block's node and a name, to the first statement declaring the name there (003-05-2's AL2 sweep).
             core::hash_map_t<uint32_t, bool> indexed;
@@ -242,6 +245,8 @@ namespace pyco_script
             uint32_t serial; // its call's
             bool mutable_reference;
             uint32_t previous; // the variable's held path before it, plus 1; 0 for none
+            bool indexed;      // a span while its element's index is checked, whose write is no error yet (AQ635)
+            uint32_t written;  // the first path in that index which writes it, or 0
         };
 
         // A name a parameter of the function whose signature is being checked took, for E0201 between two of its
@@ -297,13 +302,11 @@ namespace pyco_script
         // An instance (plans/006-abstraction 03 R3, R12): its generic, its function, its arguments' run in
         // `instance_arguments`, how deep it was asked for, and the use its chain began at, the code in no instance that
         // asked for the chain's first (E9923's label).
-        // A binding of an arm open in a constant expression's `match` (R23), the check level it was declared at, and
-        // the body it was declared in (a body's constant's, or none), which an inline function in the arm captures it
-        // from.
+        // A binding of an arm open in a constant expression's `match` (R23), and the body it was declared in (a body's
+        // constant's, or none), which an inline function in the arm captures it from.
         struct _arm_binding_t
         {
             symbol_t symbol;
-            uint32_t level;
             _body_t *body;
         };
 
@@ -381,6 +384,10 @@ namespace pyco_script
             // safe, not right: check() stops at the next phase and returns false, and the compile discards the model.
             // Within a phase, a result a refused call left unmade is never read as made (plans/003 10, AQ32).
             bool refused;
+            // The user's list closed (AQ595): nothing found from then on is seen, so the check ends as a refusal ends
+            // it, `refused` set with this, and check() returns true with the errors it has. A refusal after it is a
+            // refusal still, and clears this.
+            bool ended;
             // A parameter's own type is being resolved, so `span[T]` may be it (005/07 R11); `_resolve_type` takes and
             // clears it, so any type inside another is not one, and a span there escapes (E1103).
             bool span_parameter;
@@ -479,10 +486,13 @@ namespace pyco_script
             // Each conversion's pair's place in the model's `conversions`, by its held type and its interface (02 R3).
             core::hash_map_t<uint64_t, uint32_t> conversions;
             core::array_t<symbol_t> misplaced;     // functions defined in a body (E0212), whose bodies wait their turn
-            // The bindings of the arms open in constant expressions' matches (R23), innermost last: `_lookup` finds one
-            // only at the check level it was declared at, so a check a need opens inside an arm (a callee's body) sees
-            // none of them.
+            // The bindings of the arms open in constant expressions' matches (R23), innermost last. `_lookup` finds
+            // those from `arms_from` on, so a check a need opens inside an arm (a callee's body) sees none of them. A
+            // length or a constant written inside an arm sees them, those before `arms_own` of a constant around it: no
+            // constants for it, known when that one is evaluated (AQ602).
             core::array_t<_arm_binding_t> arm_bindings;
+            uint32_t arms_from;
+            uint32_t arms_own;
             // While an instance is checked (plans/006-abstraction 03 R3): its generic, whose type parameters a type
             // names as their arguments, `bound` by each parameter's place from the generic's first; 0 elsewhere.
             symbol_t binding;
@@ -696,6 +706,9 @@ namespace pyco_script
         // The symbol a scope holds for a name where `context` sees it: its body's names, the file's imports, the
         // module's scope, then the universe.
         symbol_t _lookup(_checker_t *checker, const _context_t &context, core::name_t name);
+        // Whether `binding` is an arm's of a constant around the constant or the length being checked, which is written
+        // inside that arm (AQ602).
+        bool _outside_constant(const _checker_t *checker, symbol_t binding);
         // The receiver `this` names in the body being checked, or 0 outside a method's body or in a constant there.
         symbol_t _receiver(_checker_t *checker, const _context_t &context);
         // `this` as an expression (06): the receiver, E0613 outside a method, E0209 in a constant inside one (02 R13).
@@ -704,7 +717,7 @@ namespace pyco_script
         symbol_t _base_variable(_checker_t *checker, const _context_t &context, uint32_t node);
         // A write of `variable` in place (an assignment, a compound one, `++`, a `&mutable` argument, a mutable
         // method's or a writing array method's receiver): each open fixed walk from it is written (005/06 R6, AQ188).
-        void _wrote_in_place(_checker_t *checker, symbol_t variable);
+        void _wrote_in_place(_checker_t *checker, const _context_t &context, uint32_t node, symbol_t variable);
         // What a symbol a scope holds means: an imported name the definition it names; anything else, an imported name
         // in error among them, itself.
         symbol_t _meaning(const _checker_t *checker, symbol_t symbol);
@@ -940,6 +953,9 @@ namespace pyco_script
         // Records a refusal on the checker. Its helpers are void and record their refusals here, so none returns a
         // result to drop: the flag is the result, which check() reads at each phase (`refused`'s comment).
         void _refused(_checker_t *checker);
+        // Ends the check once the user's list has closed (`ended`'s comment); whether it has ended, so a statement or
+        // an expression met after it is not checked.
+        bool _ended(_checker_t *checker);
         // The scratch text, cleared, for building one argument.
         core::string_builder_t *_scratch(_checker_t *checker);
         // A declared name's case and `__` (02 "Names"): E0208 at once, and E0206 or E0207 once every use is known,
@@ -1133,6 +1149,7 @@ namespace pyco_script
         // E1101 (11 "Exclusivity"): a use of the path `node` names, a name or a postfix's variable and the field and
         // element steps after it, inside a reference loop whose subject it overlaps, reads included.
         void _loop_use(_checker_t *checker, const _context_t &context, uint32_t node);
+        void _loop_write(_checker_t *checker, const _context_t &context, uint32_t node, bool shares);
         // A write of `symbol`: a reference loop's element variable's is the element's, read by its array, so a use.
         void _element_written(_checker_t *checker, symbol_t symbol);
         symbol_t _use_path(_checker_t *checker, const _context_t &context, uint32_t node, core::array_t<uint32_t> *steps, uint32_t *last);
@@ -1190,6 +1207,10 @@ namespace pyco_script
         // A type with a generic's parameters replaced by what `bound` binds them to (TYPE_NONE leaves one as it is),
         // interned (03 R3). False when the allocator refuses.
         bool _substitute(_checker_t *checker, symbol_t generic, core::view_t<const type_t> bound, type_t type, type_t *out);
+        // Whether `type` names a parameter of `generic` that `bound` leaves open. Any other it names is that of the
+        // generic whose body the call stands in, a type known there, which `mentions_parameter` can't tell from the
+        // callee's own (AQ611).
+        bool _names_open(_checker_t *checker, symbol_t generic, core::view_t<const type_t> bound, type_t type);
         // How an argument's type met its parameter's (R5): nothing new, a parameter bound now, or one bound before to
         // another type (E1402's), `*place` naming the parameter.
         // A call's type parameters as its arguments bind them (14, R5): each one's type, TYPE_NONE before, and the node
@@ -1254,8 +1275,10 @@ namespace pyco_script
         // once every module's names are bound (`_type_parameter_constraints`).
         bool _type_parameter_symbols(_checker_t *checker, const _context_t &context, symbol_t generic, uint32_t list);
         void _type_parameter_constraints(_checker_t *checker, const _context_t &context, symbol_t generic, uint32_t list);
-        // An instance's name as a diagnostic writes it: its generic's, then its arguments in brackets, `grow[[]int]`.
-        bool _append_instance_name(_checker_t *checker, core::string_builder_t *out, symbol_t generic, core::view_t<const type_t> arguments);
+        // Whether a fix may write `type` (type_name_fits); false once refused, the checker's own refusal then.
+        bool _type_name_fits(_checker_t *checker, type_t type);
+        // An instance's name (append_instance_name), `grow[[]int]`: `whole` for the one it keeps.
+        bool _append_instance_name(_checker_t *checker, core::string_builder_t *out, symbol_t generic, core::view_t<const type_t> arguments, bool whole);
         // A limit of the language passed (E9903, E9915, E9918): at `range`, `argument` the report's. While an instance
         // is checked, where its arguments alone can pass one, it is reported to the user at the call or type that
         // asked for the instance, its note naming the instance and `what` passed, once an instance, whose check then

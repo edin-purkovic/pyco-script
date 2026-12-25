@@ -120,6 +120,7 @@ namespace pyco_script
         compile_time::state_t running = compile_time::state(allocator, &compiler->program, &compiler->registry, 0, compiler->growth, options.compile_time_steps);
         kept = kept && semantic::check(&compiler->program, &compiler->registry, &compiler->interner, &compiler->diagnostics, &compiler->model, {.required_entry = api::view(options.required_entry), .map_seed = 0, .plant_instance_report = false, .runner = compile_time::runner(&running)});
         compiler->constant_steps = running.steps_run;
+        kept = kept && (!compiler->model.run_faulted || core::append(&compiler->fault, core::view(&running.fault)));
         compile_time::destroy(&running);
         // An error the list could not keep still counts (`has_errors`, AQ31). The early stop is `out_of_memory`: any
         // refusal the list remembers, a warning's or an addition's, so nothing is built past a list that is short, and
@@ -182,9 +183,9 @@ namespace pyco_script
         else if (compiler->model.status == semantic::status_t::faulted)
         {
             // The checker's own fault (AQ271): no error reported, its model holding the error type, so nothing was
-            // built.
-            compiler->fault.bytes.count = 0;
-            compiled = core::append(&compiler->fault, core::text("the checker left an error unreported: a type in error with no diagnostic (V3)")) ? compiled_t::faulted : compiled_t::refused;
+            // built; or a constant's run's, its reason above where the run gave one (AQ648).
+            const char *why = compiler->model.run_faulted ? "a constant's run met a model the IR builder cannot lower: a gap the checker left" : "the checker left an error unreported: a type in error with no diagnostic (V3)";
+            compiled = compiler->fault.bytes.count > 0 || core::append(&compiler->fault, core::text(why)) ? compiled_t::faulted : compiled_t::refused;
         }
         else if (compiler->model.status == semantic::status_t::unsupported)
         {

@@ -12,13 +12,15 @@
 // `--unreached=<file>` lists it with its reason (a line `<name> <reason>`, `#` a comment), and on a listed name that
 // names nothing; it prints the names under THIN_UNDER as thin, and each listed name with its count and reason.
 //
-// With `--compile-time-unreached=<file>` (plans/006-abstraction 04 R25), the compile-time VM's own counts, the lines
-// `compile_time.<name>` test.cpp writes: every name it never dispatched fails unless the file lists it with the
-// reason it cannot be, and a listed name it dispatched fails too.
+// With `--compile-time-unreached=<file>` beside it (006/04 R25, 006/05 R1), the compile-time VM's, whose lines in both
+// files are `compile_time.<name>`: the generated programs whose constants dispatched each name, by the same floors. A
+// name fewer than REACHED_LEAST programs dispatched fails unless the file lists it, its reason marked (R11): `none:`,
+// no source reaches it at compile time, so it fails when any process dispatched it, or `gap:`, the generator does not
+// draw it, so it fails when no process did. A listed name that REACHED_LEAST programs dispatched fails as stale.
 //
-//   pyco-script-coverage-codes [--programs=<file> --unreached=<file>] [--compile-time-unreached=<file>]
+//   pyco-script-coverage-codes [--programs=<file> --unreached=<file> [--compile-time-unreached=<file>]]
 //                              <counts file>...
-//   pyco-script-coverage-codes --self-test   (R4's check on files it plants: a thin name unlisted fails, listed passes)
+//   pyco-script-coverage-codes --self-test   (both reaches on files it plants, each rule broken once and refused)
 
 #include <pyco-script/src/bytecode/bytecode.h>
 
@@ -101,6 +103,7 @@ static bool _parse_named(const char *name, uint32_t *index)
 
 static bool _known(const char *name);
 static uint32_t _name_place(const char *name);
+static bool _place_name(uint32_t place, char *name, size_t size);
 
 // The prefix of a line the compile-time VM's counts give (plans/006-abstraction 04 R25), test.cpp's.
 static const char *const _COMPILE_TIME = "compile_time.";
@@ -193,26 +196,74 @@ static uint32_t _names_whole()
     return bytecode::opcode_count() + bytecode::BUILT_IN_COUNT + parsed;
 }
 
-// The names `--unreached=` lists, each with its reason.
+// A place's name, as a counts file writes it, into `name`; false at a place no name has.
+static bool _place_name(uint32_t place, char *name, size_t size)
+{
+    if (place < _ROWS_MOST)
+    {
+        if (place >= bytecode::opcode_count())
+        {
+            return false;
+        }
+        core::string_view_t known = bytecode::opcode_info(static_cast<bytecode::opcode_t>(place)).name;
+        snprintf(name, size, "%.*s", static_cast<int>(known.length), known.data);
+        return true;
+    }
+    if (place < _ROWS_MOST + bytecode::BUILT_IN_COUNT)
+    {
+        core::string_view_t known = bytecode::built_in_name(static_cast<bytecode::built_in_t>(place - _ROWS_MOST));
+        snprintf(name, size, "string_call.%.*s", static_cast<int>(known.length), known.data);
+        return true;
+    }
+    uint32_t at = place - _ROWS_MOST - bytecode::BUILT_IN_COUNT;
+    bool floats = at >= bytecode::TYPE_COUNT;
+    bytecode::type_t type = static_cast<bytecode::type_t>(at % bytecode::TYPE_COUNT);
+    if (at >= 2 * bytecode::TYPE_COUNT || !(floats ? bytecode::is_float(type) : bytecode::is_integer(type)))
+    {
+        return false;
+    }
+    core::string_view_t known = bytecode::type_name(type);
+    snprintf(name, size, "string_call.%s.%.*s", floats ? "parse_float" : "parse_int", static_cast<int>(known.length), known.data);
+    return true;
+}
+
+// How a reason of the compile-time VM's list is marked (006/05 R11).
+enum class _mark_t : uint8_t
+{
+    unmarked, // the generator's own list, whose reasons carry no mark
+    none,     // no source reaches the name at compile time: no process may dispatch it
+    gap,      // the generator does not draw it: some process must dispatch it
+};
+
+// A name a list holds, with its reason.
 struct _listed_t
 {
     char name[128];
     char reason[256];
-    bool seen; // in the programs file
+    uint32_t place;
+    _mark_t mark;
 };
 
-// R4: the generator's programs file against the list; false when the run fails it, each failure printed.
-static bool _generator_reach(const char *programs_path, const char *unreached_path)
+struct _list_t
 {
-    static _listed_t listed[_LISTED_MOST];
-    uint32_t listed_count = 0;
-    bool whole = true;
-    FILE *file = fopen(unreached_path, "r");
+    const char *path;
+    _listed_t names[_LISTED_MOST];
+    uint32_t count;
+};
+
+// Reads a list, a line `<name> <reason>` each, `#` a comment, into `list`; a `marked` list's reasons each begin with
+// `none:` or `gap:`. False when the run fails it, each failure printed.
+static bool _read_list(const char *path, bool marked, _list_t *list)
+{
+    list->path = path;
+    list->count = 0;
+    FILE *file = fopen(path, "r");
     if (!file)
     {
-        printf("pyco-script-coverage-codes: FAILED: %s cannot be read\n", unreached_path);
+        printf("pyco-script-coverage-codes: FAILED: %s cannot be read\n", path);
         return false;
     }
+    bool whole = true;
     char line[512];
     while (fgets(line, sizeof(line), file))
     {
@@ -222,91 +273,199 @@ static bool _generator_reach(const char *programs_path, const char *unreached_pa
         {
             continue;
         }
-        if (listed_count == _LISTED_MOST || !_known(name))
+        const char *reason = line + consumed;
+        _mark_t mark = !marked ? _mark_t::unmarked : strncmp(reason, "none:", 5) == 0 ? _mark_t::none : strncmp(reason, "gap:", 4) == 0 ? _mark_t::gap : _mark_t::unmarked;
+        const char *why = list->count == _LISTED_MOST ? "past the most it may" : !_known(name) ? "which names no row, built-in or parser's type" : marked && mark == _mark_t::unmarked ? "its reason marked neither `none:` nor `gap:`" : nullptr;
+        for (uint32_t at = 0; at < list->count && why == nullptr; at++)
         {
-            printf("pyco-script-coverage-codes: FAILED: %s lists %s, %s\n", unreached_path, name, listed_count == _LISTED_MOST ? "past the most it may" : "which names no row, built-in or parser's type");
+            why = strcmp(list->names[at].name, name) == 0 ? "which it lists above" : nullptr;
+        }
+        if (why != nullptr)
+        {
+            printf("pyco-script-coverage-codes: FAILED: %s lists %s, %s\n", path, name, why);
             whole = false;
             continue;
         }
-        _listed_t *entry = &listed[listed_count++];
+        _listed_t *entry = &list->names[list->count++];
         snprintf(entry->name, sizeof(entry->name), "%s", name);
-        snprintf(entry->reason, sizeof(entry->reason), "%s", line + consumed);
+        snprintf(entry->reason, sizeof(entry->reason), "%s", reason);
         entry->reason[strcspn(entry->reason, "\n")] = 0;
-        entry->seen = false;
+        entry->place = _name_place(name);
+        entry->mark = mark;
     }
     fclose(file);
-    file = fopen(programs_path, "r");
-    unsigned long long programs = 0;
-    if (!file || !fgets(line, sizeof(line), file) || sscanf(line, "programs %llu", &programs) != 1)
+    return whole;
+}
+
+// The entry `list` holds for a place, null when it holds none.
+static const _listed_t *_listed_at(const _list_t &list, uint32_t place)
+{
+    for (uint32_t at = 0; at < list.count; at++)
     {
-        printf("pyco-script-coverage-codes: FAILED: %s cannot be read as the generator's programs\n", programs_path);
+        if (list.names[at].place == place)
+        {
+            return &list.names[at];
+        }
+    }
+    return nullptr;
+}
+
+// The generator's programs file: how many programs its run gave, and how many of them dispatched each name, by its
+// place, on the run's VM and on the compile-time VM.
+struct _programs_t
+{
+    unsigned long long inputs;
+    uint64_t run[_PLACES];
+    uint64_t compiled[_PLACES];
+};
+
+// Reads the programs file at `path`; false when it cannot be read, its run gave too few programs, or it is not whole:
+// every name once for each VM (AQ351), so a writer that drops one VM's counts fails here. Each failure is printed.
+static bool _read_programs(const char *path, _programs_t *programs)
+{
+    memset(programs, 0, sizeof(*programs));
+    char line[512];
+    FILE *file = fopen(path, "r");
+    if (!file || !fgets(line, sizeof(line), file) || sscanf(line, "programs %llu", &programs->inputs) != 1)
+    {
+        printf("pyco-script-coverage-codes: FAILED: %s cannot be read as the generator's programs\n", path);
         if (file)
         {
             fclose(file);
         }
         return false;
     }
-    if (programs < GENERATED_PROGRAMS_LEAST)
+    bool whole = true;
+    if (programs->inputs < GENERATED_PROGRAMS_LEAST)
     {
-        printf("pyco-script-coverage-codes: FAILED: the generator's run gave %llu programs, under the %u R4 counts over\n", programs, GENERATED_PROGRAMS_LEAST);
+        printf("pyco-script-coverage-codes: FAILED: the generator's run gave %llu programs, under the %u R4 counts over\n", programs->inputs, GENERATED_PROGRAMS_LEAST);
         whole = false;
     }
-    uint32_t names = 0;
-    uint32_t short_of = 0;
-    // AQ351: each name once, so a file cut short, or one naming a name twice, is no whole file.
-    static bool named[_ROWS_MOST + bytecode::BUILT_IN_COUNT + 2 * bytecode::TYPE_COUNT];
+    static bool named[2][_PLACES];
     memset(named, 0, sizeof(named));
-    printf("pyco-script-coverage-codes: the generator's thin names (under %llu of its %llu programs):", static_cast<unsigned long long>(THIN_UNDER), programs);
+    uint32_t names[2] = {};
     while (fgets(line, sizeof(line), file))
     {
-        char name[128];
+        char name[160];
         unsigned long long count = 0;
-        if (sscanf(line, "%127s %llu", name, &count) != 2 || !_known(name))
+        bool read = sscanf(line, "%159s %llu", name, &count) == 2;
+        uint32_t object = read && strncmp(name, _COMPILE_TIME, strlen(_COMPILE_TIME)) == 0 ? 1 : 0;
+        const char *known = name + (object == 1 ? strlen(_COMPILE_TIME) : 0);
+        if (!read || !_known(known))
         {
-            printf("\npyco-script-coverage-codes: FAILED: %s: a line naming no row of the table: %s", programs_path, line);
+            printf("pyco-script-coverage-codes: FAILED: %s: a line naming no row of the table: %s", path, line);
             whole = false;
             continue;
         }
-        uint32_t place = _name_place(name);
-        if (named[place])
+        uint32_t place = _name_place(known);
+        if (named[object][place])
         {
-            printf("\npyco-script-coverage-codes: FAILED: %s names %s twice\n", programs_path, name);
+            printf("pyco-script-coverage-codes: FAILED: %s names %s twice\n", path, name);
             whole = false;
+            continue;
         }
-        named[place] = true;
-        names++;
-        _listed_t *entry = nullptr;
-        for (uint32_t at = 0; at < listed_count && entry == nullptr; at++)
-        {
-            entry = strcmp(listed[at].name, name) == 0 ? &listed[at] : nullptr;
-        }
-        if (entry != nullptr)
-        {
-            entry->seen = true;
-        }
-        if (count < THIN_UNDER)
-        {
-            printf(" %s %llu%s", name, count, entry != nullptr ? " (listed)" : count < REACHED_LEAST ? " (UNLISTED)" : "");
-        }
-        short_of += count < REACHED_LEAST && entry == nullptr ? 1 : 0;
+        named[object][place] = true;
+        names[object]++;
+        (object == 1 ? programs->compiled : programs->run)[place] = count;
     }
     fclose(file);
+    for (uint32_t object = 0; object < 2; object++)
+    {
+        if (names[object] != _names_whole())
+        {
+            printf("pyco-script-coverage-codes: FAILED: %s holds %u names of the %s VM's %u rows, built-ins and parsers' types; a whole file holds each%s\n", path, names[object], object == 0 ? "run's" : "compile-time", _names_whole(),
+                   object == 1 && names[object] == 0 ? " (the generator's run counted no compile-time dispatch)" : "");
+            whole = false;
+        }
+    }
+    return whole;
+}
+
+// The names under THIN_UNDER of a run's programs, printed on one line, each marked by whether `list` holds it.
+static void _print_thin(const char *what, unsigned long long inputs, const uint64_t *programs, const _list_t &list)
+{
+    printf("pyco-script-coverage-codes: %s (under %llu of the generator's %llu programs):", what, static_cast<unsigned long long>(THIN_UNDER), inputs);
+    char name[128];
+    for (uint32_t place = 0; place < _PLACES; place++)
+    {
+        if (programs[place] < THIN_UNDER && _place_name(place, name, sizeof(name)))
+        {
+            printf(" %s %llu%s", name, static_cast<unsigned long long>(programs[place]), _listed_at(list, place) != nullptr ? " (listed)" : programs[place] < REACHED_LEAST ? " (UNLISTED)" : "");
+        }
+    }
     printf("\n");
-    for (uint32_t at = 0; at < listed_count; at++)
+}
+
+// How many names fewer than REACHED_LEAST programs dispatched and `list` does not hold.
+static uint32_t _short_of(const uint64_t *programs, const _list_t &list)
+{
+    uint32_t short_of = 0;
+    char name[128];
+    for (uint32_t place = 0; place < _PLACES; place++)
     {
-        printf("pyco-script-coverage-codes: listed: %s: %s%s\n", listed[at].name, listed[at].reason, listed[at].seen ? "" : " (not in the programs file)");
+        short_of += programs[place] < REACHED_LEAST && _place_name(place, name, sizeof(name)) && _listed_at(list, place) == nullptr ? 1 : 0;
     }
-    if (names != _names_whole())
+    return short_of;
+}
+
+// R4: the run's VM over the generator's programs, against its list; false when the run fails it, each failure printed.
+static bool _generator_reach(const _programs_t &programs, const char *unreached_path)
+{
+    static _list_t list;
+    bool whole = _read_list(unreached_path, false, &list);
+    _print_thin("the generator's thin names", programs.inputs, programs.run, list);
+    for (uint32_t at = 0; at < list.count; at++)
     {
-        printf("pyco-script-coverage-codes: FAILED: %s holds %u names of the %u rows, built-ins and parsers' types; a whole file holds each\n", programs_path, names, _names_whole());
-        whole = false;
+        printf("pyco-script-coverage-codes: listed: %s: %s\n", list.names[at].name, list.names[at].reason);
     }
+    uint32_t short_of = _short_of(programs.run, list);
     if (short_of > 0)
     {
         printf("pyco-script-coverage-codes: FAILED: %u name(s) dispatched by fewer than %llu of the generator's programs and not listed (R4)\n", short_of, static_cast<unsigned long long>(REACHED_LEAST));
     }
-    printf("pyco-script-coverage-codes: the generator's %llu programs over %u names: %u listed, %u short of %llu unlisted\n", programs, names, listed_count, short_of, static_cast<unsigned long long>(REACHED_LEAST));
-    return whole && short_of == 0 && names > 0;
+    printf("pyco-script-coverage-codes: the generator's %llu programs over %u names: %u listed, %u short of %llu unlisted\n", programs.inputs, _names_whole(), list.count, short_of, static_cast<unsigned long long>(REACHED_LEAST));
+    return whole && short_of == 0;
+}
+
+// 006/05 R1: the compile-time VM over the generator's programs, against its list, each reason held as it is marked
+// (R11), by `compiled`, what every process of the run dispatched; false when the run fails it, each failure printed.
+static bool _compile_time_reach(const _programs_t &programs, const uint64_t *compiled, const char *compile_time_path)
+{
+    static _list_t list;
+    bool whole = _read_list(compile_time_path, true, &list);
+    _print_thin("the compile-time VM's thin names", programs.inputs, programs.compiled, list);
+    uint32_t gaps = 0;
+    for (uint32_t at = 0; at < list.count; at++)
+    {
+        const _listed_t &entry = list.names[at];
+        uint64_t dispatched = compiled[entry.place];
+        uint64_t drawn = programs.compiled[entry.place];
+        gaps += entry.mark == _mark_t::gap ? 1 : 0;
+        const char *why = nullptr;
+        if (drawn >= REACHED_LEAST)
+        {
+            why = "which the generator's programs reach: stale";
+        }
+        else if (entry.mark == _mark_t::none && dispatched > 0)
+        {
+            why = "which a process dispatched, so it is a gap or reached";
+        }
+        else if (entry.mark == _mark_t::gap && dispatched == 0)
+        {
+            why = "which no process dispatched, so it needs a case or is out of reach";
+        }
+        printf("pyco-script-coverage-codes: %s%s: %s: %s (%llu programs, %llu dispatches over every process)\n", why != nullptr ? "FAILED: " : "", compile_time_path, entry.name, why != nullptr ? why : entry.reason, static_cast<unsigned long long>(drawn),
+               static_cast<unsigned long long>(dispatched));
+        whole = whole && why == nullptr;
+    }
+    uint32_t short_of = _short_of(programs.compiled, list);
+    if (short_of > 0)
+    {
+        printf("pyco-script-coverage-codes: FAILED: %u name(s) the compile-time VM dispatched for fewer than %llu of the generator's programs, which %s does not list\n", short_of, static_cast<unsigned long long>(REACHED_LEAST), compile_time_path);
+    }
+    printf("pyco-script-coverage-codes: the compile-time VM over the generator's %llu programs, %u names: %u listed as out of reach, %u as gaps, %u short of %llu unlisted\n", programs.inputs, _names_whole(), list.count - gaps, gaps, short_of,
+           static_cast<unsigned long long>(REACHED_LEAST));
+    return whole && short_of == 0;
 }
 
 // Writes `text` to `path`; false when it can't.
@@ -317,250 +476,126 @@ static bool _plant(const char *path, const char *text)
     return file != nullptr && fclose(file) == 0 && written;
 }
 
-// Writes a programs file of `programs` programs naming every row, built-in and parser's type but `dropped` (none when
-// null), `add_int8` at 2 and `add_int16` at 9 and every other name at 400, through `_plant`; false when it can't.
-static bool _plant_programs(const char *path, uint32_t programs, const char *dropped)
+// A programs file to plant: its run's programs, a name left out (null for none, as the file writes it), whether it
+// holds the compile-time VM's names, and how many programs' constants dispatched `add_int8` there.
+struct _planted_t
 {
-    static char text[65536];
-    size_t used = static_cast<size_t>(snprintf(text, sizeof(text), "programs %u\n", programs));
-    char name[128];
-    for (uint32_t index = 0; index < bytecode::opcode_count() + bytecode::BUILT_IN_COUNT + 2 * bytecode::TYPE_COUNT; index++)
+    uint32_t programs;
+    const char *dropped;
+    bool compile_time;
+    uint32_t compiled;
+};
+
+// Writes a programs file naming every row, built-in and parser's type for each VM, but as `planted` says: on the run's
+// VM `add_int8` at 2 programs, `add_int16` at 9 and every other at 400; on the compile-time VM `add_int8` as `planted`
+// gives it and every other at 400. False when it can't.
+static bool _plant_programs(const char *path, const _planted_t &planted)
+{
+    static char text[131072];
+    size_t used = static_cast<size_t>(snprintf(text, sizeof(text), "programs %u\n", planted.programs));
+    char known[128];
+    char name[160];
+    for (uint32_t object = 0; object < (planted.compile_time ? 2u : 1u); object++)
     {
-        name[0] = 0;
-        if (index < bytecode::opcode_count())
+        for (uint32_t place = 0; place < _PLACES; place++)
         {
-            core::string_view_t row = bytecode::opcode_info(static_cast<bytecode::opcode_t>(index)).name;
-            snprintf(name, sizeof(name), "%.*s", static_cast<int>(row.length), row.data);
-        }
-        else if (index < bytecode::opcode_count() + bytecode::BUILT_IN_COUNT)
-        {
-            core::string_view_t built_in = bytecode::built_in_name(static_cast<bytecode::built_in_t>(index - bytecode::opcode_count()));
-            snprintf(name, sizeof(name), "string_call.%.*s", static_cast<int>(built_in.length), built_in.data);
-        }
-        else
-        {
-            uint32_t at = index - bytecode::opcode_count() - bytecode::BUILT_IN_COUNT;
-            bytecode::type_t type = static_cast<bytecode::type_t>(at % bytecode::TYPE_COUNT);
-            bool integer = at < bytecode::TYPE_COUNT;
-            if (integer ? bytecode::is_integer(type) : bytecode::is_float(type))
+            if (!_place_name(place, known, sizeof(known)))
             {
-                core::string_view_t known = bytecode::type_name(type);
-                snprintf(name, sizeof(name), "string_call.parse_%s.%.*s", integer ? "int" : "float", static_cast<int>(known.length), known.data);
+                continue;
             }
-        }
-        if (name[0] != 0 && (dropped == nullptr || strcmp(name, dropped) != 0) && used < sizeof(text))
-        {
-            unsigned count = strcmp(name, "add_int8") == 0 ? 2 : strcmp(name, "add_int16") == 0 ? 9 : 400;
+            snprintf(name, sizeof(name), "%s%s", object == 1 ? _COMPILE_TIME : "", known);
+            if ((planted.dropped != nullptr && strcmp(name, planted.dropped) == 0) || used >= sizeof(text))
+            {
+                continue;
+            }
+            uint32_t count = strcmp(known, "add_int8") == 0 ? (object == 1 ? planted.compiled : 2) : object == 0 && strcmp(known, "add_int16") == 0 ? 9 : 400;
             used += static_cast<size_t>(snprintf(text + used, sizeof(text) - used, "%s %u\n", name, count));
         }
     }
     return used < sizeof(text) && _plant(path, text);
 }
 
-static bool _compile_time_reach(const uint64_t *compiled, const char *compile_time_path);
+// One case of the self-test: a list held against a programs file, and whether the run must pass it. `dispatched` is
+// what every process of the run dispatched `add_int8` on the compile-time VM, every other name once.
+struct _reach_case_t
+{
+    const char *what;
+    bool compile_time;
+    _planted_t planted;
+    uint64_t dispatched;
+    const char *list;
+    bool passes;
+};
 
-// `--self-test` (R4): a whole programs file of 3,000 programs, `add_int8` at 2 and `add_int16` at 9, against a list
-// that holds neither (fails), one that holds add_int8 (passes, add_int16 thin but over the floor), and a run of 100
-// programs (fails); a list naming no row (fails); and the whole file with one name left out (fails, AQ351). R25's: a
-// counts file's `compile_time.` line read into the compile-time VM's counts, and those counts, every name at 1 but
-// `add_int8` at 0, against the empty list (fails), one that holds add_int8 (passes), one that holds add_int16 too,
-// which was dispatched (fails), and the list naming no row (fails). Its files go to TMPDIR, removed after.
+// `--self-test`: a counts file's `compile_time.` line read into the compile-time VM's counts alone (R25), and every
+// case below, each breaking one rule of R4's or of R1's and R11's, or none. Its files go to TMPDIR, removed after.
 static int _self_test()
 {
     const char *directory = getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";
-    char programs[1024];
-    char few[1024];
-    char empty[1024];
+    char planted[1024];
     char listed[1024];
-    char wrong[1024];
-    char short_file[1024];
-    snprintf(short_file, sizeof(short_file), "%s/pyco-script-coverage-codes-short-%d.txt", directory, static_cast<int>(getpid()));
-    snprintf(programs, sizeof(programs), "%s/pyco-script-coverage-codes-programs-%d.txt", directory, static_cast<int>(getpid()));
-    snprintf(few, sizeof(few), "%s/pyco-script-coverage-codes-few-%d.txt", directory, static_cast<int>(getpid()));
-    snprintf(empty, sizeof(empty), "%s/pyco-script-coverage-codes-empty-%d.txt", directory, static_cast<int>(getpid()));
+    snprintf(planted, sizeof(planted), "%s/pyco-script-coverage-codes-planted-%d.txt", directory, static_cast<int>(getpid()));
     snprintf(listed, sizeof(listed), "%s/pyco-script-coverage-codes-listed-%d.txt", directory, static_cast<int>(getpid()));
-    snprintf(wrong, sizeof(wrong), "%s/pyco-script-coverage-codes-wrong-%d.txt", directory, static_cast<int>(getpid()));
-    bool planted = _plant_programs(programs, 3000, nullptr) && _plant_programs(few, 100, nullptr) && _plant(empty, "# nothing listed\n") && _plant(listed, "add_int8 a reason\n") &&
-                   _plant(wrong, "no_such_row a reason\n") && _plant_programs(short_file, 3000, "string_call.parse_float.float64");
-    int failed = planted ? 0 : 1;
-    if (planted && _generator_reach(programs, empty))
-    {
-        printf("pyco-script-coverage-codes self-test: FAILED: a name at 2 of 3000 programs, unlisted, must fail\n");
-        failed = 1;
-    }
-    if (planted && !_generator_reach(programs, listed))
-    {
-        printf("pyco-script-coverage-codes self-test: FAILED: a name at 2 of 3000 programs, listed, must pass\n");
-        failed = 1;
-    }
-    if (planted && _generator_reach(few, empty))
-    {
-        printf("pyco-script-coverage-codes self-test: FAILED: a run of 100 programs must fail\n");
-        failed = 1;
-    }
-    if (planted && _generator_reach(programs, wrong))
-    {
-        printf("pyco-script-coverage-codes self-test: FAILED: a list naming no row must fail\n");
-        failed = 1;
-    }
-    if (planted && _generator_reach(short_file, listed))
-    {
-        printf("pyco-script-coverage-codes self-test: FAILED: a programs file cut short of its last name must fail (AQ351)\n");
-        failed = 1;
-    }
-    // R25: the compile-time VM's counts, read from a counts file and held against its list.
-    char counted[1024];
-    char both[1024];
-    snprintf(counted, sizeof(counted), "%s/pyco-script-coverage-codes-counted-%d.txt", directory, static_cast<int>(getpid()));
-    snprintf(both, sizeof(both), "%s/pyco-script-coverage-codes-both-%d.txt", directory, static_cast<int>(getpid()));
+    int failed = 0;
     static uint64_t counts[_ROWS_MOST] = {};
     static uint64_t built_ins[bytecode::BUILT_IN_COUNT] = {};
     static uint64_t parses[2 * bytecode::TYPE_COUNT] = {};
     static uint64_t compiled[_PLACES] = {};
-    bool read = planted && _plant(counted, "add_int16 5\ncompile_time.add_int16 3\n") && _plant(both, "add_int8 a reason\nadd_int16 another\n") &&
-                _add_file(counted, counts, built_ins, parses, compiled);
-    uint32_t add_int8 = 0;
-    uint32_t add_int16 = 0;
-    read = read && _row_named("add_int8", &add_int8) && _row_named("add_int16", &add_int16) && compiled[add_int16] == 3 && counts[add_int16] == 5 && compiled[add_int8] == 0;
-    if (!read)
+    uint32_t add_int8 = _name_place("add_int8");
+    uint32_t add_int16 = _name_place("add_int16");
+    if (!_plant(planted, "add_int16 5\ncompile_time.add_int16 3\n") || !_add_file(planted, counts, built_ins, parses, compiled) || compiled[add_int16] != 3 || counts[add_int16] != 5 || compiled[add_int8] != 0)
     {
         printf("pyco-script-coverage-codes self-test: FAILED: a `compile_time.` line must count for the compile-time VM alone\n");
         failed = 1;
     }
-    for (uint32_t place = 0; place < _PLACES; place++)
+    const char *const none = "# nothing listed\n";
+    const char *const reason = "add_int8 a reason\n";
+    const char *const gap = "add_int8 gap: a reason\n";
+    const char *const out_of_reach = "add_int8 none: a reason\n";
+    const _reach_case_t cases[] = {
+        {"a name at 2 of 3000 programs, unlisted", false, {3000, nullptr, true, 400}, 1, none, false},
+        {"a name at 2 of 3000 programs, listed", false, {3000, nullptr, true, 400}, 1, reason, true},
+        {"a run of 100 programs", false, {100, nullptr, true, 400}, 1, reason, false},
+        {"a list naming no row", false, {3000, nullptr, true, 400}, 1, "add_int8 a reason\nno_such_row a reason\n", false},
+        {"a programs file short of its run VM's last name (AQ351)", false, {3000, "string_call.parse_float.float64", true, 400}, 1, reason, false},
+        {"a programs file with no compile-time name", false, {3000, nullptr, false, 0}, 1, reason, false},
+        {"a programs file short of one compile-time name", false, {3000, "compile_time.add_int32", true, 400}, 1, reason, false},
+        {"a compile-time name at 5 programs, unlisted", true, {3000, nullptr, true, 5}, 7, none, true},
+        {"a compile-time name at 4 programs, unlisted", true, {3000, nullptr, true, 4}, 7, none, false},
+        {"a compile-time name at 4 programs, listed as a gap", true, {3000, nullptr, true, 4}, 7, gap, true},
+        {"a compile-time name at 5 programs, listed as a gap", true, {3000, nullptr, true, 5}, 7, gap, false},
+        {"a compile-time name at 5 programs, listed as out of reach", true, {3000, nullptr, true, 5}, 0, out_of_reach, false},
+        {"a name out of reach that no process dispatched", true, {3000, nullptr, true, 0}, 0, out_of_reach, true},
+        {"a name out of reach that a process dispatched", true, {3000, nullptr, true, 0}, 7, out_of_reach, false},
+        {"a gap no process dispatched", true, {3000, nullptr, true, 0}, 0, gap, false},
+        {"a compile-time reason with no mark", true, {3000, nullptr, true, 4}, 7, reason, false},
+        {"a compile-time list naming no row", true, {3000, nullptr, true, 4}, 7, "add_int8 gap: a reason\nno_such_row gap: a reason\n", false},
+        {"a compile-time name listed twice", true, {3000, nullptr, true, 4}, 7, "add_int8 gap: a reason\nadd_int8 gap: another\n", false},
+    };
+    static _programs_t programs;
+    for (const _reach_case_t &one : cases)
     {
-        compiled[place] = place == add_int8 ? 0 : 1;
+        for (uint32_t place = 0; place < _PLACES; place++)
+        {
+            compiled[place] = place == add_int8 ? one.dispatched : 1;
+        }
+        if (!_plant_programs(planted, one.planted) || !_plant(listed, one.list))
+        {
+            printf("pyco-script-coverage-codes self-test: FAILED: %s could not be planted\n", one.what);
+            failed = 1;
+            continue;
+        }
+        bool passed = _read_programs(planted, &programs) && (one.compile_time ? _compile_time_reach(programs, compiled, listed) : _generator_reach(programs, listed));
+        if (passed != one.passes)
+        {
+            printf("pyco-script-coverage-codes self-test: FAILED: %s must %s\n", one.what, one.passes ? "pass" : "fail");
+            failed = 1;
+        }
     }
-    if (read && _compile_time_reach(compiled, empty))
-    {
-        printf("pyco-script-coverage-codes self-test: FAILED: a name the compile-time VM never dispatched, unlisted, must fail\n");
-        failed = 1;
-    }
-    if (read && !_compile_time_reach(compiled, listed))
-    {
-        printf("pyco-script-coverage-codes self-test: FAILED: a name the compile-time VM never dispatched, listed, must pass\n");
-        failed = 1;
-    }
-    if (read && _compile_time_reach(compiled, both))
-    {
-        printf("pyco-script-coverage-codes self-test: FAILED: a listed name the compile-time VM dispatched must fail\n");
-        failed = 1;
-    }
-    if (read && _compile_time_reach(compiled, wrong))
-    {
-        printf("pyco-script-coverage-codes self-test: FAILED: a compile-time list naming no row must fail\n");
-        failed = 1;
-    }
-    const char *const made[8] = {programs, few, empty, listed, wrong, short_file, counted, both};
-    for (uint32_t at = 0; at < 8; at++)
-    {
-        remove(made[at]);
-    }
+    remove(planted);
+    remove(listed);
     printf("pyco-script-coverage-codes self-test: %s\n", failed == 0 ? "passed" : "FAILED");
     return failed;
-}
-
-// R25's check of the compile-time VM (plans/006-abstraction 04, the reading cut's ruling): every row, built-in and
-// parser's type the compile-time VM dispatched in the run, or listed in `path` with the reason it cannot be (a line
-// `<name> <reason>`, `#` a comment); a name listed that it dispatched, or that names nothing, fails too, so the list
-// stays exact. False when the run fails it, each failure printed.
-static bool _compile_time_reach(const uint64_t *compiled, const char *compile_time_path)
-{
-    const char *path = compile_time_path;
-    static _listed_t listed[_LISTED_MOST];
-    uint32_t listed_count = 0;
-    bool whole = true;
-    FILE *file = fopen(compile_time_path, "r");
-    if (!file)
-    {
-        printf("pyco-script-coverage-codes: FAILED: %s cannot be read\n", path);
-        return false;
-    }
-    char line[512];
-    while (fgets(line, sizeof(line), file))
-    {
-        char name[128];
-        int consumed = 0;
-        if (line[0] == '#' || sscanf(line, "%127s %n", name, &consumed) != 1)
-        {
-            continue;
-        }
-        if (listed_count == _LISTED_MOST || !_known(name))
-        {
-            printf("pyco-script-coverage-codes: FAILED: %s lists %s, %s\n", path, name, listed_count == _LISTED_MOST ? "past the most it may" : "which names nothing");
-            whole = false;
-            continue;
-        }
-        _listed_t &entry = listed[listed_count++];
-        snprintf(entry.name, sizeof(entry.name), "%s", name);
-        snprintf(entry.reason, sizeof(entry.reason), "%s", line + consumed);
-        entry.reason[strcspn(entry.reason, "\n")] = 0;
-        entry.seen = compiled[_name_place(name)] > 0;
-    }
-    fclose(file);
-    uint32_t names = 0;
-    uint32_t dispatched = 0;
-    uint32_t unlisted = 0;
-    char name[128];
-    for (uint32_t place = 0; place < _PLACES; place++)
-    {
-        // The place's name, as a counts file writes it; places no name has are skipped.
-        if (place < _ROWS_MOST)
-        {
-            if (place >= bytecode::opcode_count())
-            {
-                continue;
-            }
-            core::string_view_t known = bytecode::opcode_info(static_cast<bytecode::opcode_t>(place)).name;
-            snprintf(name, sizeof(name), "%.*s", static_cast<int>(known.length), known.data);
-        }
-        else if (place < _ROWS_MOST + bytecode::BUILT_IN_COUNT)
-        {
-            core::string_view_t known = bytecode::built_in_name(static_cast<bytecode::built_in_t>(place - _ROWS_MOST));
-            snprintf(name, sizeof(name), "string_call.%.*s", static_cast<int>(known.length), known.data);
-        }
-        else
-        {
-            uint32_t at = place - _ROWS_MOST - bytecode::BUILT_IN_COUNT;
-            bool floats = at >= bytecode::TYPE_COUNT;
-            bytecode::type_t type = static_cast<bytecode::type_t>(at % bytecode::TYPE_COUNT);
-            if (!(floats ? bytecode::is_float(type) : bytecode::is_integer(type)))
-            {
-                continue;
-            }
-            core::string_view_t known = bytecode::type_name(type);
-            snprintf(name, sizeof(name), "string_call.%s.%.*s", floats ? "parse_float" : "parse_int", static_cast<int>(known.length), known.data);
-        }
-        names++;
-        bool listed_here = false;
-        for (uint32_t index = 0; index < listed_count; index++)
-        {
-            listed_here = listed_here || strcmp(listed[index].name, name) == 0;
-        }
-        if (compiled[place] > 0)
-        {
-            dispatched++;
-        }
-        else if (!listed_here)
-        {
-            printf("pyco-script-coverage-codes: FAILED: the compile-time VM never dispatched %s, which %s does not list\n", name, path);
-            unlisted++;
-        }
-    }
-    for (uint32_t index = 0; index < listed_count; index++)
-    {
-        if (listed[index].seen)
-        {
-            printf("pyco-script-coverage-codes: FAILED: %s lists %s, which the compile-time VM dispatched\n", path, listed[index].name);
-            whole = false;
-        }
-        else
-        {
-            printf("pyco-script-coverage-codes: the compile-time VM cannot dispatch %s: %s\n", listed[index].name, listed[index].reason);
-        }
-    }
-    printf("pyco-script-coverage-codes: the compile-time VM dispatched %u of %u names, %u listed as out of its reach\n", dispatched, names, listed_count);
-    return whole && unlisted == 0;
 }
 
 int main(int argument_count, char **arguments)
@@ -593,9 +628,9 @@ int main(int argument_count, char **arguments)
             first = argument_count;
         }
     }
-    if (first >= argument_count || rows > _ROWS_MOST || (programs_path == nullptr) != (unreached_path == nullptr))
+    if (first >= argument_count || rows > _ROWS_MOST || (programs_path == nullptr) != (unreached_path == nullptr) || (compile_time_path != nullptr && programs_path == nullptr))
     {
-        fprintf(stderr, "usage: pyco-script-coverage-codes [--programs=<file> --unreached=<file>] [--compile-time-unreached=<file>] <counts file>...\n");
+        fprintf(stderr, "usage: pyco-script-coverage-codes [--programs=<file> --unreached=<file> [--compile-time-unreached=<file>]] <counts file>...\n");
         return 2;
     }
     uint64_t counts[_ROWS_MOST] = {};
@@ -668,9 +703,11 @@ int main(int argument_count, char **arguments)
     {
         printf("pyco-script-coverage-codes: FAILED: %u row(s), %u built-in(s) and %u parser type(s) no process dispatched (AQ330)\n", rows - dispatched, bytecode::BUILT_IN_COUNT - ran, kinds - parsed);
     }
-    // R4: the generator's own reach, when its programs file is given.
-    bool reached = programs_path == nullptr || _generator_reach(programs_path, unreached_path);
-    // R25: the compile-time VM's own, when its list is given.
-    bool compile_time = compile_time_path == nullptr || _compile_time_reach(compiled, compile_time_path);
+    // R4: the generator's own reach, when its programs file is given; and R1's (006/05), the compile-time VM's over the
+    // same programs, when its list is. Both are judged, so one run prints every failure.
+    static _programs_t programs;
+    bool read = programs_path == nullptr || _read_programs(programs_path, &programs);
+    bool reached = programs_path == nullptr || (_generator_reach(programs, unreached_path) && read);
+    bool compile_time = compile_time_path == nullptr || _compile_time_reach(programs, compiled, compile_time_path);
     return !whole ? 3 : !reached ? 4 : !compile_time ? 5 : 0;
 }

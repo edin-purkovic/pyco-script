@@ -532,10 +532,9 @@ namespace pyco_script
             {
                 return semantic::run_end_t::erroneous; // the compile has its error already
             }
-            core::string_builder_t fault = {.bytes = {.allocator = state->allocator}};
             const bytecode::verified_program_t *verified = nullptr;
             uint32_t index = 0;
-            semantic::run_end_t end = _grown(state, model, request, &verified, &index, &fault);
+            semantic::run_end_t end = _grown(state, model, request, &verified, &index, &state->fault);
             state->spent = end != semantic::run_end_t::ran;
             if (end == semantic::run_end_t::ran)
             {
@@ -544,7 +543,6 @@ namespace pyco_script
                 end = _execute(state, verified, index, request.memory, values, report);
                 core::leave_float_environment(entered);
             }
-            core::destroy(&fault.bytes);
             return end;
         }
 
@@ -564,6 +562,7 @@ namespace pyco_script
                     .counter = {},
                     .machine = {},
                     .machine_made = false,
+                    .fault = {.bytes = {.allocator = allocator}},
                     .steps_run = 0};
         }
 
@@ -597,6 +596,7 @@ namespace pyco_script
                 ir::destroy(&state->ir);
                 state->program_made = false;
             }
+            core::destroy(&state->fault.bytes);
         }
     } // namespace compile_time
 } // namespace pyco_script

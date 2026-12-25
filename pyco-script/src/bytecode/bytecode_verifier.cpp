@@ -75,16 +75,23 @@ namespace pyco_script
             uint32_t register_index;
         };
 
-        // A node of a root's layout, a record at an offset in it, and its pins (06 R43): those on the place it is, and
-        // those on it or inside it, each read and writable apart; `next` another record's node at the same offset.
-        struct _pin_node_t
+        // A place in a root's layout, a record at an offset in it, and its pins (06 R43): those on it and those on it
+        // or inside it, each bound for reading and for writing apart; `next` another record's place at the same offset.
+        // One place is one node, by whatever targets the function's references reach it (AQ623).
+        struct _place_node_t
         {
             uint32_t record;
             uint32_t next;
-            uint32_t self_any;
+            uint32_t self_read;
             uint32_t self_writable;
-            uint32_t below_any;
+            uint32_t below_read;
             uint32_t below_writable;
+        };
+
+        // The pins on a target's place that come by that target (AQ623), by how they were bound (`_pin_t`).
+        struct _pin_count_t
+        {
+            uint32_t bound[3];
         };
 
         // What a verification held, so the next resumes past it (plans/006-abstraction 04 R3 (b), R19): the header's
@@ -253,10 +260,11 @@ namespace pyco_script
             // form, a zero run.
             core::array_t<uint8_t> zero_nodes;
             // The function's field targets (plans/005-data 01 R22a, 06 R43): each its root word (a frame slot, a
-            // constant's cell, an element's storage), the record of a field in it and that field's offset in the root,
-            // three words, so a reference's state names its record and its place's bytes as well as its slot. Interned
-            // by (root, offset), the records at one offset chained in `field_target_next`, since nested records share
-            // their first byte.
+            // constant's cell, an element's storage by its array's place), the record of a field in it, that field's
+            // offset in the root, its base word, which names an element's array by the target its row bound it in
+            // (AQ623), and its place's node, five words, so a reference's state names its record and its place's bytes
+            // as well as its slot. Interned by (base, offset), the records at one offset chained in
+            // `field_target_next`, since nested records share their first byte.
             core::array_t<uint32_t> field_targets;
             core::array_t<uint32_t> field_target_next;
             core::hash_map_t<uint64_t, uint32_t> field_target_index;
@@ -288,15 +296,14 @@ namespace pyco_script
             core::array_t<uint64_t> pin_live;
             core::array_t<uint32_t> pin_starts;
             core::array_t<uint64_t> pin_after;
-            // The pins' counts (R43, as ruled): a node for each (root, offset, record) a pinned place's path passes,
-            // its pins and those inside it, interned by (root, offset), the records at one offset chained.
-            core::array_t<_pin_node_t> pin_nodes;
-            core::hash_map_t<uint64_t, uint32_t> pin_node_index;
+            // The function's places (R43, as ruled): a node for each (root, offset, record) that is a field target's or
+            // lies on a pinned place's path, with the pins on it and inside it, interned by (root, offset), the records
+            // at one offset chained; and each target's own pins, sized as they are asked for.
+            core::array_t<_place_node_t> place_nodes;
+            core::hash_map_t<uint64_t, uint32_t> place_index;
+            core::array_t<_pin_count_t> pin_counts;
             bool audit_pins; // the tests' audit of the pins' counts (`verify_options_t`)
-            // Each target's chain's last place, plus one, 0 not yet found, for the function `final_function` names
-            // (R43.3's arguments by root).
-            core::array_t<uint32_t> final_of;
-            uint32_t final_function;
+            uint32_t *places; // null, or each function's slots and targets, for a case (`verify_options_t`)
             core::array_t<uint32_t> block_call;
             core::array_t<uint32_t> entering_first;
             core::array_t<_read_t> entering;
@@ -3581,10 +3588,11 @@ namespace pyco_script
             return _target_of(state) >= record.slots_count;
         }
 
-        // A field target's three words (R43): its root, its record, its offset in the root. The record's word is marked
-        // within an optional reached from a mutable reference (AQ619): a reference there is read-only, as every one
-        // into an optional is, and a `mutable` member's call alone may write an interface slot through it.
-        constexpr uint32_t _FIELD_WORDS = 3;
+        // A field target's five words (R43, AQ623): its root, its record, its offset in the root, its base and its
+        // place's node. The record's word is marked within an optional reached from a mutable reference (AQ619): a
+        // reference there is read-only, as every one into an optional is, and a `mutable` member's call alone may write
+        // an interface slot through it.
+        constexpr uint32_t _FIELD_WORDS = 5;
         constexpr uint32_t _MEMBER_WRITES = 1u << 31;
         static_assert(RECORDS_MAXIMUM <= _MEMBER_WRITES, "a record's index leaves the mark's bit");
 
@@ -3710,16 +3718,47 @@ namespace pyco_script
             return UINT32_MAX;
         }
 
-        // The target an address_field reaches from the reference `from` (R22a): its slot and the field's record,
-        // interned once per pair. UINT32_MAX for an offset that begins no record field (`*full` false), or when the
-        // slots and the field targets would pass SLOTS_MAXIMUM (`*full` true). Interning a new pair needs room, which
-        // a refusal leaves `refused`.
-        // The field target of `inner` at `offset` in the root `root`, interned once (R22a, R43). UINT32_MAX when the
-        // slots and the field targets would pass SLOTS_MAXIMUM (`*full`), or when interning was refused (`refused`).
-        static uint32_t _intern_target(_verifier_t *verifier, uint32_t index, uint32_t root, uint32_t inner, uint32_t offset, bool *full)
+        // The node of the place (root, offset, record), found, or made when `make`; UINT32_MAX when there is none, or
+        // when making it was refused (`refused`).
+        static uint32_t _place_node(_verifier_t *verifier, uint32_t root, uint64_t offset, uint32_t holder, bool make)
+        {
+            uint64_t key = static_cast<uint64_t>(root) << 32 | offset;
+            const uint32_t *found = core::find(&verifier->place_index, key);
+            uint32_t last = UINT32_MAX;
+            for (uint32_t at = found != nullptr ? *found : UINT32_MAX; at != UINT32_MAX; at = verifier->place_nodes.data[at].next)
+            {
+                if (verifier->place_nodes.data[at].record == holder)
+                {
+                    return at;
+                }
+                last = at;
+            }
+            if (!make)
+            {
+                return UINT32_MAX;
+            }
+            uint32_t made = verifier->place_nodes.count;
+            if (!core::push(&verifier->place_nodes, _place_node_t{.record = holder, .next = UINT32_MAX, .self_read = 0, .self_writable = 0, .below_read = 0, .below_writable = 0}) ||
+                (last == UINT32_MAX && !core::insert(&verifier->place_index, key, made)))
+            {
+                verifier->place_nodes.count = made;
+                verifier->refused = true;
+                return UINT32_MAX;
+            }
+            if (last != UINT32_MAX)
+            {
+                verifier->place_nodes.data[last].next = made;
+            }
+            return made;
+        }
+
+        // The field target of `inner` at `offset` in the root `root`, reached by `base`, interned once (R22a, R43).
+        // UINT32_MAX when the slots and the field targets would pass SLOTS_MAXIMUM (`*full`), or when interning was
+        // refused (`refused`).
+        static uint32_t _intern_target(_verifier_t *verifier, uint32_t index, uint32_t root, uint32_t base, uint32_t inner, uint32_t offset, bool *full)
         {
             const _function_record_t &record = verifier->records[index];
-            uint64_t key = static_cast<uint64_t>(root) << 32 | offset;
+            uint64_t key = static_cast<uint64_t>(base) << 32 | offset;
             const uint32_t *found = core::find(&verifier->field_target_index, key);
             uint32_t last = UINT32_MAX;
             for (uint32_t at = found != nullptr ? *found : UINT32_MAX; at != UINT32_MAX; at = verifier->field_target_next.data[at])
@@ -3736,8 +3775,18 @@ namespace pyco_script
                 *full = true;
                 return UINT32_MAX;
             }
-            if (!core::push(&verifier->field_targets, root) || !core::push(&verifier->field_targets, inner) || !core::push(&verifier->field_targets, offset) ||
-                !core::push(&verifier->field_target_next, UINT32_MAX) || (last == UINT32_MAX && !core::insert(&verifier->field_target_index, key, made)))
+            uint32_t node = _place_node(verifier, root, offset, inner & ~_MEMBER_WRITES, true);
+            if (node == UINT32_MAX)
+            {
+                return UINT32_MAX;
+            }
+            const uint32_t words[_FIELD_WORDS] = {root, inner, offset, base, node};
+            bool kept = true;
+            for (uint32_t word = 0; word < _FIELD_WORDS && kept; word++)
+            {
+                kept = core::push(&verifier->field_targets, words[word]);
+            }
+            if (!kept || !core::push(&verifier->field_target_next, UINT32_MAX) || (last == UINT32_MAX && !core::insert(&verifier->field_target_index, key, made)))
             {
                 // The tables left as they were, so a later look-up still finds them in step.
                 verifier->field_targets.count = _FIELD_WORDS * made;
@@ -3766,6 +3815,25 @@ namespace pyco_script
             return target >= record.slots_count && (verifier->field_targets.data[_FIELD_WORDS * (target - record.slots_count) + 1] & _MEMBER_WRITES) != 0;
         }
 
+        // Whether a reference was reached for writing: a mutable one, or a read-only one within an optional a mutable
+        // one reached, through which a `mutable` member still writes (AQ619). Every array of its chain was then bound
+        // for writing, so what its pins refuse, and the pins of what is bound through it, ask this and never whether
+        // the reference itself is mutable (AQ629).
+        static bool _is_reached_writable(const _verifier_t *verifier, const _function_record_t &record, _state_t state)
+        {
+            return _is_mutable(state) || _is_marked(verifier, record, state);
+        }
+
+        // A target's base word (AQ623): what its root is reached by, its root itself but for an element's.
+        static uint32_t _target_base(const _verifier_t *verifier, const _function_record_t &record, uint32_t target)
+        {
+            return target < record.slots_count ? target : verifier->field_targets.data[_FIELD_WORDS * (target - record.slots_count) + 3];
+        }
+
+        // The target an address_field reaches from the reference `from` (R22a): its slot and the field's record,
+        // interned once per pair. UINT32_MAX for an offset that begins no record field (`*full` false), or when the
+        // slots and the field targets would pass SLOTS_MAXIMUM (`*full` true). Interning a new pair needs room, which
+        // a refusal leaves `refused`.
         static uint32_t _field_target(_verifier_t *verifier, uint32_t index, _state_t from, uint32_t offset, bool *full, bool *within)
         {
             const _function_record_t &record = verifier->records[index];
@@ -3776,7 +3844,8 @@ namespace pyco_script
                 return UINT32_MAX;
             }
             bool marked = _is_marked(verifier, record, from) || (*within && _is_mutable(from));
-            return _intern_target(verifier, index, _target_slot(verifier, record, from), marked ? inner | _MEMBER_WRITES : inner, _target_offset(verifier, record, from) + offset, full);
+            return _intern_target(verifier, index, _target_slot(verifier, record, from), _target_base(verifier, record, _target_of(from)), marked ? inner | _MEMBER_WRITES : inner,
+                                  _target_offset(verifier, record, from) + offset, full);
         }
 
         // A program constant's target (005/06 R41): a field target whose slot is _CONSTANT_SLOT, which no frame has,
@@ -3788,21 +3857,42 @@ namespace pyco_script
         static uint32_t _constant_target(_verifier_t *verifier, uint32_t index, uint32_t constant_record, bool *full)
         {
             *full = false;
-            return _intern_target(verifier, index, _CONSTANT_SLOT, constant_record, 0, full);
+            return _intern_target(verifier, index, _CONSTANT_SLOT, _CONSTANT_SLOT, constant_record, 0, full);
         }
 
-        // An element's target (plans/005-data 06 R4, R43): a field target whose slot word is _ELEMENT_TARGET with its
-        // base target, an array's or a fixed array's place, and whose record is the element's, so every element of one
-        // array is one target. An element in storage is always written, so the written rule passes over it, as over a
-        // constant's. UINT32_MAX when the function's targets are full (`*full`) or refused. An array within an optional
-        // may be two bases, one marked (AQ619): its elements are read-only by either, so no write asks whether they
-        // meet.
+        // An element's target (plans/005-data 06 R4, R43): a field target whose record is the element's, whose root
+        // word is _ELEMENT_TARGET with its array's or its fixed array's place's node, and whose base word is
+        // _ELEMENT_TARGET with the target its row bound it in. Every element of one array is one place, whatever its
+        // index and whatever the targets its array is reached by, since the root names the place (AQ623). An element in
+        // storage is always written, so the written rule passes over it, as over a constant's. UINT32_MAX when the
+        // function's targets are full (`*full`) or refused. The base is marked _OUTER_WRITABLE when a reading row binds
+        // the element in a place of another element's that a mutable reference reached: every array past its own was
+        // bound for writing, which its pins keep (`_pin_t`).
         constexpr uint32_t _ELEMENT_TARGET = 1u << 31;
+        constexpr uint32_t _OUTER_WRITABLE = 1u << 30;
+        static_assert(SLOTS_MAXIMUM <= _OUTER_WRITABLE, "a target's index leaves the mark's bit");
 
-        static uint32_t _element_target(_verifier_t *verifier, uint32_t index, _state_t base, uint32_t element_record, bool *full)
+        // The array's target an element's place was bound in: a place's chain's next. UINT32_MAX for a place in the
+        // frame or in a constant's cell.
+        static uint32_t _chain_next(const _verifier_t *verifier, const _function_record_t &record, uint32_t target)
         {
+            uint32_t base = _target_base(verifier, record, target);
+            return base != _CONSTANT_SLOT && (base & _ELEMENT_TARGET) != 0 ? base & ~(_ELEMENT_TARGET | _OUTER_WRITABLE) : UINT32_MAX;
+        }
+
+        static uint32_t _element_target(_verifier_t *verifier, uint32_t index, _state_t base, bool writable, uint32_t element_record, bool *full)
+        {
+            const _function_record_t &record = verifier->records[index];
             *full = false;
-            return _intern_target(verifier, index, _ELEMENT_TARGET | _target_of(base), element_record, 0, full);
+            uint32_t target = _target_of(base);
+            uint32_t node = target < record.slots_count ? _place_node(verifier, target, 0, verifier->slots[record.slots_first + target].record, true)
+                                                        : verifier->field_targets.data[_FIELD_WORDS * (target - record.slots_count) + 4];
+            if (node == UINT32_MAX)
+            {
+                return UINT32_MAX;
+            }
+            bool outer = !writable && _is_reached_writable(verifier, record, base) && _chain_next(verifier, record, target) != UINT32_MAX;
+            return _intern_target(verifier, index, _ELEMENT_TARGET | node, _ELEMENT_TARGET | (outer ? _OUTER_WRITABLE : 0) | target, element_record, 0, full);
         }
 
         static bool _is_constant_target(const _verifier_t *verifier, const _function_record_t &record, _state_t state)
@@ -3849,7 +3939,7 @@ namespace pyco_script
                                    : map   ? (_is_map(verifier, named) && _fields_of(verifier, named).data[1] >= RECORD_BASE ? _fields_of(verifier, named).data[1] - RECORD_BASE : UINT32_MAX)
                                    : span  ? (!_is_span(verifier, named) ? UINT32_MAX : _fields_of(verifier, named).data[0] >= RECORD_BASE ? _fields_of(verifier, named).data[0] - RECORD_BASE : named)
                                            : named;
-                uint32_t target = count == 1 && _is_reference(states[0]) && element != UINT32_MAX ? _element_target(verifier, index, states[0], element, &full) : UINT32_MAX;
+                uint32_t target = count == 1 && _is_reference(states[0]) && element != UINT32_MAX ? _element_target(verifier, index, states[0], mutable_row, element, &full) : UINT32_MAX;
                 return target == UINT32_MAX ? _UNSET : _reference(target, mutable_row && _is_mutable(states[0]));
             }
             // A program constant read in place (R41): a read-only reference to its target; a constant the row may not
@@ -5406,7 +5496,7 @@ namespace pyco_script
             return true;
         }
 
-        static bool _chains_meet(const _verifier_t *verifier, const _function_record_t &record, uint32_t first, uint32_t second);
+        static bool _targets_meet(const _verifier_t *verifier, const _function_record_t &record, uint32_t first, uint32_t second);
         static bool _arguments_meet(_verifier_t *verifier, uint32_t index, const uint32_t *targets, const uint8_t *writable, uint32_t count, bool *overlap);
         static bool _source_meets_destination(const _verifier_t *verifier, const _function_record_t &record, _state_t array, _state_t source);
 
@@ -5817,9 +5907,11 @@ namespace pyco_script
                     }
                 }
                 // A writable reference argument overlaps no other reference argument (06 R43.3, 11's E0511): one
-                // place, one inside the other, or two elements of one array, at any level of their chains. A struct
-                // result's address is a place the callee writes, so it is writable here as a `&mutable` parameter's
-                // is, apart from every argument and every other result: the callee is verified with them apart.
+                // place, or one inside the other, two elements of one array one place. Here their own places, in one
+                // storage; a place that holds an array another argument reaches into, at any level, is the pins' to
+                // refuse, since each argument is live into its call (`_check_pins`, AQ623). A struct result's address
+                // is a place the callee writes, so it is writable here as a `&mutable` parameter's is, apart from every
+                // argument and every other result: the callee is verified with them apart.
                 ordinal = 0;
                 uint32_t targets[FRAME_REGISTERS_MAXIMUM];
                 uint8_t writable[FRAME_REGISTERS_MAXIMUM];
@@ -5845,19 +5937,19 @@ namespace pyco_script
                 {
                     return false;
                 }
-                // The tests' audit: the pairs walked, either writable, each pair once since `_chains_meet` is
-                // symmetric (every place of one chain against every place of the other, `_places_meet` symmetric).
+                // The tests' audit: the pairs walked, either writable, each pair once since `_places_meet` is
+                // symmetric.
                 bool walked = false;
                 for (uint32_t one = 0; verifier->audit_pins && one < references && !walked; one++)
                 {
                     for (uint32_t other = one + 1; other < references && !walked; other++)
                     {
-                        walked = (writable[one] != 0 || writable[other] != 0) && _chains_meet(verifier, record, targets[one], targets[other]);
+                        walked = (writable[one] != 0 || writable[other] != 0) && _targets_meet(verifier, record, targets[one], targets[other]);
                     }
                 }
                 if (verifier->audit_pins && walked != overlap)
                 {
-                    ::pyco_script::_assert_failed(__FILE__, __LINE__, "walked == overlap", "a call's arguments meet by root as their pairs walked do");
+                    ::pyco_script::_assert_failed(__FILE__, __LINE__, "walked == overlap", "a call's arguments meet by their places' nodes as their pairs walked do");
                 }
                 if (overlap)
                 {
@@ -6553,36 +6645,16 @@ namespace pyco_script
         }
 
         // Two places overlap when their roots are one and their bytes meet; an element's storage meets nothing in the
-        // frame, and every element of one array is one target, one place.
+        // frame, and every element of one array is one place.
         static bool _places_meet(const _place_t &first, const _place_t &second)
         {
             return first.root == second.root && first.offset < second.offset + second.size && second.offset < first.offset + first.size;
         }
 
-        // A place inside an element's storage: its chain's next place, the array's, which the element's root names;
-        // UINT32_MAX for a place in the frame or in a constant's cell.
-        static uint32_t _chain_next(const _verifier_t *verifier, const _function_record_t &record, uint32_t target)
+        // Whether two references' own places meet.
+        static bool _targets_meet(const _verifier_t *verifier, const _function_record_t &record, uint32_t first, uint32_t second)
         {
-            uint32_t root = _place_of(verifier, record, target).root;
-            return root != _CONSTANT_SLOT && (root & _ELEMENT_TARGET) != 0 ? root & ~_ELEMENT_TARGET : UINT32_MAX;
-        }
-
-        // Whether two references' chains meet (R43.3, 11): one place, one inside the other, or two elements of one
-        // array, at any level of their chains.
-        static bool _chains_meet(const _verifier_t *verifier, const _function_record_t &record, uint32_t first, uint32_t second)
-        {
-            for (uint32_t one = first; one != UINT32_MAX; one = _chain_next(verifier, record, one))
-            {
-                _place_t at = _place_of(verifier, record, one);
-                for (uint32_t other = second; other != UINT32_MAX; other = _chain_next(verifier, record, other))
-                {
-                    if (_places_meet(at, _place_of(verifier, record, other)))
-                    {
-                        return true;
-                    }
-                }
-            }
-            return false;
+            return _places_meet(_place_of(verifier, record, first), _place_of(verifier, record, second));
         }
 
         // A record pushed, stored or inserted into an array from a place that holds the array's word, or a word of a
@@ -6611,9 +6683,10 @@ namespace pyco_script
             return false;
         }
 
-        // What a row does to a place one of its references names (R43.2): writes or moves through it, binds an element
-        // of it for writing, or passes it by `&mutable` (refused under either pin); copies or retains it, or passes it
-        // by `&` (refused under a writable pin alone, AQ209's invariant).
+        // What a row does to a place one of its references names (R43.2): writes or moves through it, or passes it by
+        // `&mutable` (refused under either pin); binds an element of it for writing (refused under a pin bound for
+        // reading alone, AQ623); copies or retains it, or passes it by `&` (refused under a writable pin alone, AQ209's
+        // invariant).
         enum class _pin_touch_t : uint8_t
         {
             writes,
@@ -6753,8 +6826,7 @@ namespace pyco_script
             }
             if ((root & _ELEMENT_TARGET) != 0)
             {
-                uint32_t base = root & ~_ELEMENT_TARGET;
-                uint32_t holder = base < record.slots_count ? verifier->slots[record.slots_first + base].record : _field_target_record(verifier, base - record.slots_count);
+                uint32_t holder = verifier->place_nodes.data[root & ~_ELEMENT_TARGET].record;
                 uint32_t element = _fields_of(verifier, holder).data[_is_map(verifier, holder) ? 1 : 0];
                 return element >= RECORD_BASE ? element - RECORD_BASE : UINT32_MAX;
             }
@@ -6814,120 +6886,155 @@ namespace pyco_script
             return offset + size <= *at + verifier->layouts.data[*inner].size;
         }
 
-        // The node of (root, offset, record), found, or made when `make`; UINT32_MAX when there is none, or when making
-        // it was refused (`refused`).
-        static uint32_t _pin_node(_verifier_t *verifier, uint32_t root, uint64_t offset, uint32_t holder, bool make)
+        // How the row that made an element's reference bound it, for its array's pin (R43, AQ623). The array it was
+        // bound in and every place past it are pinned: a writable row's reference was reached by writable rows alone,
+        // so all of them for writing; a reading row's pins its array for reading, and past it each array as its own row
+        // bound it, `outer_writable` when all of those bound for writing. So an array's storage bound for writing,
+        // which that binding made the array's own, is never told as one that may be shared.
+        enum class _pin_t : uint8_t
         {
-            uint64_t key = static_cast<uint64_t>(root) << 32 | offset;
-            const uint32_t *found = core::find(&verifier->pin_node_index, key);
-            uint32_t last = UINT32_MAX;
-            for (uint32_t at = found != nullptr ? *found : UINT32_MAX; at != UINT32_MAX; at = verifier->pin_nodes.data[at].next)
-            {
-                if (verifier->pin_nodes.data[at].record == holder)
-                {
-                    return at;
-                }
-                last = at;
-            }
-            if (!make)
-            {
-                return UINT32_MAX;
-            }
-            uint32_t made = verifier->pin_nodes.count;
-            if (!core::push(&verifier->pin_nodes, _pin_node_t{.record = holder, .next = UINT32_MAX, .self_any = 0, .self_writable = 0, .below_any = 0, .below_writable = 0}) ||
-                (last == UINT32_MAX && !core::insert(&verifier->pin_node_index, key, made)))
-            {
-                verifier->pin_nodes.count = made;
-                verifier->refused = true;
-                return UINT32_MAX;
-            }
-            if (last != UINT32_MAX)
-            {
-                verifier->pin_nodes.data[last].next = made;
-            }
-            return made;
+            read,
+            outer_writable,
+            writable,
+        };
+
+        // Which pins a use is refused under.
+        enum class _under_t : uint8_t
+        {
+            read,
+            writable,
+            either,
+        };
+
+        static bool _is_outer_writable(const _verifier_t *verifier, const _function_record_t &record, uint32_t target)
+        {
+            uint32_t base = _target_base(verifier, record, target);
+            return base != _CONSTANT_SLOT && (base & _ELEMENT_TARGET) != 0 && (base & _OUTER_WRITABLE) != 0;
         }
 
-        // A change of `any` pins and `writable` ones (each 1, 0 or -1) on the place `target` names, carried down its
-        // chain: a place's own counts are the pins on it directly and one for each pinned place whose chain's next it
-        // is, so a place is counted exactly while it is on a live reference's chain, and a change goes on to the next
-        // place only where a count moves between zero and not, read and writable apart. Each place's layout path, from
-        // its root to it, counts in each node the pinned places on it or inside it, raised and lowered on the same
-        // moves. A place's path is at most RECORD_DEPTH_MAXIMUM nodes, each by a binary search; a register's hold is
-        // one change, which goes down a chain only as far as its places were unpinned, so a chain built a level at a
-        // time costs each level once.
-        static bool _raise(_verifier_t *verifier, const _function_record_t &record, uint32_t target, int32_t any, int32_t writable)
+        // A reference's own pin, on its chain's next place.
+        static _pin_t _pin_of(const _verifier_t *verifier, const _function_record_t &record, _state_t state)
         {
-            uint32_t path[RECORD_DEPTH_MAXIMUM + 2];
-            for (uint32_t pinned = target; pinned != UINT32_MAX && (any != 0 || writable != 0); pinned = _chain_next(verifier, record, pinned))
+            return _is_reached_writable(verifier, record, state) ? _pin_t::writable : _is_outer_writable(verifier, record, _target_of(state)) ? _pin_t::outer_writable : _pin_t::read;
+        }
+
+        // The pin a place pinned by `pin` puts on its own chain's next.
+        static _pin_t _pin_past(const _verifier_t *verifier, const _function_record_t &record, uint32_t target, _pin_t pin)
+        {
+            return pin != _pin_t::read ? _pin_t::writable : _is_outer_writable(verifier, record, target) ? _pin_t::outer_writable : _pin_t::read;
+        }
+
+        static bool _is_under(_pin_t pin, _under_t under)
+        {
+            return under == _under_t::either || (pin == _pin_t::writable) == (under == _under_t::writable);
+        }
+
+        // `read` pins and `writable` ones (each 1, 0 or -1) counted at the place `target` names and at each place of
+        // its root's layout it lies in, down from the root: at most RECORD_DEPTH_MAXIMUM nodes, each by a binary
+        // search. False when a node was refused.
+        static bool _count_place(_verifier_t *verifier, const _function_record_t &record, uint32_t target, int32_t read, int32_t writable)
+        {
+            _place_t place = _place_of(verifier, record, target);
+            uint32_t place_record = _target_record_of(verifier, record, target);
+            uint32_t holder = _root_record(verifier, record, place.root);
+            uint64_t at = 0;
+            bool found = false;
+            for (uint32_t level = 0; level <= RECORD_DEPTH_MAXIMUM && holder != UINT32_MAX && !found; level++)
             {
-                _place_t place = _place_of(verifier, record, pinned);
-                uint32_t place_record = _target_record_of(verifier, record, pinned);
-                uint32_t holder = _root_record(verifier, record, place.root);
-                uint64_t at = 0;
-                uint32_t depth = 0;
-                bool found = false;
-                for (uint32_t level = 0; level <= RECORD_DEPTH_MAXIMUM && holder != UINT32_MAX && !found; level++)
+                uint32_t node = _place_node(verifier, place.root, at, holder, true);
+                if (node == UINT32_MAX)
                 {
-                    uint32_t node = _pin_node(verifier, place.root, at, holder, true);
-                    if (node == UINT32_MAX)
+                    return false;
+                }
+                _place_node_t &counted = verifier->place_nodes.data[node];
+                counted.below_read = static_cast<uint32_t>(static_cast<int32_t>(counted.below_read) + read);
+                counted.below_writable = static_cast<uint32_t>(static_cast<int32_t>(counted.below_writable) + writable);
+                found = at == place.offset && holder == place_record;
+                if (found)
+                {
+                    counted.self_read = static_cast<uint32_t>(static_cast<int32_t>(counted.self_read) + read);
+                    counted.self_writable = static_cast<uint32_t>(static_cast<int32_t>(counted.self_writable) + writable);
+                    break;
+                }
+                uint64_t inner_at = 0;
+                uint32_t inner = 0;
+                if (!_holding_field(verifier, holder, place.offset - at, place.size, &inner_at, &inner))
+                {
+                    break;
+                }
+                at += inner_at;
+                holder = inner;
+            }
+            PYCO_SCRIPT_ASSERT(found, "a pinned place lies in its root's layout");
+            return true;
+        }
+
+        // A pin put on the place `target` names (`sign` 1) or taken off it (-1), and carried down its chain. A target's
+        // counts are the pins that come by it, a reference's and one from each pinned target whose chain's next it is.
+        // Its place is counted for reading while a read or an outer-writable one stands, for writing while a writable
+        // one does; and it pins its own next (`_pin_past`) for writing while an outer-writable or a writable one
+        // stands, and as its own row bound it while a read one does. So a change goes on only where a count moves
+        // between zero and not, one kind of it alone, and a chain built a level at a time costs each level once.
+        static bool _raise(_verifier_t *verifier, const _function_record_t &record, uint32_t target, _pin_t pin, int32_t sign)
+        {
+            for (uint32_t pinned = target; pinned != UINT32_MAX;)
+            {
+                uint32_t had = verifier->pin_counts.count;
+                if (pinned >= had)
+                {
+                    if (!core::reserve_grown(&verifier->pin_counts, pinned + 1) || !core::resize(&verifier->pin_counts, pinned + 1))
                     {
+                        verifier->refused = true;
                         return false;
                     }
-                    path[depth++] = node;
-                    found = at == place.offset && holder == place_record;
-                    uint64_t inner_at = 0;
-                    uint32_t inner = 0;
-                    if (!found && !_holding_field(verifier, holder, place.offset - at, place.size, &inner_at, &inner))
+                    for (uint32_t at = had; at < verifier->pin_counts.count; at++)
                     {
-                        break;
+                        verifier->pin_counts.data[at] = {};
                     }
-                    at += inner_at;
-                    holder = inner;
                 }
-                PYCO_SCRIPT_ASSERT(found, "a pinned place lies in its root's layout");
-                if (!found)
+                uint32_t(&bound)[3] = verifier->pin_counts.data[pinned].bound;
+                uint32_t &moved = bound[static_cast<uint32_t>(pin)];
+                bool read_was = bound[0] + bound[1] > 0;
+                bool past_was = pin == _pin_t::read ? bound[0] > 0 : bound[1] + bound[2] > 0;
+                moved = static_cast<uint32_t>(static_cast<int32_t>(moved) + sign);
+                bool read = bound[0] + bound[1] > 0;
+                bool past = pin == _pin_t::read ? bound[0] > 0 : bound[1] + bound[2] > 0;
+                bool writable = pin == _pin_t::writable && moved == (sign > 0 ? 1u : 0u);
+                if ((read != read_was || writable) && !_count_place(verifier, record, pinned, read != read_was ? sign : 0, writable ? sign : 0))
+                {
+                    return false;
+                }
+                if (past == past_was)
                 {
                     return true;
                 }
-                _pin_node_t &own = verifier->pin_nodes.data[path[depth - 1]];
-                int32_t any_was = own.self_any > 0 ? 1 : 0;
-                int32_t writable_was = own.self_writable > 0 ? 1 : 0;
-                own.self_any = static_cast<uint32_t>(static_cast<int32_t>(own.self_any) + any);
-                own.self_writable = static_cast<uint32_t>(static_cast<int32_t>(own.self_writable) + writable);
-                any = (own.self_any > 0 ? 1 : 0) - any_was;
-                writable = (own.self_writable > 0 ? 1 : 0) - writable_was;
-                for (uint32_t step = 0; step < depth; step++)
-                {
-                    _pin_node_t &counted = verifier->pin_nodes.data[path[step]];
-                    counted.below_any = static_cast<uint32_t>(static_cast<int32_t>(counted.below_any) + any);
-                    counted.below_writable = static_cast<uint32_t>(static_cast<int32_t>(counted.below_writable) + writable);
-                }
+                pin = _pin_past(verifier, record, pinned, pin);
+                pinned = _chain_next(verifier, record, pinned);
             }
             return true;
         }
 
-        // Whether a use of `size` bytes at `offset` in `root` meets a pin (a writable one alone when `writable_only`):
-        // a pinned place holding the use, found down the use's path from its root by the node's own count, or one
-        // inside a node whose bytes the use covers whole. A dynamic array's word is a leaf, which a use reaching it
-        // covers whole, but a fixed array's place is not: codegen reads, writes and refers to an element at a constant
-        // index as a field of the fixed array's place (opcodes.inc, 06 R2), so a use narrower than the place is inside
-        // it, and only the node's own count answers it. The bytes meet exactly where `_places_meet` says they do. The
-        // walk stops where nothing below is pinned.
-        static bool _meets_pin(_verifier_t *verifier, const _function_record_t &record, uint32_t root, uint64_t offset, uint64_t size, bool writable_only)
+        // Whether a use of `size` bytes at `offset` in `root` meets a pin it is refused under: a pinned place holding
+        // the use, found down the use's path from its root by the node's own count, or one inside a node whose bytes
+        // the use covers whole. A dynamic array's word is a leaf, which a use reaching it covers whole, but a fixed
+        // array's place is not: codegen reads, writes and refers to an element at a constant index as a field of the
+        // fixed array's place (opcodes.inc, 06 R2), so a use narrower than the place is inside it, and only the node's
+        // own count answers it. The bytes meet exactly where `_places_meet` says they do. The walk stops where nothing
+        // below is pinned.
+        static bool _meets_pin(_verifier_t *verifier, const _function_record_t &record, uint32_t root, uint64_t offset, uint64_t size, _under_t under)
         {
             uint32_t holder = _root_record(verifier, record, root);
             uint64_t at = 0;
             for (uint32_t level = 0; level <= RECORD_DEPTH_MAXIMUM && holder != UINT32_MAX; level++)
             {
-                uint32_t node = _pin_node(verifier, root, at, holder, false);
+                uint32_t node = _place_node(verifier, root, at, holder, false);
                 if (node == UINT32_MAX)
                 {
                     return false;
                 }
-                const _pin_node_t &counted = verifier->pin_nodes.data[node];
-                uint32_t below = writable_only ? counted.below_writable : counted.below_any;
-                uint32_t self = writable_only ? counted.self_writable : counted.self_any;
+                const _place_node_t &counted = verifier->place_nodes.data[node];
+                uint32_t below = (under != _under_t::writable ? counted.below_read : 0) + (under != _under_t::read ? counted.below_writable : 0);
+                uint32_t self = (under != _under_t::writable ? counted.self_read : 0) + (under != _under_t::read ? counted.self_writable : 0);
                 if (self > 0)
                 {
                     return true; // a pinned place holds the use
@@ -6952,7 +7059,7 @@ namespace pyco_script
         struct _pin_lowered_t
         {
             uint32_t target;
-            bool writable;
+            _pin_t pin;
         };
 
         // Register `index`'s pins made `target`'s (an element storage's reference; UINT32_MAX for none), when they
@@ -6960,19 +7067,19 @@ namespace pyco_script
         // `lowered` to be lowered once every register a resync moves is raised (`_lower`). A raise before a lower stops
         // where the old chain still holds a place, so a chain built a level at a time, its last level read as the next
         // is written, moves one place a level, whichever register or order the resync takes.
-        static bool _hold(_verifier_t *verifier, const _function_record_t &record, uint32_t *held, uint8_t *held_writable, uint32_t index, uint32_t target, bool writable, _pin_lowered_t *lowered, uint32_t *lowered_count)
+        static bool _hold(_verifier_t *verifier, const _function_record_t &record, uint32_t *held, _pin_t *held_pin, uint32_t index, uint32_t target, _pin_t pin, _pin_lowered_t *lowered, uint32_t *lowered_count)
         {
-            if (held[index] == target && (target == UINT32_MAX || (held_writable[index] != 0) == writable))
+            if (held[index] == target && (target == UINT32_MAX || held_pin[index] == pin))
             {
                 return true;
             }
             if (held[index] != UINT32_MAX)
             {
-                lowered[(*lowered_count)++] = {.target = held[index], .writable = held_writable[index] != 0};
+                lowered[(*lowered_count)++] = {.target = held[index], .pin = held_pin[index]};
             }
             held[index] = target;
-            held_writable[index] = writable ? 1 : 0;
-            return target == UINT32_MAX || _raise(verifier, record, _chain_next(verifier, record, target), 1, writable ? 1 : 0);
+            held_pin[index] = pin;
+            return target == UINT32_MAX || _raise(verifier, record, _chain_next(verifier, record, target), pin, 1);
         }
 
         // The chains `_hold` kept, lowered, and the list emptied.
@@ -6981,103 +7088,53 @@ namespace pyco_script
             bool kept = true;
             for (uint32_t at = 0; at < *lowered_count && kept; at++)
             {
-                kept = _raise(verifier, record, _chain_next(verifier, record, lowered[at].target), -1, lowered[at].writable ? -1 : 0);
+                kept = _raise(verifier, record, _chain_next(verifier, record, lowered[at].target), lowered[at].pin, -1);
             }
             *lowered_count = 0;
             return kept;
         }
 
-        // The tests' audit (AQ216): no node of the pins' index counts a pin, as at a function's checks' start and end.
+        // The tests' audit (AQ216): no place counts a pin, as at a function's checks' start and end.
         static void _audit_nothing_counted(const _verifier_t *verifier)
         {
-            for (uint32_t node = 0; verifier->audit_pins && node < verifier->pin_nodes.count; node++)
+            for (uint32_t node = 0; verifier->audit_pins && node < verifier->place_nodes.count; node++)
             {
-                const _pin_node_t &counted = verifier->pin_nodes.data[node];
-                if (counted.self_any != 0 || counted.self_writable != 0 || counted.below_any != 0 || counted.below_writable != 0)
+                const _place_node_t &counted = verifier->place_nodes.data[node];
+                if (counted.self_read != 0 || counted.self_writable != 0 || counted.below_read != 0 || counted.below_writable != 0)
                 {
-                    ::pyco_script::_assert_failed(__FILE__, __LINE__, "nothing counted", "the pins' index holds no count of another function's or of a walk ended");
+                    ::pyco_script::_assert_failed(__FILE__, __LINE__, "nothing counted", "the places hold no count of another function's or of a walk ended");
                 }
             }
         }
 
-        // A target's chain's last place: the one whose root is a frame's slot or a constant's cell. Each chain walked
-        // once a function, every place on it given the same last place, so a call's arguments find theirs at once.
-        static uint32_t _final_place(_verifier_t *verifier, uint32_t index, const _function_record_t &record, uint32_t target)
-        {
-            if (verifier->final_function != index)
-            {
-                core::clear(&verifier->final_of);
-                verifier->final_function = index;
-            }
-            if (target < verifier->final_of.count && verifier->final_of.data[target] != 0)
-            {
-                return verifier->final_of.data[target] - 1;
-            }
-            uint32_t last = target;
-            for (uint32_t next = _chain_next(verifier, record, last); next != UINT32_MAX; next = _chain_next(verifier, record, next))
-            {
-                last = next;
-            }
-            // Remembered along the chain; a refused growth refuses the verification, as every refusal does. Grown
-            // geometrically: a function's calls reach places further on, one call at a time, and a resize exactly to
-            // each copied the table again, quadratic in a function's calls where the allocator moves the block.
-            uint32_t needed = target + 1;
-            for (uint32_t at = target; at != UINT32_MAX; at = _chain_next(verifier, record, at))
-            {
-                needed = at + 1 > needed ? at + 1 : needed;
-            }
-            uint32_t had = verifier->final_of.count;
-            if (needed > had && (!core::reserve_grown(&verifier->final_of, needed) || !core::resize(&verifier->final_of, needed)))
-            {
-                verifier->refused = true;
-                return last;
-            }
-            {
-                for (uint32_t at = had; at < verifier->final_of.count; at++)
-                {
-                    verifier->final_of.data[at] = 0;
-                }
-                for (uint32_t at = target; at != UINT32_MAX && verifier->final_of.data[at] == 0; at = _chain_next(verifier, record, at))
-                {
-                    verifier->final_of.data[at] = last + 1;
-                }
-            }
-            return last;
-        }
-
-        // A call's reference arguments held apart (06 R43.3, 11's E0511), by root. Two chains meet exactly when their
-        // last places meet: a place's next is its root's base alone (`_chain_next`), so two chains with a place of one
-        // root at any level are one chain from the next place on, to the last; and places of two roots never meet. So
-        // each argument's last place is asked of the pins' index (`_meets_pin`) for those of the arguments before it,
-        // any of them when it is writable and a writable one's when it is not, then raised into it (`_raise`, a last
-        // place having no next), and every one lowered after, the index as it was. A call costs its arguments, each a
-        // path's steps; the tests' audit holds the answer to every pair's chains walked (`_chains_meet`). A constant's
-        // cell is never written, so it overlaps nothing a writable argument names; it is passed over. False when the
-        // index's growth was refused (`refused`), `*overlap` whether two meet.
+        // A call's reference arguments held apart (06 R43.3, 11's E0511), each place against every other's own: each is
+        // asked of the places' counts (`_meets_pin`) for those of the arguments before it, any of them when it is
+        // writable and a writable one's when it is not, then counted there (`_count_place`), and every one taken off
+        // after, the counts as they were. A call costs its arguments, each a path's steps; the tests' audit holds the
+        // answer to every pair walked (`_places_meet`). A constant's cell is never written, so it overlaps nothing a
+        // writable argument names; it is passed over. False when a node was refused (`refused`), `*overlap` whether two
+        // meet.
         static bool _arguments_meet(_verifier_t *verifier, uint32_t index, const uint32_t *targets, const uint8_t *writable, uint32_t count, bool *overlap)
         {
             const _function_record_t &record = verifier->records[index];
-            uint32_t finals[FRAME_REGISTERS_MAXIMUM];
             *overlap = false;
-            uint32_t raised = 0;
+            uint32_t counted = 0;
             bool kept = true;
-            for (; raised < count && kept && !*overlap; raised++)
+            for (; counted < count && kept && !*overlap; counted++)
             {
-                finals[raised] = _final_place(verifier, index, record, targets[raised]);
-                if (verifier->refused)
+                _place_t place = _place_of(verifier, record, targets[counted]);
+                if (place.root == _CONSTANT_SLOT)
                 {
-                    return false;
+                    continue;
                 }
-                _place_t place = _place_of(verifier, record, finals[raised]);
-                bool constant = place.root == _CONSTANT_SLOT;
-                *overlap = !constant && _meets_pin(verifier, record, place.root, place.offset, place.size, writable[raised] == 0);
-                kept = *overlap || constant || _raise(verifier, record, finals[raised], 1, writable[raised] != 0 ? 1 : 0);
+                *overlap = _meets_pin(verifier, record, place.root, place.offset, place.size, writable[counted] != 0 ? _under_t::either : _under_t::writable);
+                kept = *overlap || _count_place(verifier, record, targets[counted], writable[counted] != 0 ? 0 : 1, writable[counted] != 0 ? 1 : 0);
             }
-            // Each place raised lowered, the last argument's only when it was raised.
-            uint32_t lowered = *overlap || !kept ? raised - 1 : raised;
-            for (uint32_t at = 0; at < lowered && kept; at++)
+            // Each place counted taken off, the last argument's only when it was counted.
+            uint32_t taken = *overlap || !kept ? counted - 1 : counted;
+            for (uint32_t at = 0; at < taken && kept; at++)
             {
-                kept = _place_of(verifier, record, finals[at]).root == _CONSTANT_SLOT || _raise(verifier, record, finals[at], -1, writable[at] != 0 ? -1 : 0);
+                kept = _place_of(verifier, record, targets[at]).root == _CONSTANT_SLOT || _count_place(verifier, record, targets[at], writable[at] != 0 ? 0 : -1, writable[at] != 0 ? -1 : 0);
             }
             return kept;
         }
@@ -7108,6 +7165,7 @@ namespace pyco_script
             uint32_t slot;
             uint32_t source; // the target the span views, or the function value's captures; UINT32_MAX for none
             bool writable;
+            _pin_t pin; // its source's
             bool function; // a function value's, else a span's
         };
 
@@ -7136,7 +7194,7 @@ namespace pyco_script
         // captures has none.
         static bool _pin_span(_verifier_t *verifier, const _function_record_t &record, const _span_made_t &made, int32_t sign)
         {
-            return made.source == UINT32_MAX || _place_of(verifier, record, made.source).root == _CONSTANT_SLOT || _raise(verifier, record, made.source, sign, made.writable ? sign : 0);
+            return made.source == UINT32_MAX || _place_of(verifier, record, made.source).root == _CONSTANT_SLOT || _raise(verifier, record, made.source, made.pin, sign);
         }
 
         static uint32_t _span_made_at(const _span_made_t *made, uint32_t count, uint32_t slot)
@@ -7172,35 +7230,40 @@ namespace pyco_script
             return true;
         }
 
+        // Whether `place` meets a pin of the chain from `target`, pinned by `pin`, that a use is refused under, each
+        // place walked with the pin that reaches it.
+        static bool _chain_meets(const _verifier_t *verifier, const _function_record_t &record, const _place_t &place, uint32_t target, _pin_t pin, _under_t under)
+        {
+            for (uint32_t pinned = target; pinned != UINT32_MAX; pinned = _chain_next(verifier, record, pinned))
+            {
+                if (_is_under(pin, under) && _places_meet(place, _place_of(verifier, record, pinned)))
+                {
+                    return true;
+                }
+                pin = _pin_past(verifier, record, pinned, pin);
+            }
+            return false;
+        }
+
         // The audit's oracle, the walk the counts replaced: whether `place` meets a pin of a live register, read whole,
         // or of a made span (R27) but `left_out`, UINT32_MAX for none.
-        static bool _walk_meets(const _verifier_t *verifier, const _function_record_t &record, const uint64_t *set, const _state_t *frame, uint32_t frame_size, const _place_t &place, bool always, const _span_made_t *made,
+        static bool _walk_meets(const _verifier_t *verifier, const _function_record_t &record, const uint64_t *set, const _state_t *frame, uint32_t frame_size, const _place_t &place, _under_t under, const _span_made_t *made,
                                 uint32_t made_count, uint32_t left_out)
         {
             for (uint32_t span = 0; span < made_count; span++)
             {
-                for (uint32_t pinned = made[span].source; span != left_out && pinned != UINT32_MAX && (always || made[span].writable) && _place_of(verifier, record, made[span].source).root != _CONSTANT_SLOT;
-                     pinned = _chain_next(verifier, record, pinned))
+                bool asked = span != left_out && made[span].source != UINT32_MAX && _place_of(verifier, record, made[span].source).root != _CONSTANT_SLOT;
+                if (asked && _chain_meets(verifier, record, place, made[span].source, made[span].pin, under))
                 {
-                    if (_places_meet(place, _place_of(verifier, record, pinned)))
-                    {
-                        return true;
-                    }
+                    return true;
                 }
             }
             for (uint32_t index = 0; index < frame_size; index++)
             {
                 _state_t held = frame[index];
-                if (!_live(set, index) || !_is_reference(held) || (!always && !_is_mutable(held)))
+                if (_live(set, index) && _is_reference(held) && _chain_meets(verifier, record, place, _chain_next(verifier, record, _target_of(held)), _pin_of(verifier, record, held), under))
                 {
-                    continue;
-                }
-                for (uint32_t pinned = _chain_next(verifier, record, _target_of(held)); pinned != UINT32_MAX; pinned = _chain_next(verifier, record, pinned))
-                {
-                    if (_places_meet(place, _place_of(verifier, record, pinned)))
-                    {
-                        return true;
-                    }
+                    return true;
                 }
             }
             return false;
@@ -7223,8 +7286,9 @@ namespace pyco_script
             {
                 return false;
             }
-            *meets = _meets_pin(verifier, record, place.root, place.offset, place.size, !writable);
-            if (verifier->audit_pins && *meets != _walk_meets(verifier, record, set, frame, frame_size, place, writable, made, made_count, which))
+            _under_t under = writable ? _under_t::either : _under_t::writable;
+            *meets = _meets_pin(verifier, record, place.root, place.offset, place.size, under);
+            if (verifier->audit_pins && *meets != _walk_meets(verifier, record, set, frame, frame_size, place, under, made, made_count, which))
             {
                 ::pyco_script::_assert_failed(__FILE__, __LINE__, "*meets == _walk_meets(...)", "the pins' counts answer for a made value's source as the live references read whole");
             }
@@ -7255,6 +7319,7 @@ namespace pyco_script
                 _span_made_t making = {.slot = _span_slot(verifier, record, frame, instruction.a),
                                        .source = function && !captures ? UINT32_MAX : _target_of(frame[instruction.b]),
                                        .writable = opcode == opcode_t::span_make_mutable || opcode == opcode_t::span_slice_mutable,
+                                       .pin = _pin_t::read,
                                        .function = function};
                 PYCO_SCRIPT_ASSERT(making.slot != UINT32_MAX, "a span or a function value is made into a memory slot of its own (reference_record)");
                 uint32_t from = function && !captures ? UINT32_MAX : _span_slot(verifier, record, frame, instruction.b);
@@ -7280,6 +7345,10 @@ namespace pyco_script
                     }
                     making.source = made[consumed].source;
                 }
+                // Its source's pin: for writing as it is; for reading, as the reference or the span it was made from
+                // reached the places past it.
+                bool reached = consumed != UINT32_MAX ? made[consumed].pin != _pin_t::read : making.source != UINT32_MAX && _is_reached_writable(verifier, record, frame[instruction.b]);
+                making.pin = making.writable ? _pin_t::writable : reached ? _pin_t::outer_writable : _pin_t::read;
                 if (_span_made_at(made, *made_count, making.slot) != UINT32_MAX)
                 {
                     return _rejected(verifier, function ? rule_t::function_remade : rule_t::span_remade, index, at);
@@ -7439,7 +7508,7 @@ namespace pyco_script
             _state_t frame[FRAME_REGISTERS_MAXIMUM] = {};
             _pin_use_t uses[FRAME_REGISTERS_MAXIMUM + 3] = {};
             uint32_t held[FRAME_REGISTERS_MAXIMUM];
-            uint8_t held_writable[FRAME_REGISTERS_MAXIMUM] = {};
+            _pin_t held_pin[FRAME_REGISTERS_MAXIMUM] = {};
             _pin_lowered_t lowered[FRAME_REGISTERS_MAXIMUM]; // each register's old chain at most once a resync
             uint32_t lowered_count = 0;
             _span_made_t made[_SPANS_MADE_MAXIMUM]; // the block's made spans (R27), none as a block enters
@@ -7448,8 +7517,6 @@ namespace pyco_script
             {
                 none = UINT32_MAX;
             }
-            core::clear(&verifier->pin_nodes);
-            core::clear(&verifier->pin_node_index);
             const uint64_t nothing_live[FRAME_REGISTERS_MAXIMUM / 64] = {};
             const uint64_t *ended = nothing_live; // the live set where the walk's counts stand: none before the first block
             for (uint32_t block = 0; block < blocks && !verifier->refused; block++)
@@ -7485,7 +7552,7 @@ namespace pyco_script
                     bool same = frame[register_index] == entering[register_index] && _live(entered, register_index) == _live(ended, register_index);
                     frame[register_index] = entering[register_index];
                     uint32_t target = same ? held[register_index] : _pinning(verifier, record, entered, frame, register_index);
-                    if (!same && !_hold(verifier, record, held, held_writable, register_index, target, target != UINT32_MAX && _is_mutable(frame[register_index]), lowered, &lowered_count))
+                    if (!same && !_hold(verifier, record, held, held_pin, register_index, target, target != UINT32_MAX ? _pin_of(verifier, record, frame[register_index]) : _pin_t::read, lowered, &lowered_count))
                     {
                         return false;
                     }
@@ -7527,9 +7594,9 @@ namespace pyco_script
                             place.size = uses[use].size;
                         }
                         _pin_touch_t touch = uses[use].touch;
-                        bool always = touch == _pin_touch_t::writes || touch == _pin_touch_t::binds_mutable || touch == _pin_touch_t::refers_mutable;
-                        bool meets = _meets_pin(verifier, record, place.root, place.offset, place.size, !always);
-                        if (verifier->audit_pins && meets != _walk_meets(verifier, record, set, frame, frame_size, place, always, made, made_count, UINT32_MAX))
+                        _under_t under = touch == _pin_touch_t::binds_mutable ? _under_t::read : touch == _pin_touch_t::writes || touch == _pin_touch_t::refers_mutable ? _under_t::either : _under_t::writable;
+                        bool meets = _meets_pin(verifier, record, place.root, place.offset, place.size, under);
+                        if (verifier->audit_pins && meets != _walk_meets(verifier, record, set, frame, frame_size, place, under, made, made_count, UINT32_MAX))
                         {
                             ::pyco_script::_assert_failed(__FILE__, __LINE__, "meets == _walk_meets(...)", "the pins' counts answer as the live references read whole");
                         }
@@ -7563,12 +7630,12 @@ namespace pyco_script
                     for (uint32_t read = 0; read < touched.read_count && kept; read++)
                     {
                         uint32_t target = _pinning(verifier, record, set, frame, touched.reads[read]);
-                        kept = _hold(verifier, record, held, held_writable, touched.reads[read], target, target != UINT32_MAX && _is_mutable(frame[touched.reads[read]]), lowered, &lowered_count);
+                        kept = _hold(verifier, record, held, held_pin, touched.reads[read], target, target != UINT32_MAX ? _pin_of(verifier, record, frame[touched.reads[read]]) : _pin_t::read, lowered, &lowered_count);
                     }
                     for (uint32_t write = 0; write < touched.write_count && kept; write++)
                     {
                         uint32_t target = _pinning(verifier, record, set, frame, touched.writes[write]);
-                        kept = _hold(verifier, record, held, held_writable, touched.writes[write], target, target != UINT32_MAX && _is_mutable(frame[touched.writes[write]]), lowered, &lowered_count);
+                        kept = _hold(verifier, record, held, held_pin, touched.writes[write], target, target != UINT32_MAX ? _pin_of(verifier, record, frame[touched.writes[write]]) : _pin_t::read, lowered, &lowered_count);
                     }
                     if (!kept || !_lower(verifier, record, lowered, &lowered_count))
                     {
@@ -7580,7 +7647,7 @@ namespace pyco_script
             // counted when the function's checks end, which the tests' audit holds.
             for (uint32_t register_index = 0; register_index < frame_size && !verifier->refused; register_index++)
             {
-                if (!_hold(verifier, record, held, held_writable, register_index, UINT32_MAX, false, lowered, &lowered_count) || !_lower(verifier, record, lowered, &lowered_count))
+                if (!_hold(verifier, record, held, held_pin, register_index, UINT32_MAX, _pin_t::read, lowered, &lowered_count) || !_lower(verifier, record, lowered, &lowered_count))
                 {
                     return false;
                 }
@@ -7600,8 +7667,9 @@ namespace pyco_script
             // The pins' index is the function's, as its targets are (AQ216): empty when its checks begin, its calls'
             // arguments (`_arguments_meet`) and its pins (`_check_pins`) counted against its own places alone.
             _audit_nothing_counted(verifier);
-            core::clear(&verifier->pin_nodes);
-            core::clear(&verifier->pin_node_index);
+            core::clear(&verifier->place_nodes);
+            core::clear(&verifier->place_index);
+            core::clear(&verifier->pin_counts);
             uint32_t blocks = 0;
             if (!_find_blocks(verifier, index, &blocks))
             {
@@ -7829,11 +7897,11 @@ namespace pyco_script
                 .pin_live = {.allocator = allocator},
                 .pin_starts = {.allocator = allocator},
                 .pin_after = {.allocator = allocator},
-                .pin_nodes = {.allocator = allocator},
-                .pin_node_index = {.allocator = allocator, .seed = 0},
+                .place_nodes = {.allocator = allocator},
+                .place_index = {.allocator = allocator, .seed = 0},
+                .pin_counts = {.allocator = allocator},
                 .audit_pins = options.audit_pins,
-                .final_of = {.allocator = allocator},
-                .final_function = UINT32_MAX,
+                .places = options.places,
                 .block_call = {.allocator = allocator},
                 .entering_first = {.allocator = allocator},
                 .entering = {.allocator = allocator},
@@ -7882,9 +7950,9 @@ namespace pyco_script
             core::destroy(&verifier->pin_live);
             core::destroy(&verifier->pin_starts);
             core::destroy(&verifier->pin_after);
-            core::destroy(&verifier->pin_nodes);
-            core::destroy(&verifier->pin_node_index);
-            core::destroy(&verifier->final_of);
+            core::destroy(&verifier->place_nodes);
+            core::destroy(&verifier->place_index);
+            core::destroy(&verifier->pin_counts);
             core::destroy(&verifier->block_call);
             core::destroy(&verifier->entering_first);
             core::destroy(&verifier->entering);
@@ -7912,6 +7980,10 @@ namespace pyco_script
             for (uint32_t index = verifier->from.functions; held && index < verifier->header->function_count; index++)
             {
                 held = _check_code(verifier, index) && _check_counts(verifier, index) && _check_types(verifier, index) && _check_debug(verifier, index);
+                if (held && verifier->places != nullptr)
+                {
+                    verifier->places[index] = verifier->records[index].slots_count + verifier->field_targets.count / _FIELD_WORDS;
+                }
             }
             if (verifier->refused)
             {

@@ -1,5 +1,6 @@
-# The names the compile-time VM never dispatches in the coverage run (plans/006-abstraction 04 R25), each with the
-# reason it cannot: a line `<name> <reason>`. pyco-script-coverage-codes fails on a name the compile-time VM never
-# dispatched that is not listed here, and on a listed name it dispatched, so the list stays exact. Written from the
-# coverage run's report.
-constant_address a constant's cell read in place, at the optimized level alone (005/06 R41), and a constant's program is never optimized
+# tests/coverage/compile_time_unreached.txt (006/04 R25, 006/05 R1): each name the compile-time VM dispatches for fewer
+# than 5 of the standing seed's 5,000 generated programs in the coverage run, as `<name> <mark> <reason>`. The mark
+# (R11) is `none:`, no source reaches the name at compile time, so no process of the run may dispatch it, or `gap:`,
+# the generator does not draw it, so some process must. pyco-script-coverage-codes fails on such a name not listed
+# here, on a mark that does not hold, and on a listed name that 5 programs reach.
+constant_address none: a constant's cell read in place, at the optimized level alone (005/06 R41), and a constant's program is never optimized

@@ -223,7 +223,7 @@ static void warnings_go_only_where_their_module_has_an_error(test::context_t *co
     PYCO_SCRIPT_CHECK(context, diagnostics::diagnostic(&list, 3).code == diagnostics::code_t::e0201);
     // An error with no location drops nothing.
     diagnostics::list_t nowhere = {.allocator = context->allocator};
-    PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&nowhere, diagnostics::code_t::e9905, source::range_t{}));
+    PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&nowhere, diagnostics::code_t::e9905, source::range_t{}, core::text("10000 diagnostics")));
     PYCO_SCRIPT_REQUIRE(context, diagnostics::report(&nowhere, diagnostics::code_t::w0201, _range(&registry, alpha, 1, 2), core::text("kept")));
     PYCO_SCRIPT_REQUIRE(context, diagnostics::finish(&nowhere, &registry));
     PYCO_SCRIPT_CHECK_EQUAL(context, diagnostics::count(&nowhere), 2u);
@@ -329,6 +329,87 @@ static void an_error_past_the_limit_is_e9905(test::context_t *context)
     core::free(context->allocator, text, size, 1);
 }
 
+// One report of `length` bytes of text in `list`, all but its pattern's in the part `part` names: its message, a label,
+// a note, a fix's message or an edit's replacement.
+static bool _worded_report(diagnostics::list_t *list, source::range_t range, core::string_view_t text, uint32_t part)
+{
+    const core::string_view_t short_one = core::text("a");
+    bool kept = diagnostics::report(list, diagnostics::code_t::e0202, range, part == 0 ? text : short_one);
+    if (part == 1)
+    {
+        kept = kept && diagnostics::label(list, range, text);
+    }
+    else if (part == 2)
+    {
+        kept = kept && diagnostics::note(list, text);
+    }
+    else if (part >= 3)
+    {
+        kept = kept && diagnostics::fix(list, diagnostics::applicability_t::manual, part == 3 ? text : short_one) && diagnostics::edit(list, range, part == 4 ? text : short_one);
+    }
+    return kept;
+}
+
+static void text_past_the_limit_is_e9905(test::context_t *context)
+{
+    // The list's text is bounded too (AQ595), each part of a report's counted: a list whose text is at the limit keeps
+    // the next report, one a byte past it closes at the next error, E9905 at its own range, with no report added after
+    // it; the warning before that error is dropped with no report. By a limit a test lowers, then at the limit itself.
+    source::registry_t registry = {.allocator = context->allocator};
+    uint32_t file = 0;
+    PYCO_SCRIPT_REQUIRE(context, source::add_file(&registry, core::text("worded.pyco"), core::text("abcdefgh"), 0, &file) == source::add_result_t::added);
+    const char *const PARTS[] = {"message", "label", "note", "fix", "replacement"};
+    char bytes[64] = {};
+    memset(bytes, 'x', sizeof(bytes));
+    for (uint32_t part = 0; part < PYCO_SCRIPT_COUNT_OF(PARTS); part++)
+    {
+        // What a report of the part's 64 bytes holds in all, from a list that never closes.
+        diagnostics::list_t whole = {.allocator = context->allocator, .count_maximum = UINT32_MAX, .text_maximum = UINT64_MAX};
+        PYCO_SCRIPT_REQUIRE(context, _worded_report(&whole, _range(&registry, file, 0, 1), {.data = bytes, .length = 64}, part));
+        uint64_t held = whole._text_length;
+        diagnostics::destroy(&whole);
+        PYCO_SCRIPT_CHECK(context, held > 64);
+        for (uint32_t past = 0; past < 2; past++)
+        {
+            diagnostics::list_t list = {.allocator = context->allocator, .text_maximum = held - past};
+            bool kept = _worded_report(&list, _range(&registry, file, 0, 1), {.data = bytes, .length = 64}, part);
+            kept = kept && diagnostics::report(&list, diagnostics::code_t::w0201, _range(&registry, file, 1, 2), core::text("b"));
+            kept = kept && diagnostics::report(&list, diagnostics::code_t::e0202, _range(&registry, file, 2, 3), core::text("c"));
+            kept = kept && diagnostics::report(&list, diagnostics::code_t::e0202, _range(&registry, file, 3, 4), core::text("d"));
+            // At the limit the warning is kept and passes it; a byte past it the warning is dropped. Either way the
+            // error after it closes the list, and the last error is counted and dropped.
+            bool right = kept && diagnostics::closed(&list) && diagnostics::errors_reported(&list) == 3 && list._entries.count == (past == 0 ? 3u : 2u) && !diagnostics::note(&list, core::text("e"));
+            const diagnostics::_entry_t &last = list._entries.data[list._entries.count - 1];
+            right = right && last.code == diagnostics::code_t::e9905 && source::position(&registry, last.range.start).offset == 2 && core::equal(last.message, core::text("more than 4 MiB of diagnostics: the rest are not reported"));
+            if (!right)
+            {
+                printf("the text's limit, by a %s, %s: %u entries, %u errors, closed %u\n", PARTS[part], past == 0 ? "at it" : "a byte past it", list._entries.count, diagnostics::errors_reported(&list), diagnostics::closed(&list) ? 1u : 0u);
+            }
+            PYCO_SCRIPT_CHECK(context, right);
+            diagnostics::destroy(&list);
+        }
+    }
+    // The limit itself: notes of 64 KiB, the first past 4 MiB the last kept, so the list holds no more than that and
+    // one report's text.
+    uint32_t length = 1u << 16;
+    char *text = static_cast<char *>(core::allocate(context->allocator, length, 1));
+    PYCO_SCRIPT_REQUIRE(context, text != nullptr);
+    memset(text, 'x', length);
+    diagnostics::list_t list = {.allocator = context->allocator};
+    uint32_t reports = 0;
+    bool kept = true;
+    for (; reports < 100 && kept && !diagnostics::closed(&list); reports++)
+    {
+        kept = diagnostics::report(&list, diagnostics::code_t::e0202, _range(&registry, file, 0, 1), core::text("a"));
+        PYCO_SCRIPT_UNUSED(diagnostics::note(&list, {.data = text, .length = length}));
+    }
+    PYCO_SCRIPT_CHECK(context, kept && list._text_length > diagnostics::DIAGNOSTIC_MAXIMUM_TEXT && list._text_length < diagnostics::DIAGNOSTIC_MAXIMUM_TEXT + length + 200);
+    PYCO_SCRIPT_CHECK_EQUAL(context, reports, 65u); // 64 notes and their messages pass 4 MiB, and the 65th report is E9905
+    diagnostics::destroy(&list);
+    core::free(context->allocator, text, length, 1);
+    source::destroy(&registry);
+}
+
 static void list_refusal_changes_nothing(test::context_t *context)
 {
     bool clean = true;
@@ -355,6 +436,29 @@ static void list_refusal_changes_nothing(test::context_t *context)
             clean = clean && (list._entries.count == entries || list._entries.count == entries + 1) && list._labels.count <= labels + 1;
             clean = clean && diagnostics::out_of_memory(&list);
         }
+        // The text it counts is the text it holds, a refused part's taken back.
+        uint64_t held = 0;
+        for (uint32_t index = 0; index < list._entries.count; index++)
+        {
+            held += list._entries.data[index].message.length;
+        }
+        for (uint32_t index = 0; index < list._labels.count; index++)
+        {
+            held += list._labels.data[index].message.length;
+        }
+        for (uint32_t index = 0; index < list._notes.count; index++)
+        {
+            held += list._notes.data[index].length;
+        }
+        for (uint32_t index = 0; index < list._fixes.count; index++)
+        {
+            held += list._fixes.data[index].message.length;
+        }
+        for (uint32_t index = 0; index < list._edits.count; index++)
+        {
+            held += list._edits.data[index].replacement.length;
+        }
+        clean = clean && held == list._text_length;
         diagnostics::destroy(&list);
         clean = clean && core::live_count(&tracking) == 0 && core::error_count(&tracking) == 0;
         core::destroy(&tracking);
@@ -617,6 +721,7 @@ static const test::case_t CASES[] = {
     {"the_report_past_the_limit_is_e9905", the_report_past_the_limit_is_e9905},
     {"warnings_past_the_limit_are_dropped", warnings_past_the_limit_are_dropped},
     {"an_error_past_the_limit_is_e9905", an_error_past_the_limit_is_e9905},
+    {"text_past_the_limit_is_e9905", text_past_the_limit_is_e9905},
     {"list_refusal_changes_nothing", list_refusal_changes_nothing},
     {"a_refused_error_still_counts", a_refused_error_still_counts},
     {"json_escapes_and_lays_out_every_field", json_escapes_and_lays_out_every_field},

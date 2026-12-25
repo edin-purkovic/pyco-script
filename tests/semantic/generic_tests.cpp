@@ -459,6 +459,8 @@ void an_instances_defaults_are_made_by_need(test::context_t *context)
              "E0210 main.pyco:1 `n`\n  label main.pyco:3 `count` in the cycle\n"),
         _one("a cycle while a call taking an instance's optional is checked, `none` its own type still (AQ540)", "count :: function() int {\n    return kept(none, 6) + pair[size]{}.n\n}\n\nkept :: function(given ?pair[size], other int) int {\n    return if given == none then other else 5\n}\n\npair[T] :: struct { first T, n int = 4 }\n\nsize :: struct { width int = count(), height int }\n\nmain :: function() int {\n    return size{}.width\n}\n",
              "E0210 main.pyco:9 `first`\n  label main.pyco:1 `count` in the cycle\n  label main.pyco:11 `width` in the cycle\n"),
+        _one("a case that names another of its enum by an instance of it, no cycle (AQ540, 006/04 R21)", "level[T] :: enum { low = 3, high = int(level[int].low) + 4 }\n\nmain :: function() int {\n    return int(level[int].high)\n}\n",
+             ""),
         _one("an enum's instance only named, its cases read by a match (AQ540)", "level[T] :: enum { low = 3, high = 9 }\n\nrank :: function(given level[int]) int {\n    return match given {\n        .low => 1\n        .high => 2\n    }\n}\n\nmain :: function() int {\n    return rank(level[int].low)\n}\n",
              ""),
     };
@@ -513,6 +515,8 @@ void an_instance_asks_for_its_arguments_layout_by_need(test::context_t *context)
         _one("the same, through an alias (AQ549)", "box[T] :: struct { row []T, n int = 3 }\n\ngrids :: box[grid]\n\ngrid :: struct { cells [grids{}.n]int }\n\nmain :: function() int {\n    return grid{}.cells.length()\n}\n",
              ""),
         _one("an instance at an enum, in a value of its cases (AQ549)", "box[T] :: struct { row []T, n int = 3 }\n\nway :: enum { low = box[way]{}.n, high = 9 }\n\nmain :: function() int {\n    return int(way.low)\n}\n",
+             ""),
+        _one("a case of an instance at the struct whose length reads it (AQ549)", "kind[T] :: enum { low = 3, high = 4 }\n\ngrid :: struct { cells [int(kind[grid].low)]int }\n\nmain :: function() int {\n    return grid{}.cells.length()\n}\n",
              ""),
         _one("a case of an instance whose argument holds an instance apart (AQ575)", "box[T] :: struct { held T, n int = 3 }\n\nrow[T] :: struct { items []T, n int = 3 }\n\nstate[T] :: enum { ready, some(held T) }\n\ngrid :: struct { cells [step{}.n]int }\n\nstep :: struct { n int = (if state[row[box[grid]]].ready == state[row[box[grid]]].ready then 2 else 3) }\n\nmain :: function() int {\n    return grid{}.cells.length()\n}\n", ""),
         _one("the same at an array and a map (AQ575)", "box[T] :: struct { held T, n int = 3 }\n\nstate[T] :: enum { ready, some(held T) }\n\ngrid :: struct { cells [step{}.n]int }\n\nstep :: struct { n int = (if state[[]box[grid]].ready is .ready && state[[string: box[grid]]].ready is .ready then 2 else 3) }\n\nmain :: function() int {\n    return grid{}.cells.length()\n}\n", ""),
@@ -656,8 +660,11 @@ void a_type_past_its_limits_is_reported_once(test::context_t *context)
              "E9918 main.pyco:1 `?????????????????????????????????int`\n"),
         _one("an alias within it that a struct takes past it, at the struct (AQ569)", "a :: ????????????????????????????????int\n\nholder :: struct { held a }\n\nouter :: struct { held holder }\n\nmain :: function() int {\n    return 1\n}\n",
              "E9918 main.pyco:3 `holder`\n"),
-        _one("instances past a limit, met in another order than they stand in (AQ552)", "box[T] :: struct { n int, held T }\n\nfirst :: struct { cells [second{}.n]int, held box[[2]half] }\n\nsecond :: struct { n int = 3, held box[[3]half] }\n\nhalf :: struct { cells [300000000]int }\n\nmain :: function() int {\n    return 1\n}\n",
+        _one("the same, the later one's record held by the earlier one's", "box[T] :: struct { n int, held T }\n\nfirst :: struct { held second, other box[[2]half] }\n\nsecond :: struct { held box[[3]half] }\n\nhalf :: struct { cells [300000000]int }\n\nmain :: function() int {\n    return 1\n}\n",
              "E9915 main.pyco:3 `box[[2]half]`\n  note the instance `box[[2]half]` reaches 2^31 bytes\nE9915 main.pyco:5 `box[[3]half]`\n  note the instance `box[[3]half]` reaches 2^31 bytes\n"),
+        _one("instances past a limit, the later made first, by a run, and `[2]half` inside the earlier (AQ552)",
+             "box[T] :: struct { n int = 3, held T }\n\nfirst :: struct { cells [size()]int }\n\nnear :: box[[2]half]\n\nsize :: function() int {\n    return second{}.n\n}\n\nsecond :: struct { n int = 3, held box[[3]half] }\n\nhalf :: struct { cells [300000000]int }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9915 main.pyco:5 `box[[2]half]`\n  note the instance `box[[2]half]` reaches 2^31 bytes\nE9915 main.pyco:11 `box[[3]half]`\n  note the instance `box[[3]half]` reaches 2^31 bytes\n"),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }
@@ -1012,6 +1019,11 @@ static void _fan(char *text, size_t size, uint32_t levels)
     snprintf(text + at, size - at, "main :: function() int {\n    return f0([1])\n}\n");
 }
 
+// A result held twice a step, its text 24 x 2^N - 12 bytes: `r15`'s 786,420, `r16`'s 1,572,852.
+#define HELD_TWICE_IN                                                                                                                                                                                                                                                  \
+    "fault :: enum { bad }\nbox[T] :: struct { held []T, n int }\nr0 :: int or fault\nr1 :: []r0 or []r0\nr2 :: []r1 or []r1\nr3 :: []r2 or []r2\nr4 :: []r3 or []r3\nr5 :: []r4 or []r4\nr6 :: []r5 or []r5\nr7 :: []r6 or []r6\n"                                              \
+    "r8 :: []r7 or []r7\nr9 :: []r8 or []r8\nr10 :: []r9 or []r9\nr11 :: []r10 or []r10\nr12 :: []r11 or []r11\nr13 :: []r12 or []r12\nr14 :: []r13 or []r13\nr15 :: []r14 or []r14\n"
+
 void instances_are_bounded(test::context_t *context)
 {
     // R12: an instance asked for more than 64 deep is E9923 at the call that asked; a program's instances charged past
@@ -1031,7 +1043,10 @@ void instances_are_bounded(test::context_t *context)
              "  note `g64[int]` would be 65 deep: each instance asked for by an instance's own code is one deeper than it, and one asked for by code in no instance is at depth 1\n"),
         _one("a fan within the bound", fan_small, ""),
         _one("a fan past it", fan_large,
-             "E9924 main.pyco:54 `f14([values.last()])`\n  note the program's 16922 instances are charged their generics' source, and this one passes 1,048,576 bytes and 256 for each byte of the program's source; `f13` has the most, 8192\n"),
+             "E9924 main.pyco:50 `f13([values])`\n  note the program's 13023 instances are charged their generics' source and their names, and this one passes 1,048,576 bytes and 256 for each byte of the program's source; `f13` has the most, 4832\n"),
+        _one("an instance whose name is within the bound (AQ562)", HELD_TWICE_IN "\ntake :: function(given box[r15]) int {\n    return given.n\n}\n\nmain :: function() int {\n    return take(box[r15]{})\n}\n", ""),
+        _one("one whose name passes it (AQ562)", HELD_TWICE_IN "r16 :: []r15 or []r15\n\ntake :: function(given box[r16]) int {\n    return given.n\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E9924 main.pyco:21 `box[r16]`\n  note the program's 1 instances are charged their generics' source and their names, and this one passes 1,048,576 bytes and 256 for each byte of the program's source; `box` has the most, 1\n"),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }
@@ -1233,4 +1248,59 @@ void an_instance_takes_its_generics_folds(test::context_t *context)
         test::fail_at(context, __FILE__, __LINE__, "an instance takes its generic's folds");
     }
     destroy_program(&compiled);
+}
+
+void a_row_read_after_a_table_grew_is_a_copy(test::context_t *context)
+{
+    // A row of the checker's tables read again past what may grow its table, on `sanitize`, where every growth moves
+    // the storage: a type's across its instance's completion, whose own field's type is a new one (AQ567,
+    // `_instances_completed`), once for a struct and once for an enum; and a definition's across the lookup of its
+    // name, which adds the capture of a local of that name, before the file's imports are asked for the definition's
+    // module (AQ567, `_append_written`).
+    const program_case_t PROGRAMS[] = {
+        _one("a struct's instance completed for a constraint",
+             "box[T] :: struct { value T, rest []T }\n\nheld[T: comparable] :: struct { inner T }\n\nwhole :: struct { given held[box[uint16]] }\n\nmain :: function() int {\n    return whole{}.given.inner.rest.length()\n}\n",
+             ""),
+        _one("an enum's",
+             "either[T] :: enum { one(value T), more(rest []T) }\n\nheld[T: comparable] :: struct { inner T }\n\nwhole :: struct { given held[either[uint16]] = held[either[uint16]]{ .inner = either[uint16].one(2) } }\n\n"
+             "main :: function() int {\n    w := whole{}\n    return match w.given.inner {\n        .one(_) => 1\n        .more(rest) => rest.length()\n    }\n}\n",
+             ""),
+        {.name = "a definition's name found as a local's capture",
+         .files = {{"main.pyco", "import levels\n\ntake :: function(given levels.level) int {\n    return int(given)\n}\n\napply :: function(given function() int) int {\n    return given()\n}\n\nmain :: function() int {\n    level := 3\n"
+                                 "    return apply(function() int {\n        return take(.high)\n    }) + level\n}\n"},
+                   {"levels.pyco", "export level :: enum { low, high }\n"}},
+         .count = 2,
+         .listing = "E0702 main.pyco:14 `.high`\n"},
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void a_generics_arguments_are_held_where_they_stand(test::context_t *context)
+{
+    // AQ636: a generic call holds each path it passes by reference from where it stands, as a plain call does, so a
+    // write of it in a later argument is E0511, whether the parameter's type is inferred from it or written.
+    const program_case_t PROGRAMS[] = {
+        _one("an inferred argument's path",
+             "export grow :: function(&mutable items []int) int {\n    items.push(5)\n    return 0\n}\n\nexport count :: function(&mutable n int) int {\n    n += 1\n    return 0\n}\n\nexport bag :: struct { items []int = [1, 2], n int }\n\nexport first :: function[T](&items []T, i int) T {\n    return items[i]\n}\n\nexport last :: function[T](&items span[T], i int) T {\n    return items[i]\n}\n\nmain :: function() int {\n    b := bag{}\n    return first(b.items, grow(&mutable b.items))\n}\n",
+             "E0511 main.pyco:23 `b.items`\n  label main.pyco:23 `b.items` passed by reference here, earlier in the call\n"),
+        _one("its type argument written",
+             "export grow :: function(&mutable items []int) int {\n    items.push(5)\n    return 0\n}\n\nexport count :: function(&mutable n int) int {\n    n += 1\n    return 0\n}\n\nexport bag :: struct { items []int = [1, 2], n int }\n\nexport first :: function[T](&items []T, i int) T {\n    return items[i]\n}\n\nexport last :: function[T](&items span[T], i int) T {\n    return items[i]\n}\n\nmain :: function() int {\n    b := bag{}\n    return first[int](b.items, grow(&mutable b.items))\n}\n",
+             "E0511 main.pyco:23 `b.items`\n  label main.pyco:23 `b.items` passed by reference here, earlier in the call\n"),
+        _one("a span's",
+             "export grow :: function(&mutable items []int) int {\n    items.push(5)\n    return 0\n}\n\nexport count :: function(&mutable n int) int {\n    n += 1\n    return 0\n}\n\nexport bag :: struct { items []int = [1, 2], n int }\n\nexport first :: function[T](&items []T, i int) T {\n    return items[i]\n}\n\nexport last :: function[T](&items span[T], i int) T {\n    return items[i]\n}\n\nmain :: function() int {\n    b := bag{}\n    return last(b.items, grow(&mutable b.items))\n}\n",
+             "E0511 main.pyco:23 `b.items`\n  label main.pyco:23 `b.items` passed by reference here, earlier in the call\n"),
+        _one("a part's",
+             "export grow :: function(&mutable items []int) int {\n    items.push(5)\n    return 0\n}\n\nexport count :: function(&mutable n int) int {\n    n += 1\n    return 0\n}\n\nexport bag :: struct { items []int = [1, 2], n int }\n\nexport first :: function[T](&items []T, i int) T {\n    return items[i]\n}\n\nexport last :: function[T](&items span[T], i int) T {\n    return items[i]\n}\n\nmain :: function() int {\n    b := bag{}\n    return last(b.items[0 ..< 1], grow(&mutable b.items))\n}\n",
+             "E0511 main.pyco:23 `b.items`\n  label main.pyco:23 `b.items[0 ..< 1]` passed by reference here, earlier in the call\n"),
+        _one("its holder written",
+             "export grow :: function(&mutable items []int) int {\n    items.push(5)\n    return 0\n}\n\nexport count :: function(&mutable n int) int {\n    n += 1\n    return 0\n}\n\nexport bag :: struct { items []int = [1, 2], n int }\n\nexport first :: function[T](&items []T, i int) T {\n    return items[i]\n}\n\nexport last :: function[T](&items span[T], i int) T {\n    return items[i]\n}\n\nmain :: function() int {\n    b := bag{}\n    return first(b.items, b.n + wreck(&mutable b))\n}\n\nwreck :: function(&mutable b bag) int {\n    b.items.push(1)\n    return 0\n}\n",
+             "E0511 main.pyco:23 `b`\n  label main.pyco:23 `b.items` passed by reference here, earlier in the call\n"),
+        _one("a field beside it",
+             "export grow :: function(&mutable items []int) int {\n    items.push(5)\n    return 0\n}\n\nexport count :: function(&mutable n int) int {\n    n += 1\n    return 0\n}\n\nexport bag :: struct { items []int = [1, 2], n int }\n\nexport first :: function[T](&items []T, i int) T {\n    return items[i]\n}\n\nexport last :: function[T](&items span[T], i int) T {\n    return items[i]\n}\n\nmain :: function() int {\n    b := bag{}\n    return first(b.items, count(&mutable b.n))\n}\n",
+             ""),
+        _one("in parentheses",
+             "export grow :: function(&mutable items []int) int {\n    items.push(5)\n    return 0\n}\n\nexport count :: function(&mutable n int) int {\n    n += 1\n    return 0\n}\n\nexport bag :: struct { items []int = [1, 2], n int }\n\nexport first :: function[T](&items []T, i int) T {\n    return items[i]\n}\n\nexport last :: function[T](&items span[T], i int) T {\n    return items[i]\n}\n\nmain :: function() int {\n    b := bag{}\n    return first((b.items), grow(&mutable b.items))\n}\n",
+             ""),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }

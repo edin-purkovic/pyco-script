@@ -613,7 +613,7 @@ namespace pyco_script
             _record_symbol(context, target, symbol);
             _row(checker, symbol).writes++; // a write alone, never a use (05 R5)
             _element_written(checker, symbol); // but a reference loop's element's, which its array keeps (06 R4)
-            _wrote_in_place(checker, symbol);
+            _wrote_in_place(checker, context, target, symbol);
             const symbol_row_t &row = _row(checker, symbol);
             if (row.flags & SYMBOL_ERRONEOUS)
             {
@@ -723,7 +723,7 @@ namespace pyco_script
             symbol_row_t &row = _row(checker, receiver);
             row.uses = uses;
             row.writes++;
-            _wrote_in_place(checker, receiver);
+            _wrote_in_place(checker, context, written, receiver);
             return _written_type(checker, context, written, operand.type);
         }
 
@@ -848,13 +848,14 @@ namespace pyco_script
             uint32_t uses = _row(checker, symbol).uses;
             bool writing = checker->current->writing_target;
             checker->current->writing_target = true;
+            checker->current->in_place = target;
             _operand_t operand = _results_or_value(checker, context, target, TYPE_NONE);
             checker->current->writing_target = writing;
             // A write alone, never a use (05 R5): the read the expression counted is taken back.
             symbol_row_t &row = _row(checker, symbol);
             row.uses = uses;
             row.writes++;
-            _wrote_in_place(checker, symbol);
+            _wrote_in_place(checker, context, target, symbol);
             if (!same(operand.type, TYPE_ERROR) && !_swizzle_written(checker, context, target))
             {
                 return TYPE_ERROR;
@@ -1058,9 +1059,11 @@ namespace pyco_script
             source::range_t range = _range(context, node);
             diagnostics::report(checker->diagnostics, code_t::e0905, range);
             const type_table_t *types = &checker->model->types;
-            if (is_result(types, type))
+            if (is_result(types, type) || !_type_name_fits(checker, type))
             {
-                return; // no expression writes a result's default (grammar.md), and it has no operator to read it for
+                // No expression writes a result's default (grammar.md), and it has no operator to read it for; and no
+                // diagnostic writes a type past the bound whole (AQ562).
+                return;
             }
             type_t held = operand_representation(types, type);
             core::string_builder_t *written = _scratch(checker);
@@ -1357,8 +1360,8 @@ namespace pyco_script
         };
 
         // A binding of a constant expression's arm (R23): a typed constant, no local, checked as a body's binding is
-        // (its name's case, E0201, E0614 in a method) and taken in the arm alone, through `arm_bindings` at this
-        // check's level. A name the ban refuses still declares, so its uses read it (V3).
+        // (its name's case, E0201, E0614 in a method) and taken in the arm alone, through `arm_bindings`. A
+        // name the ban refuses still declares, so its uses read it (V3).
         static void _declare_binding(_checker_t *checker, const _context_t &context, uint32_t binding, symbol_row_t row, const _binder_t &binder)
         {
             if (!binder.constant)
@@ -1376,7 +1379,7 @@ namespace pyco_script
             _member_local(checker, context, binding, row);
             _record_symbol(context, binding, symbol);
             PYCO_SCRIPT_UNUSED(_free_in_body(checker, context, binding, 0));
-            if (!core::push(&checker->arm_bindings, _arm_binding_t{.symbol = symbol, .level = checker->checks_open, .body = context.body}))
+            if (!core::push(&checker->arm_bindings, _arm_binding_t{.symbol = symbol, .body = context.body}))
             {
                 _refused(checker);
             }
@@ -1821,29 +1824,21 @@ namespace pyco_script
         // an element of one, each suffix a field's plain selector or an index.
         static bool _reference_subject(_checker_t *checker, const _context_t &context, uint32_t subject)
         {
-            uint32_t base = subject;
-            if (_kind(context, subject) == syntax::node_kind_t::postfix)
-            {
-                for (uint32_t index = 1; index < syntax::child_count(context.tree, subject); index++)
-                {
-                    uint32_t suffix = syntax::child(context.tree, subject, index);
-                    bool field = _kind(context, suffix) == syntax::node_kind_t::selector && syntax::kind(core::at(&context.tree->tokens.tokens, _node(context, suffix).first_token)) == syntax::token_kind_t::dot;
-                    if (!field && _kind(context, suffix) != syntax::node_kind_t::bracket)
-                    {
-                        return false;
-                    }
-                }
-                base = syntax::child(context.tree, subject, 0);
-            }
-            if (_kind(context, base) != syntax::node_kind_t::name && _kind(context, base) != syntax::node_kind_t::receiver)
+            uint32_t end = _kind(context, subject) == syntax::node_kind_t::postfix ? syntax::child_count(context.tree, subject) : 0;
+            if (path_name(context.tree, subject, end) == 0)
             {
                 return false;
             }
             return _walk_root(checker, context, subject)._value != 0 || _constant_root(checker, context, subject)._value != 0;
         }
 
-        void _wrote_in_place(_checker_t *checker, symbol_t variable)
+        // A write of the path `node` names or starts with, from `variable`, whichever form writes it: an assignment's
+        // target, a `&mutable` argument, a `&mutable` loop's or binding's collection, or the receiver of a method that
+        // writes it. Its path is checked already. Every by-value walk of a fixed array from the variable is then no
+        // walk in place (AQ188), and each open hold is told (`_loop_write`).
+        void _wrote_in_place(_checker_t *checker, const _context_t &context, uint32_t node, symbol_t variable)
         {
+            _loop_write(checker, context, node, true);
             for (uint32_t index = 0; index < checker->current->fixed_walks.count; index++)
             {
                 _fixed_walk_t &walk = checker->current->fixed_walks.data[index];
@@ -1893,7 +1888,7 @@ namespace pyco_script
             }
             else if (written._value != 0)
             {
-                _wrote_in_place(checker, written);
+                _wrote_in_place(checker, context, subject, written);
             }
         }
 
@@ -1909,6 +1904,7 @@ namespace pyco_script
             uint32_t bindings = syntax::child(context.tree, condition, 0);
             uint32_t value = syntax::child(context.tree, condition, 1);
             bool writable = (_node(context, condition).flags & syntax::NODE_MUTABLE) != 0;
+            checker->current->in_place = value;
             _operand_t operand = _expression(checker, context, value, TYPE_NONE);
             uint32_t count = _kind(context, value) == syntax::node_kind_t::postfix ? syntax::child_count(context.tree, value) : 0;
             uint32_t last = count > 1 ? syntax::child(context.tree, value, count - 1) : 0;
@@ -2018,11 +2014,8 @@ namespace pyco_script
             uint32_t bindings = syntax::child(context.tree, node, index);
             uint32_t block = syntax::child(context.tree, node, count - 1);
             uint32_t names = syntax::child_count(context.tree, bindings);
-            // A reference loop's subject is a write of it, which a loop over a span holds (07 R24).
-            bool writing = checker->current->writing_use;
-            checker->current->writing_use = (_node(context, node).flags & syntax::NODE_REFERENCE) != 0;
+            checker->current->in_place = (_node(context, node).flags & syntax::NODE_REFERENCE) != 0 ? syntax::child(context.tree, node, index + 1) : 0;
             type_t type = _iterable(checker, context, syntax::child(context.tree, node, index + 1));
-            checker->current->writing_use = writing;
             bool text = is_string(&checker->model->types, type);
             // A fixed array iterates as an array does (09, 005/06 R6), and so does a span (11, 005/07 R11).
             bool fixed = is_fixed(&checker->model->types, type);
@@ -2070,7 +2063,12 @@ namespace pyco_script
             }
             if (collection && reference)
             {
-                _held_place(checker, context, subject, _range(context, subject), (_node(context, node).flags & syntax::NODE_MUTABLE) != 0);
+                bool writable = (_node(context, node).flags & syntax::NODE_MUTABLE) != 0;
+                _held_place(checker, context, subject, _range(context, subject), writable);
+                if (!writable)
+                {
+                    _loop_write(checker, context, subject, false);
+                }
             }
             // A by-value walk of a fixed array from a variable is watched for writes of that variable in place: with
             // none, the loop walks the array where it is (005/06 R6, AQ188).
@@ -2392,6 +2390,10 @@ namespace pyco_script
 
         static bool _statement(_checker_t *checker, const _context_t &context, uint32_t node)
         {
+            if (_ended(checker))
+            {
+                return true;
+            }
             _at_t at = checker->at; // where a need met inside stands (006/04 R15)
             checker->at = {.file = context.file, .node = node, .level = _node(context, node).level};
             bool kept = _statement_form(checker, context, node);
@@ -2553,9 +2555,10 @@ namespace pyco_script
             body->defers = 0;
             body->dead = false;
             body->writing_target = false;
-            body->writing_use = false;
             body->map_insert = false;
             body->span_argument = 0;
+            body->in_place = 0;
+            body->index_wrote = 0;
             body->path_checked = 0;
             body->function = function;
             body->parent = parent;
@@ -2874,7 +2877,7 @@ namespace pyco_script
             // Its name as a diagnostic writes it, where a limit its function passes is reported (AQ453).
             core::string_builder_t name = {.bytes = {.allocator = checker->allocator}};
             uint32_t name_first = model->instance_names.count;
-            bool named = _append_instance_name(checker, &name, instance.generic, {.data = checker->instance_arguments.data + instance.first_argument, .count = generic.field_count});
+            bool named = _append_instance_name(checker, &name, instance.generic, {.data = checker->instance_arguments.data + instance.first_argument, .count = generic.field_count}, true);
             for (uint32_t at = 0; at < name.bytes.count && named; at++)
             {
                 named = core::push(&model->instance_names, name.bytes.data[at]);

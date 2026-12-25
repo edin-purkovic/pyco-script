@@ -2399,7 +2399,8 @@ static bool _same_tree(const syntax::tree_t *tree, const syntax::tree_t *other)
 // Under a refusal sweep, `source` parses either whole, with the same tree, or says it was refused, and leaks nothing.
 // The diagnostics list shares the allocator: when it is the one refused, the tree is whole and the list says it is
 // out of memory. A refusal reached never ends whole, so one swallowed shows (AQ34); past the last allocation the parse
-// is whole, and the sweep ends.
+// is whole, and the sweep ends. A move of a small array (sanitize, core/containers.h) is refused in its turn too
+// (AQ643).
 static bool _parser_sweep(test::context_t *context, const char *source)
 {
     _parsed_t reference = {};
@@ -2407,9 +2408,12 @@ static bool _parser_sweep(test::context_t *context, const char *source)
     bool clean = reference.parsed;
     PYCO_SCRIPT_CHECK(context, clean);
     uint64_t fail_at = 1;
-    for (; fail_at < 4000 && clean; fail_at++)
+    for (; fail_at < 40000 && clean; fail_at++)
     {
         core::tracking_allocator_t tracking = {.parent = context->allocator, .fail_at = fail_at};
+#if PYCO_SCRIPT_MOVED_BELOW
+        tracking.counts_moves = true;
+#endif
         _parsed_t parsed = {};
         _parse(core::allocator_of(&tracking), core::text(source), &parsed);
         bool reached = fail_at <= core::allocation_count(&tracking);
@@ -2433,7 +2437,7 @@ static bool _parser_sweep(test::context_t *context, const char *source)
         }
     }
     _destroy(&reference);
-    return clean && fail_at > 10 && fail_at < 4000;
+    return clean && fail_at > 10 && fail_at < 40000;
 }
 
 void parser_refusal_is_reported(test::context_t *context)
@@ -2467,8 +2471,9 @@ void parser_refusal_is_reported(test::context_t *context)
         }
     }
     PYCO_SCRIPT_CHECK(context, clean);
-    // Chains of 2 to 12 operands, after an even and an odd count of definitions, so across them a chain's last operand
-    // is one that grows what waits: refused, the chain is no node, never one with an operator last (AQ572).
+    // Chains of 2 to 12 operands, after an even and an odd count of definitions, so across them each of a chain's
+    // operands and operators is one that grows what waits: refused, the chain is no node, never one with an operator
+    // last (AQ572).
     for (uint32_t definitions = 0; definitions < 2 && clean; definitions++)
     {
         for (uint32_t operands = 2; operands <= 12 && clean; operands++)

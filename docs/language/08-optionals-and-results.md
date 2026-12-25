@@ -199,11 +199,15 @@ number of values, and one for an optional (E0515).
   for a value that is there unless the program is wrong, and it is easy to search for.
   `.unwrap()`, the spelling of other languages, is an error (E0805) whose fix writes `must(...)`.
 - **`maybe?.field` and `maybe?.method()`** read a field or call a method of an optional's value when there is one,
-  and are `none` when there is not. The result is an optional of the field's or method's type (not nested further).
-  `?.` is for optionals only.
+  and are `none` when there is not. Whatever a `.` names on the value, `?.` names: a vector's component or swizzle and
+  a matrix's column ([15](15-vectors-and-matrices.md)) as well. The result is an optional of the field's or method's
+  type (not nested further): a `?int` field gives a `?int`. A distinct type over an optional is a type of its own
+  ([16](16-type-definitions.md#distinct-types)), so a field of one, `reading :: distinct ?float`, gives a `?reading`.
+  `?.` is for optionals only. The methods a string, an array, a fixed array and a map have of their own
+  ([10](10-strings.md), [09](09-arrays-and-maps.md)) are called through it as any other.
 - `maybe?.method()` on a method that returns nothing is a statement only (its result used as a value is E0514). On a
-  `mutable` method it needs an assignable optional ([06](06-structs-and-methods.md#methods)), and it changes the value
-  the optional holds, in place.
+  `mutable` method, or an array's or a map's method that changes it (`push`, `remove`, `sort`), it needs an assignable
+  optional ([06](06-structs-and-methods.md#methods)), and it changes the value the optional holds, in place.
 - `?.` needs an optional on its left, and `??`, `try` and `must` an optional or a result (E0804).
 
 ```grammar
@@ -249,6 +253,25 @@ main :: function() (?int, ?int, int) {
     return find("ana")?.health, find("bo")?.health, first ?? second ?? 0
 }
 # expect: 100, none, 3
+```
+
+```pyco
+reading :: distinct ?float
+plain :: ?float
+
+reading.known :: function() bool {
+    return plain(this) != none
+}
+
+probe :: struct { place vec3 = vec3(1.0, 2.0, 3.0), level reading }
+
+main :: function() (?float, ?vec2, ?bool, ?float) {
+    found := ?probe{}
+    missing := found?.place?.y
+    found = probe{}
+    return found?.place?.z, found?.place?.yx, found?.level?.known(), missing
+}
+# expect: 3.0, vec2(2.0, 1.0), false, none
 ```
 
 An optional of an optional holds an empty inner one as a value, so it is not `none` itself; its text form writes
@@ -358,6 +381,22 @@ main :: function() (?int, ?int, []?counter, int) {
     return first, second, panels[1].spares, kept[1]?.value ?? 0
 }
 # expect: 1, 2, [none, counter { .value = 6 }], 5
+```
+
+An array in an optional is changed the same way, where there is one:
+
+```pyco
+basket :: struct { items ?[]int }
+
+main :: function() (?int, ?int, ?[]int) {
+    full := basket { .items = [3, 1, 2] }
+    empty := basket {}
+    full.items?.sort()
+    full.items?.push(7)
+    empty.items?.push(7)
+    return full.items?.last(), empty.items?.length(), full.items
+}
+# expect: 7, none, [1, 2, 3, 7]
 ```
 
 ```pyco

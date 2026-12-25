@@ -129,8 +129,8 @@ PYCO_SCRIPT_RULE(field_result, "a call passes a reference to a field as a result
 // An element's pins (plans/005-data 06 R4, R43): while a reference into an element's storage is live, the array's place
 // and every place it lies in are pinned, a place exact to its bytes.
 PYCO_SCRIPT_RULE(element_pinned, "an instruction writes, moves or passes by `&mutable` a place a live element reference pins, or copies, retains or passes by `&` one a live writable element reference pins")
-PYCO_SCRIPT_RULE(element_writable, "a writable element reference is made into a place a live element reference pins")
-PYCO_SCRIPT_RULE(argument_overlap, "a call passes a writable reference argument that overlaps another of its reference arguments, as one place, one inside the other, or two elements of one array")
+PYCO_SCRIPT_RULE(element_writable, "a writable element reference is made into a place a live read element reference pins")
+PYCO_SCRIPT_RULE(argument_overlap, "a call passes a writable reference argument whose place overlaps another of its reference arguments' places, as one place or as one inside the other")
 PYCO_SCRIPT_RULE(record_source_meets_destination, "a record is pushed, stored or inserted into an array or a map from a place that holds its word, or a word of a storage it lies in, so its storage would hold itself (06 R25, 07 R12)")
 // A caller's span slot (plans/005-data 07 R27, R28): made by a span's make or slice, consumed by the first call passing
 // it or the first slice made from it, in one block, its source pinned between.

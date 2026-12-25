@@ -69,6 +69,9 @@ struct grown_counts_t
 // As compile_program, the compile-time program under `options` (the growth cases' own, with no equality, or the test
 // mode's), its counts in `*counts`.
 void compile_grown(const pyco_script::allocator_t *allocator, const program_file_t *files, uint32_t count, const char *entry, const pyco_script::codegen::grown_options_t &options, compiled_program_t *compiled, grown_counts_t *counts);
+// As compile_program, with a list no limit closes, so the check never ends before its work does (AQ595): a growth case
+// whose every item is an error.
+void compile_open(const pyco_script::allocator_t *allocator, const program_file_t *files, uint32_t count, const char *entry, compiled_program_t *compiled);
 // As compile_program, with the checker's plant set (03 R3).
 void compile_planted(const pyco_script::allocator_t *allocator, const program_file_t *files, uint32_t count, const char *entry, compiled_program_t *compiled);
 // As compile_hosted, with the runner's test host alone.

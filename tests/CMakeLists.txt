@@ -46,7 +46,7 @@ pyco_script_configure_target(pyco-script-differential)
 
 # pyco-script-generator: the program generator (plans/003 10 R1) and its reducer (R4), random programs of M3's subset as
 # source text for the generator's suite and the spec suite's mutators; refused in libpyco_script.a as the oracles are.
-add_library(pyco-script-generator STATIC generator/generator.cpp generator/instances.cpp generator/reducer.cpp)
+add_library(pyco-script-generator STATIC generator/generator.cpp generator/instances.cpp generator/places.cpp generator/reducer.cpp)
 target_include_directories(pyco-script-generator PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(pyco-script-generator PUBLIC pyco-script-test pyco_script)
 pyco_script_configure_target(pyco-script-generator)
@@ -122,13 +122,13 @@ add_test(NAME pyco-script-core-vectors-nan-seed-b COMMAND pyco-script-core-tests
 pyco_script_add_suite(source)
 pyco_script_add_suite(diagnostics)
 pyco_script_add_suite(syntax parser_tests.cpp)
-pyco_script_add_suite(semantic checker_tests.cpp programs.cpp accounting.cpp conversion_tests.cpp module_tests.cpp body_tests.cpp scale_tests.cpp struct_tests.cpp method_tests.cpp type_definition_tests.cpp enum_tests.cpp optional_tests.cpp string_tests.cpp array_tests.cpp map_tests.cpp span_tests.cpp vector_tests.cpp math_tests.cpp strings_module_tests.cpp function_value_tests.cpp interface_tests.cpp generic_tests.cpp compile_time_tests.cpp kind_limit_tests.cpp)
+pyco_script_add_suite(semantic checker_tests.cpp programs.cpp accounting.cpp conversion_tests.cpp module_tests.cpp body_tests.cpp scale_tests.cpp struct_tests.cpp method_tests.cpp type_definition_tests.cpp enum_tests.cpp optional_tests.cpp string_tests.cpp array_tests.cpp map_tests.cpp span_tests.cpp vector_tests.cpp math_tests.cpp strings_module_tests.cpp function_value_tests.cpp interface_tests.cpp generic_tests.cpp generic_argument_tests.cpp compile_time_tests.cpp kind_limit_tests.cpp)
 pyco_script_add_suite(bytecode programs.cpp pairs.cpp table_tests.cpp encoding_tests.cpp program_tests.cpp disassembler_tests.cpp evaluator_tests.cpp verifier_tests.cpp layout_tests.cpp span_tests.cpp function_tests.cpp interface_tests.cpp LIBRARIES pyco-script-evaluator)
 pyco_script_add_suite(ir programs.cpp dump_tests.cpp structure_tests.cpp conversion_tests.cpp optional_tests.cpp string_tests.cpp array_tests.cpp map_tests.cpp vector_tests.cpp interpreter_tests.cpp verifier_tests.cpp pass_tests.cpp table_tests.cpp capability_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp LIBRARIES pyco-script-interpreter)
 pyco_script_add_suite(codegen programs.cpp ../ir/programs.cpp ../bytecode/pairs.cpp differential_tests.cpp vector_tests.cpp math_tests.cpp strings_tests.cpp dispatch_tests.cpp constant_tests.cpp golden_tests.cpp selection_tests.cpp check_tests.cpp allocation_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp function_value_tests.cpp interface_tests.cpp generic_tests.cpp LIBRARIES pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
 # The VM's suite (plans/003 09) holds it to the evaluator on the bytecode suite's hand-built programs and the codegen
 # suite's generated ones, so it builds both suites' helpers.
-pyco_script_add_suite(vm programs.cpp row_tests.cpp memory_tests.cpp map_tests.cpp charge_tests.cpp limit_tests.cpp stack_tests.cpp float_tests.cpp assert_tests.cpp ../bytecode/programs.cpp ../bytecode/pairs.cpp ../ir/programs.cpp LIBRARIES pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
+pyco_script_add_suite(vm programs.cpp row_tests.cpp memory_tests.cpp optional_step_tests.cpp value_form_tests.cpp step_tests.cpp map_tests.cpp charge_tests.cpp limit_tests.cpp stack_tests.cpp float_tests.cpp assert_tests.cpp ../bytecode/programs.cpp ../bytecode/pairs.cpp ../ir/programs.cpp LIBRARIES pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
 # The public API's suite (plans/003 09 R6): a host's compile, lookups, calls and traps, through
 # pyco-script/pyco_script.h.
 pyco_script_add_suite(api programs.cpp compile_tests.cpp call_tests.cpp fuzz_tests.cpp LIBRARIES pyco-script-evaluator)
@@ -247,6 +247,15 @@ find_package(Python3 COMPONENTS Interpreter)
 if(Python3_FOUND)
     add_test(NAME pyco-script-rules-held COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/rule_check.py" "${PROJECT_SOURCE_DIR}")
     add_test(NAME pyco-script-rules-held-self-test COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/rule_check.py" --self-test)
+    # Every label and note the diagnostics' catalogue promises, held by a case (006/05 R13, label_check.py): read from
+    # the cases' expected texts at each run, what they can't show listed in tests/diagnostics/labels_unread.txt; and the
+    # tool's self-test, each way to fail planted.
+    add_test(NAME pyco-script-labels-held COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/label_check.py" "${PROJECT_SOURCE_DIR}")
+    add_test(NAME pyco-script-labels-held-self-test COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/label_check.py" --self-test)
+    # The work charge's measure (006/05 R15, charge_measure.py), which is run by hand: its reader, its final check and
+    # its driver on written output and a planted machine, and its trace's edits and its recorder on the tree's own
+    # files, so a change to the VM's charges that the tool can't follow fails here, not when they are next recorded.
+    add_test(NAME pyco-script-charge-measure-self-test COMMAND "${Python3_EXECUTABLE}" -I "${PROJECT_SOURCE_DIR}/tools/verification/charge_measure.py" self-test "${PROJECT_SOURCE_DIR}")
     # The compile-time VM's second list (plans/006-abstraction 04 R25, R26, R28): every line the two objects of vm.cpp
     # differ by is a form where it may stand, a helper that only reads, or a block R25 names; and the tool's self-test,
     # a misuse of each form and each rule planted and refused.
@@ -532,19 +541,26 @@ if(PYCO_SCRIPT_SANITIZE AND NOT MSVC)
     endforeach()
     # The memory no block of ours holds, poisoned (pyco-script/src/internal.h, AQ586): the byte after a tracker's block,
     # after an arena's and after a frame's memory is read, each inside a block of malloc's, and the sanitizer stops
-    # there.
-    foreach(past IN ITEMS a-block an-arenas-block a-frame)
+    # there. So is the one after an array's count where storage moves, which is where that room is closed (AQ592).
+    set(pasts a-block an-arenas-block a-frame)
+    if(PYCO_SCRIPT_MOVED_BELOW)
+        list(APPEND pasts an-arrays-count)
+    endif()
+    foreach(past IN LISTS pasts)
         string(REPLACE "-" "_" past_function "${past}")
         set(past_suite pyco-script-core-tests)
+        set(past_reported "AddressSanitizer: (use-after-poison|unknown-crash)") # the second beside a part in use
         if(past STREQUAL "a-frame")
             set(past_suite pyco-script-vm-tests)
+        elseif(past STREQUAL "an-arrays-count") # named by the redzone after the block, though it is inside
+            set(past_reported "AddressSanitizer: .*is located 2 bytes inside of 8-byte region")
         endif()
         add_test(NAME pyco-script-a-read-past-${past}-is-stopped-on
             COMMAND "${CMAKE_COMMAND}"
                 "-DBINARY=$<TARGET_FILE:${past_suite}>"
                 -DARGUMENT=--deliberate-past-${past}
                 "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
-                "-DEXPECTED_OUTPUT_1=AddressSanitizer: (use-after-poison|unknown-crash)" # the second beside a part in use
+                "-DEXPECTED_OUTPUT_1=${past_reported}"
                 "-DEXPECTED_OUTPUT_2=READ of size 1"
                 "-DEXPECTED_OUTPUT_3=deliberate_past_${past_function}"
                 "-DFORBIDDEN_OUTPUT=exited with status = 3"
@@ -585,7 +601,7 @@ pyco_script_configure_target(pyco-script-kernel-listing)
 
 # R7's measure for R24 (tools/constant_measure.cpp, plans/006-abstraction 04): a byte's and an element's rates against
 # a loop's iteration, and the slowest constant of each candidate step limit. It times, so it runs alone at pressure
-# level 1, by hand, on release and debug; never in ctest.
+# level 1, by hand, through tools/verification/charge_measure.py (006/05 R15); never in ctest.
 add_executable(pyco-script-constant-measure "${PROJECT_SOURCE_DIR}/tools/constant_measure.cpp")
 target_link_libraries(pyco-script-constant-measure PRIVATE pyco_script)
 # The header whose rates it holds each to a kind, by its text (AQ516).
@@ -766,6 +782,8 @@ if(PYCO_SCRIPT_COVERAGE)
         endif()
     endforeach()
     find_program(PYCO_SCRIPT_LLDB lldb)
+    # The charge sites' coverage is compile_time_lines.py's (006/05 R2).
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
     add_test(NAME pyco-script-coverage
         COMMAND "${CMAKE_COMMAND}"
             "-DBIN=$<TARGET_FILE_DIR:pyco-script-spec-tests>"
@@ -775,10 +793,11 @@ if(PYCO_SCRIPT_COVERAGE)
             "-DPROFDATA=${PYCO_SCRIPT_LLVM_PROFDATA}"
             "-DCOV=${PYCO_SCRIPT_LLVM_COV}"
             "-DCODES=$<TARGET_FILE:pyco-script-coverage-codes>"
+            "-DPYTHON=${Python3_EXECUTABLE}"
             "-DDEBUGGER=${PYCO_SCRIPT_LLDB}"
             -P "${PROJECT_SOURCE_DIR}/cmake/pyco_script_coverage.cmake")
     set_tests_properties(pyco-script-coverage PROPERTIES TIMEOUT 7200)
-    # R4's check (005/11) on files it plants: a name thin and unlisted fails, listed passes, a short run fails.
+    # R4's (005/11) and R1's (006/05) checks on files it plants, each rule broken once and refused.
     add_test(NAME pyco-script-coverage-codes-self-test COMMAND pyco-script-coverage-codes --self-test)
     set_tests_properties(pyco-script-coverage-codes-self-test PROPERTIES ENVIRONMENT "LLVM_PROFILE_FILE=${CMAKE_BINARY_DIR}/coverage-codes-self-test.profraw")
 endif()

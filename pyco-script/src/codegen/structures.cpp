@@ -358,15 +358,18 @@ namespace pyco_script
             return offset;
         }
 
-        void _field_step(const _function_state_t *state, const ir::access_t &access, ir::type_t from, uint32_t level, uint64_t *offset, uint32_t *reach, ir::type_t *reached)
+        bool _field_step(const _function_state_t *state, const ir::access_t &access, ir::type_t from, uint32_t level, uint64_t *offset, uint32_t *reach, ir::type_t *reached)
         {
             const ir::program_t *ir = state->ir;
             *offset = 0;
             *reach = level;
             *reached = from;
+            bool within = false; // the step's own answer, and `entered` the walk's, which may go on past the step
+            bool entered = false;
             ir::type_t walked = from;
             for (uint32_t index = level; index < access.index_count; index++)
             {
+                entered = entered || ir::is_optional(ir, walked);
                 uint32_t field = ir->structures.data[_structure_index(walked)].first_field + state->function->path.data[access.first_index + index];
                 *offset += state->field_offsets.data[field];
                 walked = ir->fields.data[field];
@@ -374,8 +377,10 @@ namespace pyco_script
                 {
                     *reach = index;
                     *reached = walked;
+                    within = entered;
                 }
             }
+            return within;
         }
 
         // A text type's form as bytecode holds it: its kind, its operand (a scalar's type, a record, or a distinct
@@ -384,6 +389,22 @@ namespace pyco_script
         static bytecode::text_kind_t _text_kind(ir::text_kind_t kind)
         {
             return static_cast<bytecode::text_kind_t>(static_cast<uint32_t>(kind));
+        }
+
+        // `text` onto the forms' walk, waited on by the type below it, or an array's element or a map's value. The walk
+        // holds a type at most once in its chain and once as such an element (AQ233), so past twice the table a type
+        // waits on itself with no array or map between: no source's, so the compiler's own fault, said as one in every
+        // build, where the walk would never end (AQ625). False then, and when the walk's memory is refused.
+        static bool _wait_on(_function_state_t *state, uint32_t text)
+        {
+            if (state->text_stack.count > 2 * state->ir->text_types.count)
+            {
+                PYCO_SCRIPT_UNUSED(core::append(state->message, core::text("text type ")) && core::append_unsigned(state->message, text) &&
+                                   core::append(state->message, core::text(" holds itself through no array's element and no map's value (AQ625)")));
+                state->faulted = true;
+                return false;
+            }
+            return core::push(&state->text_stack, text);
         }
 
         bool _text_form_of(_function_state_t *state, uint32_t text, uint32_t *form)
@@ -425,7 +446,7 @@ namespace pyco_script
                 if (distinct && state->text_forms.data[row.base] == _NONE)
                 {
                     pending = true;
-                    if (!core::push(&state->text_stack, row.base))
+                    if (!_wait_on(state, row.base))
                     {
                         return false;
                     }
@@ -442,8 +463,7 @@ namespace pyco_script
                         // the stack at most once in the chain and once as an array's element, never past twice the
                         // table (AQ233: pushing every such child at once let a struct of 16 fields of one type pass
                         // it with no cycle).
-                        PYCO_SCRIPT_ASSERT(state->text_stack.count <= 2 * ir->text_types.count + 1, "the forms' walk within twice the table (06 R25: an array waits on no element)");
-                        if (!core::push(&state->text_stack, named))
+                        if (!_wait_on(state, named))
                         {
                             return false;
                         }
@@ -490,7 +510,7 @@ namespace pyco_script
                 }
                 state->text_forms.data[top] = added;
                 state->text_stack.count--;
-                if (later && (!core::push(&state->text_fills, (map ? _MAP_FILL : 0) | uint64_t{added} << 32 | element) || !core::push(&state->text_stack, element)))
+                if (later && (!core::push(&state->text_fills, (map ? _MAP_FILL : 0) | uint64_t{added} << 32 | element) || !_wait_on(state, element)))
                 {
                     return false;
                 }

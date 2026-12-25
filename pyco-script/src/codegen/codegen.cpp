@@ -68,6 +68,8 @@ namespace pyco_script
             core::destroy(&state->state);
             core::destroy(&state->reached);
             core::destroy(&state->rename_at);
+            core::destroy(&state->targets);
+            core::destroy(&state->element_places);
             core::destroy(&state->access_feeds);
             core::destroy(&state->slot_bytecode);
             core::destroy(&state->slot_offset);
@@ -207,6 +209,10 @@ namespace pyco_script
                     .frame_next = {.allocator = allocator},
                     .free_head = {.allocator = allocator},
                     .entry_values = {.allocator = allocator},
+                    .targets = {.allocator = allocator},
+                    .element_places = {.allocator = allocator},
+                    .slots_maximum = bytecode::SLOTS_MAXIMUM,
+                    .places = nullptr,
                     .slots_past = false,
                     .memory_past = false,
                     .structure_records = {.allocator = allocator},
@@ -323,7 +329,8 @@ namespace pyco_script
                 }
                 return _function_result_t::refused;
             }
-            // R19's limits, at the function's name: its struct values live at once, and its frame's memory.
+            // R19's limits, at the function's name: its places for struct values and the references into them, and its
+            // frame's memory.
             if (state->slots_past || state->memory_past)
             {
                 _limit(diagnostics, state, state->slots_past ? diagnostics::code_t::e9917 : diagnostics::code_t::e9916);
@@ -531,6 +538,7 @@ namespace pyco_script
             state->lookup = &generation->lookup;
             state->builder = &generation->builder;
             state->message = message;
+            state->slots_maximum = options.slots_maximum != 0 && options.slots_maximum < bytecode::SLOTS_MAXIMUM ? options.slots_maximum : bytecode::SLOTS_MAXIMUM;
             // The program's records and struct constants, each made once, on first use.
             if (!_fill(&state->structure_records, ir->structures.count, _NONE) || !_fill(&state->record_waited, ir->structures.count, 0u) || !_fill(&state->structure_layouts, ir->structures.count, bytecode::layout_t{}) || !_fill(&state->field_offsets, ir->fields.count, uint64_t{0}) ||
                 !_fill(&state->constant_indices, ir->constants.count, _NONE) || !_fill(&state->array_indices, ir->arrays.count, _NONE) || !_fill(&state->map_indices, ir->maps.count, _NONE) ||
@@ -714,6 +722,7 @@ namespace pyco_script
             _generation_t plain = {};
             generated_t generated = _begin_generation(&real, allocator, ir, registry, message, options) && (!plain_level || _begin_generation(&plain, allocator, ir, registry, message, options)) ? generated_t::generated : generated_t::refused;
             real.optimized = plain_level;
+            real.state.places = options.places;
             generated = generated == generated_t::generated ? _interfaces_first(&real) : generated;
             generated = generated == generated_t::generated && plain_level ? _interfaces_first(&plain) : generated;
             if (generated == generated_t::limited)
@@ -733,12 +742,14 @@ namespace pyco_script
                     result = _one_function(&real, &ir->functions.data[index], index, registry, plain_level ? nullptr : diagnostics);
                     if (plain_level && result == _function_result_t::limited)
                     {
-                        // Past a limit its plain form fits: that form, in the optimized one's place.
+                        // Past a limit its plain form fits: that form, in the optimized one's place, as it was
+                        // measured, every `zero` and every constant's copy in it. A constant read in place is a target
+                        // of its own, so the function could pass E9917 at this level alone (006/05 AQ628).
                         if (real.builder.functions.count > index)
                         {
                             bytecode::abandon_function(&real.builder);
                         }
-                        result = _one_function(&real, &options.unoptimized.data[index], index, registry, diagnostics);
+                        result = _one_function(&real, &options.unoptimized.data[index], index, registry, diagnostics, true, true);
                     }
                 }
                 generated = result == _function_result_t::kept ? generated_t::generated : (result == _function_result_t::refused ? generated_t::refused : (result == _function_result_t::limited ? generated_t::limited : generated_t::faulted));

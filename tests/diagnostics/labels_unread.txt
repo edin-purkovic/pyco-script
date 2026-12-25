@@ -1,0 +1,16 @@
+# tests/diagnostics/labels_unread.txt (006/05 R13): each label or note the catalogue promises that no case's expected
+# text holds, as `<code> <label|note> <mark> <reason>`. The mark is `case:<name>`, a case that holds it by code;
+# `none:`, no diagnostic has it; or `later:`, no source gives the code yet. tools/verification/label_check.py reads the
+# cases and the catalogue at every run and fails on a promise held by neither, and on a line that no longer holds.
+E0406 label none: the word is of a loop's label
+E0407 label none: the word is of a loop's label
+W0402 label none: the word is of a loop's label
+E1801 label later: a constant that reaches a host function, `emit` or a coroutine, none of which there is yet
+E1902 note later: annotations
+E2305 label later: coroutines
+E2307 label later: coroutines
+E9908 note none: no expression of a constant's needs as many operands for its bytes, by a reading of the builder: it writes no variable, and each join carries its own value alone
+E9909 note case:a_constants_expression_meets_a_functions_limits its one note compared by code
+E9912 note none: it needs code of about a gigaword, which E9908's limit ends first
+E9916 note case:a_constants_expression_meets_a_functions_limits its one note compared by code
+E9917 note case:a_constants_expression_meets_a_functions_limits its one note compared by code

@@ -84,13 +84,13 @@ static bool _is_host_module(void *user_data, core::string_view_t path)
 }
 
 static void _compile(const allocator_t *allocator, const allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, const char *host, compiled_program_t *compiled, uint32_t *reads, bool plant,
-                     const codegen::grown_options_t &grown, grown_counts_t *counts)
+                     const codegen::grown_options_t &grown, grown_counts_t *counts, bool open = false)
 {
     *compiled = {
         .memory = {.files = files, .count = count, .host = host, .reads = reads, .by_path = {.allocator = allocator}, .first_in = {.allocator = allocator}, .next_in = {.allocator = allocator}},
         .registry = {.allocator = allocator},
         .interner = {.allocator = allocator},
-        .diagnostics = {.allocator = allocator},
+        .diagnostics = {.allocator = allocator, .count_maximum = open ? UINT32_MAX : 0, .text_maximum = open ? UINT64_MAX : 0},
         .program = {.allocator = checker_allocator},
         .model = {.allocator = checker_allocator},
         .resolved = false,
@@ -127,6 +127,11 @@ void compile_hosted(const allocator_t *allocator, const allocator_t *checker_all
 void compile_grown(const allocator_t *allocator, const program_file_t *files, uint32_t count, const char *entry, const codegen::grown_options_t &options, compiled_program_t *compiled, grown_counts_t *counts)
 {
     _compile(allocator, allocator, files, count, entry, nullptr, compiled, nullptr, false, options, counts);
+}
+
+void compile_open(const allocator_t *allocator, const program_file_t *files, uint32_t count, const char *entry, compiled_program_t *compiled)
+{
+    _compile(allocator, allocator, files, count, entry, nullptr, compiled, nullptr, false, {.anew_every_growth = false, .equal_after_growth = true, .member_signatures_maximum = 0, .fault_at_growth = 0}, nullptr, true);
 }
 
 void compile_program(const allocator_t *allocator, const allocator_t *checker_allocator, const program_file_t *files, uint32_t count, const char *entry, compiled_program_t *compiled, uint32_t *reads)

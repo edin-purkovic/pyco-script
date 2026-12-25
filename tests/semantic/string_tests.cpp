@@ -161,7 +161,8 @@ void interpolations_fold_to_text_forms(test::context_t *context)
     // R9: an interpolation of constants folds, by the checker's writer of 10's text forms (R25): scalars by core's
     // formatter and the specifier, a string as its text directly and quoted inside a value, a struct, an enum's case
     // and its payload, an optional, a distinct type, another module's type with its path, and an array, the empty one
-    // with its type, another module's with its path (005/06 R12, AQ169).
+    // with its type, another module's with its path (005/06 R12, AQ169). An instance's name writes its arguments so
+    // too, a function's as a type's and an interface as any other (AQ573).
     const program_file_t files[] = {
         {"main.pyco", "import geometry\n\npoint :: struct { x int, y int }\nmarker :: struct {}\nlabelled :: struct { name string, at point }\npriority :: enum { low, high = 5 }\nshape :: enum { circle(radius float), dot }\nmeters :: distinct float64\naltitude :: distinct meters\nspot :: distinct point\nnamed :: distinct string\n"
                       "QUOTE :: \"a\\\"b\\\\c\\n\"\n"
@@ -172,8 +173,9 @@ void interpolations_fold_to_text_forms(test::context_t *context)
                       "DISTINCT :: \"{meters(2.5)} {named(QUOTE)} {altitude(meters(2.5))} {spot(point { .x = 1, .y = 2 })}\"\n"
                       "PATHS :: \"{geometry.spot { .x = 1 }} {geometry.side.left}\"\n"
                       "ARRAYS :: \"{[geometry.spot { .x = 1 }]} {[]geometry.spot{}} {[]?geometry.spot{}} {[][]int{}} {[[1], []int{}]}\"\n"
-                      "\nmain :: function() int {\n    return SCALARS.length() + TEXTS.length() + CASES.length() + OPTIONS.length() + DISTINCT.length() + PATHS.length() + ARRAYS.length()\n}\n"},
-        {"geometry.pyco", "export spot :: struct { x int }\nexport side :: enum { left, right }\n"},
+                      "length_of :: function[T](given []T) int {\n    return given.length()\n}\n\nused :: function() int {\n    return length_of([geometry.spot { .x = 1 }]) + length_of([]geometry.sized{})\n}\n"
+                      "\nmain :: function() int {\n    return SCALARS.length() + TEXTS.length() + CASES.length() + OPTIONS.length() + DISTINCT.length() + PATHS.length() + ARRAYS.length() + used()\n}\n"},
+        {"geometry.pyco", "export spot :: struct { x int }\nexport side :: enum { left, right }\nexport sized :: interface { size :: function() int }\n"},
     };
     compiled_program_t compiled = {};
     compile_program(context->allocator, context->allocator, files, PYCO_SCRIPT_COUNT_OF(files), "main", &compiled);
@@ -185,6 +187,14 @@ void interpolations_fold_to_text_forms(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, value_is(context, &compiled, "DISTINCT", "\"meters(2.5) named(\\\"a\\\\\\\"b\\\\\\\\c\\\\n\\\") altitude(meters(2.5)) spot(point { .x = 1, .y = 2 })\""));
     PYCO_SCRIPT_CHECK(context, value_is(context, &compiled, "PATHS", "\"geometry.spot { .x = 1 } geometry.side.left\""));
     PYCO_SCRIPT_CHECK(context, value_is(context, &compiled, "ARRAYS", "\"[geometry.spot { .x = 1 }] []geometry.spot{} []?geometry.spot{} [][]int{} [[1], []int{}]\""));
+    uint32_t named = 0;
+    for (uint32_t index = 0; index < compiled.model.instance_tables.count; index++)
+    {
+        const semantic::file_model_t &table = compiled.model.instance_tables.data[index];
+        core::string_view_t name = {.data = compiled.model.instance_names.data + table.name_first, .length = table.name_length};
+        named += same_text(name, "length_of[geometry.spot]") || same_text(name, "length_of[geometry.sized]") ? 1 : 0;
+    }
+    PYCO_SCRIPT_CHECK_EQUAL(context, named, 2u);
     destroy_program(&compiled);
 }
 

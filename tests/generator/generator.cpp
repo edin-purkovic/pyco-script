@@ -178,7 +178,8 @@ namespace pyco_script
                                                        "generic structs", "constants run", "constants compared by fields", "scalars in constants", "vectors in constants",
                                                        "strings in constants", "enums in constants", "optionals in constants", "structs in constants", "fixed arrays in constants", "arrays in constants",
                                                        "maps in constants", "results in constants", "generic instances in constants", "empty cases last in constants", "constants searching text", "constants filling maps", "constants sorting", "constants writing floats", "constants parsing",
-                                                       "declarations reversed", "declarations shuffled"};
+                                                       "declarations reversed", "declarations shuffled",
+                                                       "uses of a place", "uses of a place run as constants", "texts of a type that holds itself"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
 
         core::string_view_t construct_name(construct_t construct)
@@ -189,6 +190,7 @@ namespace pyco_script
         // ---- the generator's state ----------------------------------------------------------------------------------
 
         constexpr uint32_t _PARAMETERS_MOST = 4;
+        constexpr uint32_t _USES_MOST = 6; // the places family's functions in a program
         constexpr uint32_t _RESULTS_MOST = 3;
         static_assert(_RESULTS_MOST <= MAIN_RESULTS_MOST, "main's results fit the program's record of them");
 
@@ -369,6 +371,8 @@ namespace pyco_script
             type_t try_type;          // its `T`, an integer type, and its two parameters'
             uint32_t result_number;   // the root's function returning `T or E`, with FEATURE_RESULTS, or 0
             uint32_t pair_number;     // its function returning `(T, T) or E` by `try` on it
+            uint32_t uses[_USES_MOST]; // the root's places family, `u_N` each, with FEATURE_PLACES
+            uint32_t uses_count;
             uint32_t fault_number;    // their error enum, `low` and `high(T)`
             type_t result_type;       // their `T`, an integer type, and their parameters'
             type_t payload_structure; // the last root struct an enum's payload holds, or TYPE_NONE (AQ112)
@@ -9881,6 +9885,109 @@ namespace pyco_script
             }
         }
 
+        // Each declaration written since `first`, a blank line after it, a range of its own: a range is within one
+        // declaration, so the reducer deletes them one by one and `_order_declarations` moves them so.
+        static void _record_declarations(_state_t *state, uint32_t first)
+        {
+            uint32_t start = first;
+            for (uint32_t at = first; at + 1 < state->out.bytes.count && state->kept; at++)
+            {
+                if (state->out.bytes.data[at] == '\n' && state->out.bytes.data[at + 1] == '\n')
+                {
+                    state->kept = core::push(&state->program->ranges, range_t{.file = state->file, .first = start, .end = at + 1, .kind = range_kind_t::function, .type = {}});
+                    start = at + 2;
+                }
+            }
+        }
+
+        // The places family (generator/places.h), with FEATURE_PLACES: one to _USES_MOST functions `u_N`, each a use of
+        // a place, every pair the language takes drawn alike, or one time in eight the text of a type that holds
+        // itself. `main` calls each once under an assertion (_call_uses).
+        static void _write_uses(_state_t *state)
+        {
+            state->uses_count = 0;
+            if (!_has(state, FEATURE_PLACES))
+            {
+                return;
+            }
+            uint64_t before = state->out.bytes.count;
+            uint32_t count = 1 + _below(state, _USES_MOST);
+            for (uint32_t index = 0; index < count && state->kept; index++)
+            {
+                uint32_t number = _name(state);
+                uint32_t first = _here(state);
+                if (_below(state, 8) == 0)
+                {
+                    cycle_t cycle = {};
+                    while (!is_cycle(cycle))
+                    {
+                        cycle = {.steps = {}, .count = 1 + _below(state, CYCLE_STEPS_MOST), .at = 0, .enumeration = false, .constant = false};
+                        for (uint32_t step = 0; step < cycle.count; step++)
+                        {
+                            cycle.steps[step] = static_cast<cycle_step_t>(_below(state, static_cast<uint32_t>(cycle_step_t::holder)));
+                        }
+                        cycle.at = _below(state, cycle.count + 1);
+                    }
+                    cycle.enumeration = _below(state, 2) == 0;
+                    cycle.constant = _below(state, 2) == 0;
+                    state->kept = state->kept && write_cycle(&state->out, number, cycle);
+                    _count(state, construct_t::cycle_text);
+                    state->program->cycles[static_cast<uint32_t>(written_step(cycle))][cycle.enumeration ? 1 : 0][cycle.constant ? 1 : 0]++;
+                }
+                else
+                {
+                    uint32_t place = _below(state, PLACE_COUNT);
+                    uint32_t use = _below(state, USE_COUNT);
+                    while (!pair_exists(place, use))
+                    {
+                        place = _below(state, PLACE_COUNT);
+                        use = _below(state, USE_COUNT);
+                    }
+                    // One of the kind's rows the place takes, each alike.
+                    uint32_t chosen = 0;
+                    uint32_t fitting = 0;
+                    for (uint32_t row = 0; row < use_rows(); row++)
+                    {
+                        if (use_of(row) == static_cast<use_t>(use) && use_fits(row, place) && _below(state, ++fitting) == 0)
+                        {
+                            chosen = row;
+                        }
+                    }
+                    state->kept = state->kept && write_pair(&state->out, number, place, chosen);
+                    _count(state, construct_t::place_use);
+                    state->program->pairs[place][use]++;
+                }
+                _record_declarations(state, first);
+                state->uses[state->uses_count++] = number;
+            }
+            state->unbudgeted += state->out.bytes.count - before; // outside the budget, as the reach family is
+        }
+
+        // Each of the family's functions called by `main` with an `int` of its own, 0 its right answer, and one time in
+        // four run as a constant too, held to 0 as well.
+        static void _call_uses(_state_t *state, core::string_builder_t *held)
+        {
+            uint64_t before = state->out.bytes.count;
+            for (uint32_t index = 0; index < state->uses_count && state->kept; index++)
+            {
+                _write_indent(state);
+                uint32_t first = _here(state);
+                _write_name(state, "assert(u_", state->uses[index]);
+                _write(state, "(");
+                _expression(state, ir::TYPE_INT32, 0);
+                _write(state, ") == 0)\n");
+                _record(state, first, range_kind_t::statement, {});
+                if (_below(state, 4) == 0)
+                {
+                    char call[32];
+                    snprintf(call, sizeof(call), "u_%u(%u)", state->uses[index], _below(state, 8));
+                    _write_held_assertion(state, held, "0 == ", " + ", "", call);
+                    _count(state, construct_t::place_constant);
+                }
+            }
+            state->unbudgeted += state->out.bytes.count - before;
+        }
+
         static void _write_root(_state_t *state, uint32_t modules, uint32_t file_index)
         {
             state->module = 0;
@@ -9907,6 +10014,7 @@ namespace pyco_script
             _write_spans(state);
             _write_vectors(state);
             _write_reach(state);
+            _write_uses(state);
             _write_enumerations(state);
             if (_has(state, FEATURE_OPTIONALS))
             {
@@ -10053,6 +10161,7 @@ namespace pyco_script
                     _record(state, first, range_kind_t::statement, {});
                 }
             }
+            _call_uses(state, &held);
             if (state->kept)
             {
                 _payload_local(state);
@@ -10396,6 +10505,8 @@ namespace pyco_script
                               .try_type = {},
                               .result_number = 0,
                               .pair_number = 0,
+                              .uses = {},
+                              .uses_count = 0,
                               .fault_number = 0,
                               .result_type = {},
                               .payload_structure = ir::TYPE_NONE,

@@ -173,6 +173,92 @@ void arrays_kept_in_step_take_their_room_together(test::context_t *context)
     }
 }
 
+// Whether an array's bytes are open up to `open` elements and closed after them, to its room's end (AQ592); in a build
+// that moves nothing every byte of the room is open.
+template <typename T>
+static bool _opens(const core::array_t<T> &array, uint32_t open)
+{
+    size_t room = sizeof(T) * array.capacity;
+    size_t expected = PYCO_SCRIPT_MOVED_BELOW ? sizeof(T) * open : room;
+    return test::open_bytes(array.data, room, expected) == expected && (!PYCO_SCRIPT_MOVED_BELOW || test::closed(reinterpret_cast<const uint8_t *>(array.data) + expected, room - expected));
+}
+
+template <typename T>
+static void _room_is_closed(test::context_t *context)
+{
+    alignas(16) static uint8_t buffer[262144];
+    pyco_script::arena_t whole = {};
+    initialize(&whole, buffer, sizeof(buffer));
+    core::array_t<T> array = {.allocator = allocator_of(&whole)};
+    for (uint32_t count = 1; count <= 40; count++)
+    {
+        PYCO_SCRIPT_REQUIRE(context, core::push(&array, T{}));
+        PYCO_SCRIPT_CHECK(context, _opens(array, count));
+    }
+    core::array_t<T> copy = {.allocator = allocator_of(&whole)};
+    PYCO_SCRIPT_REQUIRE(context, core::insert(&copy, 0, T{}) && core::insert(&copy, 0, T{}));
+    PYCO_SCRIPT_CHECK(context, _opens(copy, 2));
+    PYCO_SCRIPT_CHECK(context, !core::reserve(&copy, UINT32_MAX / 2) && _opens(copy, copy.capacity)); // refused: what was asked for stays open
+    // Room asked for is open though nothing stands in it, by each of the three that ask; what is past it is closed.
+    PYCO_SCRIPT_REQUIRE(context, core::reserve_grown(&array, 43));
+    PYCO_SCRIPT_CHECK(context, _opens(array, 43));
+    PYCO_SCRIPT_REQUIRE(context, core::reserve(&array, 45));
+    PYCO_SCRIPT_CHECK(context, _opens(array, 45));
+    PYCO_SCRIPT_REQUIRE(context, core::resize(&array, 47));
+    PYCO_SCRIPT_CHECK(context, _opens(array, 47));
+    PYCO_SCRIPT_REQUIRE(context, core::push(&array, T{}));
+    PYCO_SCRIPT_CHECK(context, _opens(array, 48));
+    // A growth past every move, whose room is closed by its reallocation alone.
+    core::array_t<T> large = {.allocator = allocator_of(&whole)};
+    PYCO_SCRIPT_REQUIRE(context, core::reserve(&large, 600));
+    large.count = 600;
+    PYCO_SCRIPT_REQUIRE(context, core::push(&large, T{}));
+    PYCO_SCRIPT_CHECK(context, large.capacity > 601 && _opens(large, 601));
+    PYCO_SCRIPT_REQUIRE(context, core::push(&large, T{}));
+    PYCO_SCRIPT_CHECK(context, _opens(large, 602));
+    core::destroy(&large);
+    core::destroy(&copy);
+    core::destroy(&array);
+    PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(buffer, sizeof(buffer), sizeof(buffer)), sizeof(buffer));
+}
+
+void room_past_a_count_is_closed(test::context_t *context)
+{
+    // AQ592: the library indexes `data` itself, so nothing saw a read past an array's count and inside its room. Every
+    // byte of the room is open or closed as the count and the room asked for say, after each change, and the allocator
+    // has the whole of it back open. By elements of one byte, of four and of 24.
+    struct three_t
+    {
+        uint64_t values[3];
+    };
+    _room_is_closed<uint8_t>(context);
+    _room_is_closed<uint32_t>(context);
+    _room_is_closed<three_t>(context);
+    // A map's empty slots, through insertions, a growth, removals and a clear.
+    alignas(16) static uint8_t buffer[8192];
+    pyco_script::arena_t whole = {};
+    initialize(&whole, buffer, sizeof(buffer));
+    core::hash_map_t<uint64_t, uint64_t> map = {.allocator = allocator_of(&whole)};
+    for (uint64_t change = 0; change < 40; change++)
+    {
+        bool done = change < 20 ? core::insert(&map, change, change * 3) : change < 36 ? core::remove(&map, change - 20) : true;
+        PYCO_SCRIPT_REQUIRE(context, done);
+        if (change == 38)
+        {
+            core::clear(&map);
+        }
+        bool right = true;
+        for (uint32_t slot = 0; slot < map._capacity; slot++)
+        {
+            bool held = map._hashes[slot] != 0 || !PYCO_SCRIPT_MOVED_BELOW;
+            right = right && (held ? test::open_bytes(&map._keys[slot], 8, 8) == 8 && test::open_bytes(&map._values[slot], 8, 8) == 8 : test::closed(&map._keys[slot], 8) && test::closed(&map._values[slot], 8));
+        }
+        PYCO_SCRIPT_CHECK(context, right);
+    }
+    core::destroy(&map);
+    PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(buffer, sizeof(buffer), sizeof(buffer)), sizeof(buffer));
+}
+
 void small_containers_move_when_the_build_says(test::context_t *context)
 {
     // MOVED_BELOW, the sanitize preset's: a growth of the count past the room asked for moves an array's and a map's

@@ -438,7 +438,7 @@ static const constant_row_t CONSTANT_OPCODE_ROWS[] = {
     CONSTANT_OPCODE_ROW(span_slice, "row-span-slice", ""),
     CONSTANT_OPCODE_ROW(span_slice_mutable, "row-span-slice-mutable", ""),
     CONSTANT_OPCODE_ROW(span_element, "row-span-element-mutable, row-span-make-span-element, row-span-slice", ""),
-    CONSTANT_OPCODE_ROW(span_element_mutable, "row-span-element-mutable, row-span-make-mutable, row-span-slice-mutable", ""),
+    CONSTANT_OPCODE_ROW(span_element_mutable, "row-span-element-mutable, row-span-slice-mutable", ""),
     CONSTANT_OPCODE_ROW(span_length, "", "a field read, or an address and its bounds test"),
     CONSTANT_OPCODE_ROW(constant_address, "", "a register move or an address"),
     CONSTANT_OPCODE_ROW(vector_add, "", "a vector row of at most four lanes, as the measured vector rows"),

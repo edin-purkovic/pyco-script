@@ -40,6 +40,7 @@ void one_text_compiles_as_its_files_do(pyco_script::test::context_t *context);
 void a_constants_steps_are_alike_under_every_option(pyco_script::test::context_t *context);
 void diagnostics_read_back_as_structs_text_and_json(pyco_script::test::context_t *context);
 void an_unsupported_construct_is_named(pyco_script::test::context_t *context);
+void no_constant_is_run_beside_an_unsupported_construct(pyco_script::test::context_t *context);
 void a_function_with_a_struct_is_found_by_no_host(pyco_script::test::context_t *context);
 void a_methods_receiver_counts_toward_e9910(pyco_script::test::context_t *context);
 void a_limit_of_an_instances_function_is_at_its_call(pyco_script::test::context_t *context);

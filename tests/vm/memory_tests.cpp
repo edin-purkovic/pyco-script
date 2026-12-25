@@ -507,6 +507,110 @@ void text_forms_write_as_the_evaluator_writes_them(test::context_t *context)
     }
 }
 
+void a_distinct_types_form_in_a_cycle_of_forms_writes_and_is_held(test::context_t *context)
+{
+    // `slot :: struct { value int, next []chained }`, `chained :: distinct slot`, in forms no text type makes in this
+    // order alone: 0 the int32, 1 the array, its element the later form 3 (06 R25), 2 the struct, 3 the distinct type,
+    // its base form 2 (AQ625). The text of a value three deep, then of an empty array, each exact. Then a distinct
+    // whose base is of another record than its array's element's, and one whose base is no earlier form: each refused.
+    constexpr uint32_t CHAIN = 1;   // its element the later record, as its form's is
+    constexpr uint32_t SLOTTED = 2;
+    static const char DEEP[] = "[chained(slot { .value = 3, .next = [chained(slot { .value = 2, .next = [chained(slot { .value = 1, .next = []chained{} })] })] })]";
+    static const char EMPTY[] = "[]chained{}";
+    const uint32_t SLOTTED_FIELDS[] = {static_cast<uint32_t>(type_t::int32), bytecode::RECORD_BASE + CHAIN};
+    const uint32_t CHAIN_ELEMENT[] = {static_cast<uint32_t>(type_t::int32)}; // until its later record is there
+    const hand_record_t RECORDS[] = {{{}, bytecode::record_kind_t::string}, {{CHAIN_ELEMENT, 1}, bytecode::record_kind_t::array, 0, bytecode::RECORD_BASE + SLOTTED}, {{SLOTTED_FIELDS, 2}}};
+    const core::string_view_t STRINGS[] = {{.data = DEEP, .length = sizeof(DEEP) - 1}, {.data = EMPTY, .length = sizeof(EMPTY) - 1}};
+    const uint8_t DEEP_WORD[] = {1, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t EMPTY_WORD[] = {2, 0, 0, 0, 0, 0, 0, 0};
+    const hand_constant_t CONSTANTS[] = {{0, {DEEP_WORD, 8}}, {0, {EMPTY_WORD, 8}}};
+    const bytecode::slot_t SLOTS[] = {{slot_kind_t::memory, 0, 0}, {slot_kind_t::memory, CHAIN, 8}, {slot_kind_t::memory, SLOTTED, 16}, {slot_kind_t::memory, 0, 32}};
+    constexpr uint32_t WRITES = static_cast<uint32_t>(bytecode::built_in_t::text) | 0u << 8;
+    // r0 the text, r1 the array, r2 the slot, r3 the expected text, r5 the slot's array; each round's array holds the
+    // slot of the round before.
+    instruction_t code[48] = {};
+    uint32_t count = 0;
+    for (uint32_t slot = 0; slot < 4; slot++)
+    {
+        code[count++] = _box(opcode_t::address_of, static_cast<uint8_t>(slot), 0, 0, 0, SLOTS[slot].place);
+        code[count++] = _box(opcode_t::zero, static_cast<uint8_t>(slot), 0, 0, 0, SLOTS[slot].record << 8);
+    }
+    code[count++] = _box(opcode_t::address_field, 5, 2, 0, 0, 8);
+    for (uint32_t depth = 1; depth <= 3; depth++)
+    {
+        code[count++] = _box(opcode_t::load_immediate, 4, BOX_INT32, 0, 0, depth);
+        code[count++] = _box(opcode_t::store_through, 4, 2, BOX_INT32, 0, 0);
+        code[count++] = _box(opcode_t::copy, 5, 1, 0, 0, CHAIN << 8);
+        code[count++] = _box(opcode_t::zero, 1, 0, 0, 0, CHAIN << 8);
+        code[count++] = _box(opcode_t::array_push_record, 1, 2, 0, 0, SLOTTED << 8);
+    }
+    for (uint32_t text = 0; text < 2; text++)
+    {
+        code[count++] = _box(opcode_t::string_call, 0, 1, 0, 0, WRITES);
+        code[count++] = _box(opcode_t::copy_constant, 3, 0, 0, 0, text);
+        code[count++] = _box(opcode_t::equal_records, static_cast<uint8_t>(6 + text), 0, 3, 0, 0);
+        code[count++] = _box(opcode_t::zero, 0, 0, 0, 0, 0);
+        code[count++] = _box(opcode_t::zero, 1, 0, 0, 0, CHAIN << 8);
+    }
+    code[count++] = _box(opcode_t::return_values, 6, 2, 0, 0, 0);
+    PYCO_SCRIPT_REQUIRE(context, count <= PYCO_SCRIPT_COUNT_OF(code));
+    const type_t RESULTS[] = {type_t::boolean, type_t::boolean};
+    const hand_function_t FUNCTIONS[] = {{.name = "main", .parameters = {}, .results = {RESULTS, 2}, .write_back_count = 0, .frame_size = 8, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+                                          .code = {code, count}, .name_range = {}, .modes = {}, .slots = {SLOTS, 4}, .memory_size = 40, .counted_first = 0, .counted_count = 4}};
+    struct base_t
+    {
+        const char *name;
+        uint32_t base; // the distinct form's
+        bool accepted;
+        bytecode::rule_t rule;
+    };
+    const base_t BASES[] = {{"the slot's form", 2, true, bytecode::rule_t::text_form_operand},
+                            {"an int32's form, of another type than the array's element", 0, false, bytecode::rule_t::text_form_child},
+                            {"the array's form, of another record", 1, false, bytecode::rule_t::text_form_child},
+                            {"its own form", 3, false, bytecode::rule_t::text_form_operand}};
+    for (const base_t &row : BASES)
+    {
+        const bytecode::text_child_input_t ELEMENT[] = {{{}, 3, 0}};
+        const bytecode::text_child_input_t FIELDS[] = {{core::text("value"), 0, 0}, {core::text("next"), 1, 0}};
+        const hand_text_form_t FORMS[] = {{bytecode::text_kind_t::scalar, {}, static_cast<uint32_t>(type_t::int32), {}},
+                                          {bytecode::text_kind_t::array, core::text("[]chained"), CHAIN, {ELEMENT, 1}},
+                                          {bytecode::text_kind_t::structure, core::text("slot"), SLOTTED, {FIELDS, 2}},
+                                          {bytecode::text_kind_t::distinct, core::text("chained"), row.base, {}}};
+        const hand_text_format_t FORMATS[] = {{1, {}}};
+        const hand_memory_t MEMORY = {{RECORDS, 3}, {CONSTANTS, 2}, {STRINGS, 2}, {FORMS, 4}, {FORMATS, 1}};
+        if (!row.accepted)
+        {
+            bytecode::program_t block = {};
+            PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, FUNCTIONS, 1, false, &block, &MEMORY));
+            bytecode::rejection_t rejection = {};
+            bool held = bytecode::verify(context->allocator, &block, &rejection) == bytecode::verified_t::rejected && rejection.rule == row.rule;
+            if (!held)
+            {
+                core::string_view_t rule = bytecode::rule_name(rejection.rule);
+                printf("a distinct type's form over %s: %.*s\n", row.name, static_cast<int>(rule.length), rule.data);
+            }
+            PYCO_SCRIPT_CHECK(context, held);
+            bytecode::destroy(&block);
+            continue;
+        }
+        const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 10000};
+        bytecode::verified_program_t program = {};
+        PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, FUNCTIONS, 1, false, &program, &MEMORY));
+        PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {}, limits, "a distinct type's form in a cycle"));
+        evaluator::outcome_t outcome = {.allocator = context->allocator};
+        evaluator::ran_t ran = evaluator::run(bytecode::program(&program), 0, {}, limits, &outcome, evaluator::mode_t::checking);
+        bool written = ran == evaluator::ran_t::ran && outcome.trap == bytecode::trap_t::none && outcome.results.count == 2 && outcome.results.data[0] == 1 && outcome.results.data[1] == 1;
+        if (!written)
+        {
+            printf("a distinct type's form in a cycle: ran %u, trap %u, broken %u, texts as expected %llu and %llu\n", static_cast<uint32_t>(ran), static_cast<uint32_t>(outcome.trap), static_cast<uint32_t>(outcome.broken),
+                   static_cast<unsigned long long>(outcome.results.count > 0 ? outcome.results.data[0] : 0), static_cast<unsigned long long>(outcome.results.count > 1 ? outcome.results.data[1] : 0));
+        }
+        PYCO_SCRIPT_CHECK(context, written);
+        evaluator::destroy(&outcome);
+        bytecode::destroy(&program);
+    }
+}
+
 void deep_records_compare_as_the_evaluator_compares_them(test::context_t *context)
 {
     // R8 and R21: records nested 64 deep, the first a float32 and a float64, each other holding the one before, so no
@@ -2176,6 +2280,11 @@ static void _runs_to(test::context_t *context, const char *name, const char *tex
     }
 }
 
+void runs_to(test::context_t *context, const char *name, const char *text, uint64_t result, bytecode::trap_t trap)
+{
+    _runs_to(context, name, text, result, trap);
+}
+
 void an_element_is_written_through_its_reference(test::context_t *context)
 {
     // 06 R4: a record element written through its reference, at O0 and optimized, the VM's run held to the
@@ -2352,7 +2461,7 @@ void a_targets_parts_come_before_its_values(test::context_t *context)
         {"a compound's", nullptr, ONES, "xs[%] += %; return xs[1] + xs[2] * 1000", 2, bytecode::trap_t::none},
         {"a compound's in an array's", nullptr, ONES, "g[%][%] += %; return g[1][2]", 3, bytecode::trap_t::none},
         {"a compound field's", nullptr, ONES, "ps[%].x += %; return ps[1].x", 2, bytecode::trap_t::none},
-        {"a trap in the value leaves the target", nullptr, ONES, "xs[0] = 1; xs[1] = 6 / xs[0]; return xs[1]", 6, bytecode::trap_t::none},
+        {"a value that reads another element of its target's array", nullptr, ONES, "xs[0] = 1; xs[1] = 6 / xs[0]; return xs[1]", 6, bytecode::trap_t::none},
         {"a map's text key the value's call changes", "renamed :: function(&mutable s string) int {\n    s = \"b\"\n    return 9\n}\n\n", nullptr, "m := [\"a\": 1]; s := \"a\"; m[s] = renamed(&mutable s); return m.length() * 10 + (m[\"a\"] ?? 0)", 19, bytecode::trap_t::none},
         {"a map's text key a later target's value changes", nullptr, nullptr, "m := [string: int]{}; s := \"a\"; m[s], s = 1, \"b\"; return m[\"a\"] ?? 0", 1, bytecode::trap_t::none},
         {"a map's text key an earlier target writes (AQ621)", nullptr, nullptr, "m := [string: int]{}; s := \"a\"; s, m[s] = \"b\", 5; return m[\"a\"] ?? 0", 5, bytecode::trap_t::none},
@@ -2672,6 +2781,281 @@ void allowed_element_pairs_verify_and_run_alike(test::context_t *context)
             core::destroy(&text);
         }
     }
+}
+
+void two_places_of_one_array_go_to_one_call_as_11_says(test::context_t *context)
+{
+    // R43 with AQ623: every pair of references 11 allows verifies and runs, whatever arrays the two share, and every
+    // other is E0511. Two places by where they stand in one local's arrays: each a chain of its fields and its arrays'
+    // elements, `[]` whatever the index, since two elements of one array are one place (11). A pair is refused when
+    // one's chain begins the other's and either is written. Every pair in both orders, each by `&` and by `&mutable`;
+    // the value holds what the callee reads of each after its writes, then what the caller sees there.
+    struct place_t
+    {
+        const char *text;
+        const char *chain;
+        const char *type;
+        const char *read;  // of the parameter, `@`
+        const char *write; // of the parameter
+        const char *seen;  // by the caller
+        uint32_t held;
+        uint32_t written;
+    };
+    static const place_t PLACES[] = {
+        {"xs", "xs", "[]hold", "@.length()", "@.push(hold{})", "xs.length()", 2, 3},
+        {"xs[0]", "xs[]", "hold", "@.k", "@.k += 100", "xs[0].k", 3, 103},
+        {"xs[0].l", "xs[].l", "[]cell", "@.length()", "@.push(cell{})", "xs[0].l.length()", 2, 3},
+        {"xs[0].p", "xs[].p", "spot", "@.x", "@.x += 100", "xs[0].p.x", 1, 101},
+        {"xs[0].c", "xs[].c", "[2]cell", "@[1].n", "@[1].n += 100", "xs[0].c[1].n", 5, 105},
+        {"xs[0].l[1]", "xs[].l[]", "cell", "@.n", "@.n += 100", "xs[0].l[1].n", 5, 105},
+        {"xs[0].c[1]", "xs[].c[]", "cell", "@.n", "@.n += 100", "xs[0].c[1].n", 5, 105},
+        {"xs[0].l[1].m", "xs[].l[].m", "[]spot", "@.length()", "@.push(spot{})", "xs[0].l[1].m.length()", 1, 2},
+        {"xs[0].l[1].b", "xs[].l[].b", "spot", "@.x", "@.x += 100", "xs[0].l[1].b.x", 7, 107},
+        {"xs[0].l[1].m[0]", "xs[].l[].m[]", "spot", "@.x", "@.x += 100", "xs[0].l[1].m[0].x", 4, 104},
+        {"xs[0].l[0 ..< 2]", "xs[].l", "span[cell]", "@[1].n", "@[1].n += 100", "xs[0].l[1].n", 5, 105},
+        {"xs[1].p", "xs[].p", "spot", "@.x", "@.x += 100", "xs[1].p.x", 1, 101},
+        {"ys[0].p", "ys[].p", "spot", "@.x", "@.x += 100", "ys[0].p.x", 1, 101},
+    };
+    static const char HEAD[] = "spot :: struct { x int, y int }\n\ncell :: struct { m []spot = [spot{ .x = 4 }], b spot = spot{ .x = 7 }, n int = 5 }\n\n"
+                               "hold :: struct { l []cell = [cell{}, cell{}], c [2]cell, p spot = spot{ .x = 1 }, k int = 3 }\n\n";
+    constexpr uint32_t COUNT = PYCO_SCRIPT_COUNT_OF(PLACES);
+    uint32_t allowed = 0;
+    for (uint32_t pair = 0; pair < COUNT * COUNT * 4; pair++)
+    {
+        const place_t *two[2] = {&PLACES[pair / 4 / COUNT], &PLACES[pair / 4 % COUNT]};
+        const bool writes[2] = {(pair & 1) != 0, (pair & 2) != 0};
+        size_t shorter = strlen(two[0]->chain) < strlen(two[1]->chain) ? strlen(two[0]->chain) : strlen(two[1]->chain);
+        const char *longer = strlen(two[0]->chain) < strlen(two[1]->chain) ? two[1]->chain : two[0]->chain;
+        bool overlap = memcmp(two[0]->chain, two[1]->chain, shorter) == 0 && (longer[shorter] == '\0' || longer[shorter] == '.' || longer[shorter] == '[');
+        bool refused = overlap && (writes[0] || writes[1]);
+        char parts[2][3][64] = {}; // each parameter's declaration's type, its read and its write, `@` its name
+        for (uint32_t which = 0; which < 2; which++)
+        {
+            const char *names[2] = {"one", "two"};
+            const char *patterns[2] = {two[which]->read, two[which]->write};
+            for (uint32_t part = 0; part < 2; part++)
+            {
+                snprintf(parts[which][part], sizeof parts[which][part], "%s%s", names[which], patterns[part] + 1);
+            }
+            snprintf(parts[which][2], sizeof parts[which][2], "%s%s", writes[which] ? "&mutable " : "", two[which]->text);
+        }
+        static char text[2048];
+        int length = snprintf(text, sizeof text,
+                              "%scall :: function(%sone %s, %stwo %s) int {\n    %s\n    %s\n    return %s * 1000 + %s\n}\n\n"
+                              "f :: function(n int) int {\n    xs := [hold{}, hold{}]\n    ys := [hold{}]\n    got := call(%s, %s)\n    return got * 1000 + %s + %s\n}\n\nmain :: function() int {\n    return f(1)\n}\n",
+                              HEAD, writes[0] ? "&mutable " : "&", two[0]->type, writes[1] ? "&mutable " : "&", two[1]->type, writes[0] ? parts[0][1] : "", writes[1] ? parts[1][1] : "", parts[0][0], parts[1][0], parts[0][2],
+                              parts[1][2], two[0]->seen, two[1]->seen);
+        PYCO_SCRIPT_REQUIRE(context, length > 0 && static_cast<size_t>(length) < sizeof text);
+        char name[96];
+        snprintf(name, sizeof name, "call(%s, %s)", parts[0][2], parts[1][2]);
+        if (!refused)
+        {
+            uint32_t values[2] = {writes[0] ? two[0]->written : two[0]->held, writes[1] ? two[1]->written : two[1]->held};
+            _runs_to(context, name, text, (uint64_t{values[0]} * 1000 + values[1]) * 1000 + values[0] + values[1], bytecode::trap_t::none);
+            allowed++;
+            continue;
+        }
+        built_program_t built = {};
+        bytecode::verified_program_t program = {};
+        bool generated = generate_text(context, text, false, false, &built, &program);
+        core::string_builder_t said = {.bytes = {.allocator = context->allocator}};
+        uint32_t at = 0;
+        bool right = !generated && diagnostics::count(&built.diagnostics) == 1 && diagnostics::render_text(&built.diagnostics, &built.registry, &said) && core::find(core::view(&said), core::text("E0511"), &at);
+        if (!right)
+        {
+            printf("%s: not refused with E0511 alone: %.*s\n", name, static_cast<int>(said.bytes.count), said.bytes.data);
+        }
+        PYCO_SCRIPT_CHECK(context, right);
+        core::destroy(&said);
+        if (generated)
+        {
+            bytecode::destroy(&program);
+        }
+        destroy(&built);
+    }
+    printf("pyco-script-vm-tests: two places of one array: %u calls run, %u refused\n", allowed, COUNT * COUNT * 4 - allowed);
+    // Three at once: an array bound for reading for one reference and whole for another, under one bound for writing.
+    struct three_t
+    {
+        const char *name;
+        const char *functions;
+        const char *body; // f's
+        uint32_t result;
+    };
+    static const three_t THREE[] = {
+        {"an element, its array, another field written", "call :: function(&one cell, &two []cell, &mutable three spot) {\n    three.x = one.n * 10 + two.length()\n}\n\n",
+         "    xs := [hold{}, hold{}]\n    call(xs[0].l[1], xs[0].l, &mutable xs[0].p)\n    return xs[0].p.x\n", 52},
+        {"a part, its array, another field written", "call :: function(&one span[cell], &two []cell, &mutable three spot) {\n    three.x = one[0].n * 10 + two.length()\n}\n\n",
+         "    xs := [hold{}, hold{}]\n    call(xs[0].l[0 ..< 1], xs[0].l, &mutable xs[0].p)\n    return xs[0].p.x\n", 52},
+        {"an element, the whole element around it, a field of another's written", "far :: struct { h hold, p spot }\n\ncall :: function(&one cell, &two hold, &mutable three spot) {\n    three.x = one.n * 10 + two.k\n}\n\n",
+         "    fs := [far{}, far{}]\n    call(fs[0].h.l[1], fs[0].h, &mutable fs[0].p)\n    return fs[0].p.x\n", 53},
+        {"two elements of one array read, a field written", "call :: function(&one cell, &two cell, &mutable three spot) {\n    three.x = one.n * 10 + two.b.x\n}\n\n",
+         "    xs := [hold{}, hold{}]\n    call(xs[0].l[1], xs[1].l[0], &mutable xs[1].p)\n    return xs[1].p.x\n", 57},
+    };
+    for (const three_t &row : THREE)
+    {
+        static char text[2048];
+        int length = snprintf(text, sizeof text, "%s%sf :: function(n int) int {\n%s}\n\nmain :: function() int {\n    return f(1)\n}\n", HEAD, row.functions, row.body);
+        PYCO_SCRIPT_REQUIRE(context, length > 0 && static_cast<size_t>(length) < sizeof text);
+        _runs_to(context, row.name, text, row.result, bytecode::trap_t::none);
+    }
+}
+
+// `pattern` written into `out` with `$` as `type` and `@` as `value`; its length, or 0 when `room` doesn't hold it.
+static size_t _filled(char *out, size_t room, const char *pattern, const char *type, const char *value)
+{
+    size_t length = 0;
+    for (const char *at = pattern; *at != '\0'; at++)
+    {
+        const char *part = *at == '$' ? type : *at == '@' ? value : nullptr;
+        size_t bytes = part != nullptr ? strlen(part) : 1;
+        if (length + bytes >= room)
+        {
+            return 0;
+        }
+        memcpy(out + length, part != nullptr ? part : at, bytes);
+        length += bytes;
+    }
+    out[length] = '\0';
+    return length;
+}
+void a_type_that_holds_itself_has_a_text_from_each_type_of_its_cycle(test::context_t *context)
+{
+    // 06 R25 and 07 R12 with AQ625: the walk that makes the text types enters a type's cycle at whichever type a text
+    // is asked of first, so every type of a cycle is once the one met open, by an array's element, a map's value, an
+    // optional, a fixed array, a distinct type, a struct's field or an enum's payload. `slot` holds itself through one
+    // or two of them, one an array or a map, each such cycle there is, then through three to five, drawn by the seed;
+    // the text of a value three slots deep is asked of each type of the cycle, of itself or held by a struct, an
+    // optional or an array, in a body and of a constant, and is exact.
+    enum class step_t : uint32_t
+    {
+        array,
+        map,
+        optional,
+        fixed,
+        distinct,
+        structure,
+        enumeration,
+        count,
+    };
+    constexpr uint32_t STEPS = static_cast<uint32_t>(step_t::count);
+    constexpr uint32_t DEEPEST = 2;
+    constexpr uint32_t LONGEST = 5;
+    constexpr uint32_t DRAWN = 40;
+    static char values[LONGEST + 1][DEEPEST + 1][1024]; // each value's text, by its type's place in the cycle and its depth
+    test::random_t random = {.state = test::seed(context)};
+    uint32_t programs = 0;
+    uint32_t drawn_programs = 0;
+    for (uint32_t shape = 0; shape < STEPS + STEPS * STEPS + DRAWN; shape++)
+    {
+        const bool drawn = shape >= STEPS + STEPS * STEPS;
+        const uint32_t length = drawn ? 3 + test::below(&random, LONGEST - 2) : shape < STEPS ? 1 : 2;
+        step_t steps[LONGEST] = {static_cast<step_t>(shape < STEPS ? shape : (shape - STEPS) / STEPS), static_cast<step_t>(shape < STEPS ? 0 : (shape - STEPS) % STEPS)};
+        bool ends = false; // a cycle has an array or a map (06 R25), and no optional is one of an optional's
+        bool nested = false;
+        for (uint32_t at = 0; at < length; at++)
+        {
+            steps[at] = drawn ? static_cast<step_t>(test::below(&random, STEPS)) : steps[at];
+            ends = ends || steps[at] == step_t::array || steps[at] == step_t::map;
+            nested = nested || (at > 0 && steps[at] == step_t::optional && steps[at - 1] == step_t::optional);
+        }
+        if (!ends || nested)
+        {
+            continue;
+        }
+        for (uint32_t holder = 0; holder < 2; holder++)
+        {
+            // The definitions, each type's text, and a function that makes each value.
+            char types[LONGEST + 1][96] = {};
+            static char made[8192];
+            size_t used = 0;
+            snprintf(types[length], sizeof types[length], "slot");
+            for (uint32_t at = length; at-- > 0;)
+            {
+                // A type's own text, `$` its name, and its definition when it has one.
+                static const char *const FORMS[STEPS] = {"[]@", "[string: @]", "?@", "[1]@", "$", "$", "$"};
+                static const char *const DEFINED[STEPS] = {"", "", "", "", "$ :: distinct @\n", "$ :: struct { held @ }\n", "$ :: enum { one(held @) }\n"};
+                static const char *const NAMES[LONGEST] = {"first", "second", "third", "fourth", "fifth"};
+                uint32_t step = static_cast<uint32_t>(steps[at]);
+                PYCO_SCRIPT_REQUIRE(context, _filled(types[at], sizeof types[at], FORMS[step], NAMES[at], types[at + 1]) > 0);
+                used += _filled(made + used, sizeof made - used, DEFINED[step], NAMES[at], types[at + 1]);
+            }
+            used += static_cast<size_t>(snprintf(made + used, sizeof made - used, holder == 0 ? "slot :: struct { value int, next %s }\n" : "slot :: enum { node(value int, next %s) }\n", types[0]));
+            for (uint32_t depth = 0; depth <= DEEPEST; depth++)
+            {
+                for (uint32_t at = length + 1; at-- > 0;)
+                {
+                    bool slot = at == length;
+                    bool stops = !slot && depth == 0 && steps[at] <= step_t::optional;
+                    const char *inner = slot ? (depth > 0 ? values[0][depth - 1] : "") : values[at + 1][depth];
+                    values[at][depth][0] = '\0';
+                    if (!stops && inner[0] == '\0')
+                    {
+                        continue; // past the array, map or optional the deepest slot's cycle ends at
+                    }
+                    static const char *const EMPTY[] = {"${}", "${}", "none"};
+                    static const char *const WRITTEN[STEPS] = {"[@]", "[\"a\": @]", "@", "[@]", "$(@)", "$ { .held = @ }", "$.one(@)"};
+                    char body[1100];
+                    char call[16];
+                    snprintf(call, sizeof call, "v%u_%u()", slot ? 0u : at + 1, slot ? depth - 1 : depth);
+                    char name[32]; // the type's, or the slot's with its value
+                    snprintf(name, sizeof name, holder == 0 ? "slot { .value = %u" : "slot.node(%u", depth);
+                    const char *pattern = stops ? EMPTY[static_cast<uint32_t>(steps[at])] : !slot ? WRITTEN[static_cast<uint32_t>(steps[at])] : holder == 0 ? "$, .next = @ }" : "$, @)";
+                    const char *named = slot ? name : types[at];
+                    PYCO_SCRIPT_REQUIRE(context, _filled(body, sizeof body, pattern, named, call) > 0 && _filled(values[at][depth], sizeof values[at][depth], pattern, named, inner) > 0);
+                    used += static_cast<size_t>(snprintf(made + used, sizeof made - used, "v%u_%u :: function() %s { return %s }\n", at, depth, types[at], body));
+                    PYCO_SCRIPT_REQUIRE(context, used < sizeof made);
+                }
+            }
+            for (uint32_t asked = 0; asked < (length + 1) * 8; asked++)
+            {
+                if (drawn && test::below(&random, 8) != 0)
+                {
+                    continue; // one of a drawn cycle's eight a type
+                }
+                // The type asked of, what holds it, and whether the text is a constant's.
+                uint32_t at = asked / 8;
+                uint32_t held = asked / 2 % 4;
+                bool constant = asked % 2 != 0;
+                if (held == 2 && at < length && steps[at] == step_t::optional)
+                {
+                    continue; // an optional's optional
+                }
+                static const char *const HOLDER_TYPES[] = {"@", "w", "?@", "[]@"};
+                static const char *const HOLDER_VALUES[] = {"@", "w { .held = @ }", "@", "[@]"};
+                char type[112];
+                char call[64];
+                static char want[1100];
+                static char escaped[2300];
+                char asks[16];
+                snprintf(asks, sizeof asks, "v%u_%u()", at, DEEPEST);
+                PYCO_SCRIPT_REQUIRE(context, _filled(type, sizeof type, HOLDER_TYPES[held], "", types[at]) > 0 && _filled(call, sizeof call, HOLDER_VALUES[held], "", asks) > 0 &&
+                                                 _filled(want, sizeof want, HOLDER_VALUES[held], "", values[at][DEEPEST]) > 0);
+                size_t end = 0;
+                for (const char *byte = want; *byte != '\0'; byte++)
+                {
+                    if (*byte == '{' || *byte == '}' || *byte == '"')
+                    {
+                        escaped[end++] = *byte == '"' ? '\\' : *byte;
+                    }
+                    escaped[end++] = *byte;
+                }
+                escaped[end] = '\0';
+                static char text[12288];
+                int wrote = snprintf(text, sizeof text,
+                                     constant ? "%sw :: struct { held %s }\nmake :: function() %s { return %s }\nMADE :: make()\nSAID :: \"{MADE}\"\nf :: function(n int) int {\n    return if SAID == \"%s\" then n else 0\n}\nmain :: function() int { return f(1) }\n"
+                                              : "%sw :: struct { held %s }\nmake :: function() %s { return %s }\nf :: function(n int) int {\n    made := make()\n    return if \"{made}\" == \"%s\" then n else 0\n}\nmain :: function() int { return f(1) }\n",
+                                     made, types[at], type, call, escaped);
+                PYCO_SCRIPT_REQUIRE(context, wrote > 0 && static_cast<size_t>(wrote) < sizeof text);
+                char name[128];
+                snprintf(name, sizeof name, "%s's text where slot holds %s, %s", type, types[0], constant ? "a constant's" : "in a body");
+                _runs_to(context, name, text, 1, bytecode::trap_t::none);
+                (drawn ? drawn_programs : programs)++;
+            }
+        }
+    }
+    printf("pyco-script-vm-tests: %u texts of types that hold themselves, every cycle of one or two steps, and %u of drawn ones of three to five\n", programs, drawn_programs);
+    PYCO_SCRIPT_CHECK(context, drawn_programs > 0);
 }
 
 // AQ275 (aefc7c7's coverage run, blocks_3): a record copied out of an array into a destination that holds the array's

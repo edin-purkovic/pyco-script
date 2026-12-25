@@ -2155,8 +2155,10 @@ namespace pyco_script
             value_t value = {0};
             if (node == 0)
             {
-                // What it is made of is resolved: by its type's syntax, and by need where that names an instance.
-                value = _default_needed(checker, row.type) ? _default_value(checker, row.type) : value_t{0};
+                // What it is made of is resolved: its node depends on it, by its type's syntax, and by its type where
+                // that names an instance (AQ540). A part still being visited is in a cycle with it, E0210's, and has
+                // no value.
+                value = _default_value(checker, row.type);
             }
             else
             {
@@ -2326,9 +2328,12 @@ namespace pyco_script
             // reported here, it is an error there, which is quiet.
             symbol_t watched = checker->parameters_watched;
             symbol_t named = checker->parameter_named;
+            uint32_t arms_own = checker->arms_own;
             checker->parameters_watched = checker->binding._value == 0 ? context.generic : symbol_t{0};
             checker->parameter_named = {0};
+            checker->arms_own = checker->arm_bindings.count; // an arm around it binds no constant of its own (AQ602)
             _operand_t operand = _expression(checker, constant, node, TYPE_NONE);
+            checker->arms_own = arms_own;
             symbol_t parameter = checker->parameter_named;
             checker->parameters_watched = watched;
             checker->parameter_named = named;
@@ -2672,6 +2677,12 @@ namespace pyco_script
             checker->parameters_watched = {0};
             checker->parameter_named = {0};
             checker->checks_open++;
+            // A constant or a length written inside an open arm sees its bindings, none of them its own (AQ602); any
+            // other node is written elsewhere, and sees none.
+            uint32_t arms_from = checker->arms_from;
+            uint32_t arms_own = checker->arms_own;
+            checker->arms_from = local ? arms_from : checker->arm_bindings.count;
+            checker->arms_own = checker->arm_bindings.count;
             uint32_t limits = checker->limits_owed.count;
             uint32_t passed = checker->limits_passed.count;
             if (gathering)
@@ -2701,6 +2712,8 @@ namespace pyco_script
                 _row(checker, node).type = node_kind == symbol_kind_t::enum_case ? _row(checker, node).type : TYPE_ERROR;
             }
             checker->checks_open--;
+            checker->arms_from = arms_from;
+            checker->arms_own = arms_own;
             checker->parameters_watched = watched;
             checker->parameter_named = named;
             checker->deferring_instances = deferring;
@@ -3200,6 +3213,13 @@ namespace pyco_script
             }
         }
 
+        // Whether the check has met a construct this version doesn't support, which the program then ends by: it may
+        // stand in what a run would build, as an annotation before a function's parameters does (AQ648).
+        static bool _beyond_subset(const _checker_t *checker)
+        {
+            return checker->model->feature != feature_t::none || checker->unbuilt != feature_t::none;
+        }
+
         // A constant's run (R4, R18): its request (its made function's signature, its closure and the compile's memory
         // so far), the instances' tables lent to the model for it, and its end: its value, E1802 for a trap, E9903 for
         // a limit at the constant's expression, once a compile, the compile refused, a fault of ours, or the constant
@@ -3231,10 +3251,10 @@ namespace pyco_script
                 {
                     end = run_end_t::refused;
                 }
-                else if (checker->fold_limited || !_closure_reached(checker, constant, &growth) || !_closure_lays_out(checker, growth))
+                else if (checker->fold_limited || _beyond_subset(checker) || !_closure_reached(checker, constant, &growth) || !_closure_lays_out(checker, growth))
                 {
-                    // Past a limit's E9903, once a compile, nothing is made (18): the constant in error quietly, as one
-                    // whose closure holds an error is.
+                    // Past a limit's E9903, once a compile, nothing is made (18), and nothing once a construct beyond
+                    // the subset is met (AQ648): the constant in error quietly, as one whose closure holds an error is.
                     end = checker->refused ? run_end_t::refused : run_end_t::erroneous;
                 }
                 else

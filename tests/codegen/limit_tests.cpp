@@ -352,6 +352,100 @@ void a_function_left_unbuilt_is_never_generated(test::context_t *context)
     destroy(&built);
 }
 
+namespace
+{
+    // An allocator that refuses past CAPPED_BYTES at once, so a walk without end is refused, not left to the machine.
+    constexpr size_t CAPPED_BYTES = size_t{64} << 20;
+
+    struct capped_t
+    {
+        const allocator_t *under;
+        size_t held;
+    };
+
+    void *_capped_allocate(void *user_data, size_t size, size_t alignment)
+    {
+        capped_t *capped = static_cast<capped_t *>(user_data);
+        if (capped->held + size > CAPPED_BYTES)
+        {
+            return nullptr;
+        }
+        void *made = capped->under->allocate(capped->under->user_data, size, alignment);
+        capped->held += made != nullptr ? size : 0;
+        return made;
+    }
+
+    void _capped_free(void *user_data, void *pointer, size_t size, size_t alignment)
+    {
+        capped_t *capped = static_cast<capped_t *>(user_data);
+        capped->held -= size;
+        capped->under->free(capped->under->user_data, pointer, size, alignment);
+    }
+} // namespace
+
+void a_text_type_waiting_on_itself_is_a_fault(test::context_t *context)
+{
+    // AQ625: a type's form waits on those it holds by value and on a distinct type's base, and no source's type holds
+    // itself through these alone (E0603). IR that says so is the compiler's fault, met by a bound on the walk: once a
+    // distinct type's base was never filled in, and release walked it until the machine's memory was gone. The text
+    // types of a program that has each kind are given such a cycle by hand: a distinct type its own base, a struct its
+    // own field, and two types each other's. As they were built, the program generates.
+    const char *text = "meters :: distinct float\n\nspot :: struct { at meters, next []spot }\n\nheld :: struct { it spot }\n\nmain :: function() int {\n    h := held { .it = spot { .at = meters(1.0) } }\n"
+                       "    return \"{h}\".length()\n}\n";
+    built_program_t built = {};
+    build_text(context->allocator, text, &built);
+    PYCO_SCRIPT_REQUIRE(context, built.built);
+    uint32_t distinct = UINT32_MAX;
+    uint32_t structures[2] = {UINT32_MAX, UINT32_MAX}; // `spot` and `held`, in the order made
+    uint32_t found = 0;
+    for (uint32_t type = 0; type < built.ir.text_types.count; type++)
+    {
+        ir::text_kind_t kind = built.ir.text_types.data[type].kind;
+        distinct = kind == ir::text_kind_t::distinct ? type : distinct;
+        if (kind == ir::text_kind_t::structure && found < 2)
+        {
+            structures[found++] = type;
+        }
+    }
+    PYCO_SCRIPT_REQUIRE(context, distinct != UINT32_MAX && found == 2);
+    uint32_t &base = built.ir.text_types.data[distinct].base;
+    uint32_t &field = built.ir.text_children.data[built.ir.text_types.data[structures[0]].first_child].text_type;
+    const struct
+    {
+        const char *name;
+        uint32_t base;
+        uint32_t field;
+        bool generates;
+    } ROWS[] = {
+        {"as built", base, field, true},
+        {"a distinct type its own base", distinct, field, false},
+        {"a struct its own field", base, structures[0], false},
+        {"a distinct type over the struct that holds it", structures[0], distinct, false},
+    };
+    for (const auto &row : ROWS)
+    {
+        base = row.base;
+        field = row.field;
+        capped_t capped = {.under = context->allocator, .held = 0};
+        const allocator_t allocator = {.allocate = _capped_allocate, .reallocate = nullptr, .free = _capped_free, .user_data = &capped};
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        bytecode::verified_program_t program = {};
+        codegen::generated_t generated = codegen::generate(&allocator, &built.ir, &built.registry, &built.diagnostics, &program, &message, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0});
+        uint32_t at = 0;
+        bool held = row.generates ? generated == codegen::generated_t::generated : generated == codegen::generated_t::faulted && core::find(core::view(&message), core::text("holds itself through no array's element"), &at);
+        if (!held)
+        {
+            printf("%s: generated %u: %.*s\n", row.name, static_cast<uint32_t>(generated), static_cast<int>(message.bytes.count), message.bytes.data);
+        }
+        PYCO_SCRIPT_CHECK(context, held);
+        bytecode::destroy(&program);
+        core::destroy(&message.bytes);
+    }
+    base = ROWS[0].base;
+    field = ROWS[0].field;
+    destroy(&built);
+}
+
 // ---- the stack (R11) ----------------------------------------------------------------------------------------------
 
 struct _stack_run_t
@@ -477,6 +571,44 @@ static bool _structs_live(core::string_builder_t *out, uint32_t count, uint32_t 
 {
     PYCO_SCRIPT_UNUSED(other);
     return _write_structs_live(out, count, field);
+}
+
+// `wide` passes `count` places within its one parameter by reference, each once: a point's in a field of a field, all
+// at offsets past zero, so each is one `address_field` and one target; or, with `elements`, the first point of an array
+// there, the array's target and its element's. `touch` calls itself, so no call of it is inlined.
+static bool _references_taken(core::string_builder_t *out, uint32_t count, uint32_t other, bool elements)
+{
+    PYCO_SCRIPT_UNUSED(other);
+    constexpr uint32_t FIELDS = 184; // 0 to 183, the first of each left out: 33,489 places, past the limit's number
+    bool written = core::append(out, core::text("point :: struct { x int }\nrow :: struct { "));
+    for (uint32_t index = 0; index < FIELDS && written; index++)
+    {
+        written = _append_number(out, index == 0 ? "b" : ", b", index, elements ? " []point" : " point");
+    }
+    written = written && core::append(out, core::text(" }\ntable :: struct { "));
+    for (uint32_t index = 0; index < FIELDS && written; index++)
+    {
+        written = _append_number(out, index == 0 ? "a" : ", a", index, " row");
+    }
+    written = written && core::append(out, core::text(" }\nwide :: function(&mutable whole table) {\n"));
+    for (uint32_t index = 0; index < count && written; index++)
+    {
+        written = _append_number(out, "    touch(&mutable whole.a", 1 + index / (FIELDS - 1), "") && _append_number(out, ".b", 1 + index % (FIELDS - 1), elements ? "[0], 1)\n" : ", 1)\n");
+    }
+    return written && core::append(out, core::text("}\n\ntouch :: function(&mutable spot point, times int) {\n    if times > 0 {\n        spot.x += 1\n        touch(&mutable spot, times - 1)\n    }\n}\n\n"
+                                                   "main :: function() int {\n    whole := table{}\n    wide(&mutable whole)\n    return 0\n}\n")) && core::append_byte(out, '\0');
+}
+
+void e9917_counts_every_place_a_reference_reaches(test::context_t *context)
+{
+    // 006/05 AQ622: the count is the verifier's, a place each and not a struct type each: the parameter and 32,762 of
+    // its points passed by reference compile, one more is E9917, where the bytecode verifier refused what codegen
+    // made. An array's first point is two places, the array and its element: the parameter and 16,381 of them are the
+    // number exactly.
+    PYCO_SCRIPT_CHECK(context, _generates(context, _references_taken, bytecode::SLOTS_MAXIMUM - 1, 0, false, codegen::generated_t::generated, "", "32,762 fields passed by reference"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _references_taken, bytecode::SLOTS_MAXIMUM, 0, false, codegen::generated_t::limited, "E9917 main.pyco 4:1\n", "32,763 fields passed by reference"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _references_taken, (bytecode::SLOTS_MAXIMUM - 1) / 2, 0, true, codegen::generated_t::generated, "", "16,381 elements passed by reference"));
+    PYCO_SCRIPT_CHECK(context, _generates(context, _references_taken, (bytecode::SLOTS_MAXIMUM - 1) / 2 + 1, 0, true, codegen::generated_t::limited, "E9917 main.pyco 4:1\n", "16,382 elements passed by reference"));
 }
 
 void e9917_is_met_at_its_number(test::context_t *context)

@@ -44,6 +44,7 @@ void string_programs_run_as_the_evaluator_runs_them(pyco_script::test::context_t
 void array_programs_run_as_the_evaluator_runs_them(pyco_script::test::context_t *context);
 void a_bound_decides_its_trap_before_a_copy(pyco_script::test::context_t *context);
 void text_forms_write_as_the_evaluator_writes_them(pyco_script::test::context_t *context);
+void a_distinct_types_form_in_a_cycle_of_forms_writes_and_is_held(pyco_script::test::context_t *context);
 void a_trap_message_is_copied_out_as_the_evaluator_reads_it(pyco_script::test::context_t *context);
 void strings_are_released_at_every_exit(pyco_script::test::context_t *context);
 void a_string_assigned_to_itself_keeps_it(pyco_script::test::context_t *context);
@@ -93,6 +94,21 @@ void a_deep_comparison_refused_ends_out_of_memory(pyco_script::test::context_t *
 // R43: every pair of references 09 and 11 allow, through a local, a field and a `&mutable` parameter, verified and run
 // alike at both levels; each overlapping one refused by the checker.
 void allowed_element_pairs_verify_and_run_alike(pyco_script::test::context_t *context);
+void two_places_of_one_array_go_to_one_call_as_11_says(pyco_script::test::context_t *context);
+void a_type_that_holds_itself_has_a_text_from_each_type_of_its_cycle(pyco_script::test::context_t *context);
+void every_method_of_a_container_goes_through_an_optional_step(pyco_script::test::context_t *context);
+void a_containers_step_beside_what_a_program_does(pyco_script::test::context_t *context);
+void a_container_lives_while_an_element_of_it_is_lent(pyco_script::test::context_t *context);
+void a_value_is_what_it_was_where_it_is_written(pyco_script::test::context_t *context);
+void a_span_gives_what_its_array_gives(pyco_script::test::context_t *context);
+void an_elements_place_is_found_last(pyco_script::test::context_t *context);
+
+// vm/step_tests.cpp: what a `?.` step names, by the value's type and the step's place.
+void a_step_names_what_a_plain_selector_names(pyco_script::test::context_t *context);
+void a_named_types_own_method_is_found_wherever_it_is_called(pyco_script::test::context_t *context);
+// `text`'s `f(1)` at O0 and optimized, the VM's run held to the evaluator's in both stack modes, and to `result`, or to
+// `trap` (memory_tests.cpp).
+void runs_to(pyco_script::test::context_t *context, const char *name, const char *text, uint64_t result, pyco_script::bytecode::trap_t trap);
 void an_empty_optional_string_constant_keeps_its_word_zero(pyco_script::test::context_t *context);
 void an_empty_optional_string_in_a_program_array_keeps_its_word_zero(pyco_script::test::context_t *context);
 void a_counted_slot_reads_zero_at_every_entry(pyco_script::test::context_t *context);

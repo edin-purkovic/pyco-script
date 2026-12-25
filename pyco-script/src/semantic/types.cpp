@@ -617,6 +617,11 @@ namespace pyco_script
             return type._value >= BUILT_IN_TYPE_COUNT && kind_of(table, type) == type_kind_t::optional;
         }
 
+        bool is_step_optional(const type_table_t *table, type_t type)
+        {
+            return is_optional(table, type);
+        }
+
         type_t optional_value(const type_table_t *table, type_t optional)
         {
             PYCO_SCRIPT_ASSERT(is_optional(table, optional), "an optional");
@@ -839,172 +844,6 @@ namespace pyco_script
                 return 0;
             }
             return 0;
-        }
-
-        // The built-ins' names; `int` and `float` are how diagnostics write int32 and float32 (03).
-        static core::string_view_t _built_in_name(type_kind_t kind)
-        {
-            switch (kind)
-            {
-            case type_kind_t::none:
-                return core::text("none");
-            case type_kind_t::error:
-                return core::text("error");
-            case type_kind_t::boolean:
-                return core::text("bool");
-            case type_kind_t::int8:
-                return core::text("int8");
-            case type_kind_t::int16:
-                return core::text("int16");
-            case type_kind_t::int32:
-                return core::text("int");
-            case type_kind_t::int64:
-                return core::text("int64");
-            case type_kind_t::uint8:
-                return core::text("uint8");
-            case type_kind_t::uint16:
-                return core::text("uint16");
-            case type_kind_t::uint32:
-                return core::text("uint32");
-            case type_kind_t::uint64:
-                return core::text("uint64");
-            case type_kind_t::float32:
-                return core::text("float");
-            case type_kind_t::float64:
-                return core::text("float64");
-            case type_kind_t::untyped_integer:
-                return core::text("untyped integer");
-            case type_kind_t::untyped_float:
-                return core::text("untyped float");
-            case type_kind_t::string:
-                return core::text("string");
-            case type_kind_t::signature:
-            case type_kind_t::results:
-            case type_kind_t::structure:
-            case type_kind_t::distinct:
-            case type_kind_t::enumeration:
-            case type_kind_t::optional:
-            case type_kind_t::result:
-            case type_kind_t::array:
-            case type_kind_t::fixed:
-            case type_kind_t::map:
-            case type_kind_t::span:
-            case type_kind_t::vector:
-            case type_kind_t::quaternion:
-            case type_kind_t::matrix:
-            case type_kind_t::interface:
-            case type_kind_t::parameter:
-                return {};
-            }
-            return {};
-        }
-
-        // A result list as a signature writes it: nothing, one type, or several in parentheses.
-        static bool _append_results(core::string_builder_t *out, const type_table_t *table, type_t result)
-        {
-            if (kind_of(table, result) != type_kind_t::results)
-            {
-                return core::append(out, core::text(" ")) && append_type_name(out, table, result);
-            }
-            uint32_t count = result_count(table, result);
-            if (count == 0)
-            {
-                return true;
-            }
-            bool written = core::append(out, core::text(" ("));
-            for (uint32_t index = 0; index < count && written; index++)
-            {
-                written = (index == 0 || core::append(out, core::text(", "))) && append_type_name(out, table, result_at(table, result, index));
-            }
-            return written && core::append(out, core::text(")"));
-        }
-
-        bool append_operand_name(core::string_builder_t *out, const type_table_t *table, type_t type)
-        {
-            bool grouped = kind_of(table, type) == type_kind_t::result;
-            return (!grouped || core::append(out, core::text("("))) && append_type_name(out, table, type) && (!grouped || core::append(out, core::text(")")));
-        }
-
-        bool append_type_name(core::string_builder_t *out, const type_table_t *table, type_t type)
-        {
-            type_kind_t kind = kind_of(table, type);
-            if (kind == type_kind_t::results)
-            {
-                // A call's results on their own: `()` for none, `(int, int)` for several.
-                bool written = core::append(out, core::text("("));
-                uint32_t count = result_count(table, type);
-                for (uint32_t index = 0; index < count && written; index++)
-                {
-                    written = (index == 0 || core::append(out, core::text(", "))) && append_type_name(out, table, result_at(table, type, index));
-                }
-                return written && core::append(out, core::text(")"));
-            }
-            if (kind == type_kind_t::structure || kind == type_kind_t::distinct || kind == type_kind_t::enumeration || kind == type_kind_t::interface || kind == type_kind_t::parameter)
-            {
-                return core::append(out, core::at(&table->names, type._value));
-            }
-            if (kind == type_kind_t::optional)
-            {
-                return core::append(out, core::text("?")) && append_operand_name(out, table, optional_value(table, type));
-            }
-            if (kind == type_kind_t::array)
-            {
-                return core::append(out, core::text("[]")) && append_operand_name(out, table, array_element(table, type));
-            }
-            if (kind == type_kind_t::span)
-            {
-                return core::append(out, core::text("span[")) && append_type_name(out, table, span_element(table, type)) && core::append(out, core::text("]"));
-            }
-            if (kind == type_kind_t::vector)
-            {
-                // `vec3`, `ivec2` (15).
-                return core::append(out, core::text(vector_component(table, type)._value == TYPE_INT32._value ? "ivec" : "vec")) && core::append_unsigned(out, vector_count(table, type));
-            }
-            if (kind == type_kind_t::quaternion)
-            {
-                return core::append(out, core::text("quat"));
-            }
-            if (kind == type_kind_t::matrix)
-            {
-                return core::append(out, core::text("mat")) && core::append_unsigned(out, matrix_count(table, type));
-            }
-            if (kind == type_kind_t::fixed)
-            {
-                return core::append(out, core::text("[")) && core::append_unsigned(out, fixed_length(table, type)) && core::append(out, core::text("]")) && append_operand_name(out, table, fixed_element(table, type));
-            }
-            if (kind == type_kind_t::map)
-            {
-                return core::append(out, core::text("[")) && append_type_name(out, table, map_key(table, type)) && core::append(out, core::text(": ")) && append_type_name(out, table, map_value(table, type)) &&
-                       core::append(out, core::text("]"));
-            }
-            if (kind == type_kind_t::result)
-            {
-                // `int or parse_error`, `(layout, int) or parse_error`: its success as a signature writes its results.
-                return append_operand_name(out, table, result_success(table, type)) && core::append(out, core::text(" or ")) && append_operand_name(out, table, result_error(table, type));
-            }
-            if (kind != type_kind_t::signature)
-            {
-                return core::append(out, _built_in_name(kind));
-            }
-            bool written = core::append(out, core::text("function("));
-            uint32_t count = parameter_count(table, type);
-            for (uint32_t index = 0; index < count && written; index++)
-            {
-                written = index == 0 || core::append(out, core::text(", "));
-                switch (parameter_mode(table, type, index))
-                {
-                case parameter_mode_t::value:
-                    break;
-                case parameter_mode_t::reference:
-                    written = written && core::append(out, core::text("&"));
-                    break;
-                case parameter_mode_t::mutable_reference:
-                    written = written && core::append(out, core::text("&mutable "));
-                    break;
-                }
-                written = written && append_type_name(out, table, parameter_type(table, type, index));
-            }
-            return written && core::append(out, core::text(")")) && _append_results(out, table, result_type(table, type));
         }
     } // namespace semantic
 } // namespace pyco_script

@@ -5435,10 +5435,12 @@ void an_elements_pins_hold(test::context_t *context)
     // 06 R43, the element rule's three rules, each in a program of its own on the methods program's records (1 a point,
     // 2 a []point), three []point slots zeroed first, each element reference then read through after the row checked:
     // - under a writable element reference into slot 0, slot 0 zeroed (`element_pinned`) and slot 1 zeroed (accepted);
-    // - a read reference into slot 0, then a writable one (`element_writable`);
+    // - a read reference into slot 0, then a writable one (`element_writable`), and a writable one, then a second
+    //   (accepted: the array is one holder's from the first on, AQ623);
     // - slot 0 copied into slot 2 under a writable reference (`element_pinned`, AQ209's invariant) and under a read one
     //   (accepted);
-    // - an element of slot 0 by `&` beside slot 0 by `&mutable` to one call (`argument_overlap`, E0511's rule);
+    // - an element of slot 0 by `&` beside slot 0 by `&mutable` to one call (`element_pinned`: each argument is live
+    //   into its call, so its pins hold there, AQ623);
     // - slot 0 by `&` and as the same call's struct result's address (`argument_overlap`: a result is written).
     using bytecode::instruction_t;
     const uint32_t POINT = 1;
@@ -5458,9 +5460,10 @@ void an_elements_pins_hold(test::context_t *context)
         {"slot 0 zeroed under a writable reference into it", opcode_t::array_element_mutable, opcode_t::zero, 0, false, bytecode::rule_t::element_pinned},
         {"slot 1 zeroed under a writable reference into slot 0", opcode_t::array_element_mutable, opcode_t::zero, 8, true, bytecode::rule_t::element_pinned},
         {"a writable reference under a read one", opcode_t::array_element, opcode_t::array_element_mutable, 0, false, bytecode::rule_t::element_writable},
+        {"a writable reference under a writable one", opcode_t::array_element_mutable, opcode_t::array_element_mutable, 0, true, bytecode::rule_t::element_writable},
         {"slot 0 copied under a writable reference into it", opcode_t::array_element_mutable, opcode_t::copy, 0, false, bytecode::rule_t::element_pinned},
         {"slot 0 copied under a read reference into it", opcode_t::array_element, opcode_t::copy, 0, true, bytecode::rule_t::element_pinned},
-        {"an element by `&` beside its array by `&mutable`", opcode_t::array_element, opcode_t::call, 0, false, bytecode::rule_t::argument_overlap},
+        {"an element by `&` beside its array by `&mutable`", opcode_t::array_element, opcode_t::call, 0, false, bytecode::rule_t::element_pinned},
         {"an array by `&` and as its call's result's address", opcode_t::array_element, opcode_t::call, 1, false, bytecode::rule_t::argument_overlap},
     };
     const bytecode::type_t PINS_ADDRESSES[] = {bytecode::type_t::address, bytecode::type_t::address};
@@ -5524,10 +5527,8 @@ void an_elements_pins_hold(test::context_t *context)
         PYCO_SCRIPT_CHECK(context, held);
         bytecode::destroy(&program);
     }
-    // One element reference passed to two calls (R43.3's last places, remembered for the function): `both(&a[0],
-    // &mutable b)`, accepted, then `flipped(&mutable a, &a[0])`, `argument_overlap`. The second call asks the
-    // element's last place, after its array's, from the first call's memory, which must be the array's slot: a raise
-    // carries a pin down its chain, so only the asking side shows a wrong last place.
+    // One element reference passed to two calls: `both(&a[0], &mutable b)`, accepted, then `flipped(&mutable a,
+    // &a[0])`, `element_pinned`: the element's pin on its array holds into the second call as into the first.
     {
         instruction_t code[16] = {};
         uint32_t count = 0;
@@ -5561,7 +5562,7 @@ void an_elements_pins_hold(test::context_t *context)
         PYCO_SCRIPT_REQUIRE(context, build_unverified(context->allocator, functions, 3, false, &program, &METHOD_MEMORY));
         bytecode::rejection_t rejection = {};
         bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection, AUDITED);
-        bool held = verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::argument_overlap && rejection.function == 0;
+        bool held = verified == bytecode::verified_t::rejected && rejection.rule == bytecode::rule_t::element_pinned && rejection.function == 0;
         if (!held)
         {
             core::string_view_t name = bytecode::rule_name(rejection.rule);

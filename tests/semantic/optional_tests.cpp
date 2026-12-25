@@ -281,3 +281,52 @@ void an_optionals_constant_dumps(test::context_t *context)
     core::destroy(&out.bytes);
     destroy_program(&compiled);
 }
+
+void a_containers_step_is_refused_as_its_method_is(test::context_t *context)
+{
+    // AQ614 (08, 09): a writing method through `?.` needs an assignable optional, and a map's index gives a copy
+    // (E0905, as a struct's `mutable` method's is, AQ620, `sort_by` with the rest); every other refusal is the
+    // method's own, at its own place.
+    static const char HEAD[] = "export box :: struct { o ?[]int }\n\nmade :: function() ?[]int { return [5, 1, 4] }\n\nthree :: function() ?[3]int { return none }\n\nscores :: function() ?[string: int] { return [\"a\": 1] }\n\ntaken :: function(&mutable o ?[]int) int {\n    o = none\n    return 1\n}\n\nexport uses :: function() int {\n    b := box { .o = made() }\n    t := three()\n    s := scores()\n    return taken(&mutable b.o) + (t?.length() ?? 1) + (s?.length() ?? 1)\n}\n\n";
+    struct step_case_t
+    {
+        const char *name;
+        const char *more;
+        const char *body;
+        const char *listing;
+    };
+    static const step_case_t STEPS[] = {
+        {"on a call's result", "", "made()?.push(1)", "E0609 main.pyco:22 `made()`\n"},
+        {"on a step's result", "", "s := scores()\n    s?.keys()?.push(\"c\")", "E0609 main.pyco:23 `s?.keys()`\n"},
+        {"on a map's value", "", "m := [\"a\": [1]]\n    m[\"a\"]?.push(1)", "E0905 main.pyco:23 `m[\"a\"]?.push(1)`\n  note a map's index reads a copy of its value as an optional: change the value where the map holds it with `if &mutable value := scores[key] { ... }`\n"},
+        {"on a map's map", "", "m := [\"a\": [1: 2]]\n    m[\"a\"]?.clear()", "E0905 main.pyco:23 `m[\"a\"]?.clear()`\n  note a map's index reads a copy of its value as an optional: change the value where the map holds it with `if &mutable value := scores[key] { ... }`\n"},
+        {"on a map's value with no step", "", "m := [\"a\": [1]]\n    m[\"a\"].sort_by(function(e int) int { return e })", "E0905 main.pyco:23 `m[\"a\"].sort_by(function(e int) int { return e })`\n  note a map's index reads a copy of its value as an optional: change the value where the map holds it with `if &mutable value := scores[key] { ... }`\n"},
+        {"on a constant", "KEPT :: made()\n\n", "KEPT?.push(1)", "E0609 main.pyco:24 `KEPT`\n"},
+        {"on a parameter by value", "export with :: function(o ?[]int) {\n    o?.push(1)\n}\n\n", "", "E0609 main.pyco:22 `o`\n"},
+        {"in a method that is not mutable", "box.grow :: function() {\n    this.o?.push(1)\n}\n\n", "", "E0609 main.pyco:22 `this.o`\n"},
+        {"on a capture", "export runs :: function(f function(int) int) int { return f(1) }\n\n", "o := made()\n    _ = runs(function(n int) int {\n        o?.push(n)\n        return n\n    })", "E1201 main.pyco:26 `o`\n  note an inline function captures a copy of the variable when it is made: assigning it would change the copy, not the variable\n"},
+        {"its result as a value", "", "o := made()\n    _ = o?.push(1)", "E0514 main.pyco:23 `o?.push(1)`\n"},
+        {"its result dropped", "", "o := made()\n    o?.pop()", "E0403 main.pyco:23 `o?.pop()`\n"},
+        {"no such method", "", "o := made()\n    o?.pushed(1)", "E0604 main.pyco:23 `pushed`\n"},
+        {"a fixed array's push", "", "o := three()\n    o?.push(1)", "E0604 main.pyco:23 `push`\n"},
+        {"`length` without parentheses", "", "o := made()\n    _ = o?.length", "E0911 main.pyco:23 `length`\n"},
+        {"`size()`", "", "o := made()\n    _ = o?.size()", "E0911 main.pyco:23 `size`\n"},
+        {"a method as a value", "", "o := made()\n    _ = o?.push", "E1202 main.pyco:23 `o?.push`\n"},
+        {"on an array that is no optional", "", "o := [1]\n    _ = o?.length()", "E0804 main.pyco:23 `?.`\n"},
+        {"a value of another type", "", "o := made()\n    o?.push(\"a\")", "E0316 main.pyco:23 `\"a\"`\n"},
+        {"an index of another type", "", "o := made()\n    _ = o?.remove(1.5)", "E0910 main.pyco:23 `1.5`\n"},
+        {"too many arguments", "", "o := made()\n    _ = o?.pop(1)", "E0505 main.pyco:23 `o?.pop(1)`\n"},
+        {"a fixed array's index outside it", "", "o := three()\n    o?.swap(0, 3)", "E0901 main.pyco:23 `3`\n"},
+        {"an argument that writes the optional", "", "o := made()\n    o?.push(taken(&mutable o))", "E0511 main.pyco:23 `o`\n  label main.pyco:23 `o` passed by reference here, earlier in the call\n"},
+        {"an argument that writes the field's", "", "b := box { .o = made() }\n    b.o?.push(taken(&mutable b.o))", "E0511 main.pyco:23 `b.o`\n  label main.pyco:23 `b` passed by reference here, earlier in the call\n"},
+        {"a `T`'s sort with no constraint", "export arranged :: function[T](given ?[]T) ?[]T {\n    o := given\n    o?.sort()\n    return o\n}\n\n", "", "E1404 main.pyco:23 `sort`\n  note `T` needs `ordered`\n"},
+    };
+    for (const step_case_t &step : STEPS)
+    {
+        char text[2048];
+        int length = snprintf(text, sizeof text, "%s%smain :: function() int {\n    %s\n    return 0\n}\n", HEAD, step.more, step.body);
+        PYCO_SCRIPT_CHECK(context, length > 0 && static_cast<size_t>(length) < sizeof text);
+        const program_case_t one = {.name = step.name, .files = {{"main.pyco", text}}, .count = 1, .listing = step.listing};
+        run_programs(context, &one, 1, "main", __FILE__, __LINE__);
+    }
+}

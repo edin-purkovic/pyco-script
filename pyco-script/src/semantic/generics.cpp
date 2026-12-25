@@ -272,6 +272,61 @@ namespace pyco_script
             }
         }
 
+        bool _names_open(_checker_t *checker, symbol_t generic, core::view_t<const type_t> bound, type_t type)
+        {
+            const type_table_t *types = &checker->model->types;
+            if (!mentions_parameter(types, type))
+            {
+                return false;
+            }
+            uint32_t place = _parameter_place(checker, generic, type);
+            if (place != UINT32_MAX)
+            {
+                return place >= bound.count || same(bound.data[place], TYPE_NONE);
+            }
+            bool open = false;
+            switch (kind_of(types, type))
+            {
+            case type_kind_t::optional:
+                return _names_open(checker, generic, bound, optional_value(types, type));
+            case type_kind_t::result:
+                return _names_open(checker, generic, bound, result_success(types, type)) || _names_open(checker, generic, bound, result_error(types, type));
+            case type_kind_t::array:
+                return _names_open(checker, generic, bound, array_element(types, type));
+            case type_kind_t::fixed:
+                return _names_open(checker, generic, bound, fixed_element(types, type));
+            case type_kind_t::map:
+                return _names_open(checker, generic, bound, map_key(types, type)) || _names_open(checker, generic, bound, map_value(types, type));
+            case type_kind_t::span:
+                return _names_open(checker, generic, bound, span_element(types, type));
+            case type_kind_t::results:
+                for (uint32_t index = 0; index < result_count(types, type) && !open; index++)
+                {
+                    open = _names_open(checker, generic, bound, result_at(types, type, index));
+                }
+                return open;
+            case type_kind_t::signature:
+                for (uint32_t index = 0; index < parameter_count(types, type) && !open; index++)
+                {
+                    open = _names_open(checker, generic, bound, parameter_type(types, type, index));
+                }
+                return open || _names_open(checker, generic, bound, result_type(types, type));
+            case type_kind_t::structure:
+            case type_kind_t::enumeration:
+            {
+                symbol_t instance = {kind_of(types, type) == type_kind_t::structure ? structure_symbol(types, type) : enumeration_symbol(types, type)};
+                core::view_t<const type_t> each = _instance_arguments(checker, instance);
+                for (uint32_t index = 0; index < each.count && !open; index++)
+                {
+                    open = _names_open(checker, generic, bound, each.data[index]);
+                }
+                return open;
+            }
+            default:
+                return false; // a parameter of another generic's
+            }
+        }
+
         bool _match(_checker_t *checker, _inference_t *inference, type_t pattern, type_t actual)
         {
             const type_table_t *types = &checker->model->types;
@@ -396,14 +451,19 @@ namespace pyco_script
             return INSTANCE_BYTES_FLOOR + INSTANCE_BYTES_PER_SOURCE_BYTE * source;
         }
 
-        bool _append_instance_name(_checker_t *checker, core::string_builder_t *out, symbol_t generic, core::view_t<const type_t> arguments)
+        bool _type_name_fits(_checker_t *checker, type_t type)
         {
-            bool written = core::append(out, core::text_of(checker->interner, _row(checker, generic).name)) && core::append(out, core::text("["));
-            for (uint32_t index = 0; index < arguments.count && written; index++)
+            bool fits = false;
+            if (!type_name_fits(&checker->model->types, type, &fits))
             {
-                written = (index == 0 || core::append(out, core::text(", "))) && append_type_name(out, &checker->model->types, arguments.data[index]);
+                _refused(checker);
             }
-            return written && core::append(out, core::text("]"));
+            return fits && !checker->refused;
+        }
+
+        bool _append_instance_name(_checker_t *checker, core::string_builder_t *out, symbol_t generic, core::view_t<const type_t> arguments, bool whole)
+        {
+            return append_instance_name(out, checker->model, checker->program, core::text_of(checker->interner, _row(checker, generic).name), arguments, whole);
         }
 
         // The generic with the most instances, and their count: E9924's note (R12).
@@ -470,7 +530,7 @@ namespace pyco_script
                 // Its note the instance and how deep, and its label the use the chain began at (R12, AQ451).
                 diagnostics::report(list, code_t::e9923, asked);
                 core::string_builder_t *note = _scratch(checker);
-                bool written = core::append(note, core::text("`")) && _append_instance_name(checker, note, generic, arguments) && core::append(note, core::text("` would be ")) &&
+                bool written = core::append(note, core::text("`")) && _append_instance_name(checker, note, generic, arguments, false) && core::append(note, core::text("` would be ")) &&
                                core::append_unsigned(note, depth) &&
                                core::append(note, core::text(" deep: each instance asked for by an instance's own code is one deeper than it, and one asked for by code in no instance is at depth 1"));
                 if (!written)
@@ -486,12 +546,21 @@ namespace pyco_script
             {
                 checker->instance_budget = _instance_budget(checker);
             }
-            uint64_t charge = _source_bytes(checker, generic);
             if (checker->instance_budget == UINT64_MAX)
             {
                 return false; // E9924 reported once already: no instance after it, quietly (R12)
             }
-            if (checker->instance_bytes + charge > checker->instance_budget)
+            // Its generic's source, and its own name, which is written whole and whose length is known before it is
+            // (AQ562): an argument's text can be longer than any budget.
+            uint64_t source = _source_bytes(checker, generic);
+            uint64_t left = checker->instance_budget - checker->instance_bytes;
+            uint64_t name = 0;
+            if (source <= left && !instance_name_bytes(checker->model, checker->program, core::text_of(checker->interner, _row(checker, generic).name), arguments, left - source, &name))
+            {
+                _refused(checker);
+                return false;
+            }
+            if (source > left || name == UINT64_MAX)
             {
                 checker->instance_budget = UINT64_MAX;
                 diagnostics::report(list, code_t::e9924, asked);
@@ -500,7 +569,7 @@ namespace pyco_script
                 symbol_t largest = _most_instances(checker, &most);
                 core::string_builder_t *note = _scratch(checker);
                 bool written = !checker->refused && core::append(note, core::text("the program's ")) && core::append_unsigned(note, checker->instances.count) &&
-                               core::append(note, core::text(" instances are charged their generics' source, and this one passes 1,048,576 bytes and 256 for each byte of the program's source; `")) &&
+                               core::append(note, core::text(" instances are charged their generics' source and their names, and this one passes 1,048,576 bytes and 256 for each byte of the program's source; `")) &&
                                (largest._value == 0 || core::append(note, core::text_of(checker->interner, _row(checker, largest).name))) && core::append(note, core::text("` has the most, ")) &&
                                core::append_unsigned(note, most);
                 if (!written)
@@ -511,7 +580,7 @@ namespace pyco_script
                 diagnostics::note(list, core::view(note));
                 return false;
             }
-            checker->instance_bytes += charge;
+            checker->instance_bytes += source + name;
             return true;
         }
 
@@ -608,12 +677,7 @@ namespace pyco_script
         static bool _instance_type_name(_checker_t *checker, symbol_t generic, core::view_t<const type_t> arguments, core::name_t *name)
         {
             core::string_builder_t written = {.bytes = {.allocator = checker->allocator}};
-            bool kept = core::append(&written, core::text_of(checker->interner, _row(checker, generic).name)) && core::append(&written, core::text("["));
-            for (uint32_t index = 0; index < arguments.count && kept; index++)
-            {
-                kept = (index == 0 || core::append(&written, core::text(", "))) && append_written_type(&written, checker->model, checker->program, arguments.data[index]);
-            }
-            kept = kept && core::append(&written, core::text("]")) && core::intern(checker->interner, core::view(&written), name);
+            bool kept = _append_instance_name(checker, &written, generic, arguments, true) && core::intern(checker->interner, core::view(&written), name);
             core::destroy(&written.bytes);
             return kept;
         }
@@ -1283,7 +1347,7 @@ namespace pyco_script
             PYCO_SCRIPT_UNUSED(argument.length > 0 ? diagnostics::report(checker->reported, code, instance.asked, argument) : diagnostics::report(checker->reported, code, instance.asked));
             core::string_builder_t *note = _scratch(checker);
             bool written = core::append(note, core::text("in its instance `")) &&
-                           _append_instance_name(checker, note, instance.generic, {.data = checker->instance_arguments.data + instance.first_argument, .count = _row(checker, instance.generic).field_count}) &&
+                           _append_instance_name(checker, note, instance.generic, {.data = checker->instance_arguments.data + instance.first_argument, .count = _row(checker, instance.generic).field_count}, false) &&
                            core::append(note, core::text("`, ")) && core::append(note, what);
             if (!written)
             {

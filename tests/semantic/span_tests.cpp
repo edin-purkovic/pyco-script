@@ -63,14 +63,34 @@ void spans_are_read_and_written_as_arrays(test::context_t *context)
 void span_loops_and_parts_hold_their_paths(test::context_t *context)
 {
     // R24: inside a by-value loop over a span, a write of it is E1101, labelled at the loop's span: an element
-    // assigned, a `&mutable` use of it or of a part, a reference loop over it; a read is allowed. R25: two parts of
-    // one array overlap whatever their bounds, E0511.
+    // assigned, a `&mutable` use of it or of a part, a method that writes one, a reference loop over it; a read is
+    // allowed. R25: two parts of one array overlap whatever their bounds, E0511.
     const program_case_t PROGRAMS[] = {
         _one("a read inside", "sum :: function(&values span[int]) int {\n    total := 0\n    for value in values {\n        total += value + values[0]\n    }\n    return total\n}\n\nmain :: function() int {\n    return sum([1, 2])\n}\n", ""),
         _one("an element assigned inside", "zero :: function(&mutable values span[int]) {\n    for value in values {\n        values[0] = value\n    }\n}\n\nmain :: function() int {\n    numbers := [1, 2]\n    zero(&mutable numbers)\n    return 0\n}\n",
              "E1101 main.pyco:3 `values[0]`\n  label main.pyco:2 `values` the loop over the span holds it here\n"),
         _one("passed `&mutable` inside", "touch :: function(&mutable values span[int]) {\n    values[0] = 1\n}\n\nzero :: function(&mutable values span[int]) {\n    for value in values {\n        touch(&mutable values)\n    }\n}\n\nmain :: function() int {\n    numbers := [1, 2]\n    zero(&mutable numbers)\n    return 0\n}\n",
              "E1101 main.pyco:7 `values`\n  label main.pyco:6 `values` the loop over the span holds it here\n"),
+        _one("a read method inside", "spot :: struct { x int = 1, l []int = [5], m [string: int] = [\"a\": 1] }\n\nspot.grow :: mutable function(more int) {\n    this.x += more\n}\n\nspot.size :: function() int {\n    return this.x\n}\n\nwalk :: function(&mutable at span[spot]) int {\n    r := 0\n    for one in at {\n        r += at[0].size()\n        r += one.x\n    }\n    return r\n}\n\nmain :: function() int {\n    spots := [spot{}]\n    spots[0].grow(spots[0].size())\n    return walk(&mutable spots)\n}\n",
+             ""),
+        _one("a mutable method of an element inside", "spot :: struct { x int = 1, l []int = [5], m [string: int] = [\"a\": 1] }\n\nspot.grow :: mutable function(more int) {\n    this.x += more\n}\n\nspot.size :: function() int {\n    return this.x\n}\n\nwalk :: function(&mutable at span[spot]) int {\n    r := 0\n    for one in at {\n        at[0].grow(1)\n        r += one.x\n    }\n    return r\n}\n\nmain :: function() int {\n    spots := [spot{}]\n    spots[0].grow(spots[0].size())\n    return walk(&mutable spots)\n}\n",
+             "E1101 main.pyco:14 `at[0]`\n  label main.pyco:13 `at` the loop over the span holds it here\n"),
+        _one("an element's array pushed to inside", "spot :: struct { x int = 1, l []int = [5], m [string: int] = [\"a\": 1] }\n\nspot.grow :: mutable function(more int) {\n    this.x += more\n}\n\nspot.size :: function() int {\n    return this.x\n}\n\nwalk :: function(&mutable at span[spot]) int {\n    r := 0\n    for one in at {\n        at[0].l.push(1)\n        r += one.x\n    }\n    return r\n}\n\nmain :: function() int {\n    spots := [spot{}]\n    spots[0].grow(spots[0].size())\n    return walk(&mutable spots)\n}\n",
+             "E1101 main.pyco:14 `at[0].l`\n  label main.pyco:13 `at` the loop over the span holds it here\n"),
+        _one("an element's map cleared inside", "spot :: struct { x int = 1, l []int = [5], m [string: int] = [\"a\": 1] }\n\nspot.grow :: mutable function(more int) {\n    this.x += more\n}\n\nspot.size :: function() int {\n    return this.x\n}\n\nwalk :: function(&mutable at span[spot]) int {\n    r := 0\n    for one in at {\n        at[0].m.clear()\n        r += one.x\n    }\n    return r\n}\n\nmain :: function() int {\n    spots := [spot{}]\n    spots[0].grow(spots[0].size())\n    return walk(&mutable spots)\n}\n",
+             "E1101 main.pyco:14 `at[0].m`\n  label main.pyco:13 `at` the loop over the span holds it here\n"),
+        _one("an element's map's entry assigned inside", "spot :: struct { x int = 1, l []int = [5], m [string: int] = [\"a\": 1] }\n\nspot.grow :: mutable function(more int) {\n    this.x += more\n}\n\nspot.size :: function() int {\n    return this.x\n}\n\nwalk :: function(&mutable at span[spot]) int {\n    r := 0\n    for one in at {\n        at[0].m[\"b\"] = 2\n        r += one.x\n    }\n    return r\n}\n\nmain :: function() int {\n    spots := [spot{}]\n    spots[0].grow(spots[0].size())\n    return walk(&mutable spots)\n}\n",
+             "E1101 main.pyco:14 `at[0].m[\"b\"]`\n  label main.pyco:13 `at` the loop over the span holds it here\n"),
+        _one("a map's value of an element bound `&mutable` inside", "spot :: struct { x int = 1, l []int = [5], m [string: int] = [\"a\": 1] }\n\nspot.grow :: mutable function(more int) {\n    this.x += more\n}\n\nspot.size :: function() int {\n    return this.x\n}\n\nwalk :: function(&mutable at span[spot]) int {\n    r := 0\n    for one in at {\n        if &mutable v := at[0].m[\"a\"] {\n            v += 1\n        }\n        r += one.x\n    }\n    return r\n}\n\nmain :: function() int {\n    spots := [spot{}]\n    spots[0].grow(spots[0].size())\n    return walk(&mutable spots)\n}\n",
+             "E1101 main.pyco:14 `at[0].m[\"a\"]`\n  label main.pyco:13 `at` the loop over the span holds it here\n"),
+        _one("a map's value of an element bound `&` inside", "spot :: struct { x int = 1, l []int = [5], m [string: int] = [\"a\": 1] }\n\nspot.grow :: mutable function(more int) {\n    this.x += more\n}\n\nspot.size :: function() int {\n    return this.x\n}\n\nwalk :: function(&mutable at span[spot]) int {\n    r := 0\n    for one in at {\n        if &v := at[0].m[\"a\"] {\n            r += v\n        }\n        r += one.x\n    }\n    return r\n}\n\nmain :: function() int {\n    spots := [spot{}]\n    spots[0].grow(spots[0].size())\n    return walk(&mutable spots)\n}\n",
+             ""),
+        _one("a `&mutable` loop over it inside", "spot :: struct { x int = 1, l []int = [5], m [string: int] = [\"a\": 1] }\n\nspot.grow :: mutable function(more int) {\n    this.x += more\n}\n\nspot.size :: function() int {\n    return this.x\n}\n\nwalk :: function(&mutable at span[spot]) int {\n    r := 0\n    for one in at {\n        for &mutable v in at {\n            v.x += 1\n        }\n        r += one.x\n    }\n    return r\n}\n\nmain :: function() int {\n    spots := [spot{}]\n    spots[0].grow(spots[0].size())\n    return walk(&mutable spots)\n}\n",
+             "E1101 main.pyco:14 `at`\n  label main.pyco:13 `at` the loop over the span holds it here\n"),
+        _one("a `&` loop over it inside", "spot :: struct { x int = 1, l []int = [5], m [string: int] = [\"a\": 1] }\n\nspot.grow :: mutable function(more int) {\n    this.x += more\n}\n\nspot.size :: function() int {\n    return this.x\n}\n\nwalk :: function(&mutable at span[spot]) int {\n    r := 0\n    for one in at {\n        for &v in at {\n            r += v.x\n        }\n        r += one.x\n    }\n    return r\n}\n\nmain :: function() int {\n    spots := [spot{}]\n    spots[0].grow(spots[0].size())\n    return walk(&mutable spots)\n}\n",
+             "E1101 main.pyco:14 `at`\n  label main.pyco:13 `at` the loop over the span holds it here\n"),
+        _one("a part of an element passed `&mutable` inside", "spot :: struct { x int = 1, l []int = [5], m [string: int] = [\"a\": 1] }\n\nspot.grow :: mutable function(more int) {\n    this.x += more\n}\n\nspot.size :: function() int {\n    return this.x\n}\n\nwritten :: function(&mutable l []int) {\n    l.push(1)\n}\n\nwalk :: function(&mutable at span[spot]) int {\n    r := 0\n    for one in at {\n        written(&mutable at[0].l)\n        r += one.x\n    }\n    return r\n}\n\nmain :: function() int {\n    spots := [spot{}]\n    spots[0].grow(spots[0].size())\n    return walk(&mutable spots)\n}\n",
+             "E1101 main.pyco:18 `at[0].l`\n  label main.pyco:17 `at` the loop over the span holds it here\n"),
         _one("two parts of one array", "mix :: function(&mutable left span[int], &right span[int]) {\n    left[0] = right[0]\n}\n\nmain :: function() int {\n    numbers := [1, 2, 3, 4]\n    mix(&mutable numbers[0 ..< 2], numbers[2 ..< 4])\n    return 0\n}\n",
              "E0511 main.pyco:7 `numbers[2 ..< 4]`\n  label main.pyco:7 `numbers[0 ..< 2]` passed here too\n"),
     };
@@ -99,6 +119,110 @@ void a_part_of_a_span_is_an_argument_alone(test::context_t *context)
         _one("a match subject", "tested :: function(&values span[int]) int {\n    return match values[0 ..< 1] {\n        _ => 1\n    }\n}\n\nmain :: function() int {\n    return tested([1, 2])\n}\n", "E1103 main.pyco:2 `values[0 ..< 1]`\n"),
         _one("a local", "kept :: function(&values span[int]) int {\n    part := values[0 ..< 1]\n    return 0\n}\n\nmain :: function() int {\n    return kept([1, 2])\n}\n", "E1103 main.pyco:2 `values[0 ..< 1]`\n"),
         _one("a slice of one passed on", "total :: function(&values span[int]) int {\n    return values.length()\n}\n\nnested :: function(&values span[int]) int {\n    return total(values[0 ..< 2][1 ..< 2])\n}\n\nmain :: function() int {\n    return nested([1, 2])\n}\n", "E1103 main.pyco:6 `values[0 ..< 2]`\n"),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void a_span_in_parentheses_escapes(test::context_t *context)
+{
+    // AQ632: what parentheses hold is a value, and a span is none outside a parameter, so a whole span in them is
+    // E1103, as a part of one is (11), with the fix that drops them; an element in them is a value like any.
+    const program_case_t PROGRAMS[] = {
+        _one("an argument",
+             "export total :: function(&values span[int]) int {\n    return values.length()\n}\n\ntaken :: function(&values span[int]) int {\n    return total((values))\n}\n\nmain :: function() int {\n    return taken([1, 2])\n}\n",
+             "E1103 main.pyco:6 `(values)`\n  label main.pyco:6 `(values)` in parentheses it would be a value\n"),
+        _one("a receiver",
+             "export total :: function(&values span[int]) int {\n    return values.length()\n}\n\ntaken :: function(&values span[int]) int {\n    return (values).length()\n}\n\nmain :: function() int {\n    return taken([1, 2])\n}\n",
+             "E1103 main.pyco:6 `(values)`\n  label main.pyco:6 `(values)` in parentheses it would be a value\n"),
+        _one("an index's base",
+             "export total :: function(&values span[int]) int {\n    return values.length()\n}\n\ntaken :: function(&values span[int]) int {\n    return (values)[0]\n}\n\nmain :: function() int {\n    return taken([1, 2])\n}\n",
+             "E1103 main.pyco:6 `(values)`\n  label main.pyco:6 `(values)` in parentheses it would be a value\n"),
+        _one("a slice's base",
+             "export total :: function(&values span[int]) int {\n    return values.length()\n}\n\ntaken :: function(&values span[int]) int {\n    return total((values)[0 ..< 1])\n}\n\nmain :: function() int {\n    return taken([1, 2])\n}\n",
+             "E1103 main.pyco:6 `(values)`\n  label main.pyco:6 `(values)` in parentheses it would be a value\n"),
+        _one("a loop's subject",
+             "export total :: function(&values span[int]) int {\n    return values.length()\n}\n\ntaken :: function(&values span[int]) int {\n    for value in (values) {\n        return value\n    }\n    return 0\n}\n\nmain :: function() int {\n    return taken([1, 2])\n}\n",
+             "E1103 main.pyco:6 `(values)`\n  label main.pyco:6 `(values)` in parentheses it would be a value\n"),
+        _one("an operand",
+             "export total :: function(&values span[int]) int {\n    return values.length()\n}\n\ntaken :: function(&values span[int]) int {\n    return if (values) == values then 1 else 0\n}\n\nmain :: function() int {\n    return taken([1, 2])\n}\n",
+             "E1103 main.pyco:6 `(values)`\n  label main.pyco:6 `(values)` in parentheses it would be a value\n"),
+        _one("twice",
+             "export total :: function(&values span[int]) int {\n    return values.length()\n}\n\ntaken :: function(&values span[int]) int {\n    return total(((values)))\n}\n\nmain :: function() int {\n    return taken([1, 2])\n}\n",
+             "E1103 main.pyco:6 `(values)`\n  label main.pyco:6 `(values)` in parentheses it would be a value\n"),
+        _one("an element in them",
+             "export total :: function(&values span[int]) int {\n    return values.length()\n}\n\ntaken :: function(&values span[int]) int {\n    return (values[0])\n}\n\nmain :: function() int {\n    return taken([1, 2])\n}\n",
+             ""),
+    };
+    run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void an_index_that_reads_a_span_writes_none_of_it(test::context_t *context)
+{
+    // AQ635: a span has no storage to keep an element as it was, so an index whose call writes the span is E0511 at the
+    // write where the element or a part of it is read. Not where its place is taken, which an array too finds after its
+    // index: a method's receiver, a reference argument, a target, a reference loop's subject; nor past the first index,
+    // in a part's bounds, or for a write of something else.
+    const program_case_t PROGRAMS[] = {
+        _one("the element",
+             "export cell :: struct { x int, l []int = [1], m ?[]int = [1], n string }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    return taken(s[zero(&mutable s)])\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
+             "E0511 main.pyco:21 `s`\n  label main.pyco:21 `s` the element read here is found once its index is evaluated\n"),
+        _one("a field",
+             "export cell :: struct { x int, l []int = [1], m ?[]int = [1], n string }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    return s[zero(&mutable s)].x\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
+             "E0511 main.pyco:21 `s`\n  label main.pyco:21 `s` the element read here is found once its index is evaluated\n"),
+        _one("an element of a field",
+             "export cell :: struct { x int, l []int = [1], m ?[]int = [1], n string }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    return s[zero(&mutable s)].l[0]\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
+             "E0511 main.pyco:21 `s`\n  label main.pyco:21 `s` the element read here is found once its index is evaluated\n"),
+        _one("a string's method",
+             "export cell :: struct { x int, l []int = [1], m ?[]int = [1], n string }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    return s[zero(&mutable s)].n.length()\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
+             "E0511 main.pyco:21 `s`\n  label main.pyco:21 `s` the element read here is found once its index is evaluated\n"),
+        _one("a step's value",
+             "export cell :: struct { x int, l []int = [1], m ?[]int = [1], n string }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    return s[zero(&mutable s)].m?.length() ?? 0\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
+             "E0511 main.pyco:21 `s`\n  label main.pyco:21 `s` the element read here is found once its index is evaluated\n"),
+        _one("a field's walk",
+             "export cell :: struct { x int, l []int = [1], m ?[]int = [1], n string }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    for value in s[zero(&mutable s)].l {\n        return value\n    }\n    return 0\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
+             "E0511 main.pyco:21 `s`\n  label main.pyco:21 `s` the element read here is found once its index is evaluated\n"),
+        _one("in parentheses",
+             "export cell :: struct { x int, l []int = [1], m ?[]int = [1], n string }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    return (s[zero(&mutable s)]).x\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
+             "E0511 main.pyco:21 `s`\n  label main.pyco:21 `s` the element read here is found once its index is evaluated\n"),
+        _one("an operand",
+             "export cell :: struct { x int, l []int = [1], m ?[]int = [1], n string }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    return 1 + s[zero(&mutable s)].x\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
+             "E0511 main.pyco:21 `s`\n  label main.pyco:21 `s` the element read here is found once its index is evaluated\n"),
+        _one("an index of an index",
+             "export cell :: struct { x int, l []int = [1], m ?[]int = [1], n string }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    return s[s[zero(&mutable s)].x].x\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
+             "E0511 main.pyco:21 `s`\n  label main.pyco:21 `s` the element read here is found once its index is evaluated\n"),
+        _one("a method's receiver",
+             "export cell :: struct { x int, l []int = [1], m ?[]int = [1], n string }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    return s[zero(&mutable s)].at(1)\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
+             ""),
+        _one("a list's method",
+             "export cell :: struct { x int, l []int = [1], m ?[]int = [1], n string }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    return s[zero(&mutable s)].l.length()\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
+             ""),
+        _one("a reference argument",
+             "export cell :: struct { x int, l []int = [1], m ?[]int = [1], n string }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    return read(s[zero(&mutable s)])\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
+             ""),
+        _one("a target",
+             "export cell :: struct { x int, l []int = [1], m ?[]int = [1], n string }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    s[zero(&mutable s)].x = 1\n    return 0\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
+             ""),
+        _one("a compound target",
+             "export cell :: struct { x int, l []int = [1], m ?[]int = [1], n string }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    s[zero(&mutable s)].x += 1\n    return 0\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
+             ""),
+        _one("a writing step",
+             "export cell :: struct { x int, l []int = [1], m ?[]int = [1], n string }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    s[zero(&mutable s)].m?.push(1)\n    return 0\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
+             ""),
+        _one("a reference loop",
+             "export cell :: struct { x int, l []int = [1], m ?[]int = [1], n string }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    for &value in s[zero(&mutable s)].l {\n        return value\n    }\n    return 0\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
+             ""),
+        _one("an index further in",
+             "export cell :: struct { x int, l []int = [1], m ?[]int = [1], n string }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    return s[0].l[zero(&mutable s)]\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
+             ""),
+        _one("a part's bounds",
+             "export cell :: struct { x int, l []int = [1], m ?[]int = [1], n string }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    return zero(&mutable s[zero(&mutable s) ..< 2])\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
+             ""),
+        _one("an index that reads it",
+             "export cell :: struct { x int, l []int = [1], m ?[]int = [1], n string }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    return s[s[0].x].x\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
+             ""),
+        _one("another's write",
+             "export cell :: struct { x int, l []int = [1], m ?[]int = [1], n string }\n\ncell.at :: function(i int) int {\n    return this.x + i\n}\n\nexport zero :: function(&mutable values span[cell]) int {\n    values[0].x = 0\n    return 0\n}\n\nexport taken :: function(value cell) int {\n    return value.x\n}\n\nexport read :: function(&value cell) int {\n    return value.at(0)\n}\n\nstep :: function(&mutable s span[cell]) int {\n    others := [cell{}]\n    return s[zero(&mutable others)].x\n}\n\nmain :: function() int {\n    cells := [cell{}, cell{}]\n    return step(&mutable cells)\n}\n",
+             ""),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }

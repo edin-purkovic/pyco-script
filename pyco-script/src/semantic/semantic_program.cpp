@@ -208,6 +208,26 @@ namespace pyco_script
             return core::at(&model->members, static_cast<uint32_t>(constant(model, value).bits) + index);
         }
 
+        uint32_t path_name(const syntax::tree_t *tree, uint32_t node, uint32_t end)
+        {
+            uint32_t name = node;
+            if (syntax::kind(core::at(&tree->nodes, node)) == syntax::node_kind_t::postfix)
+            {
+                for (uint32_t index = 1; index < end; index++)
+                {
+                    const syntax::node_t &suffix = core::at(&tree->nodes, syntax::child(tree, node, index));
+                    bool plain = syntax::kind(suffix) == syntax::node_kind_t::selector && syntax::kind(core::at(&tree->tokens.tokens, suffix.first_token)) == syntax::token_kind_t::dot;
+                    if (!plain && syntax::kind(suffix) != syntax::node_kind_t::bracket)
+                    {
+                        return 0;
+                    }
+                }
+                name = syntax::child(tree, node, 0);
+            }
+            syntax::node_kind_t kind = syntax::kind(core::at(&tree->nodes, name));
+            return kind == syntax::node_kind_t::name || kind == syntax::node_kind_t::receiver ? name : 0;
+        }
+
         uint32_t array_length(const model_t *model, value_t value)
         {
             return static_cast<uint32_t>(constant(model, value).bits >> 32);

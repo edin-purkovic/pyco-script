@@ -170,18 +170,26 @@ namespace pyco_script
             return capture;
         }
 
+        bool _outside_constant(const _checker_t *checker, symbol_t binding)
+        {
+            for (uint32_t index = checker->arms_from; index < checker->arms_own; index++)
+            {
+                if (checker->arm_bindings.data[index].symbol._value == binding._value)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         symbol_t _lookup(_checker_t *checker, const _context_t &context, core::name_t name)
         {
-            // An open arm's binding in this check's constant expression (R23), its innermost scope but for an inline
-            // function's own names inside the arm. One the run alone knows is captured there; one with a value is
-            // read as the constant it is.
-            for (uint32_t index = checker->arm_bindings.count; index > 0; index--)
+            // An open arm's binding this check sees (R23), its innermost scope but for an inline function's own names
+            // inside the arm. One the run alone knows is captured there; one with a value is read as the constant it
+            // is; and one of a constant around this one is itself, for its use to report (AQ602).
+            for (uint32_t index = checker->arm_bindings.count; index > checker->arms_from; index--)
             {
                 const _arm_binding_t &held = checker->arm_bindings.data[index - 1];
-                if (held.level != checker->checks_open)
-                {
-                    break; // an outer check's arms, entered before this one opened
-                }
                 if (_row(checker, held.symbol).name._value != name._value)
                 {
                     continue;
@@ -191,11 +199,12 @@ namespace pyco_script
                     return held.symbol;
                 }
                 symbol_t own = context.body != nullptr ? _body_lookup(checker, context.body, name) : symbol_t{0};
-                if (own._value != 0)
+                bool outside = index <= checker->arms_own;
+                if (own._value != 0 && !(outside && _row(checker, own).kind == symbol_kind_t::capture))
                 {
                     return own;
                 }
-                return _row(checker, held.symbol).value._value != 0 || context.body == nullptr ? held.symbol : _arm_capture(checker, context.body, held.body, held.symbol);
+                return outside || _row(checker, held.symbol).value._value != 0 || context.body == nullptr ? held.symbol : _arm_capture(checker, context.body, held.body, held.symbol);
             }
             symbol_t held = context.body ? _body_lookup(checker, context.body, name) : symbol_t{0};
             if (held._value != 0)
@@ -782,6 +791,19 @@ namespace pyco_script
         void _refused(_checker_t *checker)
         {
             checker->refused = true;
+            checker->ended = false;
+        }
+
+        bool _ended(_checker_t *checker)
+        {
+            // The user's own, whatever hidden list an instance's reports go to meanwhile (`_check_instance`).
+            const diagnostics::list_t *shown = checker->reported != nullptr ? checker->reported : checker->diagnostics;
+            if (!checker->refused && diagnostics::closed(shown))
+            {
+                checker->refused = true;
+                checker->ended = true;
+            }
+            return checker->ended;
         }
 
         core::string_builder_t *_scratch(_checker_t *checker)
@@ -5786,6 +5808,65 @@ namespace pyco_script
             }
         }
 
+        // Whether `name` is a component or a swizzle of a vector's or a `quat`'s `base`, or a column of a matrix (15).
+        static bool _names_components(const type_table_t *types, type_t base, core::string_view_t name)
+        {
+            uint32_t indices[4] = {};
+            if (is_matrix(types, base))
+            {
+                return name.length == 2 && name.data[0] == 'c' && component_index(name, &indices[0]) && indices[0] < matrix_count(types, base);
+            }
+            type_t component = TYPE_NONE;
+            bool mixed = false;
+            uint32_t count = math_components(types, base, &component);
+            uint32_t letters = vector_letters(name, indices, &mixed);
+            bool colored = is_quaternion(types, base) && letters != 0 && (name.data[0] == 'r' || name.data[0] == 'g' || name.data[0] == 'b' || name.data[0] == 'a');
+            bool named = letters != 0 && !mixed && !colored;
+            for (uint32_t at = 0; at < letters && at < 4; at++)
+            {
+                named = named && indices[at] < count;
+            }
+            return named;
+        }
+
+        // A distinct type's methods against what it keeps of its base (16), which is its member before any method is
+        // written (06 "One namespace for members", AQ639): a struct's fields, an enum's cases, a string's own methods,
+        // and a vector's, a `quat`'s and a matrix's components, columns and swizzles; E0610 at the method. It keeps no
+        // method a script gave its base, and nothing of an array, a fixed array, a map, an optional or an interface.
+        // Once every definition has its type, since a method may be collected before its type's base is known.
+        static void _check_kept_members(_checker_t *checker, uint32_t collected)
+        {
+            const type_table_t *types = &checker->model->types;
+            for (uint32_t index = checker->model->first_declared; index < collected && !checker->refused; index++)
+            {
+                const symbol_row_t method = _row(checker, {index});
+                if (method.kind != symbol_kind_t::method || (method.flags & SYMBOL_ERRONEOUS) || _row(checker, method.target).kind != symbol_kind_t::distinct_type || !is_distinct(types, _row(checker, method.target).type))
+                {
+                    continue;
+                }
+                type_t base = representation(types, _row(checker, method.target).type);
+                symbol_t kept = is_structure(types, base) ? _type_member(checker, base, method.name) : is_enumeration(types, base) ? _member(checker, {enumeration_symbol(types, base)}, method.name) : symbol_t{0};
+                symbol_kind_t kind = kept._value != 0 ? _row(checker, kept).kind : symbol_kind_t::none;
+                bool word = is_string(types, base) && _built_in_method_of(checker, base, method.name) != resolution_t::none;
+                bool part = is_math_type(types, base) && _names_components(types, base, core::text_of(checker->interner, method.name));
+                if (kind != symbol_kind_t::field && kind != symbol_kind_t::enum_case && !word && !part)
+                {
+                    continue;
+                }
+                source::range_t range = _range(_context(checker, method.file), method.name_node);
+                diagnostics::report(checker->diagnostics, code_t::e0610, range, _text(checker, range));
+                if (word || part)
+                {
+                    diagnostics::note(checker->diagnostics, word ? core::text("a distinct string keeps a string's own methods") : core::text("a distinct type over a vector, a `quat` or a matrix keeps its components, columns and swizzles"));
+                }
+                else
+                {
+                    diagnostics::label(checker->diagnostics, _range(_context(checker, _row(checker, kept).file), _row(checker, kept).name_node), kind == symbol_kind_t::field ? core::text("the field its base has") : core::text("the case its base has"));
+                }
+                _row(checker, {index}).flags |= SYMBOL_ERRONEOUS;
+            }
+        }
+
         void _methods_needed(_checker_t *checker)
         {
             if (!checker->methods_collected)
@@ -5869,6 +5950,7 @@ namespace pyco_script
             // The structs' fields' types, then containment by value and sizes (06), which signatures and constants use.
             _field_types(checker, collected);
             _instances_typed(checker);
+            _check_kept_members(checker, collected);
             if (!checker->refused)
             {
                 _check_containment(checker, collected);
@@ -6180,6 +6262,8 @@ namespace pyco_script
                 .model = model,
                 .options = &options,
                 .allocator = allocator,
+                .refused = false,
+                .ended = false,
                 .universe = {.allocator = allocator, .seed = options.map_seed},
                 .scopes = {.allocator = allocator},
                 .file_scopes = {.allocator = allocator},
@@ -6245,6 +6329,8 @@ namespace pyco_script
                 .conversions = {.allocator = allocator, .seed = options.map_seed},
                 .misplaced = {.allocator = allocator},
                 .arm_bindings = {.allocator = allocator},
+                .arms_from = 0,
+                .arms_own = 0,
                 .binding = {0},
                 .bound = {.allocator = allocator},
                 .held_needs = 0,
@@ -6340,8 +6426,14 @@ namespace pyco_script
                 model->feature_file = checker.unbuilt_file;
                 model->feature_range = checker.unbuilt_range;
             }
+            // A run's fault is ours, whatever else the program is, an error or a construct beyond the subset beside it
+            // (AQ577, AQ648).
             model->run_faulted = checker.run_faulted;
-            if (model->feature != feature_t::none)
+            if (checker.run_faulted)
+            {
+                model->status = status_t::faulted;
+            }
+            else if (model->feature != feature_t::none)
             {
                 model->status = status_t::unsupported;
             }
@@ -6352,9 +6444,9 @@ namespace pyco_script
             else
             {
                 // An instance's report, never shown, is a fault as a held error type is (plans/006-abstraction 03 R3).
-                model->status = _error_held(model) || checker.instance_failed || checker.run_faulted ? status_t::faulted : status_t::compiled;
+                model->status = _error_held(model) || checker.instance_failed ? status_t::faulted : status_t::compiled;
             }
-            bool complete = !checker.refused;
+            bool complete = !checker.refused || checker.ended;
             _finish(&checker);
             return complete;
         }

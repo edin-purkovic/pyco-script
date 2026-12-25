@@ -345,6 +345,18 @@ namespace
     const instruction_t WITHIN_READ_ELEMENT[] = WITHIN_ELEMENT(opcode_t::array_element);
     const instruction_t WITHIN_WRITTEN_ELEMENT[] = WITHIN_ELEMENT(opcode_t::array_element_mutable);
 #undef WITHIN_ELEMENT
+    // AQ629: the interface slot within element 0's optional, r4, reached by a writable row and grown at the end, with
+    // one row between: `ys`, at 16, made a copy of the array at 8, or the array zeroed, both refused `element_pinned`
+    // at row 6, since the element is the array's own storage and is written there; or the other array zeroed, accepted,
+    // and the empty array's bounds trap.
+#define BETWEEN(row) \
+    {_row(opcode_t::address_of, 2, 0, 0, 0, 8), _row(opcode_t::load_immediate, 3, INT32, 0, 0, 0), _row(opcode_t::array_element_mutable, 4, 2, 3, 0, 7 << 8), \
+     _row(opcode_t::address_field, 4, 4, 0, 0, 0), _row(opcode_t::address_field, 4, 4, 0, 0, 0), _row(opcode_t::address_of, 6, 0, 0, 0, 16), row, GROWN_FROM(4)}
+    const instruction_t WITHIN_COPIED[] = BETWEEN(_row(opcode_t::copy, 6, 2, 0, 0, 9 << 8));
+    const instruction_t WITHIN_ZEROED[] = BETWEEN(_row(opcode_t::zero, 2, 0, 0, 0, 9 << 8));
+    const instruction_t WITHIN_OTHER[] = BETWEEN(_row(opcode_t::zero, 6, 0, 0, 0, 9 << 8));
+#undef BETWEEN
+    const bytecode::slot_t TWO_OPTIONALS_SLOTS[] = {{slot_kind_t::memory, 0, 0}, {slot_kind_t::memory, 9, 8}, {slot_kind_t::memory, 9, 16}};
 #undef GROWN_FROM
     const bytecode::slot_t READ_OPTIONAL[] = {{slot_kind_t::parameter, 7, 0}};
     const instruction_t GROW_WITHIN[] = {_row(opcode_t::address_field, 1, 0, 0, 0, 0), _row(opcode_t::address_field, 2, 1, 0, 0, 0), _row(opcode_t::load_immediate, 4, INT32, 0, 0, 10),
@@ -447,6 +459,9 @@ void interface_slots_are_no_scalars_and_no_equalities(test::context_t *context)
         {"a `mutable` member within an optional", WITHIN_SLOT, PYCO_SCRIPT_COUNT_OF(WITHIN_SLOT), 8, &WITHIN, true, bytecode::rule_t::block_size, 0, 0, bytecode::trap_t::empty_interface, 0, nullptr, {OPTIONAL_SLOTS, 2}, 32, 1, 1},
         {"a `mutable` member within an optional field (AQ619)", WITHIN_FIELD, PYCO_SCRIPT_COUNT_OF(WITHIN_FIELD), 8, &WITHIN, true, bytecode::rule_t::block_size, 0, 0, bytecode::trap_t::empty_interface, 0, nullptr, {BESIDE_SLOTS, 2}, 40, 1, 1},
         {"a `mutable` member within a writable element (AQ619)", WITHIN_WRITTEN_ELEMENT, PYCO_SCRIPT_COUNT_OF(WITHIN_WRITTEN_ELEMENT), 8, &WITHIN, true, bytecode::rule_t::block_size, 0, 0, bytecode::trap_t::index_out_of_bounds, 0, nullptr, {OPTIONALS_SLOTS, 2}, 16, 1, 1},
+        {"the array copied under a reference within its element's optional", WITHIN_COPIED, PYCO_SCRIPT_COUNT_OF(WITHIN_COPIED), 8, &WITHIN, false, bytecode::rule_t::element_pinned, 6, 0, bytecode::trap_t::none, 0, nullptr, {TWO_OPTIONALS_SLOTS, 3}, 24, 1, 2},
+        {"the array zeroed under it", WITHIN_ZEROED, PYCO_SCRIPT_COUNT_OF(WITHIN_ZEROED), 8, &WITHIN, false, bytecode::rule_t::element_pinned, 6, 0, bytecode::trap_t::none, 0, nullptr, {TWO_OPTIONALS_SLOTS, 3}, 24, 1, 2},
+        {"another array zeroed under it", WITHIN_OTHER, PYCO_SCRIPT_COUNT_OF(WITHIN_OTHER), 8, &WITHIN, true, bytecode::rule_t::block_size, 0, 0, bytecode::trap_t::index_out_of_bounds, 0, nullptr, {TWO_OPTIONALS_SLOTS, 3}, 24, 1, 2},
         {"a `mutable` member within a read-only element", WITHIN_READ_ELEMENT, PYCO_SCRIPT_COUNT_OF(WITHIN_READ_ELEMENT), 8, &WITHIN, false, bytecode::rule_t::call_member, 6, 0, bytecode::trap_t::none, 0, nullptr, {OPTIONALS_SLOTS, 2}, 16, 1, 1},
         {"a `mutable` member within a `&` parameter's optional", GROWN_WITHIN_READ, PYCO_SCRIPT_COUNT_OF(GROWN_WITHIN_READ), 4, &WITHIN, false, bytecode::rule_t::call_member, 3, 0, bytecode::trap_t::none, 6, GROW_WITHIN, {OPTIONAL_SLOTS, 2}, 32, 1, 1},
     };

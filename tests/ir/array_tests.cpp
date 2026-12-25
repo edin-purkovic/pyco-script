@@ -257,6 +257,38 @@ void a_listed_fixed_constant_of_one_scalar_is_filled(test::context_t *context)
     }
 }
 
+void a_listed_arrays_filled_elements_are_filled(test::context_t *context)
+{
+    // A repeated fixed array past the inline bytes under a listed one, each element a struct that holds it (AQ597): no
+    // constant lists its cells, so the program's leaves are the source's, whatever the cells' count, and it runs to
+    // its values.
+    const uint32_t CELLS[] = {300, 3000000};
+    for (uint32_t cells : CELLS)
+    {
+        core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+        PYCO_SCRIPT_REQUIRE(context, core::append(&text, core::text("cell :: struct { kind int = 3 }\ngrid :: struct { cells [")) && core::append_unsigned(&text, cells) &&
+                                         core::append(&text, core::text("]cell, n int }\nworld :: struct { grids [2]grid = [grid{ .n = 1 }, grid{ .n = 2 }] }\n\n"
+                                                                        "main :: function() int {\n    w := world{}\n    return w.grids[1].cells[299].kind * 100 + w.grids[0].n * 10 + w.grids[1].n\n}\n")) &&
+                                         core::push(&text.bytes, '\0'));
+        built_program_t built = {};
+        build_text(context->allocator, text.bytes.data, &built);
+        core::string_builder_t dumped = {.bytes = {.allocator = context->allocator}};
+        bool built_well = ir_dump(&built, &dumped);
+        core::string_builder_t out = {.bytes = {.allocator = context->allocator}};
+        bool ran = built_well && (cells > 300 || run_text(context, &built, {.recursion_limit = 64, .step_budget = 1000000}, &out));
+        bool same = ran && built.ir.leaves.count < 16 && (cells > 300 || core::equal(core::view(&out), core::text("returned 312")));
+        if (!same)
+        {
+            printf("%u cells: built %d, %u leaves, %.*s\n", cells, built_well ? 1 : 0, built.ir.leaves.count, static_cast<int>(out.bytes.count), out.bytes.data);
+        }
+        PYCO_SCRIPT_CHECK(context, same);
+        core::destroy(&out.bytes);
+        core::destroy(&dumped.bytes);
+        destroy(&built);
+        core::destroy(&text.bytes);
+    }
+}
+
 void fixed_arrays_run_to_their_values(test::context_t *context)
 {
     // 09's forms over a fixed array (005/06-2b-b, the matrix of fixed_matrix.h): each by its element's kind and by how
@@ -415,6 +447,142 @@ void fixed_walks_copy_only_when_written(test::context_t *context)
             printf("%s: %u copies\n", walk.name, copies);
         }
         PYCO_SCRIPT_CHECK(context, held);
+        destroy(&built);
+    }
+}
+
+void a_hold_binds_for_writing_what_its_block_writes_beside_it(test::context_t *context)
+{
+    // 11's reference loops and 09's reference bindings with R43 (AQ630): each array a held path goes through is bound
+    // for writing when the block writes another part of the same array's element, so what is held is in the array's own
+    // storage before the write; and for reading when it doesn't, so a loop that writes nothing there makes no shared
+    // array its own. `$` is the statement in the block, `bound` the `element_reference` rows of the held path,
+    // outermost first and the element held last: 1 for writing, 0 for reading.
+    struct hold_t
+    {
+        const char *name;
+        const char *head;
+        const char *statement;
+        const char *bound;
+        const char *expected; // r, then xs[0].n, os[0].n
+    };
+    static const char LOOP[] = "for &h in xs[0].ys {";
+    static const char DEEP[] = "for &h in vs[0].us[0].ys {";
+    static const char BOUND[] = "if &h := xs[0].m[\"a\"] {";
+    static const hold_t HOLDS[] = {
+        {"nothing written", LOOP, "r += h.x", "00", "returned 4, 2, 2"},
+        {"a part read", LOOP, "r += h.x + xs[0].n + xs[0].b.x", "00", "returned 10, 2, 2"},
+        {"a local written", LOOP, "r += h.x\n        n += 1", "00", "returned 4, 2, 2"},
+        {"another array's element written", LOOP, "ws[0].n += h.x", "00", "returned 0, 2, 2"},
+        {"a part walked by a `&` loop", LOOP, "for &g in xs[0].f {\n            r += g.x\n        }", "00", "returned 4, 2, 2"},
+        {"written after the loop", LOOP, "r += h.x\n    }\n    if n == 0 {\n        xs[0].n += 1", "00", "returned 4, 3, 2"},
+        {"a field assigned", LOOP, "xs[0].n = h.x", "10", "returned 0, 3, 2"},
+        {"another element's field assigned", LOOP, "xs[1].n = h.x", "10", "returned 0, 2, 2"},
+        {"a compound assignment", LOOP, "xs[0].n += h.x", "10", "returned 0, 6, 2"},
+        {"an increment", LOOP, "xs[0].n++", "10", "returned 0, 4, 2"},
+        {"a vector's lanes assigned", LOOP, "xs[0].v.yx = xs[0].v.xy", "10", "returned 0, 2, 2"},
+        {"a struct assigned", LOOP, "xs[0].b = h", "10", "returned 0, 2, 2"},
+        {"a `&mutable` argument", LOOP, "r += grown(&mutable xs[0].b, h)", "10", "returned 7, 2, 2"},
+        {"a mutable method", LOOP, "xs[0].b.grow(h.x)", "10", "returned 0, 2, 2"},
+        {"an array's writing method", LOOP, "xs[0].z.push(h.x)", "10", "returned 0, 2, 2"},
+        {"a map's entry assigned", LOOP, "xs[0].m[\"b\"] = h", "10", "returned 0, 2, 2"},
+        {"a part walked by a `&mutable` loop", LOOP, "for &mutable g in xs[0].f {\n            g.x += h.x\n        }", "10", "returned 0, 2, 2"},
+        {"a map's value bound `&mutable`", LOOP, "if &mutable g := xs[0].m[\"a\"] {\n            g.x += h.x\n        }", "10", "returned 0, 2, 2"},
+        {"a write in a branch of an inner loop", LOOP, "while n < 2 {\n            n += 1\n            if n == 2 {\n                xs[0].n = n + h.x\n            }\n        }", "10", "returned 0, 3, 2"},
+        {"the outer array's part written, two deep", DEEP, "vs[0].n = h.x", "100", "returned 0, 2, 2"},
+        {"both arrays' parts written, two deep", DEEP, "vs[0].us[0].n = h.x", "110", "returned 0, 2, 2"},
+        {"nothing written, two deep", DEEP, "r += h.x", "000", "returned 4, 2, 2"},
+        {"a loop by position", "for i, &h in xs[0].ys {", "xs[0].n = i", "10", "returned 0, 1, 2"},
+        {"a fixed array's loop", "for &h in xs[0].f {", "xs[0].n += h.x", "10", "returned 0, 4, 2"},
+        {"a fixed array's loop that writes nothing", "for &h in xs[0].f {", "r += h.x", "00", "returned 2, 2, 2"},
+        {"a loop over scalars", "for &h in xs[0].z {", "xs[0].n += h", "1", "returned 0, 9, 2"},
+        {"a loop over scalars that writes nothing", "for &h in xs[0].z {", "r += h", "0", "returned 7, 2, 2"},
+        {"a map's loop", "for _, &h in xs[0].m {", "xs[0].n += h.x", "10", "returned 0, 6, 2"},
+        {"a map's loop that writes nothing", "for _, &h in xs[0].m {", "r += h.x", "00", "returned 4, 2, 2"},
+        {"a map's value bound", BOUND, "xs[0].n += h.x", "10", "returned 0, 6, 2"},
+        {"a map's value bound, nothing written", BOUND, "r += h.x", "00", "returned 4, 2, 2"},
+        {"a write in the `else`, which holds nothing", BOUND, "r += h.x\n    } else {\n        xs[0].n = 1", "00", "returned 4, 2, 2"},
+        {"a `&mutable` loop", "for &mutable h in xs[0].ys {", "h.x += xs[0].n", "11", "returned 0, 2, 2"},
+    };
+    static const char HEAD[] = "spot :: struct { x int = 1, l []int = [5] }\n\nspot.grow :: mutable function(more int) {\n    this.x += more\n}\n\n"
+                               "unit :: struct { n int = 2, b spot = spot{}, ys []spot = [spot{}, spot{ .x = 3 }], m [string: spot] = [\"a\": spot{ .x = 4 }], f [2]spot, z []int = [7], v vec2 }\n\n"
+                               "room :: struct { n int = 2, us []unit = [unit{}] }\n\ngrown :: function(&mutable s spot, &more spot) int {\n    s.x += more.x\n    return s.x\n}\n\n";
+    for (const hold_t &hold : HOLDS)
+    {
+        char text[2048];
+        int length = snprintf(text, sizeof text,
+                              "%smain :: function() (int, int, int) {\n    r := 0\n    n := 0\n    xs := [unit{}, unit{}]\n    ws := [unit{}]\n    vs := [room{}]\n    os := xs\n    %s\n        %s\n    }\n"
+                              "    if n == 9 {\n        ws[0].n = vs[0].n\n    }\n    return r, xs[0].n, os[0].n\n}\n",
+                              HEAD, hold.head, hold.statement);
+        PYCO_SCRIPT_REQUIRE(context, length > 0 && static_cast<size_t>(length) < sizeof text);
+        PYCO_SCRIPT_CHECK(context, runs_as(context, text, hold.expected, hold.name));
+        built_program_t built = {};
+        build_text(context->allocator, text, &built);
+        PYCO_SCRIPT_REQUIRE(context, built.built && built.ir.entry >= 0);
+        // The held path's bindings are the first of `main`, and nothing before the hold binds one.
+        const ir::function_t &held = built.ir.functions.data[built.ir.entry];
+        char bound[8] = {};
+        size_t rows = 0;
+        for (uint32_t index = 0; index < held.instructions.count && rows < strlen(hold.bound); index++)
+        {
+            const ir::instruction_t &row = held.instructions.data[index];
+            if (row.opcode == ir::opcode_t::element_reference)
+            {
+                bound[rows++] = row.immediate != 0 ? '1' : '0';
+            }
+        }
+        if (strcmp(bound, hold.bound) != 0)
+        {
+            printf("%s: bound %s, wants %s\n", hold.name, bound, hold.bound);
+        }
+        PYCO_SCRIPT_CHECK(context, strcmp(bound, hold.bound) == 0);
+        destroy(&built);
+    }
+    // A generic's body is checked again for each instance, and its marks are the instance's own: each of a body that
+    // writes beside its hold has them, whichever is made first, and none of one that doesn't, though the two bodies'
+    // instances are made in turn. A constraint's `mutable` member is met by a `mutable` method alone, so no body writes
+    // in one instance and not in another.
+    static const char GENERIC[] = "stepping :: interface { step :: mutable function(n int), count :: function() int }\n\nbusy :: struct { n int }\n\nbusy.step :: mutable function(n int) {\n    this.n += n\n}\n\n"
+                                  "busy.count :: function() int {\n    return this.n\n}\n\nidle :: struct { n int = 5 }\n\nidle.step :: mutable function(n int) {\n}\n\nidle.count :: function() int {\n    return this.n\n}\n\n"
+                                  "room[T] :: struct { held T, ys [][]int = [[1], [2]] }\n\nwalk :: function[T: stepping](&mutable rooms []room[T]) int {\n    r := 0\n    for &y in rooms[0].ys {\n        rooms[0].held.step(y[0])\n        r += rooms[0].held.count()\n    }\n    return r\n}\n\n"
+                                  "look :: function[T: stepping](&mutable rooms []room[T]) int {\n    r := 0\n    for &y in rooms[0].ys {\n        r += rooms[0].held.count() + y[0]\n    }\n    return r\n}\n\n"
+                                  "main :: function() int {\n    a := [room[busy]{}]\n    b := [room[idle]{}]\n    return %s\n}\n";
+    static const char *const ORDERS[][2] = {
+        {"walk(&mutable a) * 10000 + look(&mutable b) * 100 + walk(&mutable b) + look(&mutable a)", "returned 41319"},
+        {"look(&mutable a) + walk(&mutable b) + look(&mutable b) * 100 + walk(&mutable a) * 10000", "returned 41313"},
+        {"walk(&mutable b) + walk(&mutable a) * 10000 + look(&mutable a) + look(&mutable b) * 100", "returned 41319"},
+    };
+    for (const char *const(&order)[2] : ORDERS)
+    {
+        char text[2048];
+        int length = snprintf(text, sizeof text, GENERIC, order[0]);
+        PYCO_SCRIPT_REQUIRE(context, length > 0 && static_cast<size_t>(length) < sizeof text);
+        PYCO_SCRIPT_CHECK(context, runs_as(context, text, order[1], order[0]));
+        built_program_t built = {};
+        build_text(context->allocator, text, &built);
+        PYCO_SCRIPT_REQUIRE(context, built.built);
+        uint32_t written = 0;
+        uint32_t read = 0;
+        for (uint32_t function = 0; function < built.ir.functions.count; function++)
+        {
+            const ir::function_t &held = built.ir.functions.data[function];
+            bool steps = false; // a call of `step`, of three arguments' worth: `walk`'s instances alone write
+            uint32_t first = UINT32_MAX;
+            for (uint32_t index = 0; index < held.instructions.count; index++)
+            {
+                const ir::instruction_t &row = held.instructions.data[index];
+                first = row.opcode == ir::opcode_t::element_reference && first == UINT32_MAX ? static_cast<uint32_t>(row.immediate) : first;
+                steps = steps || (row.opcode == ir::opcode_t::call && row.result_count == 0);
+            }
+            if (first == UINT32_MAX)
+            {
+                continue;
+            }
+            PYCO_SCRIPT_CHECK_EQUAL(context, first, steps ? 1u : 0u);
+            written += steps ? 1 : 0;
+            read += steps ? 0 : 1;
+        }
+        PYCO_SCRIPT_CHECK(context, written == 2 && read == 2);
         destroy(&built);
     }
 }

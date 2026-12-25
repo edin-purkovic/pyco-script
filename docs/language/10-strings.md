@@ -36,7 +36,8 @@ expectations use.
   ([13](13-interfaces.md#satisfying-an-interface)) is met by when its signature is the member's: `length`
   `function() int`, `byte` `function(index int) uint8`, `find` `function(text string) ?int`, `contains`,
   `starts_with` and `ends_with` `function(text string) bool`, `trim` `function() string`, `split`
-  `function(separator string) []string`. A distinct string keeps them, beside its own.
+  `function(separator string) []string`. A distinct string keeps them, beside its own,
+  none of which may take one of their names (E0610, [06](06-structs-and-methods.md#methods)).
 - **At the edges.** The empty string occurs in every string: `find("")` is `0`, and `contains("")`,
   `starts_with("")` and `ends_with("")` are `true`. `split` cuts at every separator, so consecutive separators give
   empty pieces and a separator at either end an empty first or last piece, and `"".split(",")` is `[""]`.
@@ -50,6 +51,22 @@ main :: function() (int, uint8, string, bool, ?int, []string) {
     return word.length(), word.byte(0), word[0 ..< 1], word.starts_with("h"), word.find("llo"), "a,b,c".split(",")
 }
 # expect: 6, 104, "h", true, 3, ["a", "b", "c"]
+```
+
+```pyco
+name :: distinct string
+
+name.initial :: function() string {
+    return this.trim()[0 ..< 1]
+}
+
+main :: function() (string, int, ?string) {
+    who := name(" ana")
+    maybe := ?name{}
+    maybe = name("bo")
+    return who.initial(), who.length(), maybe?.initial()
+}
+# expect: "a", 4, "b"
 ```
 
 ```pyco
@@ -257,8 +274,9 @@ main :: function() string {
 # expect: "point { .x = 1, .y = 2 } [\"ana\", \"bo\"] vec2(0.5, 1.0) none ana"
 ```
 
-*Pending user review (AQ536):* an empty array or map is written with its type, a result in parentheses where it is an
-element of an array, an optional's value or a part of another result:
+*Pending user review (AQ536, AQ562):* an empty array or map is written with its type, a result in parentheses where it
+is an element of an array, an optional's value or a part of another result, and a type longer than 1,024 bytes cut as a
+diagnostic cuts it ([16](16-type-definitions.md#aliases)):
 
 ```pyco
 fault :: enum { gone, bad(code int) }

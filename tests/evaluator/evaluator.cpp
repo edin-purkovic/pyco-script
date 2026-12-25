@@ -186,6 +186,14 @@ namespace pyco_script
             bool writable;
         };
 
+        // The bytes a call's argument names (06 R43.3), and whether the call writes through it.
+        struct _taken_t
+        {
+            const uint8_t *bytes;
+            uint64_t size;
+            bool writes;
+        };
+
         static bool _live_at(const _map_t *map, uint64_t position);
 
         struct _machine_t
@@ -216,6 +224,7 @@ namespace pyco_script
             core::array_t<_span_t> spans;                   // each span a make or a slice made (005/07 R23)
             core::hash_map_t<uint64_t, uint32_t> span_index; // a span's fields' hash's latest entry, reused when alike
             core::array_t<uint64_t> span_consumed;          // the span slots the running calls consumed (R27)
+            core::array_t<_taken_t> taken;                  // the call at hand's arguments' bytes (06 R43.3)
             uint8_t cell_written;            // 1: a cell is the program's, written from the start
             core::array_t<uint8_t> areas;
             core::array_t<_area_t> area_list;
@@ -3011,6 +3020,26 @@ namespace pyco_script
                 return false;
             }
             *bytes = _elements_of(machine, array) + span.first * stride;
+            return true;
+        }
+
+        // Whether a call's arguments are apart as it runs (06 R43.3, 11's E0511): none it writes through shares a byte
+        // with another. The verifier's rule is by places, two elements of one array one place, so it refuses all that
+        // this does; what it takes and this doesn't is its gap (AQ623).
+        static bool _are_apart(const _machine_t *machine)
+        {
+            for (uint32_t one = 0; one < machine->taken.count; one++)
+            {
+                const _taken_t &written = machine->taken.data[one];
+                for (uint32_t two = 0; written.writes && two < machine->taken.count; two++)
+                {
+                    const _taken_t &other = machine->taken.data[two];
+                    if (one != two && written.bytes < other.bytes + other.size && other.bytes < written.bytes + written.size)
+                    {
+                        return false;
+                    }
+                }
+            }
             return true;
         }
 
@@ -7017,6 +7046,7 @@ namespace pyco_script
                                   .spans = {.allocator = allocator},
                                   .span_index = {.allocator = allocator, .seed = 0},
                                   .span_consumed = {.allocator = allocator},
+                                  .taken = {.allocator = allocator},
                                   .cell_written = 1,
                                   .areas = {.allocator = allocator},
                                   .area_list = {.allocator = allocator},
@@ -7431,6 +7461,15 @@ namespace pyco_script
                     }
                     uint32_t callee_addresses = 0;
                     bool held = true;
+                    // The arguments' bytes as they are taken, a span's view's beside its slot's, and a member call's
+                    // interface slot, which a `mutable` one's row writes.
+                    core::clear(&machine.taken);
+                    if (info.format == format_t::member_call &&
+                        !core::push(&machine.taken, _taken_t{.bytes = interface_slot.bytes, .size = _stride_of(&machine, bytecode::RECORD_BASE + interface_slot.record), .writes = instruction.opcode == opcode_t::member_call_mutable}))
+                    {
+                        ran = ran_t::refused;
+                        break;
+                    }
                     for (uint32_t slot = 0; slot < instruction.b && held; slot++)
                     {
                         if (callee.parameters.data[slot] != bytecode::type_t::address)
@@ -7467,6 +7506,13 @@ namespace pyco_script
                         {
                             uint32_t made = 0;
                             held = _assumed(&machine, assumption_t::memory, !referred.scalar_element && _span_entry(&machine, referred, &made) && (!writes || machine.spans.data[made].writable));
+                            const uint8_t *viewed = nullptr;
+                            held = held && _assumed(&machine, assumption_t::memory, _span_bytes(&machine, machine.spans.data[made], &viewed));
+                            if (held && machine.spans.data[made].length > 0 && !core::push(&machine.taken, _taken_t{.bytes = viewed, .size = machine.spans.data[made].length * _stride_of(&machine, machine.spans.data[made].element), .writes = writes}))
+                            {
+                                ran = ran_t::refused;
+                                held = false;
+                            }
                             if (held && _frame_span_slot(&machine, *frame, registers[instruction.a + slot]) && !core::push(&machine.span_consumed, registers[instruction.a + slot]))
                             {
                                 ran = ran_t::refused;
@@ -7476,14 +7522,15 @@ namespace pyco_script
                         if (held)
                         {
                             shadows[instruction.a + slot] = writes ? _MUTABLE : _READ_ONLY;
-                            if (result && !core::push(&machine.result_references, registers[instruction.a + slot]))
+                            if (!core::push(&machine.taken, _taken_t{.bytes = referred.bytes, .size = _stride_of(&machine, bytecode::RECORD_BASE + referred.record), .writes = writes}) ||
+                                (result && !core::push(&machine.result_references, registers[instruction.a + slot])))
                             {
                                 ran = ran_t::refused;
                                 held = false;
                             }
                         }
                     }
-                    if (!held)
+                    if (!held || !_assumed(&machine, assumption_t::memory, _are_apart(&machine)))
                     {
                         break;
                     }
@@ -8442,6 +8489,7 @@ namespace pyco_script
             core::destroy(&machine.spans);
             core::destroy(&machine.span_index);
             core::destroy(&machine.span_consumed);
+            core::destroy(&machine.taken);
             core::destroy(&machine.areas);
             core::destroy(&machine.area_list);
             core::destroy(&machine.fields);

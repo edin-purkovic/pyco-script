@@ -40,10 +40,14 @@ namespace pyco_script
 
         // ---- the model ----------------------------------------------------------------------------------------------
 
-        // More diagnostics than this in one compilation, and the next error is E9905 and the rest are dropped, a
-        // warning past it with no report (plans/003 01 R2, 05 on 003-05-2's AL3), so hostile input can't make the list
-        // grow without end: it never holds more than this and one.
+        // More diagnostics than this in one compilation, or more bytes of their text, and the next error is E9905 and
+        // the rest are dropped, a warning past it with no report (plans/003 01 R2, 05 on 003-05-2's AL3), so hostile
+        // input can't make the list grow without end: it never holds more than this count and one, nor more text than
+        // this and one report's. The text is every message, label, note, fix and replacement (AQ595): a report holds a
+        // declared name or an enum's missing cases whole, as long as the source is, and a source has as many reports as
+        // it has lines, so their count alone bounds nothing.
         constexpr uint32_t DIAGNOSTIC_MAXIMUM_COUNT = 10000;
+        constexpr uint64_t DIAGNOSTIC_MAXIMUM_TEXT = uint64_t{4} << 20;
 
         enum class applicability_t : uint32_t
         {
@@ -102,14 +106,18 @@ namespace pyco_script
         {
             const allocator_t *allocator; // 0 = the heap
             uint64_t map_seed;            // the seed of each map `finish` makes (plan 003's V13, 10 R8)
+            uint32_t count_maximum;       // 0 = DIAGNOSTIC_MAXIMUM_COUNT, and a test's below it
+            uint64_t text_maximum;        // 0 = DIAGNOSTIC_MAXIMUM_TEXT, likewise
             core::arena_t _text;
             core::array_t<_entry_t> _entries;
             core::array_t<label_t> _labels;
             core::array_t<core::string_view_t> _notes;
             core::array_t<fix_t> _fixes;  // each fix's edits are pointed at by finish, once they stop moving
             core::array_t<edit_t> _edits; // fix by fix, in the order the fixes were made
-            uint32_t _reported;           // every report made, kept or dropped
-            uint32_t _errors;             // every error reported, kept or refused, counted before it allocates (AQ31)
+            uint32_t _reported;           // every report made until the list closed
+            uint64_t _text_length;        // the bytes of the text it holds
+            uint32_t _errors;             // every error reported, kept, refused or dropped, counted first (AQ31)
+            bool _closed;                 // E9905 was reported: every later report is dropped
             bool _open;                   // the last report was kept: label, note and fix add to it
             bool _fix_open;               // the last fix was kept: edit adds to it
             bool _out_of_memory;
@@ -120,8 +128,9 @@ namespace pyco_script
 
         // Starts a diagnostic: `code` at `range` with its pattern's placeholders replaced by `arguments`, as many as
         // the pattern has. False when the allocator refuses, with the list as it was; it then remembers that it is
-        // incomplete. Past DIAGNOSTIC_MAXIMUM_COUNT a warning is dropped, since a warning never stops a module
-        // compiling; the first error is E9905, at its range, with no additions, and every later report is dropped.
+        // incomplete. Past DIAGNOSTIC_MAXIMUM_COUNT or DIAGNOSTIC_MAXIMUM_TEXT a warning is dropped, since a warning
+        // never stops a module compiling; the first error is E9905, at its range, with no additions, and every later
+        // report is dropped.
         // Its result and its additions' may be dropped, unlike every other fallible call's ([[nodiscard]]): a refusal
         // is remembered by the list (`out_of_memory`), which the compile reads before it builds past the checker.
         bool report(list_t *list, code_t code, source::range_t range, core::view_t<const core::string_view_t> arguments);
@@ -155,9 +164,12 @@ namespace pyco_script
         diagnostic_t diagnostic(const list_t *list, uint32_t index); // after finish
         // Whether an error was reported, kept or refused (AQ31), or a warning `finish` made one is kept.
         bool has_errors(const list_t *list);
-        // Every error reported so far, kept or refused (AQ31), whatever `finish` makes of a warning: a count a reader
-        // compares before and after a part of the work, to know whether that part reported one.
+        // Every error reported so far, kept, refused (AQ31) or dropped, whatever `finish` makes of a warning: a count a
+        // reader compares before and after a part of the work, to know whether that part reported one.
         uint32_t errors_reported(const list_t *list);
+        // Whether E9905 was reported, so nothing reported from now on is seen: work whose reports alone would be read
+        // may end (AQ595).
+        bool closed(const list_t *list);
         bool out_of_memory(const list_t *list); // an allocation was refused, so diagnostics may be missing
         void destroy(list_t *list);
 

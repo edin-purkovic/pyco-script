@@ -29,6 +29,25 @@ void method_definitions_are_checked(test::context_t *context)
              "E0610 main.pyco:1 `x`\n  label main.pyco:5 `x` the field\n"),
         _one("two of one name", "point :: struct { x int }\n\npoint.get :: function() int {\n    return 1\n}\n\npoint.get :: function() int {\n    return 2\n}\n\nmain :: function() int {\n    return point{}.get()\n}\n",
              "E0610 main.pyco:7 `get`\n  label main.pyco:3 `get` the method defined first\n"),
+        // A distinct type's method against what the type keeps of its base (16, AQ639): each kind of it, a generic
+        // struct's instance and a distinct type over a distinct one among them; and names it keeps nothing by.
+        _one("a base's field", "point :: struct { x int }\n\npose :: distinct point\n\nfurther :: distinct pose\n\npose.x :: function() int {\n    return 1\n}\n\nfurther.x :: function() int {\n    return 1\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0610 main.pyco:7 `x`\n  label main.pyco:1 `x` the field its base has\nE0610 main.pyco:11 `x`\n  label main.pyco:1 `x` the field its base has\n"),
+        _one("a base instance's field", "pose.held :: function() int {\n    return 1\n}\n\npose :: distinct box[int]\n\nbox[T] :: struct { held T }\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0610 main.pyco:1 `held`\n  label main.pyco:7 `held` the field its base has\n"),
+        _one("a base's case", "color :: enum { red, green }\n\nhue :: distinct color\n\nhue.red :: function() int {\n    return 1\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0610 main.pyco:5 `red`\n  label main.pyco:1 `red` the case its base has\n"),
+        _one("a string's method", "name :: distinct string\n\nlabel :: distinct name\n\nname.trim :: function() int {\n    return 1\n}\n\nlabel.length :: function() int {\n    return 1\n}\n\nmain :: function() int {\n    return name(\"a\").trim()\n}\n",
+             "E0610 main.pyco:5 `trim`\n  note a distinct string keeps a string's own methods\nE0610 main.pyco:9 `length`\n  note a distinct string keeps a string's own methods\n"),
+        _one("a component, a swizzle and a column", "tint :: distinct vec4\n\nturn :: distinct quat\n\ngrid :: distinct mat3\n\ntint.bar :: function() int {\n    return 1\n}\n\nturn.w :: function() int {\n    return 1\n}\n\ngrid.c2 :: function() int {\n    return 1\n}\n\nmain :: function() int {\n    return 1\n}\n",
+             "E0610 main.pyco:7 `bar`\n  note a distinct type over a vector, a `quat` or a matrix keeps its components, columns and swizzles\n"
+             "E0610 main.pyco:11 `w`\n  note a distinct type over a vector, a `quat` or a matrix keeps its components, columns and swizzles\n"
+             "E0610 main.pyco:15 `c2`\n  note a distinct type over a vector, a `quat` or a matrix keeps its components, columns and swizzles\n"),
+        _one("names it keeps nothing by",
+             "point :: struct { x int }\n\npoint.get :: function() int {\n    return this.x\n}\n\npose :: distinct point\n\nspot :: distinct vec3\n\nturn :: distinct quat\n\ngrid :: distinct mat3\n\nids :: distinct []int\n\ntable :: distinct [string: int]\n\n"
+             "pose.get :: function() int {\n    return 1\n}\n\nspot.bar :: function() int {\n    return 1\n}\n\nspot.xr :: function() int {\n    return 1\n}\n\nturn.r :: function() int {\n    return 1\n}\n\ngrid.c3 :: function() int {\n    return 1\n}\n\nids.length :: function() int {\n    return 1\n}\n\ntable.keys :: function() int {\n    return 1\n}\n\n"
+             "main :: function() int {\n    return point{}.get() + pose{}.get() + spot{}.bar() + spot{}.xr() + turn{}.r() + grid{}.c3() + ids([1]).length() + table([\"a\": 1]).keys()\n}\n",
+             ""),
         _one("on a built-in type", "int.doubled :: function() int {\n    return 2\n}\n\nmain :: function() int {\n    return 1\n}\n", "E0611 main.pyco:1 `int`\n  note a built-in type has no methods a script defines\n"),
         _one("on a function", "helper :: function() int {\n    return 1\n}\n\nhelper.twice :: function() int {\n    return 2\n}\n\nmain :: function() int {\n    return helper()\n}\n",
              "E0611 main.pyco:5 `helper`\n  note a method is defined on a type\n"),

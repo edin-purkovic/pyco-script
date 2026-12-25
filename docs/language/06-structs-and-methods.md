@@ -342,7 +342,9 @@ its type, `ticks.next()`, and inside it that value is `this`.
   read where the field was meant. A parameter may share a field's name (`this.value = value`), because a parameter can't
   be assigned.
 - **One namespace for members.** A type's fields and methods share their names: a method named like a field, or two
-  methods with one name, is an error (E0610).
+  methods with one name, is an error (E0610). So is a distinct type's method named like something the type keeps of its
+  base ([16](16-type-definitions.md#distinct-types)): a struct's field, an enum's case, one of a string's own methods,
+  or a component, a swizzle or a column of a vector, a `quat` or a matrix.
 - **Methods belong to their type.** A method is defined in the module that defines its type
   ([17](17-modules.md#modules-together)), on a type a script declares: a struct, an enum ([07](07-enums-and-match.md)),
   a distinct type ([16](16-type-definitions.md)) or a generic type ([14](14-generics.md)). Defining one on a built-in
@@ -445,6 +447,22 @@ counter.value :: function() int {   # expect error E0610 at "value"
 
 main :: function() int {
     return counter{}.value
+}
+```
+
+```pyco
+name :: distinct string
+
+name.initials :: function() string {
+    return this.trim()[0 ..< 1]
+}
+
+name.length :: function() int {   # expect error E0610 at "length"
+    return 1
+}
+
+main :: function() string {
+    return name("ana").initials()
 }
 ```
 

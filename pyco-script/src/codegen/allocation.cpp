@@ -485,12 +485,173 @@ namespace pyco_script
             return true;
         }
 
+        // ---- the targets of a function's references -----------------------------------------------------------------
+
+        // The marks of a target's words, as the verifier's: an element's base, one read in a place of another
+        // element's reached for writing, a record within an optional, and a program constant's base.
+        constexpr uint32_t _ELEMENT_BASE = 1u << 31;
+        constexpr uint32_t _OUTER_WRITABLE = 1u << 30;
+        constexpr uint32_t _WITHIN_OPTIONAL = 1u << 31;
+        constexpr uint32_t _CONSTANT_BASE = UINT32_MAX - 1;
+
+        // The target of `record`, its mark with it, at `offset` from `base`, in `place`: one of the function's, made
+        // once, `slots` its slots before them. False when an allocator refused.
+        [[nodiscard]] static bool _intern_target(_function_state_t *state, uint32_t slots, uint32_t base, uint32_t offset, uint32_t record, _place_t *place)
+        {
+            uint64_t key = static_cast<uint64_t>(base) << 32 | offset;
+            const uint32_t *found = core::find(&state->hoisted, key);
+            uint32_t last = _NONE;
+            uint32_t target = found != nullptr ? *found : _NONE;
+            for (; target != _NONE && state->targets.data[target].record != record; target = state->targets.data[target].next)
+            {
+                last = target;
+            }
+            if (target == _NONE)
+            {
+                target = state->targets.count;
+                if (!core::push(&state->targets, _target_t{.base = base, .offset = offset, .record = record, .next = _NONE}) || (last == _NONE && !core::insert(&state->hoisted, key, target)))
+                {
+                    return false;
+                }
+                if (last != _NONE)
+                {
+                    state->targets.data[last].next = target;
+                }
+            }
+            place->target = slots + target;
+            place->base = base;
+            place->offset = offset;
+            place->record = record;
+            return true;
+        }
+
+        // The place `taken` names, in `place`, each step of its path a target of the function's: a slot of the frame's
+        // or its caller's, an element's, or a program constant read in place (R41).
+        [[nodiscard]] static bool _place_of(_function_state_t *state, uint32_t slots, const ir::access_t &taken, _place_t *place)
+        {
+            const ir::function_t *function = state->function;
+            const ir::slot_t &slot = function->slots.data[taken.slot];
+            // The slot's record first: its fields' offsets are known once it is made, and no slot of the frame's made a
+            // parameter's.
+            uint32_t root = 0;
+            if (!_record_of(state, slot.type, &root))
+            {
+                return false;
+            }
+            if (state->slot_cell.data[taken.slot] != _NONE)
+            {
+                place->writable = false;
+                return _intern_target(state, slots, _CONSTANT_BASE, 0, root, place);
+            }
+            if (slot.kind == ir::slot_kind_t::element)
+            {
+                *place = state->element_places.data[taken.slot];
+                PYCO_SCRIPT_ASSERT(place->target != _NONE, "an element slot's binding before its uses in the layout");
+            }
+            else
+            {
+                uint32_t index = state->slot_bytecode.data[taken.slot];
+                // Writable, whatever a parameter's mode: every place within a slot is reached alike, so the mark an
+                // optional's value takes of it is one for them all and changes no count.
+                *place = {.target = index, .base = index, .offset = 0, .record = 0, .writable = true};
+            }
+            ir::type_t type = slot.type;
+            for (uint32_t level = 0; level < taken.index_count;)
+            {
+                uint64_t offset = 0;
+                uint32_t reach = level;
+                ir::type_t reached = type;
+                bool within = _field_step(state, taken, type, level, &offset, &reach, &reached);
+                uint32_t record = 0;
+                uint32_t marked = (place->record & _WITHIN_OPTIONAL) != 0 || (within && place->writable) ? _WITHIN_OPTIONAL : 0;
+                if (!_record_of(state, reached, &record) || !_intern_target(state, slots, place->base, place->offset + static_cast<uint32_t>(offset), record | marked, place))
+                {
+                    return false;
+                }
+                place->writable = place->writable && !within;
+                type = reached;
+                level = reach + 1;
+            }
+            return true;
+        }
+
+        // Makes `place`, the place of a container or a span, the place of an element of it of `record`, bound for
+        // writing or for reading. The verifier marks a read one's base in a container reached within an optional too
+        // (AQ629), whose own target tells it from every other, so the count is the same without that mark.
+        [[nodiscard]] static bool _enter_element(_function_state_t *state, uint32_t slots, uint32_t record, bool writable, _place_t *place)
+        {
+            bool outer = !writable && place->writable && place->base != _CONSTANT_BASE && (place->base & _ELEMENT_BASE) != 0;
+            place->writable = writable && place->writable;
+            return _intern_target(state, slots, _ELEMENT_BASE | (outer ? _OUTER_WRITABLE : 0) | place->target, 0, record, place);
+        }
+
+        // The targets of the references the emitted rows take, past the function's `slots` slots, in `targets`: what
+        // the verifier interns, by its own key, since a function of more of the two together than SLOTS_MAXIMUM is one
+        // it cannot name (E9917, AQ622). In the layout's order, so an element's binding comes before its uses. False
+        // when an allocator refused.
+        [[nodiscard]] static bool _count_targets(_function_state_t *state, uint32_t slots)
+        {
+            const ir::function_t *function = state->function;
+            core::clear(&state->hoisted);
+            core::clear(&state->targets);
+            if (!_fill(&state->element_places, function->slots.count, _place_t{.target = _NONE, .base = 0, .offset = 0, .record = 0, .writable = false}))
+            {
+                return false;
+            }
+            for (uint32_t place = 0; place < state->order.count; place++)
+            {
+                const ir::block_t &block = function->blocks.data[state->order.data[place]];
+                for (uint32_t index = 0; index < block.instruction_count; index++)
+                {
+                    uint32_t instruction = block.first_instruction + index;
+                    const ir::instruction_t &row = _instruction(state, instruction);
+                    if (state->dropped.data[instruction] || !_takes_references(ir::operation_info(row.opcode).form))
+                    {
+                        continue; // a constant's copy whose reads take its cell (R41), or a row of a slot's own offsets
+                    }
+                    bool binds = row.opcode == ir::opcode_t::element_reference;
+                    _place_t held = {};
+                    for (uint32_t access = binds ? 1 : 0; access < row.access_count; access++)
+                    {
+                        if (!_place_of(state, slots, function->accesses.data[row.first_access + access], &held))
+                        {
+                            return false;
+                        }
+                        bool scalar = access == 0 && (row.opcode == ir::opcode_t::span_load || row.opcode == ir::opcode_t::span_store);
+                        if (!binds && !scalar)
+                        {
+                            continue;
+                        }
+                        // An element's binding (06 R4), its record its container's element's or a map's value's, or a
+                        // span's scalar element (07 R23), whose record is the span's.
+                        uint32_t leaf = 0;
+                        uint32_t record = 0;
+                        ir::type_t type = ir::access_type(state->ir, function, function->accesses.data[row.first_access + access], &leaf);
+                        ir::type_t element = scalar ? type : function->slots.data[function->accesses.data[row.first_access].slot].type;
+                        if (!_record_of(state, element, &record) || !_enter_element(state, slots, record, scalar ? row.opcode == ir::opcode_t::span_store : row.immediate != 0, &held))
+                        {
+                            return false;
+                        }
+                        if (binds)
+                        {
+                            state->element_places.data[function->accesses.data[row.first_access].slot] = held;
+                        }
+                    }
+                }
+            }
+            core::clear(&state->hoisted);
+            return true;
+        }
+
         // Each IR local's and temporary's interval over the layout's positions, from its first access to its last, and
         // to a loop's end when an access is inside a loop its first access is outside, since the back edge brings
         // control round again (R15's loop rule, as R19 states it for slots). The intervals are scanned in their starts'
         // order, each taking a free frame slot of its record or a new one, and freeing it once the starts at its end
         // are served, so a slot read last where another is first written never shares that one's frame slot. The
         // frame slots are laid out in the order the scan made them, each at its record's alignment.
+        // A container's interval reaches the last use of whatever is bound in it, an element or a span of it at any
+        // depth: its frame slot is read through the reference there, so a call's result of the container's own type
+        // may not take it (AQ641).
         static bool _frame_slots(_function_state_t *state)
         {
             const ir::function_t *function = state->function;
@@ -553,6 +714,26 @@ namespace pyco_script
                                 state->slot_last.data[slot] = state->region_last.data[loop];
                             }
                         }
+                    }
+                }
+            }
+            // A binding's container after what is bound in it, the last binding first, so an outer container takes the
+            // end an inner one was given.
+            for (uint32_t place = state->order.count; place > 0; place--)
+            {
+                const ir::block_t &block = function->blocks.data[state->order.data[place - 1]];
+                for (uint32_t index = block.instruction_count; index > 0; index--)
+                {
+                    const ir::instruction_t &row = _instruction(state, block.first_instruction + index - 1);
+                    if (_slot_effect(row.opcode) != _slot_effect_t::binds || row.access_count < 2)
+                    {
+                        continue;
+                    }
+                    uint32_t bound = function->accesses.data[row.first_access].slot;
+                    uint32_t container = function->accesses.data[row.first_access + 1].slot;
+                    if (state->slot_first.data[container] != _NONE && state->slot_last.data[bound] > state->slot_last.data[container])
+                    {
+                        state->slot_last.data[container] = state->slot_last.data[bound];
                     }
                 }
             }
@@ -702,49 +883,17 @@ namespace pyco_script
                 state->slot_bytecode.data[slot] = frames + place;
                 state->parameter_slots.data[place] = slot;
             }
-            // And each field target a reference's path makes (R22a): a (bytecode slot, record) pair, counted once, so
-            // temporaries sharing a frame slot share their targets.
-            core::clear(&state->hoisted);
-            uint32_t targets = 0;
-            for (uint32_t instruction = 0; instruction < function->instructions.count; instruction++)
+            // An inline function's captures have a slot too, and each target a reference reaches past the slots.
+            uint32_t made = frames + parameters + results + captures;
+            if (!_count_targets(state, made))
             {
-                const ir::instruction_t &row = _instruction(state, instruction);
-                if (!_takes_references(ir::operation_info(row.opcode).form) || state->rank.data[row.block] == _NONE)
-                {
-                    continue;
-                }
-                for (uint32_t access = 0; access < row.access_count; access++)
-                {
-                    const ir::access_t &taken = function->accesses.data[row.first_access + access];
-                    ir::type_t type = function->slots.data[taken.slot].type;
-                    for (uint32_t level = 0; level < taken.index_count;)
-                    {
-                        uint64_t offset = 0;
-                        uint32_t reach = level;
-                        ir::type_t reached = type;
-                        _field_step(state, taken, type, level, &offset, &reach, &reached);
-                        uint32_t record = 0;
-                        if (!_record_of(state, reached, &record))
-                        {
-                            return false;
-                        }
-                        uint64_t key = static_cast<uint64_t>(state->slot_bytecode.data[taken.slot]) << 32 | record;
-                        if (core::find(&state->hoisted, key) == nullptr)
-                        {
-                            if (!core::insert(&state->hoisted, key, 0u))
-                            {
-                                return false;
-                            }
-                            targets++;
-                        }
-                        type = reached;
-                        level = reach + 1;
-                    }
-                }
+                return false;
             }
-            core::clear(&state->hoisted);
-            uint64_t total = static_cast<uint64_t>(frames) + parameters + results + targets;
-            state->slots_past = total > bytecode::SLOTS_MAXIMUM;
+            state->slots_past = static_cast<uint64_t>(made) + state->targets.count > state->slots_maximum;
+            if (state->places != nullptr)
+            {
+                state->places[state->index] = made + state->targets.count;
+            }
             return true;
         }
 

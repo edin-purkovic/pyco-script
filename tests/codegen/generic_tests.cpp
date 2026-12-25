@@ -317,6 +317,10 @@ void generic_types_run_alike(test::context_t *context)
         {"an instance a struct holds, with defaults", "box[T] :: struct { value T, tag int = 2 }\n\nholder :: struct { b box[point], count int }\n\npoint :: struct { x int = 1 }\n\n"
                                                      "main :: function() int {\n    held := holder{}\n    held.b.value.x += 4\n    return held.b.value.x * 10 + held.b.tag\n}\n",
          52},
+        // Its cases valued by nothing's need: a pattern alone names two of them (AQ540, `_instances_defaulted`).
+        {"an enum's instance only named, matched", "level[T] :: enum { low = 3, middle = 5, high = 9 }\n\nrank :: function(given level[int]) int {\n    return match given {\n        .low => 1\n        .middle => 2\n        .high => 3\n    }\n}\n\n"
+                                                   "main :: function() int {\n    return rank(level[int].low) * 10 + rank(level[int]{})\n}\n",
+         11},
         {"instances of instances", "pair[T] :: struct { first T, second T }\n\npair[T].swapped :: function() pair[T] {\n    return pair[T]{ .first = this.second, .second = this.first }\n}\n\n"
                                    "main :: function() int {\n    inner := pair[int]{ .first = 1, .second = 2 }\n    outer := pair[pair[int]]{ .first = inner, .second = inner.swapped() }\n"
                                    "    turned := outer.swapped()\n    return turned.first.first * 10 + turned.second.second\n}\n",

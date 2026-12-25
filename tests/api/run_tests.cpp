@@ -15,6 +15,7 @@ static const test::case_t CASES[] = {
     {"a_constants_steps_are_alike_under_every_option", a_constants_steps_are_alike_under_every_option},
     {"diagnostics_read_back_as_structs_text_and_json", diagnostics_read_back_as_structs_text_and_json},
     {"an_unsupported_construct_is_named", an_unsupported_construct_is_named},
+    {"no_constant_is_run_beside_an_unsupported_construct", no_constant_is_run_beside_an_unsupported_construct},
     {"a_function_with_a_struct_is_found_by_no_host", a_function_with_a_struct_is_found_by_no_host},
     {"a_methods_receiver_counts_toward_e9910", a_methods_receiver_counts_toward_e9910},
     {"a_limit_of_an_instances_function_is_at_its_call", a_limit_of_an_instances_function_is_at_its_call},

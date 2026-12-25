@@ -2700,8 +2700,10 @@ namespace pyco_script
                 _trapped(outcome, ir::trap_t::index_out_of_bounds, row.range, frame->function);
                 return true;
             }
+            // The first element's binding: a fixed array's as its own is, by its place in the frames' leaves, which a
+            // call's own may move (AQ642); a dynamic array's storage by its address.
             uint32_t stride = ir::leaf_count(program, element);
-            uint64_t *elements = at;
+            uint64_t elements = fixed ? _binding_at(machine, *frame, row, 1) : 0;
             if (!fixed && row.immediate != 0)
             {
                 bool limited = false;
@@ -2715,14 +2717,14 @@ namespace pyco_script
                     }
                     return false;
                 }
-                elements = _elements(own);
+                elements = reinterpret_cast<uintptr_t>(_elements(own)) | 1;
             }
             else if (!fixed)
             {
-                elements = _elements(_array(*at));
+                elements = reinterpret_cast<uintptr_t>(_elements(_array(*at))) | 1;
             }
             const ir::access_t &bound = function.accesses.data[row.first_access];
-            machine->bindings.data[frame->bindings + bound.slot] = reinterpret_cast<uintptr_t>(elements + index * stride) | 1;
+            machine->bindings.data[frame->bindings + bound.slot] = _advanced(elements, index * stride);
             return true;
         }
 
@@ -4266,7 +4268,7 @@ namespace pyco_script
                     }
                     const _frame_t &caller = machine.frames.data[machine.frames.count - 1];
                     const ir::instruction_t &call = program->functions.data[caller.function].instructions.data[returning.call];
-                    for (uint32_t index = 0; index < call.result_count && index < row.operand_count; index++)
+                    for (uint32_t index = 0; index < call.result_count && index < machine.moved.count; index++)
                     {
                         machine.values.data[caller.base + call.first_result + index] = machine.moved.data[index];
                     }

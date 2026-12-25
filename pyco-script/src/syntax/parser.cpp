@@ -272,7 +272,9 @@ namespace pyco_script
         }
 
         // An operator chain waiting from `mark` as its operands with each operator's token between them, the first an
-        // operand: a node of the `operators` layout, its children and then those tokens (AQ27).
+        // operand: a node of the `operators` layout, its children and then those tokens (AQ27). Its last operand's push
+        // may be refused, and the chain is then no node. The room is there, since the operand waited in its own parse
+        // where it waits here, but a build that moves small arrays at every push asks for it again (AQ643).
         static uint32_t _operator_list(_parser_t *parser, node_kind_t kind, uint32_t mark, uint32_t first_token, uint32_t last_token)
         {
             if (parser->refused)
@@ -960,7 +962,6 @@ namespace pyco_script
         // as far as its `or`s go, and is a result type when _joins_types says so, its second error type E0810.
         static uint32_t _logic(_parser_t *parser)
         {
-            uint32_t begun = parser->at;
             uint32_t first = _logic_operand(parser);
             if (!_logic_follows(parser))
             {
@@ -970,6 +971,10 @@ namespace pyco_script
             uint32_t mark = _mark(parser);
             uint32_t group_mark = mark;
             _pend(parser, first);
+            if (parser->skipping)
+            {
+                return _drop(parser, mark); // refused, so nothing waits to be read (AQ643)
+            }
             uint32_t meeting = UINT32_MAX; // the operator where `&&` and `||` first meet
             bool seen_and = false;
             bool seen_or = false;
@@ -999,8 +1004,8 @@ namespace pyco_script
                         _second_error_type(parser, last + 1);
                     }
                     _drop(parser, mark);
-                    // Its sides may be values, which the checker tells (E0313). Whole, a side's parentheses included.
-                    return _node(parser, node_kind_t::result_type, begun, last, success, error, NODE_JOINED);
+                    // Its sides may be values, which the checker tells (E0313).
+                    return _node(parser, node_kind_t::result_type, first_token, last, success, error, NODE_JOINED);
                 }
                 // An expression after all: each `or` is the word E0313 replaces, closing a group of one.
                 for (uint32_t index = mark + 1; index < parser->pending.count; index += 2)
@@ -1042,6 +1047,10 @@ namespace pyco_script
                 }
             }
             _close_group(parser, group_mark);
+            if (parser->skipping)
+            {
+                return _drop(parser, mark); // its group refused as it was put back
+            }
             uint32_t chain = 0;
             if (seen_or)
             {

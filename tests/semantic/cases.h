@@ -138,6 +138,8 @@ void span_types_are_parameters_alone(pyco_script::test::context_t *context);
 void spans_bind_and_never_escape(pyco_script::test::context_t *context);
 void spans_are_read_and_written_as_arrays(pyco_script::test::context_t *context);
 void a_part_of_a_span_is_an_argument_alone(pyco_script::test::context_t *context);
+void a_span_in_parentheses_escapes(pyco_script::test::context_t *context);
+void an_index_that_reads_a_span_writes_none_of_it(pyco_script::test::context_t *context);
 void span_loops_and_parts_hold_their_paths(pyco_script::test::context_t *context);
 void map_constants_fold(pyco_script::test::context_t *context);
 // vector_tests.cpp: the vectors in the checker (15, plans/005-data 08-1).
@@ -178,6 +180,8 @@ void generic_definitions_are_collected(pyco_script::test::context_t *context);
 void a_generics_parameters_are_its_definitions_limit(pyco_script::test::context_t *context);
 void generic_types_take_their_arguments(pyco_script::test::context_t *context);
 void generic_types_ask_what_their_parameters_give(pyco_script::test::context_t *context);
+void a_row_read_after_a_table_grew_is_a_copy(pyco_script::test::context_t *context);
+void a_generics_arguments_are_held_where_they_stand(pyco_script::test::context_t *context);
 void generic_types_are_held_by_value(pyco_script::test::context_t *context);
 void an_instances_defaults_are_made_by_need(pyco_script::test::context_t *context);
 void what_a_length_makes_is_judged_once(pyco_script::test::context_t *context);
@@ -187,6 +191,8 @@ void an_instance_laid_out_early_counts_in_its_holder(pyco_script::test::context_
 void an_instance_in_error_ends_as_what_it_is_written_from(pyco_script::test::context_t *context);
 void what_a_length_asks_of_a_type_is_by_need(pyco_script::test::context_t *context);
 void a_type_past_its_limits_is_reported_once(pyco_script::test::context_t *context);
+void a_type_past_its_bound_is_cut(pyco_script::test::context_t *context);
+void a_fix_never_writes_a_cut_type(pyco_script::test::context_t *context);
 void a_length_in_a_generic_names_no_type_parameter(pyco_script::test::context_t *context);
 void an_instance_is_judged_where_it_is_asked_for(pyco_script::test::context_t *context);
 void a_generic_enums_case_is_a_constant(pyco_script::test::context_t *context);
@@ -200,6 +206,11 @@ void a_constant_given_to_a_type_parameter_takes_every_type_it_admits(pyco_script
 void type_arguments_are_inferred_or_written(pyco_script::test::context_t *context);
 void an_inline_function_names_its_generics_parameters(pyco_script::test::context_t *context);
 void what_every_admitted_type_takes_by_hand(pyco_script::test::context_t *context);
+void a_call_in_a_generics_body_is_checked_as_in_a_plain_one(pyco_script::test::context_t *context);
+void a_type_that_mentions_a_parameter_converts_once_for_every_instance(pyco_script::test::context_t *context);
+void a_containers_step_is_refused_as_its_method_is(pyco_script::test::context_t *context);
+void an_erroneous_calls_arguments_are_judged_by_their_own_errors(pyco_script::test::context_t *context);
+void an_argument_takes_its_type_in_a_generics_body(pyco_script::test::context_t *context);
 void what_an_instance_calls_is_used(pyco_script::test::context_t *context);
 void generic_entries_and_faces_are_checked(pyco_script::test::context_t *context);
 void instances_are_bounded(pyco_script::test::context_t *context);
@@ -248,9 +259,11 @@ void generic_instances_scale_linearly(pyco_script::test::context_t *context);
 void instance_chains_scale_linearly(pyco_script::test::context_t *context);
 void instance_defaults_scale_linearly(pyco_script::test::context_t *context);
 void chains_through_instances_compile(pyco_script::test::context_t *context);
+void a_chain_of_instances_takes_no_more_stack(pyco_script::test::context_t *context);
 void constant_runs_scale_linearly(pyco_script::test::context_t *context);
 void layouts_asked_for_scale_linearly(pyco_script::test::context_t *context);
 void shared_parts_scale_linearly(pyco_script::test::context_t *context);
+void long_reports_scale_linearly(pyco_script::test::context_t *context);
 
 // compile_time_tests.cpp
 void early_checks_are_judged_as_late_ones(pyco_script::test::context_t *context);

@@ -208,6 +208,7 @@ pyco_script_add_module(semantic
     pyco-script/src/semantic/patterns.cpp
     pyco-script/src/semantic/folding.cpp
     pyco-script/src/semantic/text_forms.cpp
+    pyco-script/src/semantic/type_names.cpp
     pyco-script/src/semantic/generics.cpp
     pyco-script/src/semantic/semantic_dump.cpp)
 pyco_script_add_module(ir

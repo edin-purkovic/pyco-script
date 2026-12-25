@@ -4,8 +4,8 @@
 #         -DCORE=<pyco-script-core-tests> [-DASSERTS=ON] -P pyco_script_launcher_check.cmake
 #
 # The launcher, run as ctest runs it, ends as its program ended: 0 for a run that passes, 1 for one whose case fails,
-# and, where asserts are compiled in, 134 for one that traps, with lldb's backtrace in its output. No copy is left
-# beside the programs afterwards, and no process of one.
+# and, where asserts are compiled in, 134 for one that traps, with lldb's backtrace in its output; and 1 for a program
+# that is not there. No copy is left beside the programs afterwards, nor the directory of one (AQ598), and no process.
 
 foreach(name IN ITEMS LAUNCHER DEBUGGER RUNNER CORE)
     if(NOT ${name})
@@ -13,7 +13,7 @@ foreach(name IN ITEMS LAUNCHER DEBUGGER RUNNER CORE)
     endif()
 endforeach()
 
-set(runs "passes;0;${RUNNER};--list" "fails;1;${RUNNER};--deliberate-failure")
+set(runs "passes;0;${RUNNER};--list" "fails;1;${RUNNER};--deliberate-failure" "has no program;1;${RUNNER}-missing;--list")
 if(ASSERTS)
     list(APPEND runs "traps;134;${CORE};--deliberate-assert")
 endif()

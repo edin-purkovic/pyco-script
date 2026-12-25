@@ -135,8 +135,166 @@ void distinct_types_are_their_own(test::context_t *context)
              "E0912 main.pyco:7 `[]`\n"),
         _one("a typed optional into a chain, R22", "maybe :: distinct ?float\nagain :: distinct maybe\n\nmain :: function() int {\n    held := ?float{}\n    value := again(held)\n    return 0\n}\n",
              "E0310 main.pyco:6 `again(held)`\n  note `again` converts to and from `maybe` alone: convert through it\n"),
+        // AQ639: a distinct string has a string's own methods beside its own, called as any type's are, through `?.`
+        // too; and what a step gives of a distinct type over an optional is one optional of that type (08, 16, AQ638).
+        _one("a distinct string's methods, its own and a string's", "name :: distinct string\n\nname.size :: function() int {\n    return this.length()\n}\n\nmain :: function() int {\n    n := name(\"abc\")\n    o := ?name{}\n    o = n\n    return n.size() + n.length() + (o?.size() ?? 0) + (o?.length() ?? 0)\n}\n", ""),
+        _one("a name a distinct string has not", "name :: distinct string\n\nname.size :: function() int {\n    return 1\n}\n\nmain :: function() int {\n    return name(\"abc\").sized()\n}\n",
+             "E0604 main.pyco:8 `sized`\n  note the nearest method is `size`\n"),
+        _one("a step to a distinct optional", "maybe :: distinct ?int\n\nholder :: struct { held maybe, plain ?int }\n\nmain :: function() int {\n    h := ?holder{}\n    h = holder{}\n    first := ?maybe{}\n    first = h?.held\n    second := ?int{}\n    second = h?.plain\n    second = h?.held\n    return if first == none && second == none then 1 else 2\n}\n",
+             "E0316 main.pyco:12 `h?.held`\n"),
         _one("the long run's input", "meters :: distinct float\nseconds :: distinct? float\n\nmain :: function() float {\n    total := meters(1.0) + seconds(1.0)\n    return 0.0\n}\n",
              "E0301 main.pyco:5 `meters(1.0) + seconds(1.0)`\n  label main.pyco:5 `meters(1.0)` this is `meters`\n  label main.pyco:5 `seconds(1.0)` this is `seconds`\n"),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+// A result held twice a step, `rN :: []rM or []rM`, and what the cases below name it in.
+#define HELD_TWICE                                                                                                                                                                                                                                                     \
+    "fault :: enum { bad }\nr0 :: int or fault\nr1 :: []r0 or []r0\nr2 :: []r1 or []r1\nr3 :: []r2 or []r2\nr4 :: []r3 or []r3\nr5 :: []r4 or []r4\nr6 :: []r5 or []r5\nr7 :: []r6 or []r6\nbox[T, U, V] :: struct { a []T, b []U, c []V }\n"
+
+// `rN` as a diagnostic would write it whole.
+static bool _append_held_twice(core::string_builder_t *out, uint32_t steps)
+{
+    if (steps == 0)
+    {
+        return core::append(out, core::text("int or fault"));
+    }
+    return core::append(out, core::text("[](")) && _append_held_twice(out, steps - 1) && core::append(out, core::text(") or [](")) && _append_held_twice(out, steps - 1) && core::append(out, core::text(")"));
+}
+
+// `type` given to a function whose `T` is `ordered`, below `before`: E1403's note names it `written`; a function type,
+// which no type argument is, beside an int in `given + count`: the label at `given`.
+static bool _named_as(test::context_t *context, const char *before, core::string_view_t type, core::string_view_t written, const char *name)
+{
+    bool function = core::starts_with(type, core::text("function("));
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    core::string_builder_t listing = {.bytes = {.allocator = context->allocator}};
+    uint32_t line = 5;
+    for (const char *at = before; *at != 0; at++)
+    {
+        line += *at == '\n' ? 1 : 0;
+    }
+    const char *body = function ? ", count int) bool {\n    return given + count\n}\n\nmain :: function() int {\n    return 1\n}\n" : ", count int) bool {\n    return need(given)\n}\n\nmain :: function() int {\n    return 1\n}\n";
+    bool kept = core::append(&text, core::text(before)) && core::append(&text, core::text("need :: function[T: ordered](given T) bool {\n    return true\n}\nuse :: function(given ")) && core::append(&text, type) &&
+                core::append(&text, core::text(body)) && core::append_byte(&text, '\0');
+    if (function)
+    {
+        kept = kept && core::append(&listing, core::text("E0301 main.pyco:")) && core::append_unsigned(&listing, line) && core::append(&listing, core::text(" `given + count`\n  label main.pyco:")) && core::append_unsigned(&listing, line) &&
+               core::append(&listing, core::text(" `given` this is `")) && core::append(&listing, written) && core::append(&listing, core::text("`\n  label main.pyco:")) && core::append_unsigned(&listing, line) &&
+               core::append(&listing, core::text(" `count` this is `int`\n")) && core::append_byte(&listing, '\0');
+    }
+    else
+    {
+        kept = kept && core::append(&listing, core::text("E1403 main.pyco:")) && core::append_unsigned(&listing, line) && core::append(&listing, core::text(" `given`\n  note `")) && core::append(&listing, written) &&
+               core::append(&listing, core::text("` is not `ordered`, which `T` asks for\n")) && core::append_byte(&listing, '\0');
+    }
+    bool same = false;
+    if (kept)
+    {
+        const program_file_t files[] = {{"main.pyco", text.bytes.data}};
+        compiled_program_t compiled = {};
+        compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+        same = lists_as(context, &compiled, listing.bytes.data, name);
+        destroy_program(&compiled);
+    }
+    core::destroy(&text.bytes);
+    core::destroy(&listing.bytes);
+    return same;
+}
+
+void a_type_past_its_bound_is_cut(test::context_t *context)
+{
+    // AQ562: a type's text is whole at 1,024 bytes; one byte more, it is the type's own form, each part that no longer
+    // fits `...`, and a list ends at its first such one. So the text of a type that holds another twice a step does not
+    // double with every line.
+    struct _row_t
+    {
+        const char *type;
+        const char *written;
+    };
+    const _row_t ROWS[] = {
+        {"r7", "... or ..."},
+        {"[]r7", "[]..."},
+        {"?[]r7", "?..."},
+        {"[4](r7)", "[4]..."},
+        {"[string: []r7]", "[string: ...]"},
+        {"function(int, []r7, bool) bool", "function(int, ...) bool"},
+        {"function(&[]r7) bool", "function(&...) bool"},
+        {"function(int) (int, []r7, bool)", "function(int) (int, ...)"},
+        {"function(int) []r7", "function(int) ..."},
+        {"box[int, []r7, bool]", "box[int, ...]"},
+        {"box[[string: int], (int or fault), []r7]", "box[[string: int], int or fault, ...]"},
+        {"box[[]r7, int, bool]", "box[...]"},
+        {"[]box[[]r7, int, bool]", "[]..."},
+    };
+    for (const _row_t &row : ROWS)
+    {
+        PYCO_SCRIPT_CHECK(context, _named_as(context, HELD_TWICE, core::text(row.type), core::text(row.written), row.type));
+    }
+    // 756 bytes whole; twice that and more, its first part whole and its second cut.
+    core::string_builder_t written = {.bytes = {.allocator = context->allocator}};
+    PYCO_SCRIPT_REQUIRE(context, _append_held_twice(&written, 5));
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::view(&written).length, 756u);
+    PYCO_SCRIPT_CHECK(context, _named_as(context, HELD_TWICE, core::text("r5"), core::view(&written), "r5"));
+    written.bytes.count = 0;
+    PYCO_SCRIPT_REQUIRE(context, core::append(&written, core::text("[](")) && _append_held_twice(&written, 5) && core::append(&written, core::text(") or ...")));
+    PYCO_SCRIPT_CHECK(context, _named_as(context, HELD_TWICE, core::text("r6"), core::view(&written), "r6"));
+    // A list of many short parts: `function(`, then `int` and `, int` while they fit, which leaves no room for `bool`.
+    core::string_builder_t list = {.bytes = {.allocator = context->allocator}};
+    written.bytes.count = 0;
+    PYCO_SCRIPT_REQUIRE(context, core::append(&list, core::text("function(int")) && core::append(&written, core::text("function(int")));
+    for (uint32_t index = 1; index < 400; index++)
+    {
+        PYCO_SCRIPT_REQUIRE(context, core::append(&list, core::text(", int")) && (index >= 203 || core::append(&written, core::text(", int"))));
+    }
+    PYCO_SCRIPT_REQUIRE(context, core::append(&list, core::text(") bool")) && core::append(&written, core::text(", ...) ...")));
+    PYCO_SCRIPT_CHECK(context, _named_as(context, "", core::view(&list), core::view(&written), "400 parameters"));
+    core::destroy(&list.bytes);
+    core::destroy(&written.bytes);
+}
+
+void a_fix_never_writes_a_cut_type(test::context_t *context)
+{
+    // AQ562: where a fix would write a type of 1,025 bytes there is none; one of 1,024 it writes. The empty array of
+    // its type (E0912), a value for `??` (E0802) and an entry's assignment read with one (E0905).
+    struct _row_t
+    {
+        const char *name;
+        uint32_t around;  // the type's bytes besides its name's
+        const char *body; // `@` is the name
+    };
+    const _row_t ROWS[] = {
+        {"E0912", 2, "make :: function() []@ {\n    return []\n}\n"},
+        {"E0802", 0, "read :: function(held ?@) @ {\n    return held + 1\n}\n"},
+        {"E0905", 0, "count :: function() int {\n    held := [int: @]{}\n    held[1] += @(2)\n    return held.length()\n}\n"},
+    };
+    for (const _row_t &row : ROWS)
+    {
+        for (uint32_t past = 0; past < 2; past++)
+        {
+            core::string_builder_t name = {.bytes = {.allocator = context->allocator}};
+            core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+            bool kept = core::append_repeated(&name, 'x', 1024 - row.around + past) && core::append(&text, core::view(&name)) && core::append(&text, core::text(" :: distinct int\n\n"));
+            for (const char *at = row.body; *at != 0; at++)
+            {
+                kept = kept && (*at == '@' ? core::append(&text, core::view(&name)) : core::append_byte(&text, *at));
+            }
+            kept = kept && core::append(&text, core::text("\nmain :: function() int {\n    return 1\n}\n")) && core::append_byte(&text, '\0');
+            PYCO_SCRIPT_REQUIRE(context, kept);
+            const program_file_t files[] = {{"main.pyco", text.bytes.data}};
+            compiled_program_t compiled = {};
+            compile_program(context->allocator, context->allocator, files, 1, "main", &compiled);
+            core::string_builder_t fixed = {.bytes = {.allocator = context->allocator}};
+            bool right = diagnostics::count(&compiled.diagnostics) > 0 && fixed_text(&compiled, 0, &fixed) && (core::view(&fixed).length == 0) == (past == 1);
+            if (!right)
+            {
+                printf("%s at a type of %u bytes: %u diagnostics, a fix of %u bytes\n", row.name, 1024 + past, diagnostics::count(&compiled.diagnostics), core::view(&fixed).length);
+            }
+            PYCO_SCRIPT_CHECK(context, right);
+            core::destroy(&fixed.bytes);
+            destroy_program(&compiled);
+            core::destroy(&text.bytes);
+            core::destroy(&name.bytes);
+        }
+    }
 }

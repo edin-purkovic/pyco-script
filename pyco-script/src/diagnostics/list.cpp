@@ -34,6 +34,7 @@ namespace pyco_script
             }
             memcpy(bytes, text.data, text.length);
             *copy = {.data = bytes, .length = text.length};
+            list->_text_length += text.length;
             return true;
         }
 
@@ -92,9 +93,18 @@ namespace pyco_script
                 if (out)
                 {
                     *message = {.data = out, .length = static_cast<uint32_t>(length)};
+                    list->_text_length += length;
                 }
             }
             return true;
+        }
+
+        // The list's text as it was before a part the allocator refused, which the list remembers.
+        static void _taken_back(list_t *list, core::arena_marker_t before, uint64_t length)
+        {
+            core::rewind(&list->_text, before);
+            list->_text_length = length;
+            list->_out_of_memory = true;
         }
 
         static _entry_t *_open_entry(list_t *list)
@@ -109,31 +119,33 @@ namespace pyco_script
             _prepare(list);
             list->_open = false;
             list->_fix_open = false;
-            bool limit_reached = false;
-            if (list->_reported >= DIAGNOSTIC_MAXIMUM_COUNT)
+            // An error counts once it is reported, before anything is allocated for it, so one the list could not keep
+            // still fails the compile (AQ31): `has_errors` reads this. One past the limit counts too, since a reader of
+            // `errors_reported` asks whether its part of the work found one, not whether it is shown.
+            list->_errors += code_severity(code) == severity_t::error ? 1 : 0;
+            bool counted = list->_reported >= (list->count_maximum != 0 ? list->count_maximum : DIAGNOSTIC_MAXIMUM_COUNT);
+            bool worded = list->_text_length > (list->text_maximum != 0 ? list->text_maximum : DIAGNOSTIC_MAXIMUM_TEXT);
+            const core::string_view_t past[] = {counted ? core::text("10000 diagnostics") : core::text("4 MiB of diagnostics")};
+            if (list->_closed || counted || worded)
             {
-                // Past the limit a warning is dropped with no report, since a warning never stops a module compiling
+                // Past either limit a warning is dropped with no report, since a warning never stops a module compiling
                 // (diagnostics.md, plans/003 05 on 003-05-2's AL3). The first error past it becomes E9905, at its own
                 // range, and takes none of the labels, notes and fixes the caller goes on to add for what it reported;
                 // every later report is dropped.
-                bool first_past = list->_reported == DIAGNOSTIC_MAXIMUM_COUNT && code_severity(code) == severity_t::error;
-                if (!first_past)
+                if (list->_closed || code_severity(code) != severity_t::error)
                 {
                     return true;
                 }
-                list->_reported = DIAGNOSTIC_MAXIMUM_COUNT + 1;
+                list->_closed = true;
                 code = code_t::e9905;
-                arguments = {};
-                limit_reached = true;
+                arguments = {.data = past, .count = 1};
             }
             else
             {
                 list->_reported++;
             }
-            // An error counts once it is reported, before anything is allocated for it, so one the list could not keep
-            // still fails the compile (AQ31): `has_errors` reads this. Past the limit it is E9905's, an error too.
-            list->_errors += code_severity(code) == severity_t::error ? 1 : 0;
             core::arena_marker_t before = core::mark(&list->_text);
+            uint64_t length_before = list->_text_length;
             core::string_view_t message = {};
             _entry_t entry = {
                 .code = code,
@@ -153,11 +165,10 @@ namespace pyco_script
             kept = kept && core::push(&list->_entries, entry);
             if (!kept)
             {
-                core::rewind(&list->_text, before);
-                list->_out_of_memory = true;
+                _taken_back(list, before, length_before);
                 return false;
             }
-            list->_open = !limit_reached;
+            list->_open = !list->_closed;
             return true;
         }
 
@@ -186,11 +197,11 @@ namespace pyco_script
                 return false;
             }
             core::arena_marker_t before = core::mark(&list->_text);
+            uint64_t length = list->_text_length;
             label_t added = {.range = range, .message = {}};
             if (!_copy(list, message, &added.message) || !core::push(&list->_labels, added))
             {
-                core::rewind(&list->_text, before);
-                list->_out_of_memory = true;
+                _taken_back(list, before, length);
                 return false;
             }
             entry->label_count++;
@@ -205,11 +216,11 @@ namespace pyco_script
                 return false;
             }
             core::arena_marker_t before = core::mark(&list->_text);
+            uint64_t length = list->_text_length;
             core::string_view_t copy = {};
             if (!_copy(list, text, &copy) || !core::push(&list->_notes, copy))
             {
-                core::rewind(&list->_text, before);
-                list->_out_of_memory = true;
+                _taken_back(list, before, length);
                 return false;
             }
             entry->note_count++;
@@ -225,11 +236,11 @@ namespace pyco_script
                 return false;
             }
             core::arena_marker_t before = core::mark(&list->_text);
+            uint64_t length = list->_text_length;
             fix_t added = {.message = {}, .applicability = applicability, .edits = {}};
             if (!_copy(list, message, &added.message) || !core::push(&list->_fixes, added))
             {
-                core::rewind(&list->_text, before);
-                list->_out_of_memory = true;
+                _taken_back(list, before, length);
                 return false;
             }
             entry->fix_count++;
@@ -247,11 +258,11 @@ namespace pyco_script
             }
             fix_t *last = &list->_fixes.data[list->_fixes.count - 1];
             core::arena_marker_t before = core::mark(&list->_text);
+            uint64_t length = list->_text_length;
             edit_t added = {.range = range, .replacement = {}};
             if (!_copy(list, replacement, &added.replacement) || !core::push(&list->_edits, added))
             {
-                core::rewind(&list->_text, before);
-                list->_out_of_memory = true;
+                _taken_back(list, before, length);
                 return false;
             }
             last->edits.count++;
@@ -471,6 +482,11 @@ namespace pyco_script
                 .notes = {.data = list->_notes.data + entry.first_note, .count = entry.note_count},
                 .fixes = {.data = list->_fixes.data + entry.first_fix, .count = entry.fix_count},
             };
+        }
+
+        bool closed(const list_t *list)
+        {
+            return list->_closed;
         }
 
         uint32_t errors_reported(const list_t *list)

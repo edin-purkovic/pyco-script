@@ -12,7 +12,10 @@ type_definition = type_name "::" [ "distinct" ] type .
 `tile_index :: int` makes `tile_index` another name for `int`. An alias is the same type: values of the two mix freely.
 A diagnostic that names a type where the source wrote one (a parameter's, a field's, a result's or a local's declared
 type, an alias's right side) writes it as written; a type computed for an expression is named by its target, since the
-two are one type. The right side is a type, which is how the definition differs from a constant's; the name is a type's,
+two are one type. *Pending user review (AQ562):* a type's name so written is whole up to 1,024 bytes. A longer one keeps
+its own form with `...` in place of each part that no longer fits, one `...` ending a list, `[string: ...]` or
+`function(int, ...) bool`, and a fix that would write it is not given: with `second :: first or first` a name can double
+at every line. The right side is a type, which is how the definition differs from a constant's; the name is a type's,
 in snake_case. A method is defined on the type itself, never through an alias (E0611). An alias may name an instantiated
 generic type (`int_stack :: stack[int]`), a container (`counts :: [string: int]`), or a function type for the
 parameters that take one ([12](12-functions-as-parameters.md#function-types-and-values)); generic aliases are not in
@@ -92,8 +95,9 @@ seconds added to frames, a local position passed where a world position belongs.
   alone, `handle(item)` and `shape(held)`, at no cost, the held value unchanged. Its own methods satisfy any other
   interface, never the one it is defined over, which it reaches only by that conversion (E1301 otherwise,
   [13](13-interfaces.md#interface-values)).
-- **Methods** may be defined on a distinct type, as on any type a script declares. A distinct struct has the base's
-  fields but none of its methods.
+- **Methods** may be defined on a distinct type, as on any type a script declares, none named like something the type
+  keeps of its base (E0610, [06](06-structs-and-methods.md#methods)). A distinct struct has the base's fields but none
+  of its methods.
 - **A distinct array or fixed array** keeps its base's operators, `==` and `!=`, but none of its elements or methods:
   an index, a slice, a `for` and a method take a conversion to the base first, `row(cells)[1]`, which costs nothing
   (E0914, E0907, E0604, each with that conversion in its note). A distinct type defined over a written type,

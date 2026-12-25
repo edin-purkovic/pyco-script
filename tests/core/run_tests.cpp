@@ -4,8 +4,9 @@
 // purpose, `--deliberate-break-at` reaches a tracking allocator's break_at, and `--deliberate-out-of-bounds` and
 // `--deliberate-change-during-iteration` trip the containers' asserts; ctest entries run each under lldb and check the
 // report and the trap (tests/CMakeLists.txt). `--deliberate-held-reference` and `--deliberate-held-value` read what a
-// growth moved, `--deliberate-past-a-block` and `--deliberate-past-an-arenas-block` the byte after a block, and the
-// sanitize preset's entries hold that each is stopped on.
+// growth moved, `--deliberate-past-a-block` and `--deliberate-past-an-arenas-block` the byte after a block and
+// `--deliberate-past-an-arrays-count` the one after an array's last element, and the sanitize preset's entries hold
+// that each is stopped on.
 
 #include "cases.h"
 
@@ -198,6 +199,19 @@ static int32_t _deliberate_past_a_block()
     return read != 1 ? 3 : 4;
 }
 
+// What `--deliberate-past-an-arrays-count` runs: the byte after an array's last element read, inside its own room.
+static int32_t _deliberate_past_an_arrays_count()
+{
+    core::array_t<uint8_t> array = {};
+    if (!core::push(&array, uint8_t{1}) || !core::push(&array, uint8_t{1}) || array.capacity <= array.count)
+    {
+        return 4;
+    }
+    uint8_t read = array.data[array.count]; // stopped on
+    core::destroy(&array);
+    return read != 1 ? 3 : 4;
+}
+
 // What `--deliberate-past-an-arenas-block` runs: the byte after the first of an arena's two blocks read.
 static int32_t _deliberate_past_an_arenas_block()
 {
@@ -243,6 +257,7 @@ static const test::case_t CASES[] = {
     {"tracking_limit_bytes_refuses_past_it", tracking_limit_bytes_refuses_past_it},
     {"tracking_survives_churn", tracking_survives_churn},
     {"tracking_fills_freed_memory", tracking_fills_freed_memory},
+    {"room_past_a_count_is_closed", room_past_a_count_is_closed},
     {"a_guard_is_poisoned_to_the_byte", a_guard_is_poisoned_to_the_byte},
     {"an_arenas_bytes_are_poisoned_but_its_blocks", an_arenas_bytes_are_poisoned_but_its_blocks},
     {"case_allocator_is_tracked", case_allocator_is_tracked},
@@ -376,6 +391,10 @@ int main(int argument_count, char **arguments)
     if (argument_count == 2 && strcmp(arguments[1], "--deliberate-past-a-block") == 0)
     {
         return _deliberate_past_a_block();
+    }
+    if (argument_count == 2 && strcmp(arguments[1], "--deliberate-past-an-arrays-count") == 0)
+    {
+        return _deliberate_past_an_arrays_count();
     }
     if (argument_count == 2 && strcmp(arguments[1], "--deliberate-past-an-arenas-block") == 0)
     {

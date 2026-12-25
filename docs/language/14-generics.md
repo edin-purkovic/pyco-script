@@ -66,7 +66,10 @@ scripting language's `max[T]` compared two unconstrained values with `>`; in Pyc
   0 to 127 (`int8`'s and `uint8`'s alike), never a float constant (E0304, E0305); a constant zero divisor is E0306 and
   a constant shift count of 8 or more E0307, since each would trap on some type the constraint admits. Under no numeric
   constraint a `T` takes no constant (E1404). `T(7)` is that giving, written out.
-- **A conversion between a `T` and another type is an error (E1404),** since no constraint gives one.
+- **A conversion between a `T` and another type is an error (E1404),** since no constraint gives one. *Pending user
+  review (plans/006-abstraction 05 AQ609):* a type that only mentions a `T` converts as its instances do, checked in the
+  generic once: an enum's cases have the same values at every argument, so `level[T](2)` where no case is 2 is E0304
+  there, whether or not an instance is made.
 - **A value of a `T` is never constant in the generic.** In an instance, what code written for its types folds is
   folded, and a fold that would be an error there is left to run instead: `T.MAXIMUM + 1` at `int8` traps
   `integer_overflow`. Unary `-` at an unsigned type, an error in code written for it (E0303), is `0 - x` in an instance:
@@ -168,6 +171,33 @@ main :: function() (int, bool) {
     return int(stage{}.at), checked_convert[level[int]](2) == none
 }
 # expect: 3, true
+```
+
+In a generic, `level[T]` converts the same way, whatever its `T`:
+
+```pyco
+level[T] :: enum { low = 1, high = 3 }
+
+number_of :: function[T](_value T, number int) int {
+    return int(checked_convert[level[T]](number) ?? level[T].low)
+}
+
+main :: function() (int, int) {
+    return number_of("a", 3), number_of(1.5, 2)
+}
+# expect: 3, 1
+```
+
+```pyco
+level[T] :: enum { low = 1, high = 3 }
+
+middle :: function[T](_value T) level[T] {
+    return level[T](2)   # expect error E0304 at "level[T](2)"
+}
+
+main :: function() int {
+    return 0
+}
 ```
 
 ```pyco

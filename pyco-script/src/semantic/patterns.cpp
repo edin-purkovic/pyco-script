@@ -660,7 +660,11 @@ namespace pyco_script
         static bool _append_type(_checker_t *checker, const _context_t &context, type_t type, core::string_builder_t *out, bool *written)
         {
             const type_table_t *types = &checker->model->types;
-            *written = true;
+            *written = _type_name_fits(checker, type);
+            if (!*written)
+            {
+                return true; // cut, it would be no type (AQ562)
+            }
             if (is_structure(types, type))
             {
                 return _append_written(checker, context, {structure_symbol(types, type)}, out, written);

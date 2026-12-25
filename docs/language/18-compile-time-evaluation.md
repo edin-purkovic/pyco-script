@@ -26,10 +26,37 @@ field's default ([06](06-structs-and-methods.md#struct-definitions)), an enum ca
     takes is evaluated, as only a ternary's taken arm is: a trap or a limit in another arm is not the constant's, though
     every arm is checked as written. A binding in an arm names a part of the value, a typed constant of the arm, visible
     in it alone and no local; where the value is a call's, the binding is that call's part, known when the constant
-    runs, and an inline function in the arm takes a copy of it, as it would of a variable.
+    runs, and an inline function in the arm takes a copy of it, as it would of a variable. A fixed array's length in
+    the arm, and a constant of an inline function's there, may not name it (E0209), whatever the value is: each is
+    needed while the arm is checked, before the constant is evaluated.
 
-Anything else in one, such as a local, a parameter or `this`, is an error (E0209). A constant's type follows 02's rules:
-a call's result, like a conversion's, is typed.
+Anything else in one, such as a local, a parameter or `this`, is an error (E0209), and so it is in an inline function
+written in one, whose own parameters and locals are its own. A constant's type follows 02's rules: a call's result, like
+a conversion's, is typed.
+
+```pyco
+apply :: function(change function(int) int) int { return change(1) }
+
+main :: function() int {
+    step := 3
+    KNOWN :: apply(function(value int) int { return value + 2 })
+    MOVED :: apply(function(value int) int { return value + step })   # expect error E0209 at "step"
+    return KNOWN + MOVED
+}
+```
+
+```pyco
+reach :: enum { none_found, found(count int) }
+
+find :: function(from int) reach { return reach.found(from + 1) }
+
+FOUND :: match find(3) {
+    .found(count) => [count]int{}.length()   # expect error E0209 at "count" (2)
+    .none_found => 0
+}
+
+main :: function() int { return FOUND }
+```
 
 **Calls run at compile time only where a constant expression is required:** in the five places above. Anywhere else, an
 expression with a call of a script function, a method, or a `math` or `strings` function in it is not constant, and

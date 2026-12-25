@@ -56,11 +56,18 @@ void codes_match_the_catalogue(pyco_script::test::context_t *context);
 void json_is_the_readmes_example(pyco_script::test::context_t *context);
 void parser_survives_mutated_examples(pyco_script::test::context_t *context);
 void checker_survives_mutated_examples(pyco_script::test::context_t *context);
+void a_closed_list_is_the_whole_ones_start(pyco_script::test::context_t *context);
 // AQ361: a call's diagnostic ends `refused` at any allocation of its compile refused.
 void a_calls_diagnostic_ends_refused_at_any_allocation(pyco_script::test::context_t *context);
-void the_abstraction_chapters_end_refused_at_any_allocation(pyco_script::test::context_t *context);
+void structs_end_refused_at_any_allocation(pyco_script::test::context_t *context);
+void compile_time_examples_end_refused_at_any_allocation(pyco_script::test::context_t *context);
+void functions_as_parameters_end_refused_at_any_allocation(pyco_script::test::context_t *context);
+void interfaces_end_refused_at_any_allocation(pyco_script::test::context_t *context);
+void generics_end_refused_at_any_allocation(pyco_script::test::context_t *context);
 void compile_time_runs_end_refused_at_any_allocation(pyco_script::test::context_t *context);
+void mutated_examples_end_refused_at_any_allocation(pyco_script::test::context_t *context);
 void compilations_are_the_same_under_any_map_seed(pyco_script::test::context_t *context);
+void a_functions_places_are_counted_as_the_verifier_counts_them(pyco_script::test::context_t *context);
 void ir_survives_mutated_programs(pyco_script::test::context_t *context);
 // The source target of the coverage-guided fuzzer (plans/003 10 R20), a fuzzer::target_t whose `user_data` is the
 // case's test::context_t, and its structured mutator, a fuzzer::mutator_t of the same; the case runs the engine on it.

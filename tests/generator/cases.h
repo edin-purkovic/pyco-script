@@ -88,6 +88,7 @@ void a_drawn_constant_is_compared_bit_for_bit(pyco_script::test::context_t *cont
 void the_drawn_work_ends_far_under_the_limit(pyco_script::test::context_t *context);
 void the_drawn_seeds_write_every_production(pyco_script::test::context_t *context);
 void the_census_holds_over_drawn_seeds(pyco_script::test::context_t *context);
+void every_place_meets_every_use_of_it(pyco_script::test::context_t *context);
 void the_programs_written_as_a_chapter(pyco_script::test::context_t *context);
 void an_identity_assertion_reads_its_value_once(pyco_script::test::context_t *context);
 

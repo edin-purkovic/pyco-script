@@ -16,7 +16,8 @@
 // - slots' writes (005/01 R18): each read of a slot, or write of a field of one, dominated by a whole write of it, and
 //   each return by one of each result's;
 // - an element's pin (005/06 R4, R43): each element slot bound to one place, and from a binding to its last access no
-//   write of a place it pins, nor under a writable pin a copy of one;
+//   write of a place it pins, nor under a writable pin a copy of one, nor under a read one a binding for writing;
+// - a call's references (005/06 R43.3, AQ623): none it writes through lies in the place of another, or holds it;
 // - regions (R2): their tree, each region's header dominating its blocks, and every edge either structured or an exit
 //   its regions record. R2 admits only the exits a region records, and a region may record one no edge takes;
 // - counts (R5): exactly one `step` at each loop body's entry, and none elsewhere.
@@ -2962,12 +2963,15 @@ namespace pyco_script
         // The writable pin's invariant (R43, AQ209): from a writable binding to its slot's last access, the storage of
         // the array it binds into has one count, the `_unique` its binding made. So every row that would add a count,
         // a copy of the place or of anything holding it, a slice or a record element loaded out, is refused under it,
-        // and a write through the reference is never seen through another value.
-        // One pinned instruction, while `slot`'s element is bound: no access of it touches a place the binding pins
-        // in a way the pin forbids. Under either pin: a write or a move, a binding for writing, a pass by `&mutable`;
-        // under a writable pin also a copy and a pass by `&`. A read, and a binding for reading, are allowed:
-        // `f(&values[0], &values)` is valid (R43). The places pinned are the binding's place and those holding it,
-        // the place's slot's binding's place on when that slot is an element slot; never the element itself.
+        // and a write through the reference is never seen through another value. A further binding for writing is
+        // allowed (AQ623): it finds that count one and moves nothing. Under a pin bound for reading it is refused,
+        // since the storage may be shared, and the binding would leave the reader in the storage it copied from. One
+        // pinned instruction, while `slot`'s element is bound: no access of it touches a place the binding pins in a
+        // way the pin forbids. Under either pin: a write or a move, a pass by `&mutable`; under a read pin also a
+        // binding for writing; under a writable pin also a copy and a pass by `&`. A read, and a binding for reading,
+        // are allowed: `f(&values[0], &values)` is valid (R43). The places pinned are the binding's place and those
+        // holding it, the place's slot's binding's place on when that slot is an element slot, each read or writable as
+        // the binding that goes through it is; never the element itself.
         static bool _check_pinned(_verifier_t *verifier, const _pins_t &pins, uint32_t slot, uint32_t instruction)
         {
             const function_t *function = verifier->function;
@@ -2975,21 +2979,24 @@ namespace pyco_script
             for (uint32_t index = 0; index < row.access_count; index++)
             {
                 touch_t touch = touch_of(verifier->program, function, row, index);
-                bool always = touch == touch_t::writes || touch == touch_t::refers_mutable || touch == touch_t::binds_mutable;
-                bool writable = touch == touch_t::copies || touch == touch_t::refers;
-                if (!always && !(writable && pins.writable.data[slot] != 0))
+                if (touch == touch_t::reads || touch == touch_t::binds)
                 {
                     continue;
                 }
+                bool always = touch == touch_t::writes || touch == touch_t::refers_mutable;
                 const access_t &access = function->accesses.data[row.first_access + index];
-                for (uint32_t pinned = pins.place.data[slot]; pinned != UINT32_MAX;)
+                for (uint32_t bound = slot; bound != 0 && pins.place.data[bound] != UINT32_MAX;)
                 {
-                    const access_t &place = function->accesses.data[pinned];
-                    if (_overlaps(function, access, place))
+                    const access_t &place = function->accesses.data[pins.place.data[bound]];
+                    bool writable = pins.writable.data[bound] != 0;
+                    if ((always || writable != (touch == touch_t::binds_mutable)) && _overlaps(function, access, place))
                     {
-                        return _fail(verifier, row.block, instruction, always ? "it writes, moves, binds for writing or passes by `&mutable` a place an element's reference pins" : "it copies, or passes by `&`, a place a writable element's reference pins");
+                        return _fail(verifier, row.block, instruction,
+                                     always                          ? "it writes, moves or passes by `&mutable` a place an element's reference pins"
+                                     : touch == touch_t::binds_mutable ? "it binds for writing a place an element's reference bound for reading pins"
+                                                                     : "it copies, or passes by `&`, a place a writable element's reference pins");
                     }
-                    pinned = function->slots.data[place.slot].kind == slot_kind_t::element ? pins.place.data[place.slot] : UINT32_MAX;
+                    bound = function->slots.data[place.slot].kind == slot_kind_t::element ? place.slot : 0;
                 }
             }
             return true;
@@ -3178,6 +3185,187 @@ namespace pyco_script
                 }
             }
             _destroy(&pins);
+            return kept;
+        }
+
+        // ---- a call's references apart (plans/005-data 06 R43.3, 11's E0511, AQ623) -------------------------------
+
+        // The places a function's calls refer to, a node each, under the node of the place it lies in: a slot under the
+        // root, a field under its struct, and an array's elements, one place whatever their indexes (11), under the
+        // array. A node counts what the call it was last counted for, `call`, refers to at it or under it.
+        struct _place_node_t
+        {
+            uint32_t parent;
+            uint32_t call;
+            uint32_t references;
+            uint32_t writable;
+        };
+
+        struct _places_t
+        {
+            core::array_t<_place_node_t> nodes; // the root the first
+            core::hash_map_t<uint64_t, uint32_t> index; // by (parent, step): a slot, a field, or _ELEMENTS
+            core::array_t<uint32_t> of_slot; // each slot's node, 0 until a call asks
+            core::array_t<uint32_t> made;    // each span's and each capturing function value's slot's make, or UINT32_MAX
+            core::array_t<uint32_t> referred; // a call's references' nodes, each twice and one more when it is written
+        };
+
+        constexpr uint32_t _ELEMENTS = UINT32_MAX;
+
+        static void _destroy(_places_t *places)
+        {
+            core::destroy(&places->nodes);
+            core::destroy(&places->index);
+            core::destroy(&places->of_slot);
+            core::destroy(&places->made);
+            core::destroy(&places->referred);
+        }
+
+        // The node of `step` under `parent`, made once. False when refused.
+        static bool _place_node(_verifier_t *verifier, _places_t *places, uint32_t parent, uint32_t step, uint32_t *node)
+        {
+            uint64_t key = uint64_t{parent} << 32 | step;
+            const uint32_t *found = core::find(&places->index, key);
+            if (found != nullptr)
+            {
+                *node = *found;
+                return true;
+            }
+            *node = places->nodes.count;
+            return (core::push(&places->nodes, _place_node_t{.parent = parent, .call = 0, .references = 0, .writable = 0}) && core::insert(&places->index, key, *node)) || _refused(verifier);
+        }
+
+        // The node of an access whose slot has one: its path's fields under it.
+        static bool _access_node(_verifier_t *verifier, _places_t *places, const access_t &access, uint32_t *node)
+        {
+            *node = places->of_slot.data[access.slot];
+            bool kept = true;
+            for (uint32_t step = 0; step < access.index_count && kept; step++)
+            {
+                kept = _place_node(verifier, places, *node, verifier->function->path.data[access.first_index + step], node);
+            }
+            return kept;
+        }
+
+        // `slot`'s node: an element slot's the elements of the place its binding bound it in; a span slot's, when the
+        // function makes the span, the place it was made from, which is what a call given it refers to (07 R27), and a
+        // function value's the captures it was made with (006/01 R5); any other's a place of its own. The bindings and
+        // the makes are walked to their first with an explicit stack; the chain ends, since each reads a slot a whole
+        // write dominates (`_check_slot_writes`).
+        static bool _slot_node(_verifier_t *verifier, _places_t *places, uint32_t slot)
+        {
+            const function_t *function = verifier->function;
+            core::clear(&verifier->stack);
+            bool kept = core::push(&verifier->stack, slot) || _refused(verifier);
+            while (kept && verifier->stack.count > 0)
+            {
+                uint32_t asked = verifier->stack.data[verifier->stack.count - 1];
+                bool element = function->slots.data[asked].kind == slot_kind_t::element;
+                uint32_t from = element ? verifier->binding.data[asked] : places->made.data[asked];
+                if (places->of_slot.data[asked] != 0)
+                {
+                    verifier->stack.count--;
+                    continue;
+                }
+                if (from == UINT32_MAX)
+                {
+                    kept = _place_node(verifier, places, 0, asked, &places->of_slot.data[asked]);
+                    continue;
+                }
+                const access_t &source = function->accesses.data[function->instructions.data[from].first_access + 1];
+                if (places->of_slot.data[source.slot] == 0)
+                {
+                    kept = core::push(&verifier->stack, source.slot) || _refused(verifier);
+                    continue;
+                }
+                uint32_t node = 0;
+                kept = _access_node(verifier, places, source, &node) && (!element || _place_node(verifier, places, node, _ELEMENTS, &node));
+                places->of_slot.data[asked] = node;
+            }
+            return kept;
+        }
+
+        // No reference a call writes through, a `&mutable` argument, a `mutable` member's receiver or a struct result,
+        // lies in the place of another of its arguments, or holds it: each is counted at its node and at every node
+        // above, and a node one of them names then holds one alone, or none that is written. A record passed by value
+        // and a function value count as read ones, since the callee reads them where the caller holds them. The callee
+        // is built with them all apart.
+        static bool _check_call_places(_verifier_t *verifier)
+        {
+            const function_t *function = verifier->function;
+            const allocator_t *allocator = verifier->program->allocator;
+            _places_t places = {
+                .nodes = {.allocator = allocator},
+                .index = {.allocator = allocator, .seed = 0},
+                .of_slot = {.allocator = allocator},
+                .made = {.allocator = allocator},
+                .referred = {.allocator = allocator},
+            };
+            bool kept = true;
+            for (uint32_t instruction = 0; instruction < function->instructions.count && kept; instruction++)
+            {
+                const instruction_t &row = function->instructions.data[instruction];
+                form_t form = operation_info(row.opcode).form;
+                if (form != form_t::call && form != form_t::call_indirect && form != form_t::member_call)
+                {
+                    continue;
+                }
+                bool writes = false;
+                for (uint32_t index = 0; index < row.access_count; index++)
+                {
+                    touch_t touch = touch_of(verifier->program, function, row, index);
+                    writes = writes || touch == touch_t::refers_mutable || touch == touch_t::writes;
+                }
+                if (row.access_count < 2 || !writes)
+                {
+                    continue;
+                }
+                if (places.nodes.count == 0)
+                {
+                    // The first call that needs them: the root, and each span's slot's make, one instruction's (07
+                    // R27), and each function value's that takes captures (006/01 R5).
+                    kept = _fill(verifier, &places.of_slot, function->slots.count, 0) && _fill(verifier, &places.made, function->slots.count, UINT32_MAX) &&
+                           (core::push(&places.nodes, _place_node_t{}) || _refused(verifier));
+                    for (uint32_t make = 0; make < function->instructions.count && kept; make++)
+                    {
+                        const instruction_t &made = function->instructions.data[make];
+                        if (made.opcode != opcode_t::span_make && made.opcode != opcode_t::span_slice && (made.opcode != opcode_t::function_make || made.access_count != 2))
+                        {
+                            continue;
+                        }
+                        uint32_t slot = function->accesses.data[made.first_access].slot;
+                        kept = places.made.data[slot] == UINT32_MAX || _fail(verifier, made.block, make, "a span's or a function value's slot is made by more than one instruction");
+                        places.made.data[slot] = make;
+                    }
+                }
+                core::clear(&places.referred);
+                for (uint32_t index = 0; index < row.access_count && kept; index++)
+                {
+                    touch_t touch = touch_of(verifier->program, function, row, index);
+                    bool written = touch == touch_t::refers_mutable || touch == touch_t::writes;
+                    const access_t &access = function->accesses.data[row.first_access + index];
+                    uint32_t node = 0;
+                    kept = _slot_node(verifier, &places, access.slot) && _access_node(verifier, &places, access, &node) && (core::push(&places.referred, 2 * node + (written ? 1 : 0)) || _refused(verifier));
+                    for (uint32_t above = node; kept && above != 0; above = places.nodes.data[above].parent)
+                    {
+                        _place_node_t &counted = places.nodes.data[above];
+                        bool fresh = counted.call != instruction + 1;
+                        counted.call = instruction + 1;
+                        counted.references = (fresh ? 0 : counted.references) + 1;
+                        counted.writable = (fresh ? 0 : counted.writable) + (written ? 1 : 0);
+                    }
+                }
+                for (uint32_t index = 0; index < places.referred.count && kept; index++)
+                {
+                    const _place_node_t &held = places.nodes.data[places.referred.data[index] / 2];
+                    bool written = places.referred.data[index] % 2 != 0;
+                    if (written ? held.references > 1 : held.writable > 0)
+                    {
+                        kept = _fail(verifier, row.block, instruction, "a call writes through a reference that overlaps another of its arguments");
+                    }
+                }
+            }
+            _destroy(&places);
             return kept;
         }
 
@@ -3607,7 +3795,7 @@ namespace pyco_script
                 }
             }
             kept = kept && _order(&verifier) && _dominators(&verifier) && _check_dominance(&verifier) && _check_slot_writes(&verifier) && _check_element_pins(&verifier) &&
-                   _check_regions(&verifier);
+                   _check_call_places(&verifier) && _check_regions(&verifier);
             _destroy(&verifier);
             return kept ? verified_t::held : verifier.refused ? verified_t::refused
                                                               : verified_t::violated;

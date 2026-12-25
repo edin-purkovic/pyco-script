@@ -5,6 +5,7 @@
 // holds a span, and no constant, result, copy or zeroing is one's.
 
 #include "cases.h"
+#include "evaluator/evaluator.h"
 
 #include <stdio.h>
 
@@ -402,7 +403,7 @@ void a_spans_elements_hold_inside_its_callee(test::context_t *context)
          POINT_SPAN,
          true,
          false,
-         bytecode::rule_t::argument_overlap,
+         bytecode::rule_t::element_pinned,
          4},
         {"an element passed as a span", {_row(opcode_t::load_immediate, 1, INT32, 0, 0), _row(opcode_t::span_element, 2, 0, 1, INT_SPAN << 8), _row(opcode_t::move, 4, 2, 0, 0), _row(opcode_t::call, 4, 1, 0, 2), RETURN},
          5,
@@ -588,7 +589,12 @@ void a_made_span_is_apart_from_every_reference(test::context_t *context)
          bytecode::rule_t::argument_overlap,
          6},
         {"the inner span made first", {ELEMENT, POINTS, _row(opcode_t::span_make, 5, 9, 0, PLACES << 8), SPAN_OF_XS, RETURN}, 5, false, bytecode::rule_t::element_writable, 3},
-        {"an element bound for writing under a writable span", {SPAN_OF_XS, _row(opcode_t::array_element_mutable, 8, 0, 6, CELL << 8), RETURN}, 3, false, bytecode::rule_t::element_writable, 1},
+        {"an element bound for writing under a writable span",
+         {SPAN_OF_XS, _row(opcode_t::array_element_mutable, 8, 0, 6, CELL << 8), _pass(0, 8), _pass(1, 3), _calls(CELL_BESIDE), RETURN},
+         6,
+         false,
+         bytecode::rule_t::argument_overlap,
+         4},
         {"a made span's element read by its maker", {SPAN_OF_XS, _row(opcode_t::span_element, 8, 3, 6, CELL_SPAN << 8), _pass(0, 3), _calls(ALONE), RETURN}, 5, false, bytecode::rule_t::span_touched, 1},
         {"a made span's element bound for writing by its maker", {SPAN_OF_XS, _row(opcode_t::span_element_mutable, 8, 3, 6, CELL_SPAN << 8), _pass(0, 3), _calls(ALONE), RETURN}, 5, false, bytecode::rule_t::span_touched, 1},
         {"an element beside a read span of its array", {READ_OF_XS, ELEMENT, _pass(0, 8), _pass(1, 3), _calls(CELL_READ), RETURN}, 6, true, {}, 0},
@@ -649,4 +655,588 @@ void a_made_span_is_apart_from_every_reference(test::context_t *context)
                                    RETURN};
     functions[0] = _function("again", {ONE_ADDRESS, 1}, {MUTABLE_MODE, 1}, {again_slots, 2}, 16, again, PYCO_SCRIPT_COUNT_OF(again), 0);
     PYCO_SCRIPT_CHECK(context, _held(context, "a span made again beside its parameter's element", functions, CALLEES + 1, &CELL_MEMORY, {.accepted = false, .rule = bytecode::rule_t::argument_overlap, .function = 0, .row = 6}));
+}
+
+namespace
+{
+    // The records of two references into one array (AQ623): 0 point {int32, int32}, 1 []point, 2 inner {[]point at 0,
+    // point at 8, int32 at 16}, 3 []inner, 4 outer {[]inner at 0, point at 8, int32 at 16}, 5 []outer, 6 span[outer],
+    // 7 span[inner].
+    constexpr uint32_t SPOT = 0;
+    constexpr uint32_t SPOTS = 1;
+    constexpr uint32_t INNER = 2;
+    constexpr uint32_t INNERS = 3;
+    constexpr uint32_t OUTER = 4;
+    constexpr uint32_t OUTERS = 5;
+    constexpr uint32_t OUTER_SPAN = 6;
+    constexpr uint32_t INNER_SPAN = 7;
+    const uint32_t SPOT_ELEMENT[] = {bytecode::RECORD_BASE + SPOT};
+    const uint32_t INNER_FIELDS[] = {bytecode::RECORD_BASE + SPOTS, bytecode::RECORD_BASE + SPOT, static_cast<uint32_t>(type_t::int32)};
+    const uint32_t INNER_ELEMENT[] = {bytecode::RECORD_BASE + INNER};
+    const uint32_t OUTER_FIELDS[] = {bytecode::RECORD_BASE + INNERS, bytecode::RECORD_BASE + SPOT, static_cast<uint32_t>(type_t::int32)};
+    const uint32_t OUTER_ELEMENT[] = {bytecode::RECORD_BASE + OUTER};
+    const hand_record_t DEEP_RECORDS[] = {{{POINT_FIELDS, 2}},
+                                          {{SPOT_ELEMENT, 1}, bytecode::record_kind_t::array},
+                                          {{INNER_FIELDS, 3}},
+                                          {{INNER_ELEMENT, 1}, bytecode::record_kind_t::array},
+                                          {{OUTER_FIELDS, 3}},
+                                          {{OUTER_ELEMENT, 1}, bytecode::record_kind_t::array},
+                                          {{OUTER_ELEMENT, 1}, bytecode::record_kind_t::span},
+                                          {{INNER_ELEMENT, 1}, bytecode::record_kind_t::span}};
+    const hand_memory_t DEEP_MEMORY = {{DEEP_RECORDS, 8}, {}, {}, {}, {}, {}};
+
+    // The caller's slots: `xs` and `ys`, two []outer, named by r0 and r1, a span[outer] by r2 and two span[inner] by r3
+    // and r4; r6 is index 0 and r7 index 1.
+    const bytecode::slot_t DEEP_SLOTS[] = {
+        {slot_kind_t::memory, OUTERS, 0}, {slot_kind_t::memory, OUTERS, 8}, {slot_kind_t::memory, OUTER_SPAN, 16}, {slot_kind_t::memory, INNER_SPAN, 32}, {slot_kind_t::memory, INNER_SPAN, 48}};
+    const instruction_t DEEP_PROLOGUE[] = {_row(opcode_t::address_of, 0, 0, 0, 0),   _row(opcode_t::zero, 0, 0, 0, OUTERS << 8), _row(opcode_t::address_of, 1, 0, 0, 8),
+                                           _row(opcode_t::zero, 1, 0, 0, OUTERS << 8), _row(opcode_t::address_of, 2, 0, 0, 16),    _row(opcode_t::address_of, 3, 0, 0, 32),
+                                           _row(opcode_t::address_of, 4, 0, 0, 48),  _row(opcode_t::load_immediate, 6, INT32, 0, 0), _row(opcode_t::load_immediate, 7, INT32, 0, 1)};
+
+    constexpr uint32_t SPOTS_WRITTEN = 1;  // (&mutable point, &mutable point)
+    constexpr uint32_t SPOT_READ_FIRST = 2; // (&point, &mutable point)
+    constexpr uint32_t SPOT_READ_LAST = 3; // (&mutable point, &point)
+    constexpr uint32_t INNER_READ = 4;     // (&inner, &mutable point)
+    constexpr uint32_t INNER_WRITTEN = 5;  // (&mutable inner, &mutable point)
+    constexpr uint32_t OUTER_READ = 6;     // (&outer, &mutable point)
+    constexpr uint32_t OUTERS_FIRST = 7;   // (&[]outer, &mutable point)
+    constexpr uint32_t OUTERS_LAST = 8;    // (&mutable point, &[]outer)
+    constexpr uint32_t INNERS_FIRST = 9;   // (&mutable []inner, &inner)
+    constexpr uint32_t INNERS_LAST = 10;   // (&inner, &mutable []inner)
+    constexpr uint32_t INNERS_BESIDE = 11; // (&mutable []inner, &mutable point)
+    constexpr uint32_t SPAN_FIRST = 12;    // (&mutable span[outer], &mutable point)
+    constexpr uint32_t SPAN_LAST = 13;     // (&mutable point, &mutable span[outer])
+    constexpr uint32_t PART_READ = 14;     // (&span[inner], &mutable point)
+    constexpr uint32_t PART_WRITTEN = 15;  // (&mutable span[inner], &mutable point)
+    constexpr uint32_t PARTS_WRITTEN = 16; // (&mutable span[inner], &mutable span[inner])
+    constexpr uint32_t PART_INNER = 17;    // (&mutable span[inner], &inner)
+    constexpr uint32_t SPOT_ALONE = 18;    // (&mutable point)
+    constexpr uint32_t OUTER_ALONE = 19;   // (&mutable outer)
+    const _apart_callee_t DEEP_CALLEES[] = {{"spots_written", {SPOT, SPOT}, {true, true}, 2},
+                                            {"spot_read_first", {SPOT, SPOT}, {false, true}, 2},
+                                            {"spot_read_last", {SPOT, SPOT}, {true, false}, 2},
+                                            {"inner_read", {INNER, SPOT}, {false, true}, 2},
+                                            {"inner_written", {INNER, SPOT}, {true, true}, 2},
+                                            {"outer_read", {OUTER, SPOT}, {false, true}, 2},
+                                            {"outers_first", {OUTERS, SPOT}, {false, true}, 2},
+                                            {"outers_last", {SPOT, OUTERS}, {true, false}, 2},
+                                            {"inners_first", {INNERS, INNER}, {true, false}, 2},
+                                            {"inners_last", {INNER, INNERS}, {false, true}, 2},
+                                            {"inners_beside", {INNERS, SPOT}, {true, true}, 2},
+                                            {"span_first", {OUTER_SPAN, SPOT}, {true, true}, 2},
+                                            {"span_last", {SPOT, OUTER_SPAN}, {true, true}, 2},
+                                            {"part_read", {INNER_SPAN, SPOT}, {false, true}, 2},
+                                            {"part_written", {INNER_SPAN, SPOT}, {true, true}, 2},
+                                            {"parts_written", {INNER_SPAN, INNER_SPAN}, {true, true}, 2},
+                                            {"part_inner", {INNER_SPAN, INNER}, {true, false}, 2},
+                                            {"spot_alone", {SPOT, 0}, {true, false}, 1},
+                                            {"outer_alone", {OUTER, 0}, {true, false}, 1}};
+
+    struct _deep_row_t
+    {
+        const char *name;
+        instruction_t code[14];
+        uint32_t count;
+        bool accepted;
+        bytecode::rule_t rule;
+        uint32_t row; // from the prologue's end
+    };
+
+    // An element of `xs` bound for writing or for reading, a field of what a register refers to, and an element of its
+    // array of inners or of points.
+    constexpr instruction_t _outer_written(uint8_t to, uint8_t index = 6)
+    {
+        return {.opcode = opcode_t::array_element_mutable, .a = to, .b = 0, .c = index, .d = 0, .word = OUTER << 8};
+    }
+
+    constexpr instruction_t _outer_read(uint8_t to, uint8_t index = 6)
+    {
+        return {.opcode = opcode_t::array_element, .a = to, .b = 0, .c = index, .d = 0, .word = OUTER << 8};
+    }
+
+    constexpr instruction_t _array_of(uint8_t to, uint8_t from)
+    {
+        return {.opcode = opcode_t::address_field, .a = to, .b = from, .c = 0, .d = 0, .word = 0};
+    }
+
+    constexpr instruction_t _spot_of(uint8_t to, uint8_t from)
+    {
+        return {.opcode = opcode_t::address_field, .a = to, .b = from, .c = 0, .d = 0, .word = 8};
+    }
+
+    constexpr instruction_t _element_written(uint8_t to, uint8_t from, uint32_t record)
+    {
+        return {.opcode = opcode_t::array_element_mutable, .a = to, .b = from, .c = 6, .d = 0, .word = record << 8};
+    }
+
+    constexpr instruction_t _element_read(uint8_t to, uint8_t from, uint32_t record)
+    {
+        return {.opcode = opcode_t::array_element, .a = to, .b = from, .c = 6, .d = 0, .word = record << 8};
+    }
+
+    constexpr instruction_t _give(uint8_t place, uint8_t from)
+    {
+        return {.opcode = opcode_t::move, .a = static_cast<uint8_t>(20 + place), .b = from, .c = 0, .d = 0, .word = 0};
+    }
+
+    constexpr instruction_t _called(uint32_t callee, uint8_t arguments = 2)
+    {
+        return {.opcode = opcode_t::call, .a = 20, .b = arguments, .c = 0, .d = 0, .word = callee};
+    }
+
+    constexpr instruction_t _number_of(uint8_t from)
+    {
+        return {.opcode = opcode_t::load_through, .a = 19, .b = from, .c = INT32, .d = 0, .word = 0};
+    }
+
+    // The callees of a table made into functions 1 and on, function 0 left for the caller.
+    template <uint32_t COUNT>
+    struct _callees_t
+    {
+        bytecode::parameter_mode_t modes[COUNT][2];
+        bytecode::slot_t slots[COUNT][2];
+        hand_function_t functions[COUNT + 1];
+    };
+
+    template <uint32_t COUNT>
+    void _callees_of(const _apart_callee_t (&rows)[COUNT], _callees_t<COUNT> *callees)
+    {
+        for (uint32_t callee = 0; callee < COUNT; callee++)
+        {
+            for (uint32_t parameter = 0; parameter < rows[callee].count; parameter++)
+            {
+                callees->modes[callee][parameter] = rows[callee].writable[parameter] ? bytecode::parameter_mode_t::mutable_reference : bytecode::parameter_mode_t::reference;
+                callees->slots[callee][parameter] = {slot_kind_t::parameter, rows[callee].records[parameter], parameter};
+            }
+            callees->functions[callee + 1] = _function(rows[callee].name, {TWO_ADDRESSES, rows[callee].count}, {callees->modes[callee], rows[callee].count}, {callees->slots[callee], rows[callee].count}, 0, TWO_CODE, 1, 0);
+        }
+    }
+} // namespace
+
+void two_references_into_one_array_are_apart_by_their_places(test::context_t *context)
+{
+    // AQ623: `f(&mutable xs[0].l[0], &mutable xs[0].p)`, two arguments E0511 finds apart. The array they share is bound
+    // for writing by both, so its storage is one holder's from the first binding on, and what refuses a pair is where
+    // the two stand: one place or one inside the other at the call, or one of them holding an array the other reaches
+    // into, at any level, by the pins. Two elements of one array are one place, whatever their indexes.
+    using bytecode::rule_t;
+    const instruction_t OUTER_COPIED = _row(opcode_t::copy, 1, 0, 0, OUTERS << 8); // ys = xs
+    const _deep_row_t ROWS[] = {
+        // Apart, however the element they share is bound.
+        {"an inner and a field of one outer", {_outer_written(8), _array_of(9, 8), _element_written(10, 9, INNER), _spot_of(11, 8), _give(0, 10), _give(1, 11), _called(INNER_WRITTEN), RETURN}, 8, true, {}, 0},
+        {"the two by two bindings", {_outer_written(8), _array_of(9, 8), _element_written(10, 9, INNER), _outer_written(12), _spot_of(11, 12), _give(0, 10), _give(1, 11), _called(INNER_WRITTEN), RETURN}, 9, true, {}, 0},
+        {"an inner read beside a field written", {_outer_written(8), _array_of(9, 8), _element_read(10, 9, INNER), _spot_of(11, 8), _give(0, 10), _give(1, 11), _called(INNER_READ), RETURN}, 8, true, {}, 0},
+        {"the inner by a read binding made after", {_outer_written(8), _spot_of(11, 8), _outer_read(12), _array_of(9, 12), _element_read(10, 9, INNER), _give(0, 10), _give(1, 11), _called(INNER_READ), RETURN}, 9, true, {}, 0},
+        {"an outer's inners beside its field", {_outer_written(8), _array_of(9, 8), _spot_of(11, 8), _give(0, 9), _give(1, 11), _called(INNERS_BESIDE), RETURN}, 7, true, {}, 0},
+        {"an inner read past a call that writes the field",
+         {_outer_written(8), _array_of(9, 8), _element_read(10, 9, INNER), _spot_of(11, 8), _give(0, 11), _called(SPOT_ALONE, 1), _spot_of(10, 10), _number_of(10), RETURN},
+         9,
+         true,
+         {},
+         0},
+        {"the field's number stored under the inner", {_outer_written(8), _array_of(9, 8), _element_written(10, 9, INNER), _row(opcode_t::store_through, 6, 8, INT32, 16), _spot_of(10, 10), _number_of(10), RETURN}, 7, true, {}, 0},
+        // A binding for writing under one for reading: refused, since the array may be shared then.
+        {"the array bound for writing under a read binding",
+         {_outer_read(12), _array_of(9, 12), _element_read(10, 9, INNER), _outer_written(8), _spot_of(11, 8), _give(0, 10), _give(1, 11), _called(INNER_READ), RETURN},
+         9,
+         false,
+         rule_t::element_writable,
+         3},
+        // One place, by two targets of one storage (the auditor's a): at one level, and at two, each order.
+        {"a field of an inner by two bindings of each, the read one first",
+         {_outer_written(8), _array_of(9, 8), _element_written(10, 9, INNER), _outer_read(11), _array_of(12, 11), _element_read(13, 12, INNER), _spot_of(14, 10), _spot_of(15, 13), _give(0, 15), _give(1, 14), _called(SPOT_READ_FIRST), RETURN},
+         12,
+         false,
+         rule_t::argument_overlap,
+         10},
+        {"the same, the written one first",
+         {_outer_written(8), _array_of(9, 8), _element_written(10, 9, INNER), _outer_read(11), _array_of(12, 11), _element_read(13, 12, INNER), _spot_of(14, 10), _spot_of(15, 13), _give(0, 14), _give(1, 15), _called(SPOT_READ_LAST), RETURN},
+         12,
+         false,
+         rule_t::argument_overlap,
+         10},
+        {"a point of an inner's, its inner bound for writing and for reading, the read one first",
+         {_outer_written(8), _array_of(9, 8), _element_written(10, 9, INNER), _element_read(11, 9, INNER), _array_of(12, 10), _element_written(13, 12, SPOT), _array_of(14, 11), _element_read(15, 14, SPOT), _give(0, 15), _give(1, 13), _called(SPOT_READ_FIRST), RETURN},
+         12,
+         false,
+         rule_t::argument_overlap,
+         10},
+        {"the same point, the written one first",
+         {_outer_written(8), _array_of(9, 8), _element_written(10, 9, INNER), _element_read(11, 9, INNER), _array_of(12, 10), _element_written(13, 12, SPOT), _array_of(14, 11), _element_read(15, 14, SPOT), _give(0, 13), _give(1, 15), _called(SPOT_READ_LAST), RETURN},
+         12,
+         false,
+         rule_t::argument_overlap,
+         10},
+        {"a field of two outers", {_outer_written(8), _spot_of(11, 8), _outer_written(12, 7), _spot_of(13, 12), _give(0, 11), _give(1, 13), _called(SPOTS_WRITTEN), RETURN}, 8, false, rule_t::argument_overlap, 6},
+        {"an outer beside its field", {_outer_written(8), _spot_of(11, 8), _give(0, 8), _give(1, 11), _called(OUTER_READ), RETURN}, 6, false, rule_t::argument_overlap, 4},
+        // One holding an array the other reaches into, at each level.
+        {"an outer beside a field of its inner", {_outer_written(8), _array_of(9, 8), _element_written(10, 9, INNER), _spot_of(11, 10), _give(0, 8), _give(1, 11), _called(OUTER_READ), RETURN}, 8, false, rule_t::element_pinned, 6},
+        {"the array beside an outer's field", {_outer_written(8), _spot_of(11, 8), _give(0, 0), _give(1, 11), _called(OUTERS_FIRST), RETURN}, 6, false, rule_t::element_pinned, 4},
+        {"the same, the array last", {_outer_written(8), _spot_of(11, 8), _give(0, 11), _give(1, 0), _called(OUTERS_LAST), RETURN}, 6, false, rule_t::element_pinned, 4},
+        {"the array beside a field of its outer's inner", {_outer_written(8), _array_of(9, 8), _element_written(10, 9, INNER), _spot_of(11, 10), _give(0, 0), _give(1, 11), _called(OUTERS_FIRST), RETURN}, 8, false, rule_t::element_pinned, 6},
+        {"an outer's inners beside one of them", {_outer_written(8), _array_of(9, 8), _element_read(10, 9, INNER), _give(0, 9), _give(1, 10), _called(INNERS_FIRST), RETURN}, 7, false, rule_t::element_pinned, 5},
+        {"the same, the inners last", {_outer_written(8), _array_of(9, 8), _element_read(10, 9, INNER), _give(0, 10), _give(1, 9), _called(INNERS_LAST), RETURN}, 7, false, rule_t::element_pinned, 5},
+        {"an outer written whole under an inner read past the call", {_outer_written(8), _array_of(9, 8), _element_read(10, 9, INNER), _give(0, 8), _called(OUTER_ALONE, 1), _spot_of(10, 10), _number_of(10), RETURN}, 8, false, rule_t::element_pinned, 4},
+        {"the inners zeroed under an inner", {_outer_written(8), _array_of(9, 8), _element_written(10, 9, INNER), _row(opcode_t::zero, 9, 0, 0, INNERS << 8), _spot_of(10, 10), _number_of(10), RETURN}, 7, false, rule_t::element_pinned, 3},
+        // A copy of the array, which would share its storage: refused while any level of a live reference's is bound
+        // for writing (the auditor's d), and between two bindings.
+        {"the array copied under an inner read through an outer bound for writing",
+         {_outer_written(8), _array_of(9, 8), _element_read(10, 9, INNER), OUTER_COPIED, _spot_of(10, 10), _number_of(10), RETURN},
+         7,
+         false,
+         rule_t::element_pinned,
+         3},
+        {"the array copied under an inner read alone", {_outer_read(8), _array_of(9, 8), _element_read(10, 9, INNER), OUTER_COPIED, _spot_of(10, 10), _number_of(10), RETURN}, 7, true, {}, 0},
+        {"the array copied between two bindings", {_outer_written(8), _spot_of(11, 8), OUTER_COPIED, _outer_written(12), _spot_of(13, 12), _number_of(11), RETURN}, 7, false, rule_t::element_pinned, 2},
+        {"the array copied after the last use of the first", {_outer_written(8), _spot_of(11, 8), _number_of(11), OUTER_COPIED, _outer_written(12), _spot_of(13, 12), _number_of(13), RETURN}, 8, true, {}, 0},
+        // A made span's source, as a use of its kind against the places and what holds them (the auditor's c).
+        {"a span of the array beside an outer's field", {_row(opcode_t::span_make_mutable, 2, 0, 0, OUTERS << 8), _outer_written(8), _spot_of(11, 8), _give(0, 2), _give(1, 11), _called(SPAN_FIRST), RETURN}, 7, false, rule_t::argument_overlap, 5},
+        {"the same, the field bound and passed first", {_outer_written(8), _spot_of(11, 8), _row(opcode_t::span_make_mutable, 2, 0, 0, OUTERS << 8), _give(0, 11), _give(1, 2), _called(SPAN_LAST), RETURN}, 7, false, rule_t::argument_overlap, 5},
+        {"a read span of an outer's inners beside its field", {_outer_written(8), _array_of(9, 8), _spot_of(11, 8), _row(opcode_t::span_make, 3, 9, 0, INNERS << 8), _give(0, 3), _give(1, 11), _called(PART_READ), RETURN}, 8, true, {}, 0},
+        {"a written one", {_outer_written(8), _array_of(9, 8), _spot_of(11, 8), _row(opcode_t::span_make_mutable, 3, 9, 0, INNERS << 8), _give(0, 3), _give(1, 11), _called(PART_WRITTEN), RETURN}, 8, true, {}, 0},
+        {"a written span of the inners beside one of them",
+         {_outer_written(8), _array_of(9, 8), _row(opcode_t::span_make_mutable, 3, 9, 0, INNERS << 8), _element_read(10, 9, INNER), _give(0, 3), _give(1, 10), _called(PART_INNER), RETURN},
+         8,
+         false,
+         rule_t::argument_overlap,
+         6},
+        {"two written spans of the inners",
+         {_outer_written(8), _array_of(9, 8), _row(opcode_t::span_make_mutable, 3, 9, 0, INNERS << 8), _row(opcode_t::span_make_mutable, 4, 9, 0, INNERS << 8), _give(0, 3), _give(1, 4), _called(PARTS_WRITTEN), RETURN},
+         8,
+         false,
+         rule_t::argument_overlap,
+         6},
+        {"a read span under a written one", {_outer_written(8), _array_of(9, 8), _row(opcode_t::span_make_mutable, 3, 9, 0, INNERS << 8), _row(opcode_t::span_make, 4, 9, 0, INNERS << 8), RETURN}, 5, false, rule_t::element_pinned, 3},
+        {"a written span under a read one", {_outer_written(8), _array_of(9, 8), _row(opcode_t::span_make, 4, 9, 0, INNERS << 8), _row(opcode_t::span_make_mutable, 3, 9, 0, INNERS << 8), RETURN}, 5, false, rule_t::element_writable, 3},
+        {"the array copied under a read span of a written outer's inners", {_outer_written(8), _array_of(9, 8), _row(opcode_t::span_make, 3, 9, 0, INNERS << 8), OUTER_COPIED, RETURN}, 5, false, rule_t::element_pinned, 3},
+    };
+    _callees_t<PYCO_SCRIPT_COUNT_OF(DEEP_CALLEES)> callees = {};
+    _callees_of(DEEP_CALLEES, &callees);
+    for (const _deep_row_t &row : ROWS)
+    {
+        constexpr uint32_t FIRST = PYCO_SCRIPT_COUNT_OF(DEEP_PROLOGUE);
+        instruction_t code[FIRST + PYCO_SCRIPT_COUNT_OF(row.code)] = {};
+        for (uint32_t at = 0; at < FIRST + row.count; at++)
+        {
+            code[at] = at < FIRST ? DEEP_PROLOGUE[at] : row.code[at - FIRST];
+        }
+        callees.functions[0] = _function("caller", {}, {}, {DEEP_SLOTS, PYCO_SCRIPT_COUNT_OF(DEEP_SLOTS)}, 64, code, FIRST + row.count, 2);
+        const _expected_t expected = {.accepted = row.accepted, .rule = row.rule, .function = 0, .row = FIRST + row.row};
+        PYCO_SCRIPT_CHECK(context, _held(context, row.name, callees.functions, PYCO_SCRIPT_COUNT_OF(callees.functions), &DEEP_MEMORY, expected));
+    }
+}
+
+namespace
+{
+    // The records of a reference within an optional (AQ629): 0 point {int32, int32}, 1 []point, 2 bag {[]point at 0,
+    // int32 at 8}, 3 ?bag (its presence at 16), 4 shelf {?bag at 0, point at 24, int32 at 32}, 5 []shelf, 6
+    // span[point].
+    constexpr uint32_t BAG = 2;
+    constexpr uint32_t BAG_OPTIONAL = 3;
+    constexpr uint32_t SHELF = 4;
+    constexpr uint32_t SHELVES = 5;
+    constexpr uint32_t SPOT_SPAN = 6;
+    const uint32_t BAG_FIELDS[] = {bytecode::RECORD_BASE + SPOTS, static_cast<uint32_t>(type_t::int32)};
+    const uint32_t BAG_PAYLOAD[] = {bytecode::RECORD_BASE + BAG};
+    const uint32_t SHELF_FIELDS[] = {bytecode::RECORD_BASE + BAG_OPTIONAL, bytecode::RECORD_BASE + SPOT, static_cast<uint32_t>(type_t::int32)};
+    const uint32_t SHELF_ELEMENT[] = {bytecode::RECORD_BASE + SHELF};
+    const hand_record_t SHELF_RECORDS[] = {{{POINT_FIELDS, 2}},
+                                           {{SPOT_ELEMENT, 1}, bytecode::record_kind_t::array},
+                                           {{BAG_FIELDS, 2}},
+                                           {{BAG_PAYLOAD, 1}, bytecode::record_kind_t::optional},
+                                           {{SHELF_FIELDS, 3}},
+                                           {{SHELF_ELEMENT, 1}, bytecode::record_kind_t::array},
+                                           {{SPOT_ELEMENT, 1}, bytecode::record_kind_t::span}};
+    const hand_memory_t SHELF_MEMORY = {{SHELF_RECORDS, 7}, {}, {}, {}, {}, {}};
+
+    // The caller's slots: `xs` and `ys`, two []shelf, named by r0 and r1, and a span[point] by r2; r6 is index 0.
+    const bytecode::slot_t SHELF_SLOTS[] = {{slot_kind_t::memory, SHELVES, 0}, {slot_kind_t::memory, SHELVES, 8}, {slot_kind_t::memory, SPOT_SPAN, 16}};
+    const instruction_t SHELF_PROLOGUE[] = {_row(opcode_t::address_of, 0, 0, 0, 0), _row(opcode_t::zero, 0, 0, 0, SHELVES << 8), _row(opcode_t::address_of, 1, 0, 0, 8),
+                                            _row(opcode_t::zero, 1, 0, 0, SHELVES << 8), _row(opcode_t::address_of, 2, 0, 0, 16), _row(opcode_t::load_immediate, 6, INT32, 0, 0)};
+} // namespace
+
+void a_reference_within_an_optional_pins_as_it_was_reached(test::context_t *context)
+{
+    // AQ629: a reference to what an optional holds is read-only, though a `mutable` member called through it writes
+    // (AQ619). What it pins, and what is bound through it pins, is by how its optional was reached: from an element
+    // bound for writing, that element's array is one holder's and may not be copied while the reference lives, and a
+    // further binding for writing is allowed; from one bound for reading, the reverse. The rows of each: `xs[0]`
+    // bound, r8, its optional's bag, r10, and the bag's points, r11.
+    using bytecode::rule_t;
+    constexpr instruction_t WRITTEN = {.opcode = opcode_t::array_element_mutable, .a = 8, .b = 0, .c = 6, .d = 0, .word = SHELF << 8};
+    constexpr instruction_t READ = {.opcode = opcode_t::array_element, .a = 8, .b = 0, .c = 6, .d = 0, .word = SHELF << 8};
+    constexpr instruction_t WRITTEN_AGAIN = {.opcode = opcode_t::array_element_mutable, .a = 13, .b = 0, .c = 6, .d = 0, .word = SHELF << 8};
+    constexpr instruction_t SPANNED = {.opcode = opcode_t::span_make, .a = 2, .b = 11, .c = 0, .d = 0, .word = SPOTS << 8};
+    const instruction_t COPIED = _row(opcode_t::copy, 1, 0, 0, SHELVES << 8); // ys = xs
+    const instruction_t SHELF_NUMBER = {.opcode = opcode_t::load_through, .a = 19, .b = 13, .c = INT32, .d = 0, .word = 32};
+    const instruction_t BAG_NUMBER = {.opcode = opcode_t::load_through, .a = 19, .b = 10, .c = INT32, .d = 0, .word = 8};
+    const _deep_row_t ROWS[] = {
+        // The bag itself (`_pin_of`).
+        {"the array copied under a bag reached for writing", {WRITTEN, _array_of(9, 8), _array_of(10, 9), COPIED, BAG_NUMBER, RETURN}, 6, false, rule_t::element_pinned, 3},
+        {"the array copied under a bag read", {READ, _array_of(9, 8), _array_of(10, 9), COPIED, BAG_NUMBER, RETURN}, 6, true, {}, 0},
+        {"the array bound for writing again under a bag reached for writing", {WRITTEN, _array_of(9, 8), _array_of(10, 9), WRITTEN_AGAIN, BAG_NUMBER, SHELF_NUMBER, RETURN}, 7, true, {}, 0},
+        {"the array bound for writing under a bag read", {READ, _array_of(9, 8), _array_of(10, 9), WRITTEN_AGAIN, BAG_NUMBER, SHELF_NUMBER, RETURN}, 7, false, rule_t::element_writable, 3},
+        // An element of the bag's points, bound for reading (`_element_target`).
+        {"the array copied under a point of the bag's",
+         {WRITTEN, _array_of(9, 8), _array_of(10, 9), _array_of(11, 10), _element_read(12, 11, SPOT), COPIED, _number_of(12), RETURN},
+         8,
+         false,
+         rule_t::element_pinned,
+         5},
+        {"the array copied under a point of a bag read", {READ, _array_of(9, 8), _array_of(10, 9), _array_of(11, 10), _element_read(12, 11, SPOT), COPIED, _number_of(12), RETURN}, 8, true, {}, 0},
+        {"the array bound for writing again under a point of the bag's",
+         {WRITTEN, _array_of(9, 8), _array_of(10, 9), _array_of(11, 10), _element_read(12, 11, SPOT), WRITTEN_AGAIN, _number_of(12), SHELF_NUMBER, RETURN},
+         9,
+         true,
+         {},
+         0},
+        {"the array bound for writing under a point of a bag read",
+         {READ, _array_of(9, 8), _array_of(10, 9), _array_of(11, 10), _element_read(12, 11, SPOT), WRITTEN_AGAIN, _number_of(12), SHELF_NUMBER, RETURN},
+         9,
+         false,
+         rule_t::element_writable,
+         5},
+        // A span of the bag's points, bound for reading and given to `spanned`.
+        {"the array copied under a span of the bag's points",
+         {WRITTEN, _array_of(9, 8), _array_of(10, 9), _array_of(11, 10), SPANNED, COPIED, _give(0, 2), _called(1, 1), RETURN},
+         9,
+         false,
+         rule_t::element_pinned,
+         5},
+        {"the array copied under a span of a read bag's points", {READ, _array_of(9, 8), _array_of(10, 9), _array_of(11, 10), SPANNED, COPIED, _give(0, 2), _called(1, 1), RETURN}, 9, true, {}, 0},
+        {"the array bound for writing again under a span of the bag's points",
+         {WRITTEN, _array_of(9, 8), _array_of(10, 9), _array_of(11, 10), SPANNED, WRITTEN_AGAIN, _give(0, 2), _called(1, 1), SHELF_NUMBER, RETURN},
+         10,
+         true,
+         {},
+         0},
+        {"the array bound for writing under a span of a read bag's points",
+         {READ, _array_of(9, 8), _array_of(10, 9), _array_of(11, 10), SPANNED, WRITTEN_AGAIN, _give(0, 2), _called(1, 1), SHELF_NUMBER, RETURN},
+         10,
+         false,
+         rule_t::element_writable,
+         5},
+    };
+    const _apart_callee_t SHELF_CALLEES[] = {{"spanned", {SPOT_SPAN, 0}, {false, false}, 1}};
+    _callees_t<PYCO_SCRIPT_COUNT_OF(SHELF_CALLEES)> callees = {};
+    _callees_of(SHELF_CALLEES, &callees);
+    for (const _deep_row_t &row : ROWS)
+    {
+        constexpr uint32_t FIRST = PYCO_SCRIPT_COUNT_OF(SHELF_PROLOGUE);
+        instruction_t code[FIRST + PYCO_SCRIPT_COUNT_OF(row.code)] = {};
+        for (uint32_t at = 0; at < FIRST + row.count; at++)
+        {
+            code[at] = at < FIRST ? SHELF_PROLOGUE[at] : row.code[at - FIRST];
+        }
+        callees.functions[0] = _function("caller", {}, {}, {SHELF_SLOTS, PYCO_SCRIPT_COUNT_OF(SHELF_SLOTS)}, 32, code, FIRST + row.count, 2);
+        const _expected_t expected = {.accepted = row.accepted, .rule = row.rule, .function = 0, .row = FIRST + row.row};
+        PYCO_SCRIPT_CHECK(context, _held(context, row.name, callees.functions, PYCO_SCRIPT_COUNT_OF(callees.functions), &SHELF_MEMORY, expected));
+    }
+}
+
+namespace
+{
+    // A member call's receiver among its arguments: 0 point, 1 an interface of two `mutable` members, `(&mutable` 1`)`
+    // and `(&mutable []`1`)`, 2 []1, 3 holder {1 at 0, []1 at 16}, 4 []holder.
+    constexpr uint32_t HELD = 1;
+    constexpr uint32_t HELD_ARRAY = 2;
+    constexpr uint32_t HOLDER = 3;
+    constexpr uint32_t HOLDERS = 4;
+    const uint32_t HELD_MEMBERS[] = {0 | bytecode::MEMBER_MUTABLE, 1 | bytecode::MEMBER_MUTABLE};
+    const uint32_t HELD_ELEMENT[] = {bytecode::RECORD_BASE + HELD};
+    const uint32_t HOLDER_FIELDS[] = {bytecode::RECORD_BASE + HELD, bytecode::RECORD_BASE + HELD_ARRAY};
+    const uint32_t HOLDER_ELEMENT[] = {bytecode::RECORD_BASE + HOLDER};
+    const hand_record_t HELD_RECORDS[] = {{{POINT_FIELDS, 2}},
+                                          {{HELD_MEMBERS, 2}, bytecode::record_kind_t::interface, 0},
+                                          {{HELD_ELEMENT, 1}, bytecode::record_kind_t::array},
+                                          {{HOLDER_FIELDS, 2}},
+                                          {{HOLDER_ELEMENT, 1}, bytecode::record_kind_t::array}};
+    const bytecode::slot_t HELD_PARAMETER[] = {{slot_kind_t::parameter, HELD, 0}};
+    const bytecode::slot_t HELD_ARRAY_PARAMETER[] = {{slot_kind_t::parameter, HELD_ARRAY, 0}};
+    const bytecode::signature_t HELD_SIGNATURES[] = {{.parameters = {ONE_ADDRESS, 1}, .modes = {MUTABLE_MODE, 1}, .results = {}, .write_back_count = 0, .slots = {HELD_PARAMETER, 1}},
+                                                     {.parameters = {ONE_ADDRESS, 1}, .modes = {MUTABLE_MODE, 1}, .results = {}, .write_back_count = 0, .slots = {HELD_ARRAY_PARAMETER, 1}}};
+    const uint32_t HELD_TABLE[] = {1, 2};
+    const hand_method_table_t HELD_TABLES[] = {{.record = HELD, .held = bytecode::RECORD_BASE + PLACE, .functions = {HELD_TABLE, 2}}};
+    const hand_memory_t HELD_MEMORY = {.records = {HELD_RECORDS, 5}, .constants = {}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {}, .maps = {}, .signatures = {HELD_SIGNATURES, 2}, .method_tables = {HELD_TABLES, 1}};
+    const _apart_callee_t HELD_CALLEES[] = {{"mixed", {PLACE, HELD}, {true, true}, 2}, {"taken", {PLACE, HELD_ARRAY}, {true, true}, 2}};
+
+    // `xs` and `ys`, two []holder, r0 and r1, r6 index 0; the two holders bound for writing, r8 and r12.
+    const bytecode::slot_t HOLDER_SLOTS[] = {{slot_kind_t::memory, HOLDERS, 0}, {slot_kind_t::memory, HOLDERS, 8}};
+    const instruction_t HOLDER_PROLOGUE[] = {_row(opcode_t::address_of, 0, 0, 0, 0),
+                                             _row(opcode_t::zero, 0, 0, 0, HOLDERS << 8),
+                                             _row(opcode_t::address_of, 1, 0, 0, 8),
+                                             _row(opcode_t::zero, 1, 0, 0, HOLDERS << 8),
+                                             _row(opcode_t::load_immediate, 6, INT32, 0, 0)};
+
+    constexpr instruction_t _holder(uint8_t to, uint8_t of)
+    {
+        return {.opcode = opcode_t::array_element_mutable, .a = to, .b = of, .c = 6, .d = 0, .word = HOLDER << 8};
+    }
+
+    constexpr instruction_t _part(uint8_t to, uint8_t from, uint32_t offset)
+    {
+        return {.opcode = opcode_t::address_field, .a = to, .b = from, .c = 0, .d = 0, .word = offset};
+    }
+
+    // Member `member` of the interface slot `receiver` names, its signature's index its own (R6's second word).
+    constexpr instruction_t _member_of(uint8_t receiver, uint32_t member)
+    {
+        return {.opcode = opcode_t::member_call_mutable, .a = 20, .b = 2, .c = 0, .d = receiver, .word = member << 16 | member << 8};
+    }
+} // namespace
+
+void a_members_receiver_is_apart_from_its_arguments(test::context_t *context)
+{
+    // The auditor's b: a `mutable` member makes its receiver's block its own, so its interface slot is a place written
+    // among the arguments', and its array is held as theirs are.
+    using bytecode::rule_t;
+    const _deep_row_t ROWS[] = {
+        {"a receiver and itself by another binding", {_holder(8, 0), _part(9, 8, 0), _holder(12, 0), _part(13, 12, 0), _give(1, 13), _member_of(9, 0), RETURN}, 7, false, rule_t::argument_overlap, 5},
+        {"a receiver and another array's", {_holder(8, 0), _part(9, 8, 0), _holder(12, 1), _part(13, 12, 0), _give(1, 13), _member_of(9, 0), RETURN}, 7, true, {}, 0},
+        {"a receiver and an element of its holder's array",
+         {_holder(8, 0), _part(9, 8, 0), _part(10, 8, 16), _element_written(11, 10, HELD), _give(1, 11), _member_of(9, 0), RETURN},
+         7,
+         true,
+         {},
+         0},
+        {"an element of the holder's array and the holder's own", {_holder(8, 0), _part(9, 8, 0), _part(10, 8, 16), _element_written(11, 10, HELD), _give(1, 9), _member_of(11, 0), RETURN}, 7, true, {}, 0},
+        {"a receiver and its holder's array", {_holder(8, 0), _part(9, 8, 0), _part(10, 8, 16), _give(1, 10), _member_of(9, 1), RETURN}, 6, true, {}, 0},
+        {"an element and the array it is in", {_holder(8, 0), _part(10, 8, 16), _element_written(11, 10, HELD), _give(1, 10), _member_of(11, 1), RETURN}, 6, false, rule_t::element_pinned, 4},
+    };
+    _callees_t<PYCO_SCRIPT_COUNT_OF(HELD_CALLEES)> callees = {};
+    _callees_of(HELD_CALLEES, &callees);
+    for (const _deep_row_t &row : ROWS)
+    {
+        constexpr uint32_t FIRST = PYCO_SCRIPT_COUNT_OF(HOLDER_PROLOGUE);
+        instruction_t code[FIRST + PYCO_SCRIPT_COUNT_OF(row.code)] = {};
+        for (uint32_t at = 0; at < FIRST + row.count; at++)
+        {
+            code[at] = at < FIRST ? HOLDER_PROLOGUE[at] : row.code[at - FIRST];
+        }
+        callees.functions[0] = _function("caller", {}, {}, {HOLDER_SLOTS, 2}, 16, code, FIRST + row.count, 2);
+        const _expected_t expected = {.accepted = row.accepted, .rule = row.rule, .function = 0, .row = FIRST + row.row};
+        PYCO_SCRIPT_CHECK(context, _held(context, row.name, callees.functions, PYCO_SCRIPT_COUNT_OF(callees.functions), &HELD_MEMORY, expected));
+    }
+}
+
+namespace
+{
+    // The evaluator's own rows (06 R43.3): two cells and a [2]cell of the frame's, r0 to r2, zeroed, and two
+    // span[cell], r3 and r4; r6 is index 0 and r7 index 1.
+    const bytecode::slot_t RUN_SLOTS[] = {{slot_kind_t::memory, CELL, 0}, {slot_kind_t::memory, CELL, 16}, {slot_kind_t::memory, CELL_PAIR, 32}, {slot_kind_t::memory, CELL_SPAN, 64}, {slot_kind_t::memory, CELL_SPAN, 80}};
+    const instruction_t RUN_PROLOGUE[] = {_row(opcode_t::address_of, 0, 0, 0, 0),   _row(opcode_t::zero, 0, 0, 0, CELL << 8), _row(opcode_t::address_of, 1, 0, 0, 16),      _row(opcode_t::zero, 1, 0, 0, CELL << 8),
+                                          _row(opcode_t::address_of, 2, 0, 0, 32),  _row(opcode_t::zero, 2, 0, 0, CELL_PAIR << 8), _row(opcode_t::address_of, 3, 0, 0, 64), _row(opcode_t::address_of, 4, 0, 0, 80),
+                                          _row(opcode_t::load_immediate, 6, INT32, 0, 0), _row(opcode_t::load_immediate, 7, INT32, 0, 1)};
+    constexpr uint32_t CELLS_WRITTEN = 1;     // (&mutable cell, &mutable cell)
+    constexpr uint32_t CELL_READ_FIRST = 2;   // (&cell, &mutable cell)
+    constexpr uint32_t CELLS_READ = 3;        // (&cell, &cell)
+    constexpr uint32_t PAIR_READ = 4;         // (&[2]cell, &mutable cell)
+    constexpr uint32_t SPAN_AND_CELL = 5;     // (&mutable span[cell], &cell)
+    constexpr uint32_t SPAN_AND_WRITTEN = 6;  // (&span[cell], &mutable cell)
+    constexpr uint32_t SPANS_WRITTEN = 7;     // (&mutable span[cell], &mutable span[cell])
+    constexpr uint32_t SPAN_AND_CELL_READ = 8; // (&span[cell], &cell)
+    const _apart_callee_t RUN_CALLEES[] = {{"cells_written", {CELL, CELL}, {true, true}, 2},           {"cell_read_first", {CELL, CELL}, {false, true}, 2},        {"cells_read", {CELL, CELL}, {false, false}, 2},
+                                           {"pair_read", {CELL_PAIR, CELL}, {false, true}, 2},         {"span_and_cell", {CELL_SPAN, CELL}, {true, false}, 2},     {"span_and_written", {CELL_SPAN, CELL}, {false, true}, 2},
+                                           {"spans_written", {CELL_SPAN, CELL_SPAN}, {true, true}, 2}, {"span_and_cell_read", {CELL_SPAN, CELL}, {false, false}, 2}};
+
+    // Element `index`, 6 or 7, of the frame's [2]cell; a span of the whole of it.
+    constexpr instruction_t _pair_element(uint8_t to, uint8_t index)
+    {
+        return {.opcode = opcode_t::fixed_element_mutable, .a = to, .b = 2, .c = index, .d = 0, .word = CELL_PAIR << 8};
+    }
+
+    constexpr instruction_t _pair_span(uint8_t to, bool writable)
+    {
+        return {.opcode = writable ? opcode_t::span_make_mutable : opcode_t::span_make, .a = to, .b = 2, .c = 0, .d = 0, .word = CELL_PAIR << 8};
+    }
+
+    // The interface rows: two holders, r0 and r1, zeroed, and a point, r2, zeroed; the interface slot each holder
+    // begins with, r8 and r9, made from the point.
+    const bytecode::slot_t RUN_HOLDER_SLOTS[] = {{slot_kind_t::memory, HOLDER, 0}, {slot_kind_t::memory, HOLDER, 24}, {slot_kind_t::memory, PLACE, 48}};
+    const instruction_t RUN_HOLDER_PROLOGUE[] = {_row(opcode_t::address_of, 0, 0, 0, 0), _row(opcode_t::zero, 0, 0, 0, HOLDER << 8), _row(opcode_t::address_of, 1, 0, 0, 24), _row(opcode_t::zero, 1, 0, 0, HOLDER << 8),
+                                                 _row(opcode_t::address_of, 2, 0, 0, 48), _row(opcode_t::zero, 2, 0, 0, PLACE << 8), _part(8, 0, 0), _row(opcode_t::interface_make, 8, 2, 0, 0), _part(9, 1, 0),
+                                                 _row(opcode_t::interface_make, 9, 2, 0, 0)};
+
+    // One program's function 0 run by the evaluator, unverified: run to its end, or stopped where memory's assumption
+    // broke.
+    bool _runs(test::context_t *context, const char *name, const hand_function_t *functions, uint32_t count, const hand_memory_t *memory, bool apart)
+    {
+        bytecode::program_t program = {};
+        if (!build_unverified(context->allocator, functions, count, false, &program, memory))
+        {
+            printf("%s: not built\n", name);
+            return false;
+        }
+        evaluator::outcome_t outcome = {.allocator = context->allocator};
+        evaluator::ran_t ran = evaluator::run(&program, 0, {}, {.recursion_limit = 64, .step_budget = 10000}, &outcome);
+        bool held = apart ? ran == evaluator::ran_t::ran && outcome.broken == evaluator::assumption_t::none && outcome.trap == bytecode::trap_t::none
+                          : ran == evaluator::ran_t::malformed && outcome.broken == evaluator::assumption_t::memory;
+        if (!held)
+        {
+            core::string_view_t broken = evaluator::assumption_name(outcome.broken);
+            printf("the evaluator on %s: ran %u, broke %.*s\n", name, static_cast<uint32_t>(ran), static_cast<int>(broken.length), broken.data);
+        }
+        evaluator::destroy(&outcome);
+        bytecode::destroy(&program);
+        return held;
+    }
+} // namespace
+
+void the_evaluator_holds_a_calls_arguments_apart(test::context_t *context)
+{
+    // The oracle's own word on R43.3, which the fuzz's accepted mutants run under (AQ623): a call whose arguments share
+    // a byte one of them writes breaks memory's assumption, a span's view and a member call's interface slot among
+    // them. It asks the bytes, so two elements of one array are apart where their indexes are, which no rule takes.
+    struct _run_row_t
+    {
+        const char *name;
+        instruction_t code[8];
+        uint32_t count;
+        bool apart;
+    };
+    const _run_row_t ROWS[] = {
+        {"two cells written", {_give(0, 0), _give(1, 1), _called(CELLS_WRITTEN), RETURN}, 4, true},
+        {"one cell written twice", {_give(0, 0), _give(1, 0), _called(CELLS_WRITTEN), RETURN}, 4, false},
+        {"one cell read and written", {_give(0, 1), _give(1, 1), _called(CELL_READ_FIRST), RETURN}, 4, false},
+        {"one cell read twice", {_give(0, 0), _give(1, 0), _called(CELLS_READ), RETURN}, 4, true},
+        {"two elements", {_pair_element(8, 6), _pair_element(9, 7), _give(0, 8), _give(1, 9), _called(CELLS_WRITTEN), RETURN}, 6, true},
+        {"one element twice", {_pair_element(8, 7), _pair_element(9, 7), _give(0, 8), _give(1, 9), _called(CELLS_WRITTEN), RETURN}, 6, false},
+        {"an array and its last element", {_pair_element(9, 7), _give(0, 2), _give(1, 9), _called(PAIR_READ), RETURN}, 5, false},
+        {"an array and a cell beside it", {_give(0, 2), _give(1, 1), _called(PAIR_READ), RETURN}, 4, true},
+        {"a writable span and an element it views", {_pair_span(3, true), _pair_element(9, 7), _give(0, 3), _give(1, 9), _called(SPAN_AND_CELL), RETURN}, 6, false},
+        {"a read span and an element written", {_pair_span(3, false), _pair_element(9, 7), _give(0, 3), _give(1, 9), _called(SPAN_AND_WRITTEN), RETURN}, 6, false},
+        {"a read span and an element read", {_pair_span(3, false), _pair_element(9, 7), _give(0, 3), _give(1, 9), _called(SPAN_AND_CELL_READ), RETURN}, 6, true},
+        {"a writable span and another cell", {_pair_span(3, true), _give(0, 3), _give(1, 1), _called(SPAN_AND_CELL), RETURN}, 5, true},
+        {"two writable spans of one array", {_pair_span(3, true), _pair_span(4, true), _give(0, 3), _give(1, 4), _called(SPANS_WRITTEN), RETURN}, 6, false},
+    };
+    _callees_t<PYCO_SCRIPT_COUNT_OF(RUN_CALLEES)> callees = {};
+    _callees_of(RUN_CALLEES, &callees);
+    for (const _run_row_t &row : ROWS)
+    {
+        constexpr uint32_t FIRST = PYCO_SCRIPT_COUNT_OF(RUN_PROLOGUE);
+        instruction_t code[FIRST + PYCO_SCRIPT_COUNT_OF(row.code)] = {};
+        for (uint32_t at = 0; at < FIRST + row.count; at++)
+        {
+            code[at] = at < FIRST ? RUN_PROLOGUE[at] : row.code[at - FIRST];
+        }
+        callees.functions[0] = _function("caller", {}, {}, {RUN_SLOTS, PYCO_SCRIPT_COUNT_OF(RUN_SLOTS)}, 96, code, FIRST + row.count, 3);
+        PYCO_SCRIPT_CHECK(context, _runs(context, row.name, callees.functions, PYCO_SCRIPT_COUNT_OF(callees.functions), &CELL_MEMORY, row.apart));
+    }
+    const _run_row_t MEMBERS[] = {
+        {"a receiver's slot and another's", {_give(1, 9), _member_of(8, 0), RETURN}, 3, true},
+        {"a receiver's slot and itself", {_give(1, 8), _member_of(8, 0), RETURN}, 3, false},
+    };
+    _callees_t<PYCO_SCRIPT_COUNT_OF(HELD_CALLEES)> members = {};
+    _callees_of(HELD_CALLEES, &members);
+    for (const _run_row_t &row : MEMBERS)
+    {
+        constexpr uint32_t FIRST = PYCO_SCRIPT_COUNT_OF(RUN_HOLDER_PROLOGUE);
+        instruction_t code[FIRST + PYCO_SCRIPT_COUNT_OF(row.code)] = {};
+        for (uint32_t at = 0; at < FIRST + row.count; at++)
+        {
+            code[at] = at < FIRST ? RUN_HOLDER_PROLOGUE[at] : row.code[at - FIRST];
+        }
+        members.functions[0] = _function("caller", {}, {}, {RUN_HOLDER_SLOTS, 3}, 56, code, FIRST + row.count, 2);
+        PYCO_SCRIPT_CHECK(context, _runs(context, row.name, members.functions, PYCO_SCRIPT_COUNT_OF(members.functions), &HELD_MEMORY, row.apart));
+    }
 }

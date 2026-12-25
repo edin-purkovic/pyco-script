@@ -2080,6 +2080,9 @@ namespace pyco_script
             // instructions can trap by the budget (04 R30). Set only by `verify_resumable` and the suites' cases; a
             // host's block keeps an entry for each instruction that can trap and none for another.
             bool every_row;
+            // Null, or where an accepted function's slots and its references' targets are counted together, by its
+            // index: what SLOTS_MAXIMUM bounds, so a case holds codegen's count for E9917 to it (006/05 AQ622).
+            uint32_t *places;
         };
 
         // Whether the VM can run `program` with no check but those plans/003 08 R1 leaves it: an accepted program

@@ -197,3 +197,30 @@ void built_ins_take_their_form_from_the_type(test::context_t *context)
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }
+
+void an_erroneous_calls_arguments_are_judged_by_their_own_errors(test::context_t *context)
+{
+    // AQ627 with AQ570's rule: an argument of a call that is in error already has no place to be judged against, so an
+    // inline function or `none` there is no second error, while an error of its own is still reported.
+    struct argument_case_t
+    {
+        const char *name;
+        const char *body;
+        const char *listing;
+    };
+    static const argument_case_t CASES[] = {
+        {"no such method", "_ = [1].nope(function(n int) int { return n })", "E0604 main.pyco:2 `nope`\n"},
+        {"a string's no such method", "_ = \"a\".nope(function(n int) int { return n })", "E0604 main.pyco:2 `nope`\n"},
+        {"too many arguments", "x := [1]\n    x.sort_by(function(n int) int { return n }, 1)", "E0505 main.pyco:3 `x.sort_by(function(n int) int { return n }, 1)`\n"},
+        {"a map's", "x := [\"a\": 1]\n    x.clear(function(n int) int { return n })", "E0505 main.pyco:3 `x.clear(function(n int) int { return n })`\n"},
+        {"none given to no method", "_ = [1].nope(none)", "E0604 main.pyco:2 `nope`\n"},
+        {"a fault of the function's own", "_ = [1].nope(function(n int) int { return n + missing })", "E0604 main.pyco:2 `nope`\nE0202 main.pyco:2 `missing`\n"},
+    };
+    for (const argument_case_t &given : CASES)
+    {
+        char text[512];
+        snprintf(text, sizeof text, "main :: function() int {\n    %s\n    return 0\n}\n", given.body);
+        const program_case_t one = {.name = given.name, .files = {{"main.pyco", text}}, .count = 1, .listing = given.listing};
+        run_programs(context, &one, 1, "main", __FILE__, __LINE__);
+    }
+}

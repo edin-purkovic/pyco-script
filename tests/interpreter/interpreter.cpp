@@ -828,10 +828,17 @@ namespace pyco_script
         }
 
         // A struct constant's own leaves, its type's less its references', which the oracle reads within, asserted
-        // (AQ183): it reads the program's leaves by their first, which the IR verifier holds a run of its own.
+        // (AQ183): it reads the program's leaves by their first, which the IR verifier holds a run of its own. A
+        // repeated one lists one element, and a zeros one nothing (plans/006-abstraction 05 R16).
+        static uint32_t _listed_leaves(const ir::program_t *program, const ir::structure_constant_t &node)
+        {
+            uint32_t leaves = ir::leaf_count(program, node.type);
+            return (node.marks & ir::CONSTANT_ZEROS) != 0 ? 0 : (node.marks & ir::CONSTANT_REPEATED) != 0 ? leaves / ir::structure(program, node.type).length : leaves;
+        }
+
         static uint64_t _own_leaves(const ir::program_t *program, const ir::structure_constant_t &node)
         {
-            uint64_t own = ir::leaf_count(program, node.type);
+            uint64_t own = _listed_leaves(program, node);
             for (uint32_t index = 0; index < node.reference_count; index++)
             {
                 own -= ir::leaf_count(program, program->constant_references.data[node.first_reference + index].type);
@@ -841,8 +848,9 @@ namespace pyco_script
 
         // A constant's counted leaves, indexes among the program's strings and arrays, made their leaves. A struct
         // constant's leaves written whole at `to` (005/06 R36): a node's own leaves in order, each field held apart
-        // copied from its node, or zeroed, on an explicit stack, since nodes nest as deep as structs do. False when the
-        // stack is refused.
+        // copied from its node, or zeroed, on an explicit stack, since nodes nest as deep as structs do. A repeated
+        // one's element is copied to each other element's place once it is whole, so its entry stays until then. False
+        // when the stack is refused.
         static bool _expand_constant(_machine_t *machine, uint32_t constant, uint64_t *to)
         {
             const ir::program_t *program = machine->program;
@@ -860,9 +868,15 @@ namespace pyco_script
             {
                 open_t top = open.data[open.count - 1];
                 const ir::structure_constant_t &node = program->constants.data[top.constant];
-                uint32_t whole = ir::leaf_count(program, node.type);
+                uint32_t whole = _listed_leaves(program, node);
                 uint32_t until = whole;
                 const ir::constant_reference_t *held = nullptr;
+                if ((node.marks & ir::CONSTANT_ZEROS) != 0)
+                {
+                    memset(top.to, 0, sizeof(uint64_t) * ir::leaf_count(program, node.type));
+                    open.count--;
+                    continue;
+                }
                 if (top.reference < node.reference_count)
                 {
                     held = &program->constant_references.data[node.first_reference + top.reference];
@@ -875,6 +889,10 @@ namespace pyco_script
                 if (!held)
                 {
                     PYCO_SCRIPT_ASSERT(open.data[open.count - 1].own == own, "a constant's own leaves read whole (AQ183)");
+                    for (uint32_t element = 1; (node.marks & ir::CONSTANT_REPEATED) != 0 && element < ir::structure(program, node.type).length; element++)
+                    {
+                        memcpy(top.to + uint64_t{element} * whole, top.to, sizeof(uint64_t) * whole);
+                    }
                     open.count--;
                     continue;
                 }
@@ -890,6 +908,30 @@ namespace pyco_script
             }
             core::destroy(&open);
             return kept;
+        }
+
+        // One element, key or value of a program's table, its leaves written whole at `to`: listed as they are, or, one
+        // past the inline bytes, its node's (plans/006-abstraction 05 R16). `*leaf` goes past what the table holds of
+        // it. False when a stack is refused.
+        static bool _table_part(_machine_t *machine, ir::type_t type, uint64_t *leaf, uint64_t *to)
+        {
+            const ir::program_t *program = machine->program;
+            uint32_t leaves = ir::leaf_count(program, type);
+            bool apart = ir::is_structure(type) && ir::structure(program, type).bytes > ir::CONSTANT_INLINE_BYTES;
+            PYCO_SCRIPT_ASSERT(*leaf + (apart ? 1 : leaves) <= program->leaves.count, "a table's leaves within the program's (AQ183)");
+            const uint64_t *from = program->leaves.data + *leaf;
+            *leaf += apart ? 1 : leaves;
+            if (!apart)
+            {
+                memcpy(to, from, sizeof(uint64_t) * leaves);
+                return true;
+            }
+            if (*from == ir::CONSTANT_ZERO)
+            {
+                memset(to, 0, sizeof(uint64_t) * leaves);
+                return true;
+            }
+            return _expand_constant(machine, static_cast<uint32_t>(*from), to);
         }
 
         static void _translate_all(const _machine_t *machine, ir::type_t type, uint64_t *leaves)
@@ -1043,8 +1085,11 @@ namespace pyco_script
                     _map_t *map = _map(leaf);
                     map->count = _PROGRAMS;
                     map->length = constant.length;
-                    PYCO_SCRIPT_ASSERT(uint64_t{constant.first_leaf} + uint64_t{constant.length} * _entry_stride(map) <= program->leaves.count, "a map's leaves within the program's (AQ183)");
-                    memcpy(_map_entries(map), program->leaves.data + constant.first_leaf, sizeof(uint64_t) * uint64_t{constant.length} * _entry_stride(map));
+                    uint64_t at = constant.first_leaf;
+                    for (uint32_t entry = 0; entry < constant.length && kept; entry++)
+                    {
+                        kept = _table_part(machine, map->key, &at, _map_entry(map, entry)) && _table_part(machine, map->value, &at, _map_entry(map, entry) + map->key_stride);
+                    }
                 }
             }
             // The program's arrays (005/06 R1), each of the program's count, its counted leaves translated, an earlier
@@ -1062,11 +1107,14 @@ namespace pyco_script
                 {
                     _array_t *array = _array(leaf);
                     array->count = _PROGRAMS;
-                    PYCO_SCRIPT_ASSERT(uint64_t{constant.first_leaf} + uint64_t{constant.length} * array->stride <= program->leaves.count, "an array's leaves within the program's (AQ183)");
-                    memcpy(_elements(array), program->leaves.data + constant.first_leaf, sizeof(uint64_t) * uint64_t{constant.length} * array->stride);
-                    for (uint32_t element = 0; element < constant.length && ir::is_structure(constant.element); element++)
+                    uint64_t at = constant.first_leaf;
+                    for (uint32_t element = 0; element < constant.length && kept; element++)
                     {
-                        _translate_all(machine, constant.element, _elements(array) + uint64_t{element} * array->stride);
+                        kept = _table_part(machine, constant.element, &at, _elements(array) + uint64_t{element} * array->stride);
+                        if (kept && ir::is_structure(constant.element))
+                        {
+                            _translate_all(machine, constant.element, _elements(array) + uint64_t{element} * array->stride);
+                        }
                     }
                 }
             }

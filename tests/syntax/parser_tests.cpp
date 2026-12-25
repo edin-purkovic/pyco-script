@@ -2445,6 +2445,9 @@ void parser_refusal_is_reported(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, _parser_sweep(context, "import geometry { point }\n@test_note\nmain :: function(value int) int {\n    total := 0\n    for index in 0 ..< value { total += index }\n"
                                                       "    if total > 3 { return 1 } else if ready { return 2 }\n    return match total {\n        0 => 1\n        _ => 2\n    }\n}\n"
                                                       "X :: [a.b(c)[0] + 2 * d, \"e {f:3}\", point { .x = 1 } ?? g]\nY :: ready && armed || forced\nZ :: a or b and c"));
+    // A chain of `&&` alone, whose one group is refused as it is put back: nothing of the chain waits then, so what
+    // waits is not read as one (SYN12).
+    PYCO_SCRIPT_CHECK(context, _parser_sweep(context, "X :: a && b && c\nY :: [1, 2]\n"));
     // E0311's and E0411's machine fixes, whose walks for a call and a write allocate (AQ34): a refusal there ends
     // the parse refused, never as a fix made manual.
     PYCO_SCRIPT_CHECK(context, _parser_sweep(context, "main :: function(count int) bool {\n    total := 0\n    for index := 0; index < count + 1; index++ {\n        total += index\n    }\n"

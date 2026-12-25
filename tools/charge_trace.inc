@@ -125,9 +125,11 @@ uint64_t pyco_script_trace_fixed(uint32_t opcode)
     return 0;
 }
 
-// The kind's steps at `steps` iterations, its rows and its charges counted and printed.
-static uint64_t traced_steps(const pyco_script::program_t *program, const char *name, uint32_t steps)
+// The kind's steps at `steps` iterations, its rows and its charges counted and printed, by the compile that runs its
+// constants: another constant's the program holds are in each count alike, so in no difference of two.
+static uint64_t traced_steps(pyco_script::compiler_t *compiler, const constant_kind_t &kind, uint32_t steps, char *source, size_t room)
 {
+    const char *name = kind.name;
     memset(pyco_script_trace_counts, 0, sizeof(pyco_script_trace_counts));
     memset(trace_fixed, 0, sizeof(trace_fixed));
     memset(trace_kept, 0, sizeof(trace_kept));
@@ -135,7 +137,7 @@ static uint64_t traced_steps(const pyco_script::program_t *program, const char *
     trace_turns = 0;
     trace_blocks = 0;
     trace_on = true;
-    uint64_t taken = constant_kind_steps(program, steps);
+    uint64_t taken = constant_kind_steps(compiler, kind, steps, false, source, room);
     trace_on = false;
     for (uint32_t opcode = 0; opcode < TRACE_OPCODES; opcode++)
     {

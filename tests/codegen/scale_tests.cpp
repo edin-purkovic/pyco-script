@@ -8,8 +8,9 @@
 // is E9909 at the first loop's header whatever the allocation, so its liveness stays linear too. Structs'
 // (plans/005-data 01 R19, R22a): a struct temporary for each statement, which one frame slot serves; struct values all
 // live at once, each a frame slot of its own; and fields written through a path of two in each statement, each a
-// field target. And the verifier's own (plans/003 08 R7): 250 values live through an `else if` chain, a frame at the
-// registers' top over a block for each arm, generated untimed and `verify` timed alone.
+// field target. Tables held whole (006/05 R16), their IR built, generated and verified, each timed. And the verifier's
+// own (plans/003 08 R7): 250 values live through an `else if` chain, a frame at the registers' top over a block for
+// each arm, generated untimed and `verify` timed alone.
 
 #include "programs.h"
 
@@ -324,4 +325,127 @@ void generating_field_paths_scales_linearly(test::context_t *context)
     const char *const names[1] = {"generating field paths"};
     _measured_t measured = {.write = _write_field_paths, .expected = codegen::generated_t::generated};
     PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 1, _measure, &measured, 80000));
+}
+
+// `count` pairs of constants, each of two rows of 1,204 bytes that hold one int that is not zero: a fixed array and a
+// struct that holds one, each array read by an index known only as the function runs, so held whole (006/05 R16).
+static bool _write_tables(core::string_builder_t *out, uint32_t count)
+{
+    bool written = core::append(out, core::text("row :: struct {\n    cells [300]int,\n    n int,\n}\n\nworld :: struct {\n    tag int,\n    rows [2]row,\n}\n\n"));
+    for (uint32_t index = 0; index < count && written; index++)
+    {
+        written = _number(out, "TABLE_", index, " :: [row { .n = ") && _number(out, "", index + 1, " }, row { .n = 3 }]\n\n") && _number(out, "WORLD_", index, " :: world { .rows = [row { .n = 4 }, row { .n = ") && _number(out, "", index + 1, " }] }\n\n");
+    }
+    written = written && core::append(out, core::text("total_of :: function(at int) int {\n    total := 0\n"));
+    for (uint32_t index = 0; index < count && written; index++)
+    {
+        written = _number(out, "    total = wrapping_add(total, TABLE_", index, "[at].n)\n") && _number(out, "    total = wrapping_add(total, WORLD_", index, ".rows[at].n)\n");
+    }
+    return written && core::append(out, core::text("    return total\n}\n")) && core::append_byte(out, '\0');
+}
+
+// The program of `count` pairs of tables checked, untimed; then its IR built, its bytecode generated from it as it was
+// built, and that verified, each timed; false when a step failed or a table is not held whole.
+static bool _measure_tables(test::context_t *context, void *user_data, uint32_t count, double *seconds)
+{
+    PYCO_SCRIPT_UNUSED(user_data);
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+    diagnostics::list_t list = {.allocator = context->allocator};
+    bytecode::verified_program_t program = {};
+    built_program_t built = {};
+    bool kept = _write_tables(&text, count);
+    const ir_file_t file = {"main.pyco", text.bytes.data};
+    if (kept)
+    {
+        compile_program(context->allocator, context->allocator, &file, 1, false, &built);
+        clock_t started = clock();
+        kept = built.compiled && build_ir(&built) && built.ir._whole_bytes == uint64_t{count} * (2 * 1204 + 2 * 1204);
+        seconds[0] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
+        started = clock();
+        kept = kept && codegen::generate(context->allocator, &built.ir, &built.registry, &list, &program, &message, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0}) == codegen::generated_t::generated;
+        seconds[1] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
+        bytecode::rejection_t rejection = {};
+        started = clock();
+        kept = kept && bytecode::verify(context->allocator, bytecode::program(&program), &rejection) == bytecode::verified_t::accepted;
+        seconds[2] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
+    }
+    if (!kept)
+    {
+        printf("%u tables: %s, %llu bytes held whole: %.*s\n", count, built.compiled ? "compiled" : "not compiled", static_cast<unsigned long long>(built.ir._whole_bytes), static_cast<int>(message.bytes.count), message.bytes.data);
+    }
+    bytecode::destroy(&program);
+    diagnostics::destroy(&list);
+    core::destroy(&message.bytes);
+    destroy(&built);
+    core::destroy(&text.bytes);
+    return kept;
+}
+
+// Parts of no scalar, `count` fields of `[1000][0]int`, or, where `user_data` holds true, one of `count` thousand
+// elements: the program checked, untimed; then its IR built, its optimized bytecode generated beside its plain form,
+// which reads the constant where it stands, and that verified, each timed, the passes between them untimed.
+static bool _measure_blanks(test::context_t *context, void *user_data, uint32_t count, double *seconds)
+{
+    bool one = *static_cast<const bool *>(user_data);
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+    bytecode::verified_program_t program = {};
+    built_program_t built = {};
+    bool kept = core::append(&text, core::text("holder :: struct {\n    n int = 4,\n"));
+    for (uint32_t field = 0; field < (one ? 1 : count) && kept; field++)
+    {
+        kept = core::append(&text, core::text("    cells")) && core::append_unsigned(&text, field) && core::append(&text, core::text(" [")) && core::append_unsigned(&text, one ? 1000 * count : 1000) &&
+               core::append(&text, core::text("][0]int,\n"));
+    }
+    kept = kept && core::append(&text, core::text("}\n\nHELD :: holder{}\n\nof :: function(&held holder) int {\n    return held.n\n}\n\nmain :: function() int {\n    return of(HELD)\n}\n")) && core::append_byte(&text, '\0');
+    const ir_file_t file = {"main.pyco", text.bytes.data};
+    if (kept)
+    {
+        compile_program(context->allocator, context->allocator, &file, 1, false, &built);
+        clock_t started = clock();
+        kept = built.compiled && build_ir(&built);
+        seconds[0] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
+        built.built = kept;
+        kept = kept && optimize_program(&built);
+        started = clock();
+        kept = kept && generate_bytecode(context, &built, {.debug = true, .function_words_maximum = 0, .program_bytes_maximum = 0}, &program, &message) == codegen::generated_t::generated;
+        seconds[1] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
+        kept = kept && bytecode::program(&program)->size > 1000 * count;
+        bytecode::rejection_t rejection = {};
+        started = clock();
+        kept = kept && bytecode::verify(context->allocator, bytecode::program(&program), &rejection) == bytecode::verified_t::accepted;
+        seconds[2] = static_cast<double>(clock() - started) / CLOCKS_PER_SEC;
+    }
+    if (!kept)
+    {
+        printf("%u parts of no scalar: %s, a block of %u bytes: %.*s\n", count, built.compiled ? "compiled" : "not compiled", bytecode::program(&program) != nullptr ? bytecode::program(&program)->size : 0,
+               static_cast<int>(message.bytes.count), message.bytes.data);
+    }
+    bytecode::destroy(&program);
+    core::destroy(&message.bytes);
+    destroy(&built);
+    core::destroy(&text.bytes);
+    return kept;
+}
+
+void constants_of_no_scalar_scale_linearly(test::context_t *context)
+{
+    // AQ654: the verifier's walk over a constant's bytes moved on by a field alone, so each element that holds none
+    // read every byte before it again. Many parts, each within the inline bytes, and one of as many bytes, held whole.
+    bool one[2] = {false, true};
+    const char *const names[2][3] = {{"building fields of no scalar", "generating fields of no scalar", "verifying fields of no scalar"},
+                                     {"building one field of no scalar", "generating one field of no scalar", "verifying one field of no scalar"}};
+    for (uint32_t shape = 0; shape < 2; shape++)
+    {
+        PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names[shape], 3, _measure_blanks, one + shape, 1024));
+    }
+}
+
+void tables_held_whole_scale_linearly(test::context_t *context)
+{
+    // 006/05 R16: what a program holds of its tables is judged, written and verified by its own bytes, once each, so
+    // twice as many tables take twice the work, in the IR builder, in codegen and in the verifier.
+    const char *const names[3] = {"building tables held whole", "generating tables held whole", "verifying tables held whole"};
+    PYCO_SCRIPT_UNUSED(test::grows_linearly(context, names, 3, _measure_tables, nullptr, 8192));
 }

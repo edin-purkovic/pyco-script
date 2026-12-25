@@ -32,7 +32,8 @@
 #   path and does not decide, since a run that reaches it has failed and gives no figure.
 # - **The hit count:** what differs on the run's side is counted in a launch of the kernel's case in each commit's
 #   runner (`--runners`), a breakpoint at its one address that continues; none executed in either, with `_execute`'s
-#   control hit (and `_release_counted`'s for a kernel with counted slots), it is listed and does not decide.
+#   control hit (and `_release_counted`'s for a kernel with counted slots), it is listed and does not decide. A
+#   routine one commit's library lacks is counted in the runner that has it (AQ645).
 # - **It prints,** for each kernel, its verdict (`identical`, `identical but for native stack slots` or `NOT
 #   IDENTICAL`), the bytecode's line, each row's verdict and its start mod 64 in `_execute` in both objects, and each
 #   routine's verdict.
@@ -480,7 +481,11 @@ def compare(rows, base, cut, base_library, cut_library, named=None, exclude=froz
             alike = slots_only = False
             differing.append(("fixed", symbol, None, len(lines) - 1))
             continue
-        if left is None or right is None or left_member != right_member:
+        # A routine one library lacks stands on the other's side alone (AQ645), so its side's runner alone can run it.
+        alone = "cut" if left_member is None and right is not None else ("base" if right_member is None and left is not None else None)
+        if alone is not None:
+            difference = "new in the cut" if alone == "cut" else "gone from the cut"
+        elif left is None or right is None or left_member != right_member:
             difference = f"in {left_member} against {right_member}" + ("" if left is not None and right is not None else ", absent or not one member's")
         else:
             difference = first_difference(left, right)
@@ -491,7 +496,7 @@ def compare(rows, base, cut, base_library, cut_library, named=None, exclude=froz
         lines.append(f"  routine {symbol[:80]} ({right_member or left_member}, from {via.get((symbol, near), '?')[:60]}): {verdict}")
         if difference is not None and slots is None:
             whole = left is not None and right is not None and left_member == right_member
-            differing.append(("routine" if whole else "fixed", symbol, None, len(lines) - 1))
+            differing.append(("routine" if whole or alone is not None else "fixed", symbol, alone, len(lines) - 1))
         for member, instructions in ((left_member, left), (right_member, right)):
             for callee in _called(instructions or []):
                 via.setdefault((callee, member), symbol)
@@ -720,8 +725,8 @@ def hit_counts(lldb, runner, case, targets, controls):
 def executed(lldb, runners, kernel, counted, items, sides):
     """The hit count (the auditor's ruling of 2026-11-22 on AQ408's finding): each item that differs on the run's
     side counted in one launch of the kernel's case in each side's runner, a routine at its symbol's one address, a
-    region at every instruction that differs (`_execute`'s address plus each offset in that side's object, AQ411),
-    with `_execute` and, for a kernel with counted slots, `_release_counted` as controls. It gives a line per item,
+    region at every instruction that differs (`_execute`'s address plus each offset in that side's object, AQ411), a
+    side's places in `sides`, none for a routine that stands on the other side alone (AQ645), with `_execute` and, for a kernel with counted slots, `_release_counted` as controls. It gives a line per item,
     whether none was executed, and the refusals."""
     lines, refusals, any_hit, controls_seen = [], [], False, {}
     per_item = {item: [] for item in items}
@@ -730,8 +735,9 @@ def executed(lldb, runners, kernel, counted, items, sides):
         for item in items:
             kind, name = item
             if kind == "routine":
-                address, problem = _locate(runner, symbol=name)
-                places = [(f"{name}@{side}", address)] if problem is None else []
+                stands = bool(sides[side].get(item))
+                address, problem = _locate(runner, symbol=name) if stands else (None, None)
+                places = [(f"{name}@{side}", address)] if stands and problem is None else []
             else:
                 start, problem = _locate(runner, pattern=_EXECUTE)
                 places = [(f"{name}+{offset:#x}@{side}", start + offset) for offset in sides[side].get(item, [])] if problem is None else []
@@ -765,7 +771,9 @@ def executed(lldb, runners, kernel, counted, items, sides):
             where = "; ".join(f"{label}: {where}" for label, count, where in counts if count)
             lines.append(f"EXECUTED by the kernel's run ({where}) [whole process, O0 and the guards included: tell the auditor]")
         else:
-            lines.append(f"not executed by the kernel's run (0 hits in each runner at {len(counts)} place(s); control {control_text}; a breakpoint stops counting at its first hit)")
+            where = [side for side in ("base", "cut") if any(label.endswith("@" + side) for label, _, _ in counts)]
+            where = f"the {where[0]}'s runner" if len(where) == 1 and item[0] == "routine" else "each runner"
+            lines.append(f"not executed by the kernel's run (0 hits in {where} at {len(counts)} place(s); control {control_text}; a breakpoint stops counting at its first hit)")
     return lines, not any_hit and not refusals, refusals
 
 
@@ -775,9 +783,9 @@ def compare_execute(rows, base, cut, base_library, cut_library, runners=None, ke
     reporter decides, as `compare` judges it; what is reachable only through the reporter, which a passing run never
     executes, is listed under `trap path`, each with its verdict, and does not decide. Refused, NOT IDENTICAL, when
     either object has no trap entry or reads a jump table, or when `bytecode::trap_of` is called anywhere on the
-    run's side. Given both runners, what differs on the run's side, but for a row or routine that is new, gone or in
+    run's side. Given both runners, what differs on the run's side, but for a row that is new or gone and a routine in
     another member, is counted by `executed`: if neither runner's launch of the kernel executes it, it is listed and
-    does not decide."""
+    does not decide. A routine one library lacks is counted in the other's runner alone (AQ645)."""
     refusals = []
     for side, execute in (("base", base), ("cut", cut)):
         if not execute["entries"]:
@@ -800,6 +808,9 @@ def compare_execute(rows, base, cut, base_library, cut_library, runners=None, ke
         sides, place_refusals = {"base": {}, "cut": {}}, []
         for kind, name, payload, _ in differing:
             if kind != "region":
+                # A routine's one place is its start, on each side it stands on.
+                for side in ("base", "cut"):
+                    sides[side][(kind, name)] = [0] if payload in (None, side) else []
                 continue
             indices = dict(zip(("base", "cut"), differing_places(*payload)))
             if not indices["base"] and not indices["cut"]:
@@ -1034,6 +1045,23 @@ def self_test():
         planted_hits = {(runner, 0x2000): 1 for runner in both_runners}
         lines, decided, _ = compare_execute({"row"}, trap_base, built(), "trap_base.a", "trap_both.a", ("base.run", "bare.run"), "k", False, "lldb")
         held = held and not decided and any("REFUSED: __Zboth has 0 addresses in bare.run" in line for line in lines)
+        # AQ645: a routine the cut's library lacks, and one the base's does, each counted in the runner that has it,
+        # beside a routine that differs on both sides; executed there, it decides, and absent from that runner's own
+        # table it is refused.
+        _LIBRARIES["trap_alone.a"] = {**_LIBRARIES["trap_both.a"], "__Zalone": [VM_MEMBER]}
+        _OBJECTS[("trap_alone.a", "__Zboth", VM_MEMBER)] = [(0, "bl\t0x0 <x>", "__Zalone", []), (4, "ret", None, [])]
+        _OBJECTS[("trap_alone.a", "__Zalone", VM_MEMBER)] = [(0, "ret", None, [])]
+        _OBJECTS[("trap_alone.a", "__Ztrapfn", VM_MEMBER)] = _OBJECTS[("trap_base.a", "__Ztrapfn", VM_MEMBER)]
+        _RUNNER_SYMBOLS["alone.run"] = {**_RUNNER_SYMBOLS["base.run"], "__Zalone": [0x1800]}
+        for libraries, runners, side in ((("trap_base.a", "trap_alone.a"), ("base.run", "alone.run"), "cut"), (("trap_alone.a", "trap_base.a"), ("alone.run", "base.run"), "base")):
+            planted_hits = {(runner, 0x2000): 1 for runner in runners}
+            lines, decided, _ = compare_execute({"row"}, trap_base, built(), *libraries, runners, "k", False, "lldb")
+            held = held and decided and any("__Zalone" in line and f"not executed by the kernel's run (0 hits in the {side}'s runner at 1 place(s)" in line for line in lines)
+            held = held and any("__Zboth" in line and "0 hits in each runner at 2 place(s)" in line for line in lines)
+            planted_hits[("alone.run", 0x1800)] = 1
+            held = held and not compare_execute({"row"}, trap_base, built(), *libraries, runners, "k", False, "lldb")[1]
+            lines, decided, _ = compare_execute({"row"}, trap_base, built(), *libraries, both_runners, "k", False, "lldb")
+            held = held and not decided and any("REFUSED: __Zalone has 0 addresses in" in line for line in lines)
         planted_hits = {}
         lines, decided, _ = compare_execute({"row"}, trap_base, built(), "trap_base.a", "trap_both.a", both_runners, "k", False, "lldb")
         held = held and not decided and any("REFUSED: the control _execute has no hit" in line for line in lines)
@@ -1081,7 +1109,8 @@ def self_test():
           f"another member (AQ412); a trap tail that differs shown "
           f"and not deciding, an epilogue and a routine reached around the trap entry that differ deciding, and an "
           f"object with no trap entry refused; a differing routine and region the run does not execute listed, one it "
-          f"executes deciding, a routine the runner lacks and a control with no hit refused; a region's later differing instruction executed "
+          f"executes deciding, a routine the runner lacks and a control with no hit refused; a routine one side alone has counted there beside "
+          f"the others (AQ645); a region's later differing instruction executed "
           f"where its first is not (AQ411); two disagreeing slot pairs counted together, and a region with no place refused "
           f"(AQ414); a routine reached by its address, a string two pointers deep and a table that holds itself (AQ415)")
     return held

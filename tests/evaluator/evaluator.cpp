@@ -56,8 +56,8 @@ namespace pyco_script
         };
 
         constexpr uint32_t _FIELD_SERIAL = UINT32_MAX; // no frame's: serials count up from 0
-        // A program constant read in place (plans/005-data 06 R41): a register holds its reference as this serial's
-        // index, the constant's, into the machine's own `cells`, read-only.
+        // A program constant read in place (plans/005-data 06 R41, plans/006-abstraction 05 R16): a register holds its
+        // reference as this serial's index, the constant's, into the machine's own `places`, read-only.
         constexpr uint32_t _CONSTANT_SERIAL = UINT32_MAX - 1;
         // An element by reference (plans/005-data 06 R4, R43): a register holds it as this serial's index into the
         // machine's `elements`, each its base reference, the element's place in it, and what its binding saw, so that
@@ -214,14 +214,20 @@ namespace pyco_script
             core::array_t<uint8_t> written;
             core::array_t<uint64_t> result_references;
             core::array_t<uint8_t> expanded; // a struct constant's record whole, its node expanded (06 R36)
-            core::array_t<uint64_t> cells;   // each struct constant's cell, once a `constant_address` names it (R41)
+            // The struct constants' places (R41, 006/05 R16), one block, laid out at the run's first `constant_address`
+            // for every constant with no reference and never moved: each one's first byte in it, or UINT64_MAX, and
+            // whether it is filled, as its own first `constant_address` leaves it.
+            core::array_t<uint8_t> places;
+            core::array_t<uint64_t> place_first;
+            core::array_t<uint8_t> place_filled;
             core::array_t<_element_t> elements;            // each element reference a binding made (06 R4)
             core::hash_map_t<uint64_t, uint32_t> element_index; // a base and an index's latest entry, reused when alike
             core::array_t<_span_t> spans;                   // each span a make or a slice made (005/07 R23)
             core::hash_map_t<uint64_t, uint32_t> span_index; // a span's fields' hash's latest entry, reused when alike
             core::array_t<uint64_t> span_consumed;          // the span slots the running calls consumed (R27)
             core::array_t<_taken_t> taken;                  // the call at hand's arguments' bytes (06 R43.3)
-            uint8_t cell_written;            // 1: a cell is the program's, written from the start
+            // 1: an element's, a block's or a program constant's place, written whenever it is reached.
+            uint8_t always_written;
             core::array_t<uint8_t> areas;
             core::array_t<_area_t> area_list;
             core::array_t<_field_t> fields;
@@ -1076,19 +1082,25 @@ namespace pyco_script
             uint32_t scalar;
         };
 
-        // The machine's cells, one for each struct constant, zero until a `constant_address` writes its own (R41).
-        static bool _fill_cells(_machine_t *machine)
+        // The struct constants' places laid out, none filled (R41, 006/05 R16): the constants of no reference side by
+        // side, each at a multiple of 8, so together at most the block's own constants and their gaps.
+        static bool _lay_places(_machine_t *machine)
         {
             uint32_t count = bytecode::memory_constant_count(machine->program);
-            if (!core::resize(&machine->cells, count))
+            if (!core::resize(&machine->place_first, count) || !core::resize(&machine->place_filled, count))
             {
                 return false;
             }
+            uint64_t total = 0;
             for (uint32_t index = 0; index < count; index++)
             {
-                machine->cells.data[index] = 0;
+                bytecode::memory_constant_t constant = bytecode::memory_constant(machine->program, index);
+                bool placed = constant.references.count == 0;
+                machine->place_first.data[index] = placed ? total : UINT64_MAX;
+                machine->place_filled.data[index] = 0;
+                total += placed ? (uint64_t{constant.bytes.count} + 7) / 8 * 8 : 0;
             }
-            return true;
+            return total <= UINT32_MAX && core::resize(&machine->places, static_cast<uint32_t>(total));
         }
 
         static bool _map_of(_machine_t *machine, uint64_t word, _map_t **map);
@@ -1137,7 +1149,7 @@ namespace pyco_script
                     {
                         return false;
                     }
-                    *referred = {.bytes = base.bytes, .record = element.record, .written = &machine->cell_written, .field = false};
+                    *referred = {.bytes = base.bytes, .record = element.record, .written = &machine->always_written, .field = false};
                     return true;
                 }
                 if (element.map)
@@ -1151,12 +1163,12 @@ namespace pyco_script
                     {
                         return false;
                     }
-                    *referred = {.bytes = _entry_of(machine, map, static_cast<uint32_t>(element.index)) + _stride_of(machine, map->key), .record = element.record, .written = &machine->cell_written, .field = false};
+                    *referred = {.bytes = _entry_of(machine, map, static_cast<uint32_t>(element.index)) + _stride_of(machine, map->key), .record = element.record, .written = &machine->always_written, .field = false};
                     return true;
                 }
                 if (element.fixed)
                 {
-                    *referred = {.bytes = base.bytes + element.index * stride, .record = element.record, .written = &machine->cell_written, .field = false, .scalar_element = element.scalar_element, .scalar = element.scalar};
+                    *referred = {.bytes = base.bytes + element.index * stride, .record = element.record, .written = &machine->always_written, .field = false, .scalar_element = element.scalar_element, .scalar = element.scalar};
                     return true;
                 }
                 // The pin, held here: the array's word and its storage as the binding saw them, the element inside.
@@ -1173,7 +1185,7 @@ namespace pyco_script
                 {
                     return false;
                 }
-                *referred = {.bytes = _elements_of(machine, array) + element.index * stride, .record = element.record, .written = &machine->cell_written, .field = false, .scalar_element = element.scalar_element, .scalar = element.scalar};
+                *referred = {.bytes = _elements_of(machine, array) + element.index * stride, .record = element.record, .written = &machine->always_written, .field = false, .scalar_element = element.scalar_element, .scalar = element.scalar};
                 return true;
             }
             if (serial == _RECEIVER_SERIAL)
@@ -1190,21 +1202,17 @@ namespace pyco_script
                 {
                     return false;
                 }
-                *referred = {.bytes = block->bytes.data, .record = receiver.record, .written = &machine->cell_written, .field = false};
+                *referred = {.bytes = block->bytes.data, .record = receiver.record, .written = &machine->always_written, .field = false};
                 return true;
             }
             if (serial == _CONSTANT_SERIAL)
             {
-                if (index >= machine->cells.count)
+                // The machine's own copy, which no row writes: the reference is read-only.
+                if (index >= machine->place_first.count || machine->place_filled.data[index] == 0)
                 {
                     return false;
                 }
-                // A vector's place is its own bytes in the program, read in place (005/08 R23, AQ286); a string's,
-                // an array's or a map's is the machine's cell. Neither is written: the reference is read-only.
-                bytecode::memory_constant_t constant = bytecode::memory_constant(machine->program, index);
-                bool vector = bytecode::record(machine->program, constant.record).kind == bytecode::record_kind_t::vector;
-                uint8_t *bytes = vector ? const_cast<uint8_t *>(constant.bytes.data) : reinterpret_cast<uint8_t *>(machine->cells.data + index);
-                *referred = {.bytes = bytes, .record = constant.record, .written = &machine->cell_written, .field = false};
+                *referred = {.bytes = machine->places.data + machine->place_first.data[index], .record = bytecode::memory_constant(machine->program, index).record, .written = &machine->always_written, .field = false};
                 return true;
             }
             if (serial == 0)
@@ -7049,14 +7057,16 @@ namespace pyco_script
                                   .written = {.allocator = allocator},
                                   .result_references = {.allocator = allocator},
                                   .expanded = {.allocator = allocator},
-                                  .cells = {.allocator = allocator},
+                                  .places = {.allocator = allocator},
+                                  .place_first = {.allocator = allocator},
+                                  .place_filled = {.allocator = allocator},
                                   .elements = {.allocator = allocator},
                                   .element_index = {.allocator = allocator, .seed = 0},
                                   .spans = {.allocator = allocator},
                                   .span_index = {.allocator = allocator, .seed = 0},
                                   .span_consumed = {.allocator = allocator},
                                   .taken = {.allocator = allocator},
-                                  .cell_written = 1,
+                                  .always_written = 1,
                                   .areas = {.allocator = allocator},
                                   .area_list = {.allocator = allocator},
                                   .fields = {.allocator = allocator},
@@ -7329,8 +7339,9 @@ namespace pyco_script
                     {
                         bool writes_receiver = instruction.opcode == opcode_t::member_call_mutable;
                         uint8_t shadow = shadows[instruction.d];
-                        bool constant = static_cast<uint32_t>(registers[instruction.d] >> 32) == _CONSTANT_SERIAL;
-                        bool slot_held = _is_reference(shadow) && !constant && (!writes_receiver || shadow == _MUTABLE) && _resolve(&machine, registers[instruction.d], &interface_slot) &&
+                        // A program constant's slot too, whose table word is always 0 (006/05 R16). A `mutable` member
+                        // writes through a mutable reference.
+                        bool slot_held = _is_reference(shadow) && (!writes_receiver || shadow == _MUTABLE) && _resolve(&machine, registers[instruction.d], &interface_slot) &&
                                          *interface_slot.written != 0 && interface_slot.record < bytecode::record_count(program) &&
                                          bytecode::record(program, interface_slot.record).kind == bytecode::record_kind_t::interface;
                         core::view_t<const uint32_t> members = slot_held ? bytecode::record(program, interface_slot.record).fields : core::view_t<const uint32_t>{};
@@ -7492,10 +7503,9 @@ namespace pyco_script
                         bool writes = result || (slot < callee.modes.count && callee.modes.data[slot] == bytecode::parameter_mode_t::mutable_reference);
                         _referred_t referred = {};
                         uint8_t shadow = shadows[instruction.a + slot];
-                        // A frame slot's or an area's reference, whole or a field's; a program constant's is no
-                        // argument (R41).
-                        bool constant = static_cast<uint32_t>(registers[instruction.a + slot] >> 32) == _CONSTANT_SERIAL;
-                        held = _assumed(&machine, assumption_t::memory, declared != UINT32_MAX && !constant && (!writes || shadow == _MUTABLE) && _resolve(&machine, registers[instruction.a + slot], &referred) &&
+                        // A frame slot's or an area's reference, whole or a field's, or a program constant's, read-only
+                        // (006/05 R16).
+                        held = _assumed(&machine, assumption_t::memory, declared != UINT32_MAX && (!writes || shadow == _MUTABLE) && _resolve(&machine, registers[instruction.a + slot], &referred) &&
                                                                             referred.record == callee.slots.data[declared].record && (result || *referred.written != 0) && !(result && referred.field));
                         // A span's argument (005/07 R27): a made span's slot, never its scalar element, writable for a
                         // `&mutable` parameter; one of this frame's memory slots is consumed by the call, unmade at its
@@ -7993,38 +8003,46 @@ namespace pyco_script
                 }
                 case format_t::constant_address:
                 {
-                    // A program constant read in place (plans/005-data 06 R41, 07): a string's, an array's or a map's
-                    // constant of one word and no node, its cell the word a `copy_constant` of it leaves (`_count`'s
-                    // translate), the machine's own; or a vector's of its record's size and no node, at its record's
-                    // alignment, its place its own bytes (005/08 R23, AQ286); a read-only reference to it, which no
-                    // write takes.
+                    // A program constant read in place (plans/005-data 06 R41, plans/006-abstraction 05 R16): one of no
+                    // reference, its record's size and at its record's alignment, of a record a constant may be; a
+                    // read-only reference to its place, which its first naming fills with what a `copy_constant` of it
+                    // leaves in a slot, by that row's own walk.
                     if (!_assumed(&machine, assumption_t::operands, instruction.word < bytecode::memory_constant_count(program)))
                     {
                         break;
                     }
                     bytecode::memory_constant_t constant = bytecode::memory_constant(program, instruction.word);
-                    bytecode::record_kind_t kind = bytecode::record(program, constant.record).kind;
-                    bool cell = (kind == bytecode::record_kind_t::string || kind == bytecode::record_kind_t::array || kind == bytecode::record_kind_t::map) && constant.bytes.count == sizeof(uint64_t) && constant.references.count == 0;
-                    uint64_t alignment = machine.layouts.data[constant.record].alignment;
-                    bool vector = kind == bytecode::record_kind_t::vector && constant.bytes.count == _record_size(&machine, constant.record) && constant.references.count == 0 &&
-                                  reinterpret_cast<uintptr_t>(constant.bytes.data) % alignment == 0;
-                    if (!_assumed(&machine, assumption_t::operands, cell || vector))
+                    uint64_t size = _record_size(&machine, constant.record);
+                    if (!_assumed(&machine, assumption_t::operands,
+                                  constant.references.count == 0 && constant.bytes.count == size && reinterpret_cast<uintptr_t>(constant.bytes.data) % machine.layouts.data[constant.record].alignment == 0))
                     {
                         break;
                     }
-                    if (machine.cells.count < bytecode::memory_constant_count(program) && !_fill_cells(&machine))
+                    if (machine.place_first.count < bytecode::memory_constant_count(program) && !_lay_places(&machine))
                     {
                         ran = ran_t::refused;
                         break;
                     }
-                    uint8_t *bytes = reinterpret_cast<uint8_t *>(machine.cells.data + instruction.word);
-                    if (cell)
+                    if (machine.place_filled.data[instruction.word] == 0)
                     {
-                        memcpy(bytes, constant.bytes.data, sizeof(uint64_t));
-                    }
-                    if (cell && !_count(&machine, constant.record, bytes, _counting_t::translate))
-                    {
-                        break;
+                        bool expanded = false;
+                        bool canonical = false;
+                        if (!_expand_constant(&machine, instruction.word, size, &expanded) || (expanded && !_constant_canonical(&machine, constant.record, machine.expanded.data, &canonical)))
+                        {
+                            ran = ran_t::refused;
+                            break;
+                        }
+                        if (!_assumed(&machine, assumption_t::immediates, expanded && canonical))
+                        {
+                            break;
+                        }
+                        uint8_t *place = machine.places.data + machine.place_first.data[instruction.word];
+                        memcpy(place, machine.expanded.data, static_cast<size_t>(size));
+                        if (!_count(&machine, constant.record, place, _counting_t::translate))
+                        {
+                            break;
+                        }
+                        machine.place_filled.data[instruction.word] = 1;
                     }
                     registers[instruction.a] = uint64_t(_CONSTANT_SERIAL) << 32 | instruction.word;
                     shadows[instruction.a] = _READ_ONLY;
@@ -8064,9 +8082,9 @@ namespace pyco_script
                 case format_t::interface_make_scalar:
                 {
                     // An interface value made (006/02 R1, R2): into a slot of the method table's interface, through a
-                    // mutable reference, no constant's; of the table's held value, a record's place whole and written,
-                    // or a scalar within its type. A block of it, its counts retained, its count 1; then both words
-                    // written, and what the slot held released after.
+                    // mutable reference; of the table's held value, a record's place whole and written, a program
+                    // constant's too (006/05 R16), or a scalar within its type. A block of it, its counts retained, its
+                    // count 1; then both words written, and what the slot held released after.
                     bool table_known = instruction.word < bytecode::method_table_count(program);
                     if (!_assumed(&machine, assumption_t::operands, table_known))
                     {
@@ -8075,8 +8093,7 @@ namespace pyco_script
                     bytecode::method_table_t table = bytecode::method_table(program, instruction.word);
                     bool scalar = info.format == format_t::interface_make_scalar;
                     _referred_t target = {};
-                    bool constant = static_cast<uint32_t>(registers[instruction.a] >> 32) == _CONSTANT_SERIAL;
-                    bool held = shadows[instruction.a] == _MUTABLE && !constant && _resolve(&machine, registers[instruction.a], &target) && !target.scalar_element && target.record == table.interface &&
+                    bool held = shadows[instruction.a] == _MUTABLE && _resolve(&machine, registers[instruction.a], &target) && !target.scalar_element && target.record == table.interface &&
                                 (scalar ? table.held < bytecode::TYPE_COUNT : table.held >= bytecode::RECORD_BASE);
                     _referred_t source = {};
                     if (held && scalar)
@@ -8528,7 +8545,9 @@ namespace pyco_script
             core::destroy(&machine.written);
             core::destroy(&machine.result_references);
             core::destroy(&machine.expanded);
-            core::destroy(&machine.cells);
+            core::destroy(&machine.places);
+            core::destroy(&machine.place_first);
+            core::destroy(&machine.place_filled);
             core::destroy(&machine.elements);
             core::destroy(&machine.element_index);
             core::destroy(&machine.spans);

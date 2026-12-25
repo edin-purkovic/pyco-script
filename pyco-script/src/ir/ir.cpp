@@ -342,6 +342,8 @@ namespace pyco_script
             core::destroy(&program->_by_constant);
             core::destroy(&program->_by_array);
             core::destroy(&program->_by_map);
+            core::destroy(&program->_past_tables);
+            core::destroy(&program->_visited);
             core::destroy(&program->_by_string);
             core::destroy(&program->arrays);
             core::destroy(&program->maps);
@@ -862,6 +864,57 @@ namespace pyco_script
         uint32_t leaf_count(const program_t *program, type_t type)
         {
             return is_structure(type) ? structure(program, type).leaves : 1;
+        }
+
+        bool held_apart(const program_t *program, type_t type)
+        {
+            return is_structure(type) && structure(program, type).bytes > CONSTANT_INLINE_BYTES;
+        }
+
+        uint32_t table_leaves(const program_t *program, type_t type)
+        {
+            return held_apart(program, type) ? 1 : leaf_count(program, type);
+        }
+
+        type_t constant_listed(const program_t *program, const structure_constant_t &constant)
+        {
+            return (constant.marks & CONSTANT_REPEATED) != 0 ? fixed_element(program, constant.type) : constant.type;
+        }
+
+        uint64_t own_leaves(const program_t *program, const structure_constant_t &constant)
+        {
+            if ((constant.marks & CONSTANT_ZEROS) != 0)
+            {
+                return 0;
+            }
+            uint64_t own = leaf_count(program, constant_listed(program, constant));
+            for (uint32_t index = 0; index < constant.reference_count; index++)
+            {
+                own -= leaf_count(program, program->constant_references.data[constant.first_reference + index].type);
+            }
+            return own;
+        }
+
+        bool node_is_whole(const program_t *program, const structure_constant_t &constant)
+        {
+            const structure_t &row = structure(program, constant.type);
+            if ((constant.marks & (CONSTANT_REPEATED | CONSTANT_ZEROS)) != 0)
+            {
+                return false;
+            }
+            if (!row.parts_apart)
+            {
+                return true;
+            }
+            if (row.kind != structure_kind_t::enumeration)
+            {
+                return false;
+            }
+            // 20's layout: the tag, its first leaf, then every payload at the union's offset, which is the enum's
+            // alignment.
+            uint32_t tag = static_cast<uint32_t>(program->leaves.data[constant.first_leaf]);
+            uint64_t payload = structure(program, program->fields.data[row.first_field + 1 + tag]).bytes;
+            return payload <= CONSTANT_INLINE_BYTES && row.bytes - row.alignment - payload <= CONSTANT_INLINE_BYTES;
         }
 
         bool paths_meet(uint32_t first_slot, core::view_t<const uint32_t> first_path, uint32_t second_slot, core::view_t<const uint32_t> second_path)

@@ -177,7 +177,7 @@ namespace pyco_script
                                                        "generics over hashable", "generics over defaulted", "generics over printable", "generics over an interface",
                                                        "generic structs", "constants run", "constants compared by fields", "scalars in constants", "vectors in constants",
                                                        "strings in constants", "enums in constants", "optionals in constants", "structs in constants", "fixed arrays in constants", "arrays in constants",
-                                                       "maps in constants", "results in constants", "generic instances in constants", "empty cases last in constants", "constants searching text", "constants filling maps", "constants sorting", "constants writing floats", "constants parsing", "constants stepping through optionals",
+                                                       "maps in constants", "results in constants", "generic instances in constants", "empty cases last in constants", "constants searching text", "constants filling maps", "constants sorting", "constants writing floats", "constants parsing", "constants stepping through optionals", "tables of rows in constants", "tables of wide rows in constants", "tables of several filled rows in constants", "tables of one row repeated in constants",
                                                        "declarations reversed", "declarations shuffled",
                                                        "uses of a place", "uses of a place run as constants", "texts of a type that holds itself"};
         static_assert(PYCO_SCRIPT_COUNT_OF(_CONSTRUCT_NAMES) == CONSTRUCT_COUNT, "a name for each construct");
@@ -9682,6 +9682,222 @@ namespace pyco_script
             state->unbudgeted += state->out.bytes.count - before;
         }
 
+        // ---- a constant's table of rows (plans/006-abstraction 05, AQ589 and R16) -----------------------------------
+
+        // Where a table's rows stand.
+        enum class _table_shape_t : uint32_t
+        {
+            fixed,    // `[N]row`
+            inside,   // a struct's field between two others
+            array,    // `[]row`
+            map,      // `[int: row]`
+            optional, // `?row`
+            count,
+        };
+
+        // A row's leaf: its type, its value made from `seed`, and the feature it needs. None holds a NaN.
+        struct _table_leaf_t
+        {
+            const char *type;
+            const char *make;
+            uint64_t feature;
+        };
+        static const _table_leaf_t _TABLE_LEAVES[] = {
+            {"int", "seed * 3 - 40", 0},
+            {"uint8", "uint8(seed)", 0},
+            {"bool", "seed % 2 == 0", 0},
+            {"int64", "int64(seed) * 10000000000", 0},
+            {"float64", "float64(seed) * 0.5", 0},
+            {"string", "\"{seed}-\"", FEATURE_STRINGS},
+            {"[]int", "[seed, seed + 1]", 0},
+        };
+
+        // The type of table `n` by its shape, of `count` rows where its type says how many.
+        static void _write_table_type(char (&out)[32], _table_shape_t shape, const char *n, const char *count)
+        {
+            switch (shape)
+            {
+            case _table_shape_t::fixed: snprintf(out, sizeof(out), "[%s]t_%s_row", count, n); break;
+            case _table_shape_t::inside: snprintf(out, sizeof(out), "t_%s_table", n); break;
+            case _table_shape_t::array: snprintf(out, sizeof(out), "[]t_%s_row", n); break;
+            case _table_shape_t::map: snprintf(out, sizeof(out), "[int: t_%s_row]", n); break;
+            case _table_shape_t::optional: snprintf(out, sizeof(out), "?t_%s_row", n); break;
+            case _table_shape_t::count: PYCO_SCRIPT_UNREACHABLE();
+            }
+        }
+
+        // The row at `at` of `table`, table `n`'s constant or the one made as it runs, by its shape.
+        static void _write_table_place(char (&out)[48], _table_shape_t shape, const char *table, const char *n)
+        {
+            switch (shape)
+            {
+            case _table_shape_t::fixed:
+            case _table_shape_t::array: snprintf(out, sizeof(out), "%s[at]", table); break;
+            case _table_shape_t::inside: snprintf(out, sizeof(out), "%s.rows[at]", table); break;
+            case _table_shape_t::map: snprintf(out, sizeof(out), "(%s[at * 7] ?? t_%s_row{})", table, n); break;
+            case _table_shape_t::optional: snprintf(out, sizeof(out), "(%s ?? t_%s_row{})", table, n); break;
+            case _table_shape_t::count: PYCO_SCRIPT_UNREACHABLE();
+            }
+        }
+
+        // `text`, each `$` and the letter after it the letter's part of `parts`.
+        static void _write_parts(_state_t *state, const char *text, const char *const (&parts)[26])
+        {
+            for (const char *at = text; *at != 0;)
+            {
+                uint32_t length = static_cast<uint32_t>(strcspn(at, "$"));
+                state->kept = state->kept && core::append(&state->out, core::string_view_t{.data = at, .length = length});
+                at += length;
+                if (*at == '$')
+                {
+                    PYCO_SCRIPT_ASSERT(at[1] >= 'a' && at[1] <= 'z' && parts[at[1] - 'a'] != nullptr, "a part of a table's text for each letter in it");
+                    _write(state, parts[at[1] - 'a']);
+                    at += 2;
+                }
+            }
+        }
+
+        // A constant that is a table of rows, `T_<n>`, and `t_<n>_alike(seed)`, which `main` asserts: each read of the
+        // constant held to the same read of the table made as it runs. A row is a leaf, a `pad` whose length puts it
+        // far under the inline bytes, on either side of them or past them, and a leaf, so its elements are leaves of
+        // the table's constant, or nodes of their own; a drawn mask of the rows is filled, never the first alone, and
+        // the rest left zero, so a row's place in the table is seen (AQ589). Or every row is the row's default, which
+        // is not zero, `[N]row{}`: one value repeated, which the program holds by one element. The index is the run's,
+        // so nothing folds; the reads are a leaf, an element of `pad`, a row whole, compared and passed by `&`, a
+        // method's receiver, a span over `pad`, and a row copied and changed, which leaves the constant as it was. The
+        // whole runs twice, in `main` and as a constant's run. Every value is far from its type's edge, so nothing
+        // traps.
+        static void _write_table_constant(_state_t *state, core::string_builder_t *held)
+        {
+            if (!_has(state, FEATURE_STRUCTS) || !_has(state, FEATURE_ARRAYS))
+            {
+                return;
+            }
+            uint32_t before = state->out.bytes.count;
+            bool repeated = _below(state, 4) == 0;
+            _table_shape_t shape = static_cast<_table_shape_t>(_below(state, repeated ? static_cast<uint32_t>(_table_shape_t::array) : static_cast<uint32_t>(_table_shape_t::count)));
+            shape = (shape == _table_shape_t::map && !_has(state, FEATURE_MAPS)) || (shape == _table_shape_t::optional && !_has(state, FEATURE_OPTIONALS)) ? _table_shape_t::array : shape;
+            uint32_t sizes = _below(state, 6);
+            uint32_t pad = sizes == 0 ? 0 : sizes == 1 ? 3 : sizes == 2 ? 300 : 250 + _below(state, 13);
+            uint32_t rows = shape == _table_shape_t::optional ? 1 : repeated && pad <= 3 ? 300 : 2 + _below(state, 4);
+            uint32_t mask = rows == 1 || repeated ? 1 : 1 + _below(state, (1u << rows) - 1);
+            mask = mask == 1 && rows > 1 ? 2 : mask;
+            _table_leaf_t leaves[2] = {};
+            for (_table_leaf_t &leaf : leaves)
+            {
+                do
+                {
+                    leaf = _TABLE_LEAVES[_below(state, PYCO_SCRIPT_COUNT_OF(_TABLE_LEAVES))];
+                } while (leaf.feature != 0 && !_has(state, leaf.feature));
+                leaf = repeated ? _TABLE_LEAVES[0] : leaf;
+            }
+            static const char *const PADS[] = {"index * seed - 7", "seed + 1", "if index == 1 then seed + 1 else 0"};
+            char numbers[4][16];
+            snprintf(numbers[0], sizeof(numbers[0]), "%u", _name(state));
+            snprintf(numbers[1], sizeof(numbers[1]), "%u", pad);
+            snprintf(numbers[2], sizeof(numbers[2]), "%u", rows);
+            snprintf(numbers[3], sizeof(numbers[3]), "%u", 1 + _below(state, 30));
+            const char *n = numbers[0];
+            char constant[24];
+            char place[48];
+            char other[48];
+            char type[32];
+            snprintf(constant, sizeof(constant), "T_%s", n);
+            _write_table_place(place, shape, constant, n);
+            _write_table_place(other, shape, "made", n);
+            _write_table_type(type, shape, n, numbers[2]);
+            const char *parts[26] = {};
+            parts['n' - 'a'] = n;
+            parts['p' - 'a'] = numbers[1];
+            parts['c' - 'a'] = numbers[2];
+            parts['s' - 'a'] = numbers[3];
+            parts['x' - 'a'] = leaves[0].type;
+            parts['y' - 'a'] = leaves[1].type;
+            parts['f' - 'a'] = repeated ? "5 + seed * 0" : leaves[0].make;
+            parts['g' - 'a'] = repeated ? "9" : leaves[1].make;
+            parts['a' - 'a'] = PADS[_below(state, PYCO_SCRIPT_COUNT_OF(PADS))];
+            parts['d' - 'a'] = repeated ? " = 5" : "";
+            parts['e' - 'a'] = repeated ? " = 9" : "";
+            parts['t' - 'a'] = type;
+            parts['r' - 'a'] = place;
+            parts['m' - 'a'] = other;
+            _exchange_held(state, held);
+            _write_parts(state, "t_$n_row :: struct { x $x$d, pad [$p]int, y $y$e }\n\nt_$n_row.sum :: function(start int) int {\n    total := start\n    for one in this.pad {\n        total += one\n    }\n    return total\n}\n\n", parts);
+            _write_parts(state, repeated || pad == 0 ? "t_$n_fill :: function(seed int) t_$n_row {\n    return t_$n_row { .x = $f, .y = $g }\n}\n\n"
+                                                     : "t_$n_fill :: function(seed int) t_$n_row {\n    row := t_$n_row { .x = $f, .y = $g }\n    for index in 0 ..< $p {\n        row.pad[index] = $a\n    }\n    return row\n}\n\n", parts);
+            if (shape == _table_shape_t::inside)
+            {
+                _write_parts(state, "t_$n_table :: struct { first int = 3, rows [$c]t_$n_row, last bool = true }\n\n", parts);
+            }
+            // The table made from a seed: its rows filled, by the mask, or every one, in a loop, when it is repeated.
+            _write_parts(state, "t_$n_make :: function(seed int) $t {\n", parts);
+            if (shape == _table_shape_t::optional)
+            {
+                _write_parts(state, "    return t_$n_fill(seed)\n", parts);
+            }
+            else
+            {
+                _write_parts(state, shape == _table_shape_t::map ? "    rows := [int: t_$n_row]{}\n" : shape == _table_shape_t::array ? "    rows := []t_$n_row{}\n    for index in 0 ..< $c {\n        rows.push(t_$n_row{})\n    }\n" : "    rows := [$c]t_$n_row{}\n", parts);
+                if (repeated)
+                {
+                    _write_parts(state, "    for index in 0 ..< $c {\n        rows[index] = t_$n_fill(seed)\n    }\n", parts);
+                }
+                for (uint32_t row = 0; row < rows && !repeated; row++)
+                {
+                    char line[96];
+                    bool filled = (mask & (1u << row)) != 0;
+                    uint32_t key = shape == _table_shape_t::map ? row * 7 : row;
+                    if (filled || shape == _table_shape_t::map)
+                    {
+                        snprintf(line, sizeof(line), filled ? "    rows[%u] = t_%s_fill(seed + %u)\n" : "    rows[%u] = t_%s_row{}\n", key, n, row);
+                        _write(state, line);
+                    }
+                }
+                _write_parts(state, shape == _table_shape_t::inside ? "    return t_$n_table { .rows = rows }\n" : "    return rows\n", parts);
+            }
+            _write_parts(state, repeated ? "}\n\nT_$n :: $t{}\n\n" : "}\n\nT_$n :: t_$n_make($s)\n\n", parts);
+            // The reads, five rows from the first to the last.
+            _write_parts(state, pad > 0 ? "t_$n_of :: function(&row t_$n_row, at int) int {\n    return row.pad[at % $p] + row.pad.length()\n}\n\nt_$n_over :: function(&values span[int], at int) int {\n    return values[at % $p] + values.length()\n}\n\n"
+                                        : "t_$n_of :: function(&row t_$n_row, at int) int {\n    return row.pad.length() + at\n}\n\n", parts);
+            _write_parts(state, "t_$n_alike :: function(seed int) bool {\n    made := t_$n_make(seed)\n    for step in 0 ..< 5 {\n        at := step * ($c - 1) / 4\n        if $r.x != $m.x || $r.y != $m.y || $r != $m {\n            return false\n        }\n"
+                                "        if t_$n_of($r, seed + at) != t_$n_of($m, seed + at) || $r.sum(at) != $m.sum(at) {\n            return false\n        }\n", parts);
+            if (pad > 0)
+            {
+                _write_parts(state, "        if t_$n_over($r.pad, seed * at) != t_$n_over($m.pad, seed * at) || $r.pad[seed % $p] != $m.pad[seed % $p] {\n            return false\n        }\n"
+                                    "        kept := $r\n        kept.pad[at % $p] += 1\n        if kept == $r || $r != $m {\n            return false\n        }\n", parts);
+            }
+            // The same reads in a constant's run, which reads the table where the compile-time program holds it.
+            _write_parts(state, "    }\n    return T_$n == made\n}\n\nALIKE_$n :: t_$n_alike($s)\n\n", parts);
+            _exchange_held(state, held);
+            static const char *const READS[] = {"assert(t_$n_alike($s))\n", "assert(ALIKE_$n)\n"};
+            for (const char *read : READS)
+            {
+                _write_indent(state);
+                uint32_t first = _here(state);
+                _write_parts(state, read, parts);
+                _record(state, first, range_kind_t::statement, {});
+            }
+            _count(state, construct_t::constant_table);
+            uint32_t filled = 0;
+            for (uint32_t row = 0; row < rows && !repeated; row++)
+            {
+                filled += (mask & (1u << row)) != 0 ? 1 : 0;
+            }
+            if (pad >= 256)
+            {
+                _count(state, construct_t::constant_table_wide);
+            }
+            if (filled > 1)
+            {
+                _count(state, construct_t::constant_table_filled);
+            }
+            if (repeated)
+            {
+                _count(state, construct_t::constant_table_repeated);
+            }
+            state->unbudgeted += state->out.bytes.count - before;
+        }
+
         // ---- constants run at compile time (plans/006-abstraction 04 Q11) -------------------------------------------
 
         // Whether `==` holds two values of `type` equal exactly when their bits are: a scalar but a float, or one of
@@ -9816,7 +10032,8 @@ namespace pyco_script
         // `main`, which the run computes, held the same by an assertion the oracle holds (`holds`): a float by its bits
         // (`bit_cast`, a NaN's canonical), and a struct holding one by its fields, so the two are one value bit for
         // bit, at O0 and optimized alike. After them, a constant of a type drawn over every kind a constant holds, and
-        // one that does charged work (006/05 R4), each made by a function written for it. Written in `main` before any
+        // one that does charged work (006/05 R4), each made by a function written for it, and a table of rows, read by
+        // the run's index (006/05 R16, `_write_table_constant`). Written in `main` before any
         // local, so the call's arguments read constants and calls alone; each constant's line is kept in `held`,
         // written after `main`. Only where no trap is planted, whose kinds the census counts. A call may still trap
         // unplanted, as a run may (a value at its type's edge stepped past it, a NaN converted): the constant is then
@@ -9900,6 +10117,7 @@ namespace pyco_script
             {
                 _write_held_constant(state, held);
                 _write_constant_work(state, held);
+                _write_table_constant(state, held);
             }
         }
 

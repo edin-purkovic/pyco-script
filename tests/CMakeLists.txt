@@ -124,7 +124,7 @@ pyco_script_add_suite(diagnostics)
 pyco_script_add_suite(syntax parser_tests.cpp)
 pyco_script_add_suite(semantic checker_tests.cpp programs.cpp accounting.cpp conversion_tests.cpp module_tests.cpp body_tests.cpp scale_tests.cpp struct_tests.cpp method_tests.cpp type_definition_tests.cpp enum_tests.cpp optional_tests.cpp string_tests.cpp array_tests.cpp map_tests.cpp span_tests.cpp vector_tests.cpp math_tests.cpp strings_module_tests.cpp function_value_tests.cpp interface_tests.cpp generic_tests.cpp generic_argument_tests.cpp compile_time_tests.cpp kind_limit_tests.cpp)
 pyco_script_add_suite(bytecode programs.cpp pairs.cpp table_tests.cpp encoding_tests.cpp program_tests.cpp disassembler_tests.cpp evaluator_tests.cpp verifier_tests.cpp layout_tests.cpp span_tests.cpp function_tests.cpp interface_tests.cpp LIBRARIES pyco-script-evaluator)
-pyco_script_add_suite(ir programs.cpp dump_tests.cpp structure_tests.cpp conversion_tests.cpp optional_tests.cpp string_tests.cpp array_tests.cpp map_tests.cpp vector_tests.cpp interpreter_tests.cpp verifier_tests.cpp pass_tests.cpp table_tests.cpp capability_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp LIBRARIES pyco-script-interpreter)
+pyco_script_add_suite(ir programs.cpp dump_tests.cpp structure_tests.cpp conversion_tests.cpp optional_tests.cpp string_tests.cpp array_tests.cpp map_tests.cpp constant_tests.cpp vector_tests.cpp interpreter_tests.cpp verifier_tests.cpp pass_tests.cpp table_tests.cpp capability_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp LIBRARIES pyco-script-interpreter)
 pyco_script_add_suite(codegen programs.cpp ../ir/programs.cpp ../bytecode/pairs.cpp differential_tests.cpp vector_tests.cpp math_tests.cpp strings_tests.cpp dispatch_tests.cpp constant_tests.cpp golden_tests.cpp selection_tests.cpp check_tests.cpp allocation_tests.cpp limit_tests.cpp refusal_tests.cpp scale_tests.cpp function_value_tests.cpp interface_tests.cpp generic_tests.cpp LIBRARIES pyco-script-differential pyco-script-interpreter pyco-script-evaluator)
 # The VM's suite (plans/003 09) holds it to the evaluator on the bytecode suite's hand-built programs and the codegen
 # suite's generated ones, so it builds both suites' helpers.
@@ -541,8 +541,9 @@ if(PYCO_SCRIPT_SANITIZE AND NOT MSVC)
     endforeach()
     # The memory no block of ours holds, poisoned (pyco-script/src/internal.h, AQ586): the byte after a tracker's block,
     # after an arena's and after a frame's memory is read, each inside a block of malloc's, and the sanitizer stops
-    # there. So is the one after an array's count where storage moves, which is where that room is closed (AQ592).
-    set(pasts a-block an-arenas-block a-frame)
+    # there. So is the one after a struct constant's place, which is a copy's in such a build (plans/006-abstraction 05
+    # R16), and the one after an array's count where storage moves, which is where that room is closed (AQ592).
+    set(pasts a-block an-arenas-block a-frame a-constants-place)
     if(PYCO_SCRIPT_MOVED_BELOW)
         list(APPEND pasts an-arrays-count)
     endif()
@@ -550,7 +551,7 @@ if(PYCO_SCRIPT_SANITIZE AND NOT MSVC)
         string(REPLACE "-" "_" past_function "${past}")
         set(past_suite pyco-script-core-tests)
         set(past_reported "AddressSanitizer: (use-after-poison|unknown-crash)") # the second beside a part in use
-        if(past STREQUAL "a-frame")
+        if(past STREQUAL "a-frame" OR past STREQUAL "a-constants-place")
             set(past_suite pyco-script-vm-tests)
         elseif(past STREQUAL "an-arrays-count") # named by the redzone after the block, though it is inside
             set(past_reported "AddressSanitizer: .*is located 2 bytes inside of 8-byte region")

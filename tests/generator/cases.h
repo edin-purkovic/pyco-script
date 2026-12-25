@@ -24,10 +24,10 @@ constexpr uint64_t GENERATOR_INPUT_MILLISECONDS = 5400;
 // ctest entry (pyco-script-generator-hang-is-bounded); UINT32_MAX when none.
 extern uint32_t planted_slow_input;
 // The most programs every_production_compiles draws before every production and construct is written (AQ292):
-// over twice the most its measure saw (`--production-needs=1000`, 005-08-2, 1,000 seeds from 9571155847780494115 on
-// `debug`, with 08-2's quaternions and matrices): least 42, median 128, most 543 (seed 3962475543636082139); the last
-// written most often array reference loops (157), bound indexes (143) and lent passed over (122).
-constexpr uint32_t PRODUCTIONS_BOUND = 1100;
+// over twice the most its measure saw (`--production-needs=1000`, 006-05-2, 1,000 seeds from 20261225 on `release`):
+// least 30, median 124, most 933 (seed 9343291017673841903); the last written most often multiple assignments (489),
+// result bindings (169) and matrices of four (49).
+constexpr uint32_t PRODUCTIONS_BOUND = 2000;
 // `--production-needs=N`: every_production_compiles measures N seeds' needs instead of judging (AQ292).
 // the_census_holds_over_drawn_seeds's draw (005/11 R3): its seeds, each the census's own run of its programs, so the
 // figures are the ones generated_programs_run_alike's census gives a seed, without judging a program.
@@ -43,6 +43,10 @@ extern bool work_ratios_measure;
 // The fewest programs whose mix the fuzz holds to most returning (R2). About 9 in 100 do not return (003-10-1's 500k,
 // E9909 and the traps), so 20 programs, all guarded, fail it by chance about 3 times in a million.
 constexpr uint32_t MIX_PROGRAMS_LEAST = 20;
+// The fewest programs among which one is judged again with its constants made by code (oracle.h's `made`). About 35 in
+// 100 hold a constant whole (006/05-2, six seeds of 500), and one in four of those is, so 200 programs have none by
+// chance about once in 80 million.
+constexpr uint32_t MADE_PROGRAMS_LEAST = 200;
 // The fewest pressure functions whose draw the fuzz holds to most keeping 129 to 254 values live (AQ25). 70 in 100
 // do, so 100 of them fail it by chance about twice in 100,000.
 constexpr uint32_t PRESSURE_SAMPLE_LEAST = 100;

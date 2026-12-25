@@ -255,12 +255,16 @@ namespace pyco_script
             // A node's references' bytes before each, the canonical walk's map from its record into its own bytes (06
             // R36): sized to the most references a constant has.
             core::array_t<uint64_t> reference_before;
-            // Each struct constant's mark, 1 when it is all zero, its own bytes and every node it names (R35's
-            // lowering, (c)): a reference may name none such, so an all-zero field past CONSTANT_INLINE_BYTES has one
-            // form, a zero run.
-            core::array_t<uint8_t> zero_nodes;
+            // Each struct constant's mark, 1 when no reference may name it: it is all zero, its own bytes and every
+            // node it names, a zero run's form (R35's lowering, (c)); or flat, whose form as a part is a node's
+            // (plans/006-abstraction 05 R16). So a part past CONSTANT_INLINE_BYTES has one form beside a reference.
+            core::array_t<uint8_t> no_nodes;
+            // Each struct constant's mark, 1 once a `constant_address` names it, and those it was set for since the
+            // verification began, the list the verified program's places are made from (`_make_places`).
+            core::array_t<uint8_t> constant_named;
+            core::array_t<uint32_t> named_constants;
             // The function's field targets (plans/005-data 01 R22a, 06 R43): each its root word (a frame slot, a
-            // constant's cell, an element's storage by its array's place), the record of a field in it, that field's
+            // program constant, an element's storage by its array's place), the record of a field in it, that field's
             // offset in the root, its base word, which names an element's array by the target its row bound it in
             // (AQ623), and its place's node, five words, so a reference's state names its record and its place's bytes
             // as well as its slot. Interned by (base, offset), the records at one offset chained in
@@ -742,13 +746,17 @@ namespace pyco_script
         // A struct constant's node as the canonical walk reads it (plans/005-data 06 R36): its own bytes, its record's
         // in offset order with every referenced range left out, and its references, three words each in offset order
         // and apart (held before the walk); `next` the first reference the walk has not passed. A constant of no
-        // reference, and an array's element, are their bytes whole.
+        // reference, and an array's or a map's element, are their bytes whole, every one of them read here: a flat
+        // constant (plans/006-abstraction 05 R16), whose parts past CONSTANT_INLINE_BYTES are its own bytes too, which
+        // the walk marks `flat` where it meets one. So a value has two forms at most, told apart by the references
+        // alone (AQ67), and a node is never flat (`_check_memory_records`), or it would have a third.
         struct _node_t
         {
             const uint8_t *bytes;
             const uint32_t *references;
             uint32_t count;
             uint32_t next;
+            bool flat;
         };
 
         // A reference's bytes in its record: its node's record's size, or a zero run's count.
@@ -864,13 +872,15 @@ namespace pyco_script
 
         // The walk at a span of zeros no field covers, an enum's union tail from its case's payload's end to the enum's
         // (AQ180) or an empty optional's value before its presence (AQ181), in AQ67's one form: past
-        // CONSTANT_INLINE_BYTES it is the next reference, a zero run covering it exactly, taken whole; else no
-        // reference, its own bytes, which the caller holds zero. False when the span is not its form.
+        // CONSTANT_INLINE_BYTES it is the next reference, a zero run covering it exactly, taken whole, or in a node of
+        // no reference its own bytes; else its own bytes. Its own bytes are read here, every one of them zero. False
+        // when the span is not its form.
         static bool _zero_span(const _verifier_t *verifier, _node_t *node, uint64_t first, uint64_t end)
         {
-            if (end - first <= CONSTANT_INLINE_BYTES)
+            if (end - first <= CONSTANT_INLINE_BYTES || node->count == 0)
             {
-                return true;
+                node->flat = node->flat || end - first > CONSTANT_INLINE_BYTES;
+                return _node_zero(verifier, *node, first, end);
             }
             const uint32_t *reference = node->references + 3 * node->next;
             if (node->next < node->count && reference[0] == first && reference[1] == MEMORY_CONSTANT_ZERO && reference[2] == end - first)
@@ -878,7 +888,6 @@ namespace pyco_script
                 node->next++;
                 return true;
             }
-            PYCO_SCRIPT_UNUSED(verifier);
             return false;
         }
 
@@ -889,7 +898,7 @@ namespace pyco_script
         // is linear in the section.
         static bool _canonical_fields(_verifier_t *verifier, uint32_t record, _node_t *node)
         {
-            uint64_t covered = 0; // the end of the last field walked
+            uint64_t covered = 0; // the bytes read: to the last field's end, or to where the last record starts
             verifier->walk.count = 0;
             verifier->walk.data[verifier->walk.count++] = uint64_t(record) << 32;
             verifier->walk.data[verifier->walk.count++] = 0;
@@ -947,7 +956,7 @@ namespace pyco_script
                         {
                             return false;
                         }
-                        covered = end - payload_end > CONSTANT_INLINE_BYTES ? end : payload_end;
+                        covered = end;
                     }
                     verifier->walk.count -= 2;
                     continue;
@@ -972,8 +981,9 @@ namespace pyco_script
                         }
                         if (present == 0)
                         {
-                            // Its value all zero: a zero run past the inline bytes, else its own bytes (AQ181).
-                            if (!_zero_span(verifier, node, base, presence) || (presence - base <= CONSTANT_INLINE_BYTES && !_node_zero(verifier, *node, base, presence)))
+                            // Its value all zero, whatever its type, an interface's among them: a zero run past the
+                            // inline bytes, else its own bytes (AQ181).
+                            if (!_zero_span(verifier, node, base, presence))
                             {
                                 return false;
                             }
@@ -1033,9 +1043,12 @@ namespace pyco_script
                 {
                     return false;
                 }
+                covered = at; // read, though a record of no field moves it no further (AQ654: each read them all again)
                 // Or, all zero, a zero run covering it exactly (R35's lowering, (c)), never a node, which is never all
-                // zero.
-                if (verifier->layouts.data[type - RECORD_BASE].size > CONSTANT_INLINE_BYTES)
+                // zero. In a node of no reference it is walked too, whatever its size (006/05 R16).
+                bool past = verifier->layouts.data[type - RECORD_BASE].size > CONSTANT_INLINE_BYTES;
+                node->flat = node->flat || (past && node->count == 0);
+                if (past && node->count > 0)
                 {
                     if (!_steps_over(node, at, type - RECORD_BASE) && !_zero_span(verifier, node, at, at + verifier->layouts.data[type - RECORD_BASE].size))
                     {
@@ -1109,7 +1122,7 @@ namespace pyco_script
             for (uint32_t at = 0; at < entry[2] && held; at++)
             {
                 const uint8_t *bytes = verifier->array_bytes + first + at * stride;
-                _node_t whole = {.bytes = bytes, .references = nullptr, .count = 0, .next = 0};
+                _node_t whole = {.bytes = bytes, .references = nullptr, .count = 0, .next = 0, .flat = false};
                 held = scalar ? is_canonical(static_cast<type_t>(element), _field_bits(bytes, static_cast<type_t>(element))) : _canonical_fields(verifier, element - RECORD_BASE, &whole);
             }
             if (!held)
@@ -1128,7 +1141,7 @@ namespace pyco_script
             for (uint32_t at = 0; at < count; at++)
             {
                 const uint8_t *value = bytes + at * stride;
-                _node_t whole = {.bytes = value, .references = nullptr, .count = 0, .next = 0};
+                _node_t whole = {.bytes = value, .references = nullptr, .count = 0, .next = 0, .flat = false};
                 if (type < TYPE_COUNT ? !is_canonical(static_cast<type_t>(type), _field_bits(value, static_cast<type_t>(type))) : !_canonical_fields(verifier, type - RECORD_BASE, &whole))
                 {
                     return false;
@@ -1626,8 +1639,8 @@ namespace pyco_script
                     verifier->counted.data[record] = verifier->counted.data[record] || (type >= RECORD_BASE && record_holds_fields(record_shape(static_cast<record_kind_t>(verifier->record_words[_RECORD_WORDS * record + 2]))) && verifier->counted.data[type - RECORD_BASE]);
                     verifier->hashable.data[record] = verifier->hashable.data[record] && (type < TYPE_COUNT ? !is_float(static_cast<type_t>(type)) : verifier->hashable.data[type - RECORD_BASE]);
                 }
-                // A fixed array of no element holds nothing, whatever its element holds (AQ651): its bytes are none, so
-                // a counted slot of one would be a run of no word.
+                // A fixed array of no element holds nothing, whatever its element holds (AQ651): it is one byte, so a
+                // counted slot of one would be a run of no whole word.
                 verifier->counted.data[record] = verifier->counted.data[record] && !(_is_fixed(verifier, record) && _fixed_length(verifier, record) == 0);
                 if (!enumeration && !optional)
                 {
@@ -1709,7 +1722,7 @@ namespace pyco_script
             }
             uint64_t end = verifier->from.memory_bytes;
             uint32_t references_end = static_cast<uint32_t>(verifier->from.constant_references);
-            if (!_grown_to(verifier, &verifier->zero_nodes, verifier->memory_constant_count))
+            if (!_grown_to(verifier, &verifier->no_nodes, verifier->memory_constant_count) || !_grown_to(verifier, &verifier->constant_named, verifier->memory_constant_count))
             {
                 return false;
             }
@@ -1739,8 +1752,9 @@ namespace pyco_script
                 {
                     const uint32_t *reference = verifier->constant_references + 3 * (uint64_t{entry[3]} + index);
                     bool node = reference[1] != MEMORY_CONSTANT_ZERO;
-                    // A node names one that is not all zero, whose form would be a zero run (R35's lowering, (c)).
-                    held = node ? reference[1] < constant && reference[2] < verifier->record_count && verifier->memory_constants[5 * reference[1]] == reference[2] && verifier->zero_nodes.data[reference[1]] == 0
+                    // A node names one that is not all zero, whose form would be a zero run (R35's lowering, (c)), and
+                    // not flat, whose form as a part is a node's (006/05 R16).
+                    held = node ? reference[1] < constant && reference[2] < verifier->record_count && verifier->memory_constants[5 * reference[1]] == reference[2] && verifier->no_nodes.data[reference[1]] == 0
                                 : reference[2] > 0;
                     uint64_t bytes = held ? _reference_size(verifier, reference) : 0;
                     held = held && reference[0] >= after && uint64_t{reference[0]} + bytes <= size;
@@ -1757,13 +1771,14 @@ namespace pyco_script
                 {
                     held = verifier->memory_bytes[at] == 0;
                 }
-                _node_t node = {.bytes = verifier->memory_bytes + first, .references = verifier->constant_references + 3 * uint64_t{entry[3]}, .count = entry[4], .next = 0};
+                _node_t node = {.bytes = verifier->memory_bytes + first, .references = verifier->constant_references + 3 * uint64_t{entry[3]}, .count = entry[4], .next = 0, .flat = false};
                 if (!held || !_canonical_fields(verifier, entry[0], &node))
                 {
                     return _rejected(verifier, rule_t::memory_constant, NO_FUNCTION, NO_OFFSET);
                 }
-                // Its mark (phase A): its own bytes all zero, and every reference a zero run, since a node it names is
-                // marked not all zero above. Its own bytes read once more, so linear in the section.
+                // Its mark, 1 when no node may name it (phase A): it is flat, or its own bytes are all zero and every
+                // reference a zero run, since a node it names is marked not all zero above. Its own bytes read once
+                // more, so linear in the section.
                 bool zero = true;
                 for (uint64_t at = first; at < first + entry[2] && zero; at++)
                 {
@@ -1773,7 +1788,8 @@ namespace pyco_script
                 {
                     zero = verifier->constant_references[3 * (uint64_t{entry[3]} + index) + 1] == MEMORY_CONSTANT_ZERO;
                 }
-                verifier->zero_nodes.data[constant] = zero ? 1 : 0;
+                verifier->no_nodes.data[constant] = zero || node.flat ? 1 : 0;
+                verifier->constant_named.data[constant] = 0;
                 end = first + entry[2];
                 references_end = entry[3] + entry[4];
             }
@@ -2794,25 +2810,26 @@ namespace pyco_script
                 }
                 break;
             case format_t::constant_address:
-            {
-                // A string's, an array's or a map's constant of one word and no node, the cell the verified program
-                // makes (R41, 07); or a vector's of its record's size and no node, at its record's alignment, its own
-                // bytes, the place the verified program gives it (005/08 R23, AQ286), read in place by a vector's row
-                // or a copy. Every other constant has no place, so none is named here.
+                // A constant with a place (plans/006-abstraction 05 R16), which the verified program gives each one
+                // named here; one with a reference has none.
                 if (instruction.word >= verifier->memory_constant_count)
                 {
                     return _rejected(verifier, rule_t::record_index, index, at);
                 }
-                const uint32_t *entry = verifier->memory_constants + 5 * instruction.word;
-                bool cell = (_is_string(verifier, entry[0]) || _is_array(verifier, entry[0]) || _is_map(verifier, entry[0])) && entry[2] == sizeof(uint64_t);
-                layout_t layout = verifier->layouts.data[entry[0]];
-                bool vector = _is_vector(verifier, entry[0]) && entry[2] == layout.size && entry[1] % layout.alignment == 0;
-                if (!(cell || vector) || entry[4] != 0)
+                if (!constant_placed(memory_constant(verifier->program, instruction.word)))
                 {
-                    return _rejected(verifier, rule_t::constant_cell, index, at);
+                    return _rejected(verifier, rule_t::constant_place, index, at);
+                }
+                if (verifier->constant_named.data[instruction.word] == 0)
+                {
+                    verifier->constant_named.data[instruction.word] = 1;
+                    if (!core::push(&verifier->named_constants, instruction.word))
+                    {
+                        verifier->refused = true;
+                        return false;
+                    }
                 }
                 break;
-            }
             case format_t::string_compare:
                 if (static_cast<uint32_t>(condition_of(instruction)) >= STRING_CONDITION_COUNT)
                 {
@@ -3867,9 +3884,12 @@ namespace pyco_script
         }
 
         // A program constant's target (005/06 R41): a field target whose slot is _CONSTANT_SLOT, which no frame has,
-        // and whose record is the constant's. Its reference is read-only, so every row that writes through it, or moves
-        // from it, is `reference_mutable`; no call takes it (`argument_reference`); and the written rule takes it as
-        // written, since the program holds it. UINT32_MAX when the function's targets are full (`*full`) or refused.
+        // and whose record is the constant's; a field of it is one too, at its offset, and an element of it an
+        // element's target whose chain ends there (plans/006-abstraction 05 R16). Its reference is read-only, and so is
+        // every one made from it, so every row that writes through one, or moves from it, is `reference_mutable`; a
+        // call takes one for a `&` parameter alone (`argument_reference`); nothing pins it, since nothing writes it
+        // (`_raise`); and the written rule takes it as written, since the program holds it. UINT32_MAX when the
+        // function's targets are full (`*full`) or refused.
         constexpr uint32_t _CONSTANT_SLOT = UINT32_MAX - 1;
 
         static uint32_t _constant_target(_verifier_t *verifier, uint32_t index, uint32_t constant_record, bool *full)
@@ -3970,7 +3990,7 @@ namespace pyco_script
                 return target == UINT32_MAX ? _UNSET : _reference(target, _is_mutable(states[0]));
             }
             // A program constant read in place (R41): a read-only reference to its target; a constant the row may not
-            // name writes nothing a read can rely on, and `constant_cell` rejects it at the instruction.
+            // name writes nothing a read can rely on, and `constant_place` rejects it at the instruction.
             if (opcode_info(instruction.opcode).format == format_t::constant_address)
             {
                 bool full = false;
@@ -5433,13 +5453,13 @@ namespace pyco_script
                 case format_t::interface_make:
                 case format_t::interface_make_scalar:
                 {
-                    // An interface slot of the method table's interface, a frame's, a field's or an element's, never a
-                    // constant's; then the held record's place, of the table's held type, for `interface_make`, whose
-                    // table holds a record (006/02 R2); `interface_make_scalar`'s table holds a scalar.
+                    // An interface slot of the method table's interface, a frame's, a field's or an element's; then the
+                    // held record's place, of the table's held type, for `interface_make`, whose table holds a record
+                    // (006/02 R2), and which only reads it, so a constant's too (006/05 R16);
+                    // `interface_make_scalar`'s table holds a scalar.
                     const uint32_t *table = verifier->method_tables + _METHOD_TABLE_WORDS * instruction.word;
                     bool scalar = format == format_t::interface_make_scalar;
-                    fits = !_is_constant_target(verifier, record, frame[references[reference]]) &&
-                           (reference == 0 ? held == table[0] && (scalar ? table[1] < TYPE_COUNT : table[1] >= RECORD_BASE) : held == table[1] - RECORD_BASE);
+                    fits = reference == 0 ? held == table[0] && (scalar ? table[1] < TYPE_COUNT : table[1] >= RECORD_BASE) : held == table[1] - RECORD_BASE;
                     break;
                 }
                 case format_t::function_make:
@@ -5485,13 +5505,6 @@ namespace pyco_script
                 {
                     return _rejected(verifier, rule_t::make_signature, index, at);
                 }
-            }
-            // An element of a program constant's cell is refused, read or writable alike (06 R43): codegen copies a
-            // constant into a frame slot before it binds an element of it (an element's binding is no read in place),
-            // so no valid program takes one, and no chain of the pins ever ends at a constant's cell (`_raise`).
-            if (format == format_t::element_at && _is_constant_target(verifier, record, frame[instruction.b]))
-            {
-                return _rejected(verifier, rule_t::constant_cell, index, at);
             }
             // Each reference the row writes through or moves from, by the opcode table's `writes` (plans/005-data 06
             // R41; a move leaves its source zero, 05's R3), is a mutable one; through every other it only reads, so a
@@ -5848,9 +5861,10 @@ namespace pyco_script
             if (info.format == format_t::call || info.format == format_t::call_function || info.format == format_t::member_call)
             {
                 // A member call reads `d`, a reference to an interface slot, a frame's, a parameter's or a field's or
-                // an element's of one, written for a `mutable` member (02 R6), so a mutable reference, an optional's
-                // value's by `optional_value_mutable` (006/05, AQ626): its record an interface's, whose member the row
-                // names has exactly the row's signature, its `mutable` bit the row's. Its arguments follow the
+                // an element's of one, a constant's too, always an optional's and absent, whose zero slot traps (006/05
+                // R16); written for a `mutable` member (02 R6), so a mutable reference, an optional's value's by
+                // `optional_value_mutable` (006/05, AQ626): its record an interface's, whose member the row names has
+                // exactly the row's signature, its `mutable` bit the row's. Its arguments follow the
                 // receiver's register a, which the row writes, and are checked by the member's signature.
                 bool member = info.format == format_t::member_call;
                 bool writes_receiver = instruction.opcode == opcode_t::member_call_mutable;
@@ -5862,7 +5876,7 @@ namespace pyco_script
                         return _rejected(verifier, rule_t::reference_read, index, at);
                     }
                     uint32_t named = _target_record(verifier, record, held);
-                    bool interface_slot = !_is_constant_target(verifier, record, held) && named < verifier->record_count && _is_interface(verifier, named);
+                    bool interface_slot = named < verifier->record_count && _is_interface(verifier, named);
                     core::view_t<const uint32_t> members = interface_slot ? _fields_of(verifier, named) : core::view_t<const uint32_t>{};
                     uint32_t which = member_of(instruction);
                     bool meets = which < members.count && (members.data[which] & ~MEMBER_MUTABLE) == member_signature_of(instruction) && ((members.data[which] & MEMBER_MUTABLE) != 0) == writes_receiver;
@@ -5908,10 +5922,10 @@ namespace pyco_script
                     {
                         bool writable = _view_writable(view, slot, ordinal);
                         const slot_t &taken = view.address_slots[ordinal++];
-                        // A frame slot's reference, whole or a field's; a program constant's is no argument (R41); a
-                        // span's a whole slot's, never a span's scalar element, whose target has the span's record
-                        // (005/07 R28).
-                        if (_is_constant_target(verifier, record, state) || _target_record(verifier, record, state) != taken.record || (writable && !_is_mutable(state)) ||
+                        // A frame slot's reference, whole or a field's, or a program constant's, read-only, so for a
+                        // `&` parameter alone (006/05 R16); a span's a whole slot's, never a span's scalar element,
+                        // whose target has the span's record (005/07 R28).
+                        if (_target_record(verifier, record, state) != taken.record || (writable && !_is_mutable(state)) ||
                             (_is_view(verifier, taken.record) && _is_field_target(record, state)))
                         {
                             return _rejected(verifier, rule_t::argument_reference, index, at);
@@ -6649,8 +6663,9 @@ namespace pyco_script
 
         // ---- the element references' pins (plans/005-data 06 R4, R43) ----------------------------------------------
 
-        // A target's place, exact to its bytes (R43): its root word (a frame slot, a constant's cell, an element's
-        // storage), its offset in the root and its size.
+        // A target's place, exact to its bytes (R43): its root word (a frame slot, a program constant, an element's
+        // storage), its offset in the root and its size. The program's constants are all one root, which nothing
+        // writes.
         struct _place_t
         {
             uint32_t root;
@@ -6842,7 +6857,7 @@ namespace pyco_script
         }
 
         // The record a root holds: a frame slot's, or an element's storage's, its array's or fixed array's element, its
-        // map's value (07 R7) or its optional's (006/05, AQ626); a constant's cell is never pinned, UINT32_MAX.
+        // map's value (07 R7) or its optional's (006/05, AQ626); a program constant is never pinned, UINT32_MAX.
         static uint32_t _root_record(const _verifier_t *verifier, const _function_record_t &record, uint32_t root)
         {
             if (root == _CONSTANT_SLOT)
@@ -7003,10 +7018,12 @@ namespace pyco_script
         // Its place is counted for reading while a read or an outer-writable one stands, for writing while a writable
         // one does; and it pins its own next (`_pin_past`) for writing while an outer-writable or a writable one
         // stands, and as its own row bound it while a read one does. So a change goes on only where a count moves
-        // between zero and not, one kind of it alone, and a chain built a level at a time costs each level once.
+        // between zero and not, one kind of it alone, and a chain built a level at a time costs each level once. A
+        // chain that comes to a program constant ends there with nothing counted: no row writes one, so no pin on it
+        // would refuse any (006/05 R16).
         static bool _raise(_verifier_t *verifier, const _function_record_t &record, uint32_t target, _pin_t pin, int32_t sign)
         {
-            for (uint32_t pinned = target; pinned != UINT32_MAX;)
+            for (uint32_t pinned = target; pinned != UINT32_MAX && _place_of(verifier, record, pinned).root != _CONSTANT_SLOT;)
             {
                 uint32_t had = verifier->pin_counts.count;
                 if (pinned >= had)
@@ -7140,7 +7157,7 @@ namespace pyco_script
         // asked of the places' counts (`_meets_pin`) for those of the arguments before it, any of them when it is
         // writable and a writable one's when it is not, then counted there (`_count_place`), and every one taken off
         // after, the counts as they were. A call costs its arguments, each a path's steps; the tests' audit holds the
-        // answer to every pair walked (`_places_meet`). A constant's cell is never written, so it overlaps nothing a
+        // answer to every pair walked (`_places_meet`). A program constant is never written, so it overlaps nothing a
         // writable argument names; it is passed over. False when a node was refused (`refused`), `*overlap` whether two
         // meet.
         static bool _arguments_meet(_verifier_t *verifier, uint32_t index, const uint32_t *targets, const uint8_t *writable, uint32_t count, bool *overlap)
@@ -7218,9 +7235,8 @@ namespace pyco_script
             return _is_function_value(verifier, verifier->slots[record.slots_first + slot].record);
         }
 
-        // A made value's pin on its source raised (`sign` 1) or lowered (-1); a program constant's cell is never
-        // written, so it is never pinned (R41, as `_arguments_meet` passes over it), and a function value with no
-        // captures has none.
+        // A made value's pin on its source raised (`sign` 1) or lowered (-1); a function value with no captures has
+        // none.
         static bool _pin_span(_verifier_t *verifier, const _function_record_t &record, const _span_made_t &made, int32_t sign)
         {
             return made.source == UINT32_MAX || _place_of(verifier, record, made.source).root == _CONSTANT_SLOT || _raise(verifier, record, made.source, made.pin, sign);
@@ -7306,7 +7322,7 @@ namespace pyco_script
                                   bool writable, bool *meets)
         {
             *meets = false;
-            if (made[which].source == UINT32_MAX || _place_of(verifier, record, made[which].source).root == _CONSTANT_SLOT)
+            if (made[which].source == UINT32_MAX)
             {
                 return true;
             }
@@ -7910,7 +7926,9 @@ namespace pyco_script
                 .string_hashes = {.allocator = allocator},
                 .string_ranks = {.allocator = allocator},
                 .reference_before = {.allocator = allocator},
-                .zero_nodes = {.allocator = allocator},
+                .no_nodes = {.allocator = allocator},
+                .constant_named = {.allocator = allocator},
+                .named_constants = {.allocator = allocator},
                 .field_targets = {.allocator = allocator},
                 .field_target_next = {.allocator = allocator},
                 .field_target_index = {.allocator = allocator, .seed = 0},
@@ -7964,7 +7982,9 @@ namespace pyco_script
             core::destroy(&verifier->string_hashes);
             core::destroy(&verifier->string_ranks);
             core::destroy(&verifier->reference_before);
-            core::destroy(&verifier->zero_nodes);
+            core::destroy(&verifier->no_nodes);
+            core::destroy(&verifier->constant_named);
+            core::destroy(&verifier->named_constants);
             core::destroy(&verifier->field_targets);
             core::destroy(&verifier->field_target_next);
             core::destroy(&verifier->field_target_index);
@@ -8021,11 +8041,22 @@ namespace pyco_script
             return held ? verified_t::accepted : verified_t::rejected;
         }
 
-        verified_t verify(const allocator_t *allocator, const program_t *program, rejection_t *rejection, const verify_options_t &options)
+        // A program verified from nothing, and in `*named` the struct constants its `constant_address`es name.
+        static verified_t _verify_once(const allocator_t *allocator, const program_t *program, rejection_t *rejection, const verify_options_t &options, core::array_t<uint32_t> *named)
         {
             _verifier_t verifier = _make_verifier(allocator, program, rejection, options);
             verified_t outcome = _verify_pass(&verifier);
+            *named = verifier.named_constants;
+            verifier.named_constants = {.allocator = allocator};
             _destroy_verifier(&verifier);
+            return outcome;
+        }
+
+        verified_t verify(const allocator_t *allocator, const program_t *program, rejection_t *rejection, const verify_options_t &options)
+        {
+            core::array_t<uint32_t> named = {};
+            verified_t outcome = _verify_once(allocator, program, rejection, options, &named);
+            core::destroy(&named);
             return outcome;
         }
 
@@ -8520,68 +8551,113 @@ namespace pyco_script
             return true;
         }
 
-        // Each struct constant's cell (plans/005-data 06 R41, 07), after the arrays and the maps, whose words a cell
-        // may hold: a string's, an array's or a map's constant, one word with no node reference, copied and translated
-        // as `copy_constant` leaves it in a slot (`_translate_words`); every other constant's cell 0. And each
-        // constant's place, what `constant_address` gives (AQ286): such a constant's cell; a vector's own bytes in the
-        // block, its components with no node, which no word of it needs translating (005/08 R23), at a multiple of 8
-        // from the block's start, which the allocator aligns to 8 (`_check_memory_records`), so at its record's
-        // alignment; and null for every other, which the verifier lets no `constant_address` name.
-        static bool _make_cells(verified_program_t *verified, uint32_t first)
+        // With the address sanitizer every constant that has a place is read from a copy, none from the block (R16's
+        // ruling 9): the bytes after one there are the next one's, so a read past its end would find memory it may use.
+        // A copy is followed by poisoned bytes, as many as it holds but at least and at most these, and the first has
+        // some before it, so such a read stops the program (AQ586).
+        constexpr bool _PLACES_APART = PYCO_SCRIPT_ADDRESS_SANITIZED != 0;
+        constexpr uint64_t _COPY_ROOM_MINIMUM = 8;
+        constexpr uint64_t _COPY_ROOM_MAXIMUM = 4096;
+        constexpr uint64_t _COPY_LEAD = _PLACES_APART ? 64 : 0;
+
+        // The bytes a copy of `size` takes, the room after it included: up to the next one's start, a multiple of 8.
+        static uint64_t _copy_stride(uint64_t size)
         {
-            // From the first constant a growth adds (04 R3 (b)). A constant's place may be its cell, so when the cells
-            // move to a larger table, which a growth does geometrically, each place there moves with it: nothing holds
-            // a place between runs.
+            uint64_t room = size < _COPY_ROOM_MINIMUM ? _COPY_ROOM_MINIMUM : size > _COPY_ROOM_MAXIMUM ? _COPY_ROOM_MAXIMUM : size;
+            return _PLACES_APART ? (size + room + 7) / 8 * 8 : size;
+        }
+
+        // Whether a place the program reads a constant at holds the constant's bytes whole inside `held`, its own in
+        // the block or its copy's, and begins where its record does.
+        [[maybe_unused]] static bool _place_held(const verified_program_t *verified, uint32_t index, core::view_t<const uint8_t> held)
+        {
+            const layout_t layout = record_layout(verified, memory_constant(verified, index).record);
+            uint64_t from = reinterpret_cast<uintptr_t>(verified->_constant_places[index]);
+            uint64_t first = reinterpret_cast<uintptr_t>(held.data);
+            return from >= first && from + layout.size <= first + held.count && from % layout.alignment == 0;
+        }
+
+        // Constant `index`'s bytes copied to `copies`, a counted one's words translated as `copy_constant` leaves them
+        // in a slot (`_translate_words`), its place made there, and `copies` moved past it.
+        static void _copy_place(verified_program_t *verified, uint32_t index, uint8_t **copies)
+        {
+            memory_constant_t constant = memory_constant(verified, index);
+            uint64_t size = constant.bytes.count;
+            memcpy(*copies, constant.bytes.data, static_cast<size_t>(size));
+            if (record_counted(verified, constant.record))
+            {
+                PYCO_SCRIPT_ASSERT(size % 8 == 0, "a counted record holds a word, so its size is a multiple of 8");
+                _translate_words(verified, constant.record, *copies);
+            }
+            verified->_constant_places[index] = *copies;
+            PYCO_SCRIPT_ASSERT(_place_held(verified, index, {.data = *copies, .count = constant.bytes.count}), "a constant's place inside its copy, at its record's alignment");
+            uint64_t stride = _copy_stride(size);
+            core::poison(*copies + size, static_cast<size_t>(stride - size));
+            *copies += stride;
+        }
+
+        // Each struct constant's place, what `constant_address` gives (AQ286, plans/006-abstraction 05 R16), from the
+        // first constant a growth adds (04 R3 (b)): its own bytes in the block when nothing in it is counted, and null
+        // for one with a reference. A counted one's words are indexes there, so each one in `named`, those a
+        // `constant_address` of the verified code names, an earlier growth's among them, has a copy of its bytes with
+        // its words translated, so after the arrays and the maps, whose words it may hold. With the address sanitizer
+        // one with nothing counted has a copy too, named or not (`_PLACES_APART`). One allocation holds the copies made
+        // here, each once, so they are at most the block's constants and the room between them; a later growth's are in
+        // another, and no place moves.
+        static bool _make_places(verified_program_t *verified, uint32_t first, core::view_t<const uint32_t> named)
+        {
             uint32_t count = verified->_constant_count;
-            if (count == first)
+            if (!_table_grown(verified->_allocator, &verified->_constant_places, &verified->_constant_room, first, count))
+            {
+                return false;
+            }
+            const uint8_t **places = verified->_constant_places;
+            uint64_t total = 0;
+            for (uint32_t index = first; index < count; index++)
+            {
+                memory_constant_t constant = memory_constant(verified, index);
+                bool own = constant_placed(constant) && !record_counted(verified, constant.record);
+                places[index] = own ? constant.bytes.data : nullptr;
+                PYCO_SCRIPT_ASSERT(!own || (constant.bytes.count == record_layout(verified, constant.record).size && _place_held(verified, index, constant.bytes)), "a constant's place its bytes whole, at its record's alignment (_check_constants)");
+                total += own && _PLACES_APART ? _copy_stride(constant.bytes.count) : 0;
+            }
+            for (uint32_t at = 0; at < named.count; at++)
+            {
+                total += places[named.data[at]] == nullptr ? _copy_stride(memory_constant(verified, named.data[at]).bytes.count) : 0;
+            }
+            if (total == 0)
             {
                 return true;
             }
-            uint32_t room = verified->_constant_room;
-            if (count > room)
+            total += _COPY_LEAD;
+            uint8_t *copies = verified->_constant_copies == nullptr ? static_cast<uint8_t *>(core::allocate(verified->_allocator, static_cast<size_t>(total), alignof(uint64_t))) : _grown_block(verified, total, alignof(uint64_t));
+            if (copies == nullptr)
             {
-                uint32_t grown = room == 0 ? count : core::grown_capacity(room, count);
-                uint64_t *made_cells = grown >= count ? static_cast<uint64_t *>(core::allocate(verified->_allocator, sizeof(uint64_t) * grown, alignof(uint64_t))) : nullptr;
-                const uint8_t **made_places = made_cells != nullptr ? static_cast<const uint8_t **>(core::allocate(verified->_allocator, sizeof(const uint8_t *) * grown, alignof(const uint8_t *))) : nullptr;
-                if (made_places == nullptr)
-                {
-                    core::free(verified->_allocator, made_cells, sizeof(uint64_t) * grown, alignof(uint64_t));
-                    return false;
-                }
-                for (uint32_t index = 0; index < first; index++)
-                {
-                    made_cells[index] = verified->_constant_cells[index];
-                    bool cell = verified->_constant_places[index] == reinterpret_cast<const uint8_t *>(verified->_constant_cells + index);
-                    made_places[index] = cell ? reinterpret_cast<const uint8_t *>(made_cells + index) : verified->_constant_places[index];
-                }
-                if (room > 0)
-                {
-                    core::free(verified->_allocator, verified->_constant_cells, sizeof(uint64_t) * room, alignof(uint64_t));
-                    core::free(verified->_allocator, verified->_constant_places, sizeof(const uint8_t *) * room, alignof(const uint8_t *));
-                }
-                verified->_constant_cells = made_cells;
-                verified->_constant_places = made_places;
-                verified->_constant_room = grown;
+                return false;
             }
-            uint64_t *cells = verified->_constant_cells;
-            const uint8_t **places = verified->_constant_places;
-            for (uint32_t index = first; index < count; index++)
+            if (verified->_constant_copies == nullptr)
             {
-                const uint32_t *entry = verified->_constant_entries + 5 * index;
-                counting_t counting = verified->_counting[entry[0]];
-                cells[index] = 0;
-                places[index] = nullptr;
-                if ((counting == counting_t::string || counting == counting_t::array || counting == counting_t::map) && entry[2] == sizeof(uint64_t) && entry[4] == 0)
+                verified->_constant_copies = copies;
+                verified->_constant_copy_bytes = total;
+            }
+            [[maybe_unused]] const uint8_t *end = copies + total;
+            core::poison(copies, static_cast<size_t>(_COPY_LEAD));
+            copies += _COPY_LEAD;
+            for (uint32_t index = first; index < count && _PLACES_APART; index++)
+            {
+                if (places[index] != nullptr)
                 {
-                    memcpy(&cells[index], verified->_constant_bytes + entry[1], sizeof(uint64_t));
-                    _translate_words(verified, entry[0], reinterpret_cast<uint8_t *>(&cells[index]));
-                    places[index] = reinterpret_cast<const uint8_t *>(&cells[index]);
-                }
-                else if (record(&verified->_program, entry[0]).kind == record_kind_t::vector && entry[2] == verified->_layouts[entry[0]].size && entry[4] == 0)
-                {
-                    places[index] = verified->_constant_bytes + entry[1];
+                    _copy_place(verified, index, &copies);
                 }
             }
+            for (uint32_t at = 0; at < named.count; at++)
+            {
+                if (places[named.data[at]] == nullptr)
+                {
+                    _copy_place(verified, named.data[at], &copies);
+                }
+            }
+            PYCO_SCRIPT_ASSERT(copies == end, "the copies' room is what they take");
             return true;
         }
 
@@ -8633,9 +8709,10 @@ namespace pyco_script
 
         // The verified program's own tables, from what they held (`from`) to the block's counts (R6): each record's
         // layout, offsets, shape, marks and payloads, each function's call record, then the arrays, the maps and the
-        // cells as the run reads them. `hashes` the strings' hashes a growth's maps order their keys by, or null for
-        // the ranks. False when refused, the verified program then to be destroyed.
-        static bool _derive(const allocator_t *allocator, verified_program_t *verified, const _derived_t &from, const uint64_t *hashes)
+        // constants' places as the run reads them. `hashes` the strings' hashes a growth's maps order their keys by, or
+        // null for the ranks; `named` the constants whose places the code verified reads (`_make_places`). False when
+        // refused, the verified program then to be destroyed.
+        static bool _derive(const allocator_t *allocator, verified_program_t *verified, const _derived_t &from, const uint64_t *hashes, core::view_t<const uint32_t> named)
         {
             program_t *program = &verified->_program;
             uint32_t records = record_count(program);
@@ -8725,7 +8802,7 @@ namespace pyco_script
                 {
                     counting[index] = row.fields.data[field] >= RECORD_BASE && counting[row.fields.data[field] - RECORD_BASE] != counting_t::none ? counting_t::walked : counting_t::none;
                 }
-                // Nor does a fixed array of no element, as `_check_records` reads it (AQ651).
+                // Nor is a fixed array of no element, as `_check_memory_records` reads it (AQ651).
                 counting[index] = shape == record_shape_t::fixed && row.length == 0 ? counting_t::none : counting[index];
                 uint64_t total = enumeration ? scalar_layout(type_t::uint32).size : (optional ? scalar_layout(type_t::uint8).size : 0);
                 uint64_t largest = 0;
@@ -8766,7 +8843,7 @@ namespace pyco_script
                 uint32_t place = shown.counted_count > 0 ? counted[0].place : 0;
                 uint64_t end = shown.counted_count > 0 ? counted[shown.counted_count - 1].place + layouts[counted[shown.counted_count - 1].record].size : 0;
                 // A counted record holds a word, so its size and its place are whole words, and a call zeroes the run a
-                // word at a time (AQ651: a record of no byte was called counted, and the zeroing wrote past it).
+                // word at a time (AQ651: a record of one byte was called counted, and the zeroing wrote past it).
                 PYCO_SCRIPT_ASSERT((shown.counted_count == 0 || end > place) && place % sizeof(uint64_t) == 0 && end % sizeof(uint64_t) == 0, "a function's counted slots are whole words");
                 verified->_callees[index] = {.code = shown.code.data,
                                              .constants = shown.constants.data,
@@ -8781,21 +8858,25 @@ namespace pyco_script
             constant_tables(program, &verified->_constant_entries, &verified->_constant_bytes, &verified->_constant_references, &verified->_string_offsets, &verified->_strings);
             verified->_constant_count = memory_constant_count(program);
             verified->_string_count = string_count(program);
-            return _make_arrays(verified, from.arrays) && _make_maps(verified, from.arrays, from.maps, hashes) && _make_cells(verified, from.constants);
+            return _make_arrays(verified, from.arrays) && _make_maps(verified, from.arrays, from.maps, hashes) && _make_places(verified, from.constants, named);
         }
 
         verified_t verify(const allocator_t *allocator, program_t *program, rejection_t *rejection, verified_program_t *verified, const verify_options_t &options)
         {
             *verified = {};
-            verified_t outcome = verify(allocator, static_cast<const program_t *>(program), rejection, options);
+            core::array_t<uint32_t> named = {};
+            verified_t outcome = _verify_once(allocator, program, rejection, options, &named);
             if (outcome != verified_t::accepted)
             {
+                core::destroy(&named);
                 return outcome;
             }
             // The program's own tables (R6), from the program's allocator, which owns its block: the verifier has held
             // every size below 2^31, so each offset is 32 bits.
             *verified = {._program = *program, ._allocator = program->allocator, ._grown_blocks = {.allocator = program->allocator}};
-            if (!_derive(allocator, verified, {}, nullptr))
+            bool derived = _derive(allocator, verified, {}, nullptr, {.data = named.data, .count = named.count});
+            core::destroy(&named);
+            if (!derived)
             {
                 // Refused: everything made here is freed, the block stays the caller's and `verified` is empty.
                 verified->_program = {};
@@ -8841,7 +8922,8 @@ namespace pyco_script
             held->derived = {};
             held->verifier = _make_verifier(allocator, &verified->_program, rejection, {.audit_pins = false, .room = true, .every_row = true});
             verified_t outcome = _verify_pass(&held->verifier);
-            if (outcome == verified_t::accepted && !_derive(allocator, verified, {}, nullptr))
+            const core::array_t<uint32_t> &named = held->verifier.named_constants;
+            if (outcome == verified_t::accepted && !_derive(allocator, verified, {}, nullptr, {.data = named.data, .count = named.count}))
             {
                 outcome = verified_t::refused;
             }
@@ -8855,8 +8937,9 @@ namespace pyco_script
             verifier->rejection = rejection;
             verifier->from = verifier->resume;
             verifier->resuming = true;
+            core::clear(&verifier->named_constants);
             verified_t outcome = _verify_pass(verifier);
-            if (outcome == verified_t::accepted && !_derive(resumable->allocator, verified, resumable->derived, verifier->string_hashes.data))
+            if (outcome == verified_t::accepted && !_derive(resumable->allocator, verified, resumable->derived, verifier->string_hashes.data, {.data = verifier->named_constants.data, .count = verifier->named_constants.count}))
             {
                 outcome = verified_t::refused;
             }
@@ -8931,8 +9014,9 @@ namespace pyco_script
         {
             // Each table by its room, which a program verified once has as its count.
             _free_records(verified);
-            core::free(verified->_allocator, verified->_constant_cells, sizeof(uint64_t) * verified->_constant_room, alignof(uint64_t));
             core::free(verified->_allocator, verified->_constant_places, sizeof(const uint8_t *) * verified->_constant_room, alignof(const uint8_t *));
+            core::unpoison(verified->_constant_copies, static_cast<size_t>(verified->_constant_copy_bytes)); // the room between the copies (`_copy_place`)
+            core::free(verified->_allocator, verified->_constant_copies, static_cast<size_t>(verified->_constant_copy_bytes), alignof(uint64_t));
             core::free(verified->_allocator, verified->_offsets, sizeof(uint32_t) * verified->_field_room, alignof(uint32_t));
             core::free(verified->_allocator, verified->_callees, sizeof(callee_t) * verified->_function_room, alignof(callee_t));
             core::free(verified->_allocator, verified->_array_headers, sizeof(array_header_t *) * verified->_array_room, alignof(array_header_t *));
@@ -8941,6 +9025,7 @@ namespace pyco_script
             core::free(verified->_allocator, verified->_maps, static_cast<size_t>(verified->_map_bytes), alignof(map_header_t));
             for (uint32_t at = 0; at + 2 < verified->_grown_blocks.count; at += 3)
             {
+                core::unpoison(reinterpret_cast<const uint8_t *>(static_cast<uintptr_t>(verified->_grown_blocks.data[at])), static_cast<size_t>(verified->_grown_blocks.data[at + 1])); // a growth's copies'
                 core::free(verified->_allocator, reinterpret_cast<uint8_t *>(static_cast<uintptr_t>(verified->_grown_blocks.data[at])), static_cast<size_t>(verified->_grown_blocks.data[at + 1]),
                            static_cast<size_t>(verified->_grown_blocks.data[at + 2]));
             }
@@ -9071,13 +9156,13 @@ namespace pyco_script
             }
             for (uint32_t index = 0; index < whole->_constant_count && alike; index++)
             {
-                // Its cell, named back, and its place: none, its own cell, or the same bytes of the block.
+                // Its place: the same bytes of the block, or in both a copy, its words named back, or in neither one.
+                // With the address sanitizer every place is a copy (`_PLACES_APART`).
                 uint32_t held = whole->_constant_entries[5 * index];
-                bool cell = whole->_constant_places[index] == reinterpret_cast<const uint8_t *>(whole->_constant_cells + index);
-                bool grown_cell = grown->_constant_places[index] == reinterpret_cast<const uint8_t *>(grown->_constant_cells + index);
-                alike = cell == grown_cell && (cell || whole->_constant_places[index] == grown->_constant_places[index]) &&
-                        _values_alike(whole, &whole_named, reinterpret_cast<const uint8_t *>(whole->_constant_cells + index), grown, &grown_named, reinterpret_cast<const uint8_t *>(grown->_constant_cells + index),
-                                      cell ? RECORD_BASE + held : static_cast<uint32_t>(type_t::uint64), 1, &scratch);
+                const uint8_t *one = whole->_constant_places[index];
+                const uint8_t *other = grown->_constant_places[index];
+                bool copied = one != nullptr && other != nullptr && (_PLACES_APART || record_counted(whole, held));
+                alike = copied ? _values_alike(whole, &whole_named, one, grown, &grown_named, other, RECORD_BASE + held, 1, &scratch) : one == other;
                 alike = alike || _unlike(message, "struct constant", index);
             }
             core::destroy(&whole_named.strings);

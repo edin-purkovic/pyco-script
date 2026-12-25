@@ -390,8 +390,8 @@ namespace pyco_script
             case format_t::function_make:
             case format_t::function_make_captures:
                 return retains_t::none;
-            // A place zeroed, compared or filled from a constant: nothing of a referenced place's held; a constant's
-            // cell is never pinned.
+            // A place zeroed, compared or filled from a constant: nothing of a referenced place's held; a program
+            // constant is never pinned.
             case format_t::memory_zero:
             case format_t::memory_compare:
             case format_t::memory_constant:

@@ -537,10 +537,10 @@ PYCO_SCRIPT_OPCODE(span_slice_mutable, string_slice, extended, none, address, TR
 PYCO_SCRIPT_OPCODE(span_element, element_at, extended, address, none, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, none, "a = a reference to the element at index c of b's span, trapping outside it")
 PYCO_SCRIPT_OPCODE(span_element_mutable, element_at, extended, address, none, TRAP_INDEX_OUT_OF_BOUNDS, none, none, none, b, "a = a mutable reference to the element at index c of b's writable span, trapping outside it")
 PYCO_SCRIPT_OPCODE(span_length, string_measure, extended, int32, address, 0, none, none, none, none, "a = b's span's length")
-// A program constant read where the program holds it (005/06 R41): a's register the address of the verified program's
-// cell for the constant the second word names, which holds its word as a slot of its record would. A read-only
-// reference: every row reads it as it reads a slot, and none writes, moves or passes it (the verifier).
-PYCO_SCRIPT_OPCODE(constant_address, constant_address, extended, address, none, 0, none, none, none, none, "a = the address of the program constant's cell the second word names, read-only")
+// A program constant read where the program holds it (005/06 R41, 006/05 R16): a's register the address of the place of
+// the constant the second word names, which holds it as a slot of its record would. A read-only reference: every row
+// reads it as it reads a slot, a call takes it for a `&` parameter, and none writes it or moves from it (the verifier).
+PYCO_SCRIPT_OPCODE(constant_address, constant_address, extended, address, none, 0, none, none, none, none, "a = the address of the program constant the second word names, read-only")
 
 // Vectors (plans/005-data 08 R19, R23): one row a vector operation, each of the `vector` format, every vector an
 // address in a register, n the second word's, the routine core/vectors.h's fixed form for it. A float vector's rows
@@ -657,8 +657,9 @@ PYCO_SCRIPT_OPCODE(extended, extended, primary, none, none, 0, none, none, none,
 // method table the second word names, both words written together and what the slot held released after. `member_call`
 // calls, as `call` does, the function the table of the interface value d refers to names for the member above d, its
 // receiver the held value's address, written into register a, the arguments after it; a zero slot traps
-// `empty_interface`. `member_call_mutable` first makes the block its slot holds its own, copying it when another holds
-// it too (R6).
+// `empty_interface`, as a program constant's always is, since none holds an interface value (`record_may_be_constant`,
+// 006/05 R16). `member_call_mutable` first makes the block its slot holds its own, copying it when another holds it too
+// (R6).
 PYCO_SCRIPT_OPCODE(interface_make, interface_make, extended, none, address, TRAP_OUT_OF_MEMORY, none, none, none, a, "a's interface value = a block holding b's record and the method table the second word names")
 PYCO_SCRIPT_OPCODE(interface_make_scalar, interface_make_scalar, extended, none, scalar, TRAP_OUT_OF_MEMORY, none, none, none, a, "a's interface value = a block holding b and the method table the second word names")
 PYCO_SCRIPT_OPCODE(member_call, member_call, primary, none, none, TRAP_BUDGET_EXHAUSTED | TRAP_STACK_OVERFLOW | TRAP_OUT_OF_MEMORY | TRAP_EMPTY_INTERFACE, none, none, none, none, "call the member above d of the interface value d refers to, its window at a, its receiver into register a")

@@ -8,7 +8,7 @@
 // include internal.h, not this.
 //
 // Operands are memory, a vector's components in order as 20 lays them out, read by memcpy: a frame's slot, an
-// element, a constant's cell. Every operation reads its sources whole before it writes its result (R11), so a
+// element, a constant's place. Every operation reads its sources whole before it writes its result (R11), so a
 // destination that is one of its sources, or overlaps one, is safe; one whose component traps writes nothing, the
 // first trap in component order (x, then y, z and w) its trap (Q4).
 

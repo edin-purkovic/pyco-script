@@ -4,6 +4,7 @@
 
 #include "test.h"
 
+#include <pyco-script/src/core/atomic.h>
 #include <pyco-script/src/internal.h>
 #if PYCO_SCRIPT_COVERAGE
 #include <pyco-script/src/vm/vm.h>
@@ -471,6 +472,10 @@ namespace pyco_script
 
         uint64_t process_nanoseconds()
         {
+            // The most any thread has been given. On macOS the clock loses some of a thread's time for a moment when
+            // the thread ends, up to 79 us in a probe, so a reading may be less than the one before it, and their
+            // difference, which the watchdog takes for a case's work, wraps past any limit.
+            static uint64_t given = 0;
 #if defined(_WIN32)
             // FILETIME counts 100 ns intervals.
             FILETIME created = {};
@@ -480,12 +485,13 @@ namespace pyco_script
             GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
             uint64_t kernel_ticks = static_cast<uint64_t>(kernel.dwHighDateTime) << 32 | kernel.dwLowDateTime;
             uint64_t user_ticks = static_cast<uint64_t>(user.dwHighDateTime) << 32 | user.dwLowDateTime;
-            return (kernel_ticks + user_ticks) * 100;
+            uint64_t reading = (kernel_ticks + user_ticks) * 100;
 #else
             struct timespec now = {};
             clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &now);
-            return static_cast<uint64_t>(now.tv_sec) * 1000000000 + static_cast<uint64_t>(now.tv_nsec);
+            uint64_t reading = static_cast<uint64_t>(now.tv_sec) * 1000000000 + static_cast<uint64_t>(now.tv_nsec);
 #endif
+            return core::raise_relaxed(&given, reading);
         }
 
         thread_clock_t this_thread_clock()

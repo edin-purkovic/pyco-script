@@ -881,7 +881,7 @@ def steady(k, phase, keys):
     return k == 0 or _left(phase, keys)
 
 # Rows a growth case catches, by the cost each puts back: pass 2 runs each of them whatever pass 1 found.
-COST = {"N4", "N5", "N6", "N7", "N9", "N10", "N11", "N12", "N13", "N14", "N15", "N16", "N17", "N18", "N31", "N32", "V6", "V7", "CF8", "EM12", "DV11", "GR2", "KV1", "KG1"}
+COST = {"N4", "N5", "N6", "N7", "N9", "N10", "N11", "N12", "N13", "N14", "N15", "N16", "N17", "N18", "N31", "N32", "V6", "V7", "CF8", "EM12", "DV11", "GR2", "KV1", "KG1", "CNZ1"}
 # Rows no test can catch, retired with their reasons (003-06-2).
 RETIRED = {
     "N8": "moot: an import's removal is by marks, not columns, since 05-2b's column marks",
@@ -1411,7 +1411,7 @@ def has_growth(name, preset="debug"):
     full = listed()
     return not full or len(full) != len(listed("--without-growth"))
 
-ROWS_FILE = os.path.join(HERE, "rows", "rows_006_05_1_3.py")
+ROWS_FILE = os.path.join(HERE, "rows", "rows_006_05_2.py")
 FUZZ_ITERATIONS = 50000
 
 # Some carried rows files read a tree file as they define their rows (07-1's IV, 09-1's sites): they read it by its

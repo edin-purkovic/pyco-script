@@ -913,7 +913,7 @@ void a_types_one_use_declares_it(test::context_t *context)
     // An expression's alone, no constant's: a vector of a value made at run time. And a constant's alone: a string
     // converted where it is written, whose expression has the interface's type.
     static const way_t ALONE[] = {
-        {"a vector's expression", "main :: function() int {\n    n := 7.0\n    return int(vec3{ .x = n }.x)\n}\n"},
+        {"a vector's expression", "main :: function() int {\n    n := 7.0\n    return int(vec3(n, 0.0, 0.0).x)\n}\n"},
         {"a converted string", "sized :: interface { length :: function() int }\n\nmain :: function() int {\n    one := sized(\"abcdefg\")\n    return one.length()\n}\n"},
     };
     for (const way_t &way : ALONE)
@@ -1160,6 +1160,10 @@ void array_methods_run_alike_on_bytecode(test::context_t *context)
                                      "    spots := [point { .name = made }]\n    spots.insert(0, point { .x = 2, .name = made + \"c\" })\n    last := spots.last() ?? point{}\n    flipped := spots.reversed()\n    spots.clear()\n"
                                      "    names := [made, made + \"d\"]\n    gone := names.remove(0)\n    names.insert(1, gone)\n    pair := [2]point{}\n    pair[0] = point { .name = made + \"e\" }\n    other := pair.reversed()\n    pair = other\n"
                                      "    return flipped, last, spots.length(), names, pair\n}\n"},
+        {"elements popped over what their target held", "point :: struct { x int = 0, name string = \"p\" }\n\nmain :: function() (point, []point, string) {\n    made := \"a\"\n    made += \"b\"\n"
+                                                        "    spots := [point { .x = 1, .name = made + \"c\" }, point { .x = 2, .name = made + \"d\" }, point { .x = 3, .name = made + \"e\" }]\n    held := point { .x = 4, .name = made + \"f\" }\n"
+                                                        "    kept := held\n    held = spots.pop()\n    held = spots.pop()\n    text := \"\"\n    for _ in 0 ..< 2 {\n        text += held.name + kept.name\n        spots.push(kept)\n        held = spots.pop()\n    }\n"
+                                                        "    return held, spots, text\n}\n"},
         // NaNs first, where an order by `<` alone would leave them: each is placed after every number.
         {"NaNs sorted last", "main :: function() ([]float32, []float) {\n    zero := float32(0.0)\n    narrow := [zero / zero, 2.5, zero / zero, -1.0, 0.5]\n    narrow.sort()\n    wide := float(zero) / float(zero)\n"
                              "    values := [wide, 1.5, wide, -2.0]\n    values.sort()\n    return narrow, values\n}\n"},
@@ -1450,6 +1454,9 @@ void maps_run_alike_on_bytecode(test::context_t *context)
         {"equality in any order",
          "main :: function() (bool, bool, bool) {\n    a := [\"x\": 1, \"y\": 2]\n    b := [\"y\": 2, \"x\": 1]\n    c := [\"x\": 1, \"y\": 3]\n    return a == b, a == c, a != c\n}\n"},
         {"the text form", "main :: function() (string, string) {\n    scores := [\"ana\": 4, \"cy\": 1]\n    empty := [int: bool]{}\n    return \"{scores}\", \"{empty}\"\n}\n"},
+        {"strings made at run time, found and kept past their map's change",
+         "main :: function() (?string, string, ?string, [int: string]) {\n    made := \"a\"\n    made += \"b\"\n    names := [1: made + \"c\", 2: made + \"d\"]\n    found := names[1]\n    other := names[2] ?? \"\"\n    names[1] = made + \"e\"\n"
+         "    last := names[1]\n    last = names[2]\n    names.clear()\n    names[3] = made + \"f\"\n    return found, other, last, names\n}\n"},
         {"a literal of values made at run time, equal keys keep the first's place (R10)",
          "make :: function(first string, second string) [string: int] {\n    return [first: 1, \"z\": 2, second: 3]\n}\n\nmain :: function() ([string: int], [string: int]) {\n    return make(\"a\", \"b\"), make(\"a\", \"a\")\n}\n"},
         {"a constant map copied out and changed",

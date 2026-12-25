@@ -729,8 +729,8 @@ def traced(tree):
     named = ", ".join(f'{{{value}, "{name}"}}' for name, value in own.items())
     tool = edited(MEASURE, text_of(tree, MEASURE), [
         ('#include "constant_kinds.inc"\n', '#include "constant_kinds.inc"\n\n' + f"struct trace_rate_t\n{{\n    uint64_t rate;\n    const char *name;\n}};\nstatic const trace_rate_t TRACE_RATES[] = {{{named}}};\n" + '#include "charge_trace.inc"\n'),
-        ("constant_kind_steps(program, kind.first) : UINT64_MAX;\n", "traced_steps(program, kind.name, 2) : UINT64_MAX;\n"),
-        ("constant_kind_steps(program, kind.second) : UINT64_MAX;\n", "traced_steps(program, kind.name, 3) : UINT64_MAX;\n"),
+        ("constant_kind_steps(compiler, kind, kind.first, false, source->data, source->room);\n", "traced_steps(compiler, kind, 2, source->data, source->room);\n"),
+        ("constant_kind_steps(compiler, kind, kind.second, false, source->data, source->room);\n", "traced_steps(compiler, kind, 3, source->data, source->room);\n"),
         ("second >= first && (second - first) % (kind.second - kind.first) == 0;\n        return counted ? (second - first) / (kind.second - kind.first) : 0;",
          "second >= first;\n        return counted ? second - first : 0;")])
     return {HEADER: header, VM: vm, MEASURE: tool}

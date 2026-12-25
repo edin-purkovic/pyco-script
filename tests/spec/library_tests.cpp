@@ -1028,6 +1028,27 @@ constants :: function(index int) int {
     return POINTS[index] + POINTS.length() + NAME.length()
 }
 
+framed :: struct { label string, maybe ?inner, held inner, fixed [2]inner, inners []inner }
+
+made_frame :: function(n int) framed {
+    one := inner{ .first = point{ .x = n, .y = 2 }, .second = point{ .x = 3, .y = n } }
+    return framed{ .label = "a label of some length", .maybe = one, .held = one, .fixed = [one, one], .inners = [one, one, one] }
+}
+
+FRAME :: made_frame(3)
+SPARE_LABEL :: named("a label of its own")
+
+named :: function(label string) ?string {
+    return label
+}
+
+parts :: function(index int) int {
+    total := if FRAME.held.second == FRAME.fixed[index].first then 1 else 2
+    total += if FRAME.maybe == none then 3 else FRAME.inners[index].second.y + (FRAME.maybe?.first?.x ?? 0)
+    total += if FRAME.inners[index].first == FRAME.held.first && FRAME.held == FRAME.fixed[index] then 1 else 0
+    return total + FRAME.label.length() + (SPARE_LABEL?.length() ?? 0) + (SPARE_LABEL?.find("own") ?? 0)
+}
+
 main :: function() int {
     one := inner{ .first = point{ .x = 1, .y = 2 }, .second = point{ .x = 3, .y = 4 } }
     whole := outer{ .near = one, .far = one, .points = [point{}, point{}], .inners = [one, one], .maybe = one }
@@ -1043,7 +1064,7 @@ main :: function() int {
     values := [1, 2, 3]
     doubled(&mutable values)
     total += spans(values, &mutable whole.points)
-    return total + captured(whole) + constants(1)
+    return total + captured(whole) + constants(1) + parts(1)
 }
 )"},
 };

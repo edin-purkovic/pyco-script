@@ -212,7 +212,7 @@ function 0 fails () -> (), frame 1, memory 8, counted slots 0 to 0
     PYCO_SCRIPT_CHECK(context, ends);
     core::destroy(&out);
     bytecode::destroy(&program);
-    // The message read where the program holds it (plans/005-data 06 R41): its constant's cell, a read-only reference,
+    // The message read where the program holds it (plans/005-data 06 R41): its constant's place, a read-only reference,
     // in the copy's place.
     const bytecode::instruction_t IN_PLACE[] = {
         {.opcode = bytecode::opcode_t::constant_address, .a = 0, .b = 0, .c = 0, .d = 0, .word = 4},

@@ -566,6 +566,85 @@ $n :: function(seed int) int {
     return if got == $W then 0 else 1
 }
 )")
+PYCO_SCRIPT_PLACE(element_of_a_constant, kept, "$touch(got)", R"($n_two :: function(first $T, second $T) [2]$T {
+    return [first, second]
+}
+
+$N_HELD :: $n_two($a(5), $a(4))
+
+$n :: function(seed int) int {
+    s := 4
+    at := (seed & 0) + 1
+    got := 0
+    $U($N_HELD[at])
+    return if got == $W && $N_HELD[at] == $A then 0 else 1
+}
+)")
+PYCO_SCRIPT_PLACE(field_of_a_large_constants_element, kept, "$touch(got)", R"($n_box :: struct { spare int, pad [300]int, value $T }
+
+$n_two :: function(first $T, second $T) [2]$n_box {
+    return [$n_box{ .spare = 1, .value = first }, $n_box{ .spare = 2, .value = second }]
+}
+
+$N_HELD :: $n_two($a(5), $a(4))
+
+$n :: function(seed int) int {
+    s := 4
+    at := (seed & 0) + 1
+    got := 0
+    $U($N_HELD[at].value)
+    return if got == $W && $N_HELD[at] == $n_box{ .spare = 2, .value = $A } then 0 else 1
+}
+)")
+PYCO_SCRIPT_PLACE(element_of_a_constants_field, kept, "$touch(got)", R"($n_box :: struct { spare int, values [2]$T, last int }
+
+$n_made :: function(first $T, second $T) $n_box {
+    return $n_box{ .spare = 1, .values = [first, second], .last = 5 }
+}
+
+$N_HELD :: $n_made($a(5), $a(4))
+
+$n :: function(seed int) int {
+    s := 4
+    at := (seed & 0) + 1
+    got := 0
+    $U($N_HELD.values[at])
+    return if got == $W && $N_HELD == $n_made($a(5), $A) then 0 else 1
+}
+)")
+PYCO_SCRIPT_PLACE(loop_element_of_a_constant, kept, "$touch(got)", R"($n_one :: function(first $T) [1]$T {
+    return [first]
+}
+
+$N_HELD :: $n_one($a(4))
+
+$n :: function(seed int) int {
+    s := (seed & 0) + 4
+    got := 0
+    for at in $N_HELD {
+        $U(at)
+    }
+    return if got == $W && $N_HELD[0] == $A then 0 else 1
+}
+)")
+PYCO_SCRIPT_PLACE(step_of_a_constant, stepped, "$touch(got)", R"($n_box :: struct { spare int, value $T }
+
+$n_room :: struct { spare int, box ?$n_box }
+
+$n_two :: function(first $T) [2]$n_room {
+    return [$n_room{ .box = none }, $n_room{ .box = $n_box{ .spare = 3, .value = first } }]
+}
+
+$N_HELD :: $n_two($a(4))
+
+$n :: function(seed int) int {
+    s := 4
+    at := (seed & 0) + 1
+    got := 0
+    $U($N_HELD[at].box?.value)
+    return if got == $W && $N_HELD[at].box == $n_box{ .spare = 3, .value = $A } then 0 else 1
+}
+)")
 PYCO_SCRIPT_PLACE(call, made, "$touch(got)", R"($n :: function(seed int) int {
     s := seed & 7
     got := 0

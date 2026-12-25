@@ -172,10 +172,23 @@ namespace pyco_script
             return !state->refused;
         }
 
+        // A program constant's read-only reference into `register_index`, which then holds `holds`: its place, which
+        // holds what its `copy_constant` would leave in a slot (plans/005-data 06 R41, plans/006-abstraction 05 R16).
+        static bool _load_place(_function_state_t *state, uint32_t constant, uint32_t register_index, uint32_t holds)
+        {
+            if (!_put(state, {.opcode = bytecode::opcode_t::constant_address, .a = static_cast<uint8_t>(register_index), .b = 0, .c = 0, .d = 0, .word = constant}, {}))
+            {
+                return false;
+            }
+            _write(state, register_index, holds);
+            return !state->refused;
+        }
+
         // A reference into `feed`'s register: a memory slot's by `address_of`, then, for a field path, `address_field`
-        // from it or from the parameter's address (plans/005-data 01 R22). One `address_field` reaches the path's field
-        // when it is the shallowest record beginning at the path's offset, the verifier's rule; where nested records
-        // begin where it does, each deeper one takes one more at offset 0.
+        // from it, from the parameter's address (plans/005-data 01 R22), or from the reference of a constant read in
+        // place, which is loaded here first when no loop holds it (006/05 R16). One `address_field` reaches the path's
+        // field when it is the shallowest record beginning at the path's offset, the verifier's rule; where nested
+        // records begin where it does, each deeper one takes one more at offset 0.
         static bool _address(_function_state_t *state, uint32_t feed)
         {
             const ir::function_t *function = state->function;
@@ -183,7 +196,16 @@ namespace pyco_script
             const ir::access_t &access = function->accesses.data[load.constant];
             uint8_t target = _register(state, feed);
             uint32_t source = feed;
-            if (function->slots.data[load.slot].kind == ir::slot_kind_t::local || function->slots.data[load.slot].kind == ir::slot_kind_t::temporary)
+            if (load.base != _NONE)
+            {
+                const _load_t &base = state->loads.data[load.base - function->values.count];
+                if (base.loop == _NONE && !_load_place(state, base.constant, _register(state, load.base), load.base))
+                {
+                    return false;
+                }
+                source = load.base;
+            }
+            else if (function->slots.data[load.slot].kind == ir::slot_kind_t::local || function->slots.data[load.slot].kind == ir::slot_kind_t::temporary)
             {
                 if (!_put(state, {.opcode = bytecode::opcode_t::address_of, .a = target, .b = 0, .c = 0, .d = 0, .word = state->slot_offset.data[load.slot]}, {}))
                 {
@@ -217,20 +239,8 @@ namespace pyco_script
             return !state->refused;
         }
 
-        // A program constant's read-only reference into `register_index`, which then holds `holds`: its cell, the word
-        // its `copy_constant` would leave in a slot (plans/005-data 06 R41).
-        static bool _load_cell(_function_state_t *state, uint32_t constant, uint32_t register_index, uint32_t holds)
-        {
-            if (!_put(state, {.opcode = bytecode::opcode_t::constant_address, .a = static_cast<uint8_t>(register_index), .b = 0, .c = 0, .d = 0, .word = constant}, {}))
-            {
-                return false;
-            }
-            _write(state, register_index, holds);
-            return !state->refused;
-        }
-
         // The loads an instruction's operands need right before it: its constants', and its memory slots' references
-        // (plans/005-data 01 R17), each `address_of` its slot's offset, or a constant's read in place, its cell (R41).
+        // (plans/005-data 01 R17), each `address_of` its slot's offset, or a constant's read in place, its place (R41).
         static bool _loads_for(_function_state_t *state, uint32_t instruction)
         {
             const ir::instruction_t &row = _instruction(state, instruction);
@@ -253,7 +263,7 @@ namespace pyco_script
                     continue;
                 }
                 const _load_t &load = state->loads.data[feed - values];
-                if (load.kind == _load_kind_t::constant_address && load.loop == _NONE && !_load_cell(state, load.constant, _register(state, feed), feed))
+                if (load.kind == _load_kind_t::constant_address && load.loop == _NONE && !_load_place(state, load.constant, _register(state, feed), feed))
                 {
                     return false;
                 }
@@ -278,9 +288,9 @@ namespace pyco_script
         struct _move_load_t
         {
             uint32_t to;
-            uint32_t constant; // an IR constant, or a program constant's index when `cell`
+            uint32_t constant; // an IR constant, or a program constant's index when `place`
             uint32_t to_value;
-            bool cell; // a program constant's reference, read in place (R41)
+            bool place; // a program constant's reference, read in place (R41)
         };
 
         struct _moves_t
@@ -362,7 +372,7 @@ namespace pyco_script
             for (uint32_t index = 0; index < moves->load_count; index++)
             {
                 const _move_load_t &load = moves->loads[index];
-                if (!(load.cell ? _load_cell(state, load.constant, load.to, load.to_value) : _load_constant(state, load.constant, load.to, load.to_value)))
+                if (!(load.place ? _load_place(state, load.constant, load.to, load.to_value) : _load_constant(state, load.constant, load.to, load.to_value)))
                 {
                     return false;
                 }
@@ -408,7 +418,7 @@ namespace pyco_script
                 uint32_t to = state->registers.data[parameter];
                 if (_value_is_constant(state, value))
                 {
-                    moves->loads[moves->load_count++] = {.to = to, .constant = value, .to_value = parameter, .cell = false};
+                    moves->loads[moves->load_count++] = {.to = to, .constant = value, .to_value = parameter, .place = false};
                 }
                 else if (state->registers.data[value] == to)
                 {
@@ -430,7 +440,7 @@ namespace pyco_script
             {
                 for (uint32_t load = state->loop_loads.data[loop]; load != _NONE; load = state->next_loop_load.data[load])
                 {
-                    moves->loads[moves->load_count++] = {.to = state->registers.data[values + load], .constant = state->loads.data[load].constant, .to_value = values + load, .cell = state->loads.data[load].kind == _load_kind_t::constant_address};
+                    moves->loads[moves->load_count++] = {.to = state->registers.data[values + load], .constant = state->loads.data[load].constant, .to_value = values + load, .place = state->loads.data[load].kind == _load_kind_t::constant_address};
                 }
             }
         }
@@ -569,7 +579,7 @@ namespace pyco_script
                 uint32_t value = _argument(state, row, slot);
                 if (_value_is_constant(state, value))
                 {
-                    moves->loads[moves->load_count++] = {.to = window + slot, .constant = value, .to_value = value, .cell = false};
+                    moves->loads[moves->load_count++] = {.to = window + slot, .constant = value, .to_value = value, .place = false};
                 }
                 else if (_register(state, value) != window + slot)
                 {
@@ -1717,7 +1727,7 @@ namespace pyco_script
                 const ir::access_t &from = function->accesses.data[row.first_access + 1];
                 ir::slot_kind_t kind = function->slots.data[from.slot].kind;
                 // A constant read in place is the program's, never moved from (R41).
-                bool dies = from.index_count == 0 && (kind == ir::slot_kind_t::local || kind == ir::slot_kind_t::temporary) && state->slot_cell.data[from.slot] == _NONE &&
+                bool dies = from.index_count == 0 && (kind == ir::slot_kind_t::local || kind == ir::slot_kind_t::temporary) && state->slot_constant.data[from.slot] == _NONE &&
                             state->slot_last.data[from.slot] == state->position.data[instruction];
                 bool moved = row.opcode == ir::opcode_t::move || (dies && ir::holds_strings(state->ir, ir::access_type(state->ir, function, access, &record)) && from.slot != access.slot);
                 PYCO_SCRIPT_UNUSED(_record_of(state, ir::access_type(state->ir, function, access, &record), &record));
@@ -2254,7 +2264,7 @@ namespace pyco_script
                     uint32_t value = function->operands.data[row.first_operand + slot]._value;
                     if (_value_is_constant(state, value))
                     {
-                        moves->loads[moves->load_count++] = {.to = slot, .constant = value, .to_value = value, .cell = false};
+                        moves->loads[moves->load_count++] = {.to = slot, .constant = value, .to_value = value, .place = false};
                     }
                     else if (state->registers.data[value] != slot)
                     {

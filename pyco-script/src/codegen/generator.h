@@ -89,7 +89,8 @@ namespace pyco_script
         // What a register of an allocated value past the IR's holds (plans/005-data 01 R17): a constant loaded for its
         // uses, a memory slot's reference taken for the one instruction that reads it, a struct parameter's or
         // result's address, in its window register from the entry on, or a program constant's read-only reference,
-        // `constant_address`, loaded and hoisted as a constant is (plans/005-data 06 R41).
+        // `constant_address`, loaded and hoisted as a constant is (plans/005-data 06 R41); a field's of one is a
+        // reference of the first kind, made from it.
         enum class _load_kind_t : uint32_t
         {
             constant = 0,
@@ -111,6 +112,7 @@ namespace pyco_script
             uint32_t use;      // the instruction it is loaded for, when not hoisted
             _load_kind_t kind;
             uint32_t slot; // the IR slot an address's is
+            uint32_t base; // for an address in a constant read in place, the load of the constant's own; or _NONE
         };
 
         // An emitted instruction's note for the check: the registers it reads, with the IR value each must hold, and
@@ -259,13 +261,14 @@ namespace pyco_script
             bool drops_entry_zeros;
             core::array_t<uint8_t> dropped;
             core::array_t<uint64_t> unzeroed;
-            // Constants read in place (R41), at the optimized level: an IR temporary written once, whole, by a string's
-            // or an array's `copy_constant` and then only read through references in that block, is no frame slot,
-            // its `copy_constant` emits nothing and each read takes the constant's `constant_address`. A temporary's
-            // bytecode constant, or _NONE; the pass's scratch, a temporary's writer, its one `copy_constant`.
+            // Constants read in place (R41, plans/006-abstraction 05 R16), at the optimized level: an IR temporary
+            // written once, whole, by a `copy_constant` of a constant with a place, and then only read, is no frame
+            // slot, its `copy_constant` emits nothing and each read takes the constant's `constant_address`. A
+            // temporary's bytecode constant, or _NONE; the pass's scratch, a temporary's writer, its one
+            // `copy_constant`.
             bool reads_constants_in_place;
-            core::array_t<uint32_t> slot_cell;
-            core::array_t<uint32_t> cell_writer;
+            core::array_t<uint32_t> slot_constant;
+            core::array_t<uint32_t> constant_writer;
             core::array_t<uint32_t> feeds; // an operand's register's value, an IR value or a load's, or _IMMEDIATE
             // Loops.
             core::array_t<uint32_t> region_last;    // a region's last position, its blocks' terminators' latest
@@ -359,6 +362,7 @@ namespace pyco_script
             core::array_t<bytecode::layout_t> structure_layouts;
             core::array_t<uint64_t> field_offsets;     // each IR field's offset in its struct, by the IR's field index
             core::array_t<uint32_t> constant_indices;  // an IR struct constant's index among the program's, or _NONE
+            core::array_t<uint32_t> whole_indices;     // its whole form's, for one whose node is not (006/05 R16), or _NONE
             core::array_t<uint32_t> array_indices;     // an IR array's index among the program's arrays, or _NONE (005/06)
             core::array_t<uint32_t> map_indices;       // an IR map's index among the program's maps, or _NONE (005/07)
             core::array_t<uint32_t> string_indices;    // an IR string's index among the block's, or _NONE (AQ252)
@@ -429,6 +433,13 @@ namespace pyco_script
         [[nodiscard]] bool _text_form_of(_function_state_t *state, uint32_t text, uint32_t *form);
         // The program's struct constant of an IR one, its bytes laid out by its record; false when refused.
         [[nodiscard]] bool _constant_of(_function_state_t *state, uint32_t constant, uint32_t *index);
+        // The same constant held whole, with no reference, so it has a place (plans/006-abstraction 05 R16): its node
+        // when that is, else written once more. One the builder judged (CONSTANT_WHOLE), or whose node is whole.
+        [[nodiscard]] bool _whole_of(_function_state_t *state, uint32_t constant, uint32_t *index);
+        // The bytes of the whole forms the builder allowed and this generation holds none of, each with its row, which
+        // the program's limit counts all the same (`builder_t::counted_bytes`).
+        constexpr uint64_t _WHOLE_ROW_BYTES = 28; // five words, and the bytes to the next multiple of 8
+        uint64_t _whole_bytes_left(const _function_state_t *state);
         // The signature's bytecode parameters and results (01-2 design §2): each declared parameter, a struct's an
         // address, then an address for each struct result; the scalar results and the write-backs. Their modes.
         [[nodiscard]] bool _signature_of(const ir::program_t *ir, const ir::signature_t &signature, core::array_t<bytecode::type_t> *parameters, core::array_t<bytecode::parameter_mode_t> *modes, core::array_t<bytecode::type_t> *results);

@@ -164,7 +164,9 @@ namespace pyco_script
         // A struct constant's node as R36 holds it: its references in leaf order and apart, each inside it, a field of
         // its type starting there, and an earlier node of that type or zeros; its own leaves the rest. A field of no
         // leaves is never one (AQ190): `_field_at_leaf` finds none, so the builder holds none apart and codegen writes
-        // its zeros from its type.
+        // its zeros from its type. A repeated one's are its one element's, which is never zeros; a zeros one has none
+        // and no node names it; it is filled when it is repeated or a node of its is; and one judged for a read where
+        // it stands is one whose node leaves a part out (plans/006-abstraction 05 R16).
         static bool _node_holds(const program_t *program, uint32_t constant)
         {
             const structure_constant_t &node = program->constants.data[constant];
@@ -172,17 +174,78 @@ namespace pyco_script
             {
                 return false;
             }
-            uint32_t whole = leaf_count(program, node.type);
-            uint64_t at = 0;
-            for (uint32_t index = 0; index < node.reference_count; index++)
+            bool repeated = (node.marks & CONSTANT_REPEATED) != 0;
+            bool zeros = (node.marks & CONSTANT_ZEROS) != 0;
+            if ((node.marks & CONSTANT_PAST) != 0 && (node.marks & CONSTANT_WHOLE) != 0)
             {
-                const constant_reference_t &held = program->constant_references.data[node.first_reference + index];
-                bool earlier = held.constant == CONSTANT_ZERO || (held.constant < constant && same(program->constants.data[held.constant].type, held.type));
-                if (held.leaf < at || uint64_t{held.leaf} + leaf_count(program, held.type) > whole || !earlier || !_field_at_leaf(program, node.type, held.leaf, held.type))
+                return false;
+            }
+            if ((node.marks & (CONSTANT_PAST | CONSTANT_WHOLE)) != 0)
+            {
+                bool judged = held_apart(program, node.type);
+                if (judged && !zeros && structure(program, node.type).kind == structure_kind_t::enumeration)
+                {
+                    // Its tag names a case of its type, whose payload `node_is_whole` reads.
+                    judged = node.first_leaf < program->leaves.count && program->leaves.data[node.first_leaf] + 1 < structure(program, node.type).field_count;
+                }
+                if (!judged || node_is_whole(program, node))
                 {
                     return false;
                 }
+            }
+            if (zeros)
+            {
+                return held_apart(program, node.type) && node.reference_count == 0 && !repeated && (node.marks & CONSTANT_FILLED) == 0;
+            }
+            if (repeated && (!is_fixed(program, node.type) || !held_apart(program, node.type) || structure(program, node.type).length < 2 || held_apart(program, fixed_element(program, node.type)) != (node.reference_count == 1)))
+            {
+                return false;
+            }
+            type_t listed = constant_listed(program, node);
+            uint32_t whole = leaf_count(program, listed);
+            uint64_t at = 0;
+            bool filled = repeated;
+            for (uint32_t index = 0; index < node.reference_count; index++)
+            {
+                const constant_reference_t &held = program->constant_references.data[node.first_reference + index];
+                bool zero = held.constant == CONSTANT_ZERO;
+                bool earlier = zero || (held.constant < constant && same(program->constants.data[held.constant].type, held.type) && (program->constants.data[held.constant].marks & CONSTANT_ZEROS) == 0);
+                bool stands = repeated ? !zero && held.leaf == 0 && same(held.type, listed) : _field_at_leaf(program, listed, held.leaf, held.type);
+                if (held.leaf < at || uint64_t{held.leaf} + leaf_count(program, held.type) > whole || !earlier || !stands)
+                {
+                    return false;
+                }
+                filled = filled || (!zero && (program->constants.data[held.constant].marks & CONSTANT_FILLED) != 0);
                 at = uint64_t{held.leaf} + leaf_count(program, held.type);
+            }
+            return filled == ((node.marks & CONSTANT_FILLED) != 0);
+        }
+
+        // Whether the leaves of an array's elements, or of a map's keys or its values, that are held apart each name a
+        // struct constant of their type whose own leaves were made before the table's, so no constant holds itself
+        // whatever it goes through, or CONSTANT_ZERO. They stand `stride` leaves apart from `first` on.
+        static bool _apart_leaves_hold(const program_t *program, type_t type, uint32_t table_first, uint64_t first, uint64_t stride, uint32_t count)
+        {
+            if (!held_apart(program, type))
+            {
+                return true;
+            }
+            for (uint32_t index = 0; index < count; index++)
+            {
+                uint64_t leaf = program->leaves.data[first + index * stride];
+                if (leaf == CONSTANT_ZERO)
+                {
+                    continue;
+                }
+                if (leaf >= program->constants.count)
+                {
+                    return false;
+                }
+                const structure_constant_t &node = program->constants.data[leaf];
+                if (!same(node.type, type) || node.first_leaf > table_first || (node.marks & CONSTANT_ZEROS) != 0)
+                {
+                    return false;
+                }
             }
             return true;
         }
@@ -2251,6 +2314,10 @@ namespace pyco_script
                 {
                     return _fail(verifier, block, instruction, "it copies no constant of its access's type");
                 }
+                if ((verifier->program->constants.data[row.immediate].marks & (CONSTANT_FILLED | CONSTANT_ZEROS)) != 0 && (verifier->program->constants.data[row.immediate].marks & CONSTANT_WHOLE) == 0)
+                {
+                    return _fail(verifier, block, instruction, "it copies a filled constant or zeros that the program does not hold whole");
+                }
                 if (_enters_optional(verifier, row, 0))
                 {
                     return _fail(verifier, block, instruction, "a constant's copy writes into an optional, which only its whole writes do");
@@ -3472,18 +3539,6 @@ namespace pyco_script
 
         // ---- verifying ----------------------------------------------------------------------------------------------
 
-        // A struct constant's own leaves: its type's, less those its references hold apart.
-        static uint64_t _own_leaves(const program_t *program, uint32_t constant)
-        {
-            const structure_constant_t &node = program->constants.data[constant];
-            uint64_t own = leaf_count(program, node.type);
-            for (uint32_t index = 0; index < node.reference_count; index++)
-            {
-                own -= leaf_count(program, program->constant_references.data[node.first_reference + index].type);
-            }
-            return own;
-        }
-
         // Whether `function` is a method table's entry for `member` of a value holding `held` (plans/006-abstraction
         // 02 R3, R5): the held value's place first, the held struct or a struct of the held scalar alone, by `&` or,
         // for a `mutable` member, by `&mutable`; then the member's signature's parameters, modes, results and
@@ -3678,13 +3733,13 @@ namespace pyco_script
                     if (kind == 0)
                     {
                         first = program->constants.data[heads[0]].first_leaf;
-                        count = _own_leaves(program, heads[0]);
+                        count = own_leaves(program, program->constants.data[heads[0]]);
                     }
                     else if (kind == 1)
                     {
                         const array_constant_t &row = program->arrays.data[heads[1]];
                         first = row.first_leaf;
-                        count = uint64_t{row.length} * (is_structure(row.element) ? leaf_count(program, row.element) : 1);
+                        count = uint64_t{row.length} * table_leaves(program, row.element);
                     }
                     else
                     {
@@ -3692,7 +3747,7 @@ namespace pyco_script
                         type_t key = map_key(program, row.map);
                         type_t value = map_value(program, row.map);
                         first = row.first_leaf;
-                        count = uint64_t{row.length} * ((is_structure(key) ? leaf_count(program, key) : 1) + (is_structure(value) ? leaf_count(program, value) : 1));
+                        count = uint64_t{row.length} * (uint64_t{table_leaves(program, key)} + table_leaves(program, value));
                     }
                     bool earlier = chosen == 3 || first < chosen_first || (first == chosen_first && count == 0 && chosen_count != 0);
                     if (earlier)
@@ -3719,6 +3774,28 @@ namespace pyco_script
                                core::append_unsigned(message, program->leaves.count);
                 PYCO_SCRIPT_UNUSED(written);
                 return verified_t::violated;
+            }
+            // Each element, key and value held apart, named among leaves the check above found within the program's.
+            for (uint32_t array = before.arrays; array < program->arrays.count; array++)
+            {
+                const array_constant_t &row = program->arrays.data[array];
+                if (!_apart_leaves_hold(program, row.element, row.first_leaf, row.first_leaf, 1, row.length))
+                {
+                    PYCO_SCRIPT_UNUSED(core::append(message, core::text("array ")) && core::append_unsigned(message, array) && core::append(message, core::text(": an element held apart is no earlier node of its type, nor zeros")));
+                    return verified_t::violated;
+                }
+            }
+            for (uint32_t map = before.maps; map < program->maps.count; map++)
+            {
+                const map_constant_t &row = program->maps.data[map];
+                type_t key = map_key(program, row.map);
+                type_t value = map_value(program, row.map);
+                uint64_t stride = uint64_t{table_leaves(program, key)} + table_leaves(program, value);
+                if (!_apart_leaves_hold(program, key, row.first_leaf, row.first_leaf, stride, row.length) || !_apart_leaves_hold(program, value, row.first_leaf, uint64_t{row.first_leaf} + table_leaves(program, key), stride, row.length))
+                {
+                    PYCO_SCRIPT_UNUSED(core::append(message, core::text("map ")) && core::append_unsigned(message, map) && core::append(message, core::text(": a key or a value held apart is no earlier node of its type, nor zeros")));
+                    return verified_t::violated;
+                }
             }
             return verified_t::held;
         }

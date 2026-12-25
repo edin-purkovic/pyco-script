@@ -163,7 +163,7 @@ namespace
     }
 
     // `kind`'s program for `steps` iterations into `source`, its room grown to fit.
-    void _program(_source_t *source, const constant_kind_t &kind, uint32_t steps, bool called)
+    void _program(_source_t *source, const constant_kind_t &kind, uint32_t steps, bool without)
     {
         size_t needed = strlen(kind.before) + strlen(kind.setup) + strlen(kind.step) + 512;
         source->length = 0;
@@ -172,7 +172,7 @@ namespace
         {
             _append(source, "", needed);
         }
-        if (!constant_kind_program(kind, steps, called, source->data, source->room))
+        if (!constant_kind_program(kind, steps, without, source->data, source->room))
         {
             fprintf(stderr, "constant_measure: %s's program does not fit %zu bytes\n", kind.name, source->room);
             exit(2);
@@ -180,32 +180,26 @@ namespace
         source->length = strlen(source->data);
     }
 
-    // Each kind's steps an iteration, exact, from `work` run at its two counts on the compile-time VM: what a constant
-    // pays for an iteration today. 0 when the program did not compile or a run did not return.
+    // Each kind's steps an iteration, exact, from its constant run at its two counts (`constant_kind_steps`): what a
+    // constant pays for an iteration today. 0 when a program did not compile.
     uint64_t _steps_an_iteration(_source_t *source, const constant_kind_t &kind)
     {
-        // No constant, so the compile runs nothing; `main` keeps `work`.
-        _program(source, kind, 0, true);
+        _program(source, kind, 0, true); // its room, which the counts fit
         compiler_t *compiler = create_compiler();
-        program_t *program = nullptr;
-        compile_options_t options = constant_kind_counting_options();
-        compiled_t ended = compiler == nullptr ? compiled_t::refused : compile_text(compiler, {.data = source->data, .length = static_cast<uint32_t>(source->length)}, options, &program);
-        if (ended != compiled_t::compiled && compiler != nullptr)
+        if (compiler == nullptr)
+        {
+            fprintf(stderr, "constant_measure: no compiler\n");
+            exit(2);
+        }
+        uint64_t first = constant_kind_steps(compiler, kind, kind.first, false, source->data, source->room);
+        uint64_t second = constant_kind_steps(compiler, kind, kind.second, false, source->data, source->room);
+        if (second == UINT64_MAX)
         {
             // What refused it, so a kind written wrong says why.
             text_t listing = diagnostics_text(compiler);
             printf("%s: not compiled: %.*s\n", kind.name, static_cast<int>(listing.length), listing.data);
         }
-        uint64_t first = ended == compiled_t::compiled ? constant_kind_steps(program, kind.first) : UINT64_MAX;
-        uint64_t second = ended == compiled_t::compiled ? constant_kind_steps(program, kind.second) : UINT64_MAX;
-        if (program != nullptr)
-        {
-            destroy(program);
-        }
-        if (compiler != nullptr)
-        {
-            destroy(compiler);
-        }
+        destroy(compiler);
         bool counted = first != UINT64_MAX && second != UINT64_MAX && second >= first && (second - first) % (kind.second - kind.first) == 0;
         return counted ? (second - first) / (kind.second - kind.first) : 0;
     }
@@ -766,7 +760,7 @@ int main(int argc, char **argv)
             if (_wanted(kinds, kind.name))
             {
                 uint64_t charged = _steps_an_iteration(&source, kind);
-                printf("%-17s %llu steps an iteration%s\n", kind.name, static_cast<unsigned long long>(charged), charged == 0 ? ": NOT COUNTED, its program did not compile, `work` did not return, or its steps are not linear" : "");
+                printf("%-17s %llu steps an iteration%s\n", kind.name, static_cast<unsigned long long>(charged), charged == 0 ? ": NOT COUNTED, its program did not compile, or its steps are not linear" : "");
                 uncounted += charged == 0 || !_held(kind, charged) ? 1 : 0;
             }
         }
@@ -909,7 +903,7 @@ int main(int argc, char **argv)
         }
         if (charged == 0)
         {
-            printf("                  its steps were not counted: its program did not compile, `work` did not return, or its steps are not linear\n");
+            printf("                  its steps were not counted: its program did not compile, or its steps are not linear\n");
             failed++;
         }
         else if (!_held(kind, charged))

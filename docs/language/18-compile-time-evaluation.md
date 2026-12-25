@@ -226,8 +226,9 @@ main :: function() int {
 A constant's value is a scalar, a vector, a quaternion or a matrix; a string, an enum or an optional; or a struct, a
 fixed array, an array or a map of these. An interface value can't be a constant (E1803): it would hold a value of a
 type the constant does not name, and calls through it would have nothing to check against. Nor can a value that holds
-one, a field's default included, the note naming where; an optional of one that is `none` holds none, and may be in a
-constant (*pending user review, plans/006-abstraction 02 R10*). Nor can a result (`T or E`) itself: a constant holds
+one, a field's default included, the note naming where; an optional of one that is `none`, an empty array or map of
+them and another case of an enum hold none, and may be in a constant, written or given by a call (*pending user review,
+plans/006-abstraction 02 R10, AQ531*). Nor can a result (`T or E`) itself: a constant holds
 what a computation gives, so its author unwraps it with `??` or `must` (E1803, *pending user review,
 plans/006-abstraction 04 U4*). One that a struct, an array, a map or an optional holds is data, and may be in a constant
 (*pending user review, AQ530*). Spans, references and function values can't even be returned
@@ -255,6 +256,23 @@ SHAPE :: make()   # expect error E1803 at "make()"
 main :: function() int {
     return 1
 }
+```
+
+```pyco
+shape :: interface { area :: function() int }
+
+board :: struct { name string, shapes []shape, best ?shape }
+
+named :: function(name string) board {
+    return board { .name = name + "!" }
+}
+
+BOARD :: named("empty")
+
+main :: function() (string, int, bool) {
+    return BOARD.name, BOARD.shapes.length(), BOARD.best == none
+}
+# expect: "empty!", 0, true
 ```
 
 ```pyco

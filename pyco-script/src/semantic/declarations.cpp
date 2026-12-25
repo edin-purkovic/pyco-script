@@ -1248,7 +1248,8 @@ namespace pyco_script
         // An interface's members (13, plans/006-abstraction 02 R9), each a symbol of its own right after the
         // interface's, in declaration order, `mutable` as written: its name's case, two of one name E1302 at the second
         // labelled at the first, an async one E2312 at `async`, and its signature left for _member_types, since it may
-        // name the interface itself or a later type. A field is no member (E1303 at it) and gets no symbol.
+        // name the interface itself or a later type. A field is no member (E1303 at it) and gets no symbol, so the
+        // interface is in error: it may be left with no member at all, which no program holds (AQ655).
         static void _collect_members(_checker_t *checker, const _context_t &context, symbol_t interface_symbol, uint32_t first)
         {
             uint32_t count = syntax::child_count(context.tree, _row(checker, interface_symbol).node);
@@ -1259,6 +1260,7 @@ namespace pyco_script
                 if (_kind(context, node) == syntax::node_kind_t::interface_field)
                 {
                     diagnostics::report(checker->diagnostics, code_t::e1303, _range(context, node));
+                    _row(checker, interface_symbol).flags |= SYMBOL_ERRONEOUS;
                     continue;
                 }
                 if (_kind(context, node) != syntax::node_kind_t::interface_member)

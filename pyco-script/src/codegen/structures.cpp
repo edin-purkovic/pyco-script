@@ -530,6 +530,7 @@ namespace pyco_script
 
         static bool _array_of(_function_state_t *state, uint32_t array, uint32_t *index);
         static bool _map_of(_function_state_t *state, uint32_t map, uint32_t *index);
+        static bool _held_bytes(_function_state_t *state, uint64_t leaf, core::array_t<uint8_t> *out, uint64_t base);
 
         // An IR string as one of the block's, its bytes given to the pool once (AQ252): a constant naming one long
         // string n times, or n constants naming it, cost its bytes once, not n times, as an array's and a map's do.
@@ -671,6 +672,11 @@ namespace pyco_script
             uint32_t leaf = row.first_leaf;
             for (uint32_t element = 0; element < row.length && kept; element++)
             {
+                if (ir::held_apart(ir, row.element))
+                {
+                    kept = _held_bytes(state, ir->leaves.data[leaf++], &bytes, element * stride);
+                    continue;
+                }
                 if (ir::is_structure(row.element))
                 {
                     kept = _record_bytes(state, row.element, leaf, &bytes, element * stride, &leaf);
@@ -735,6 +741,11 @@ namespace pyco_script
                 bool is_key = entry % 2 == 0;
                 ir::type_t part = is_key ? key : value;
                 uint64_t at = is_key ? (entry / 2) * key_size : values_at + (entry / 2) * value_size;
+                if (ir::held_apart(ir, part))
+                {
+                    kept = _held_bytes(state, ir->leaves.data[leaf++], &bytes, at);
+                    continue;
+                }
                 if (ir::is_structure(part))
                 {
                     kept = _record_bytes(state, part, leaf, &bytes, at, &leaf);
@@ -762,9 +773,13 @@ namespace pyco_script
         // leaves as a whole (`expanded`); its own leaves are those less every reference's. A node reference is the
         // field's node, made first (`_constant_of`, once a constant), the walk stepping over its field. An enum's other
         // cases are left out as in a record; the rest of its union past its case's payload, when past
-        // CONSTANT_INLINE_BYTES, is a zero run the block never holds.
+        // CONSTANT_INLINE_BYTES, is a zero run the block never holds. Walked `flat` (plans/006-abstraction 05 R16),
+        // for a constant or an element the block holds whole, the same walk writes every byte in its place from
+        // `base` on in bytes that are zero already: a field held apart by its own node's walk, a zero run by nothing.
         struct _node_walk_t
         {
+            bool flat;
+            uint64_t base;
             const ir::program_t *ir;
             const ir::constant_reference_t *held; // the node's IR references
             uint32_t held_count;
@@ -790,7 +805,8 @@ namespace pyco_script
         // The own byte at the record's offset `at`, zero until written.
         static bool _put_byte(_node_walk_t *walk, uint64_t at, uint8_t byte)
         {
-            uint64_t position = at - walk->skipped;
+            uint64_t position = walk->base + at - walk->skipped;
+            PYCO_SCRIPT_ASSERT(!walk->flat || position < walk->out->count, "a whole constant's bytes are all made before they are written");
             while (walk->out->count <= position)
             {
                 if (!core::push(walk->out, uint8_t{0}))
@@ -804,22 +820,64 @@ namespace pyco_script
 
         static uint8_t _get_byte(const _node_walk_t &walk, uint64_t at)
         {
-            uint64_t position = at - walk.skipped;
+            uint64_t position = walk.base + at - walk.skipped;
             return position < walk.out->count ? walk.out->data[position] : 0;
         }
 
-        // A block reference at `at`: a node's index and record, or zeros and their count.
+        // A block reference at `at`: a node's index and record, or zeros and their count, which a flat walk leaves as
+        // they are.
         static bool _add_reference(_node_walk_t *walk, uint64_t at, uint32_t node, uint32_t record_or_count, uint64_t bytes)
         {
+            if (walk->flat)
+            {
+                PYCO_SCRIPT_ASSERT(node == bytecode::MEMORY_CONSTANT_ZERO, "a whole constant references nothing");
+                return true;
+            }
             bool kept = core::push(walk->references, static_cast<uint32_t>(at)) && core::push(walk->references, node) && core::push(walk->references, record_or_count);
             walk->skipped += bytes;
             return kept;
         }
 
-        static bool _node_bytes(_function_state_t *state, const ir::structure_constant_t &node, core::array_t<uint8_t> *out, core::array_t<uint32_t> *references, uint64_t *referenced)
+        // A node's own bytes and its references, `*referenced` the bytes those cover; or, given no `references`, its
+        // value whole at `base` of `out`, whose bytes there are zero. Whole, a repeated one is its element once and a
+        // copy for each other, and its recursion through nodes held apart follows the type's nesting, E9918's 64.
+        static bool _node_bytes(_function_state_t *state, const ir::structure_constant_t &node, core::array_t<uint8_t> *out, core::array_t<uint32_t> *references, uint64_t *referenced, uint64_t base = 0)
         {
             const ir::program_t *ir = state->ir;
-            _node_walk_t walk = {.ir = ir, .held = ir->constant_references.data + node.first_reference, .held_count = node.reference_count, .next = 0, .referenced = 0, .first_leaf = node.first_leaf, .skipped = 0, .out = out, .references = references};
+            bool flat = references == nullptr;
+            if (flat && (node.marks & ir::CONSTANT_ZEROS) != 0)
+            {
+                return true;
+            }
+            ir::type_t listed = ir::constant_listed(ir, node);
+            if (flat && (node.marks & ir::CONSTANT_REPEATED) != 0)
+            {
+                uint64_t size = _field_layout(state, listed).size;
+                bool written = true;
+                if (node.reference_count > 0)
+                {
+                    written = _node_bytes(state, ir->constants.data[ir->constant_references.data[node.first_reference].constant], out, nullptr, referenced, base);
+                }
+                else if (ir::is_structure(listed))
+                {
+                    uint32_t leaf = node.first_leaf;
+                    written = _record_bytes(state, listed, leaf, out, base, &leaf);
+                }
+                else
+                {
+                    for (uint64_t byte = 0; byte < size; byte++)
+                    {
+                        out->data[base + byte] = static_cast<uint8_t>(ir->leaves.data[node.first_leaf] >> (8 * byte));
+                    }
+                }
+                for (uint32_t element = 1; written && element < ir->structures.data[_structure_index(node.type)].length; element++)
+                {
+                    memcpy(out->data + base + element * size, out->data + base, size);
+                }
+                return written;
+            }
+            PYCO_SCRIPT_ASSERT((node.marks & (ir::CONSTANT_FILLED | ir::CONSTANT_ZEROS)) == 0 || flat, "a filled constant is held whole");
+            _node_walk_t walk = {.flat = flat, .base = base, .ir = ir, .held = ir->constant_references.data + node.first_reference, .held_count = node.reference_count, .next = 0, .referenced = 0, .first_leaf = node.first_leaf, .skipped = 0, .out = out, .references = references};
             uint32_t expanded = 0;
             // Each entry: the struct, its offset, its next field, and an enum's own payload's end (its union's tail).
             core::array_t<uint64_t> stack = {.allocator = state->allocator};
@@ -907,6 +965,7 @@ namespace pyco_script
                     uint32_t block_node = 0;
                     uint64_t bytes = ir->structures.data[_structure_index(field_type)].bytes;
                     kept = held_node == ir::CONSTANT_ZERO ? _add_reference(&walk, at, bytecode::MEMORY_CONSTANT_ZERO, static_cast<uint32_t>(bytes), bytes)
+                           : flat                         ? _node_bytes(state, ir->constants.data[held_node], out, nullptr, referenced, base + at)
                                                           : _record_of(state, field_type, &record) && _constant_of(state, held_node, &block_node) && _add_reference(&walk, at, block_node, record, bytes);
                     walk.referenced += leaves;
                     walk.next++;
@@ -940,15 +999,73 @@ namespace pyco_script
             return kept;
         }
 
+        // An element, a key or a value held apart, `leaf` its node or CONSTANT_ZERO, whole at `base` of its table's
+        // bytes, which are zero.
+        static bool _held_bytes(_function_state_t *state, uint64_t leaf, core::array_t<uint8_t> *out, uint64_t base)
+        {
+            uint64_t referenced = 0;
+            return leaf == ir::CONSTANT_ZERO || _node_bytes(state, state->ir->constants.data[leaf], out, nullptr, &referenced, base);
+        }
+
+        bool _whole_of(_function_state_t *state, uint32_t constant, uint32_t *index)
+        {
+            const ir::program_t *ir = state->ir;
+            const ir::structure_constant_t &row = ir->constants.data[constant];
+            if (ir::node_is_whole(ir, row))
+            {
+                return _constant_of(state, constant, index);
+            }
+            PYCO_SCRIPT_ASSERT((row.marks & ir::CONSTANT_WHOLE) != 0, "the block holds whole only what the builder judged");
+            if (state->whole_indices.data[constant] != _NONE)
+            {
+                *index = state->whole_indices.data[constant];
+                return true;
+            }
+            uint32_t record = 0;
+            if (!_record_of(state, row.type, &record))
+            {
+                return false;
+            }
+            core::array_t<uint8_t> bytes = {.allocator = state->allocator};
+            uint64_t referenced = 0;
+            bool kept = _fill(&bytes, static_cast<uint32_t>(_layout_of(state, row.type).size), uint8_t{0}) && _node_bytes(state, row, &bytes, nullptr, &referenced) &&
+                        bytecode::add_memory_constant(state->builder, record, {.data = bytes.data, .count = bytes.count}, {}, index);
+            core::destroy(&bytes);
+            if (kept)
+            {
+                state->whole_indices.data[constant] = *index;
+            }
+            return kept;
+        }
+
+        uint64_t _whole_bytes_left(const _function_state_t *state)
+        {
+            const ir::program_t *ir = state->ir;
+            uint64_t bytes = 0;
+            for (uint32_t constant = 0; constant < ir->constants.count; constant++)
+            {
+                const ir::structure_constant_t &row = ir->constants.data[constant];
+                if ((row.marks & ir::CONSTANT_WHOLE) != 0 && state->whole_indices.data[constant] == _NONE)
+                {
+                    bytes += _WHOLE_ROW_BYTES + ir->structures.data[_structure_index(row.type)].bytes;
+                }
+            }
+            return bytes;
+        }
+
         bool _constant_of(_function_state_t *state, uint32_t constant, uint32_t *index)
         {
+            const ir::program_t *ir = state->ir;
+            const ir::structure_constant_t &row = ir->constants.data[constant];
+            if ((row.marks & (ir::CONSTANT_FILLED | ir::CONSTANT_ZEROS)) != 0)
+            {
+                return _whole_of(state, constant, index); // no node lists it (plans/006-abstraction 05 R16)
+            }
             if (state->constant_indices.data[constant] != _NONE)
             {
                 *index = state->constant_indices.data[constant];
                 return true;
             }
-            const ir::program_t *ir = state->ir;
-            const ir::structure_constant_t &row = ir->constants.data[constant];
             uint32_t record = 0;
             if (!_record_of(state, row.type, &record))
             {

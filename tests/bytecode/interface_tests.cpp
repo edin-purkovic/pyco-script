@@ -176,7 +176,7 @@ namespace
         bytecode::verified_t verified = bytecode::verify(context->allocator, &program, &rejection, audited);
         // A table's or a record's rule is the block's, at no function.
         bool whole = held.rule == bytecode::rule_t::method_table || held.rule == bytecode::rule_t::method_table_function || held.rule == bytecode::rule_t::record_member ||
-                     held.rule == bytecode::rule_t::memory_constant;
+                     held.rule == bytecode::rule_t::memory_constant || held.rule == bytecode::rule_t::array_pool;
         bool kept = held.accepted ? verified == bytecode::verified_t::accepted
                                   : verified == bytecode::verified_t::rejected && rejection.rule == held.rule && (whole || (rejection.function == held.function && rejection.offset == offset));
         if (!kept)
@@ -315,6 +315,26 @@ namespace
                                            .signatures = {SIGNATURES, 2}, .method_tables = {TABLES, 2}};
     const hand_memory_t PRESENT_CONSTANT = {.records = {OPTIONAL_RECORDS, 8}, .constants = {PRESENT_CONSTANTS, 1}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {}, .maps = {},
                                             .signatures = {SIGNATURES, 2}, .method_tables = {TABLES, 2}};
+    // Its slot's two words set too, a block's address and a table's index, which a `member_call` on the constant's
+    // place would follow (plans/006-abstraction 05 R16: a constant's place may be one's receiver, since no constant
+    // holds an interface value); and the same `?shape` as a program array's element (record 8 a []?shape), whose walk
+    // is the same (`array_pool`), beside one whose element is absent.
+    const uint8_t PRESENT_SET_BYTES[24] = {64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1};
+    const hand_constant_t PRESENT_SET_CONSTANTS[] = {{.record = 7, .bytes = {PRESENT_SET_BYTES, 24}, .references = {}}};
+    const hand_memory_t PRESENT_SET_CONSTANT = {.records = {OPTIONAL_RECORDS, 8}, .constants = {PRESENT_SET_CONSTANTS, 1}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {}, .maps = {},
+                                                .signatures = {SIGNATURES, 2}, .method_tables = {TABLES, 2}};
+    const uint32_t OPTIONAL_ELEMENT[] = {bytecode::RECORD_BASE + 7};
+    const hand_record_t ARRAY_RECORDS[] = {{{POINT_FIELDS, 2}}, {{MEMBERS, 2}, bytecode::record_kind_t::interface, 0}, {{WRAPPER_FIELDS, 1}}, {{HOLDER_FIELDS, 1}},
+                                           {{ELEMENT_FIELDS, 1}, bytecode::record_kind_t::array, 0}, {{ELEMENT_FIELDS, 1}, bytecode::record_kind_t::fixed, 2},
+                                           {{PAYLOAD_FIELDS, 1}}, {{OPTIONAL_FIELDS, 1}, bytecode::record_kind_t::optional, 0}, {{OPTIONAL_ELEMENT, 1}, bytecode::record_kind_t::array, 0}};
+    const uint8_t FIRST_ARRAY[8] = {1}; // array 0's index plus 1
+    const hand_constant_t ARRAY_CONSTANTS[] = {{.record = 8, .bytes = {FIRST_ARRAY, 8}, .references = {}}};
+    const hand_array_t ABSENT_ARRAYS[] = {{bytecode::RECORD_BASE + 7, 1, {ABSENT_BYTES, 24}}};
+    const hand_array_t PRESENT_ARRAYS[] = {{bytecode::RECORD_BASE + 7, 1, {PRESENT_SET_BYTES, 24}}};
+    const hand_memory_t ABSENT_ELEMENT = {.records = {ARRAY_RECORDS, 9}, .constants = {ARRAY_CONSTANTS, 1}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {ABSENT_ARRAYS, 1}, .maps = {},
+                                          .signatures = {SIGNATURES, 2}, .method_tables = {TABLES, 2}};
+    const hand_memory_t PRESENT_ELEMENT = {.records = {ARRAY_RECORDS, 9}, .constants = {ARRAY_CONSTANTS, 1}, .strings = {}, .text_forms = {}, .text_formats = {}, .arrays = {PRESENT_ARRAYS, 1}, .maps = {},
+                                           .signatures = {SIGNATURES, 2}, .method_tables = {TABLES, 2}};
 
     // AQ440: an array of interface values at s1 (record 4), its element 0 bound read-only and given to `grow`, a
     // `mutable` member: the element's target is rooted past the frame's slots (as a constant's is), which the check for
@@ -458,6 +478,9 @@ void interface_slots_are_no_scalars_and_no_equalities(test::context_t *context)
          {FIXED_SLOTS, 3}, 56, 1, 2},
         {"a constant of an absent `?shape` (AQ429)", ONE_RETURNED, PYCO_SCRIPT_COUNT_OF(ONE_RETURNED), 4, &ABSENT_CONSTANT, true, bytecode::rule_t::block_size, 0, 1, bytecode::trap_t::none},
         {"a constant of a present `?shape` (AQ429)", ONE_RETURNED, PYCO_SCRIPT_COUNT_OF(ONE_RETURNED), 4, &PRESENT_CONSTANT, false, bytecode::rule_t::memory_constant, 0, 0, bytecode::trap_t::none},
+        {"a constant of a present `?shape`, its slot set (006/05 R16)", ONE_RETURNED, PYCO_SCRIPT_COUNT_OF(ONE_RETURNED), 4, &PRESENT_SET_CONSTANT, false, bytecode::rule_t::memory_constant, 0, 0, bytecode::trap_t::none},
+        {"a program array of an absent `?shape` (006/05 R16)", ONE_RETURNED, PYCO_SCRIPT_COUNT_OF(ONE_RETURNED), 4, &ABSENT_ELEMENT, true, bytecode::rule_t::block_size, 0, 1, bytecode::trap_t::none},
+        {"a program array of a present `?shape` (006/05 R16)", ONE_RETURNED, PYCO_SCRIPT_COUNT_OF(ONE_RETURNED), 4, &PRESENT_ELEMENT, false, bytecode::rule_t::array_pool, 0, 0, bytecode::trap_t::none},
         {"a `mutable` member through a read-only element (AQ440)", ELEMENT_GROWN, PYCO_SCRIPT_COUNT_OF(ELEMENT_GROWN), 8, &HOLDING, false, bytecode::rule_t::reference_mutable, 4, 0, bytecode::trap_t::none, 0,
          nullptr, {ARRAY_SLOTS, 2}, 16, 1, 1},
         {"a `mutable` member within an optional by plain fields", PLAIN_SLOT, PYCO_SCRIPT_COUNT_OF(PLAIN_SLOT), 8, &WITHIN, false, bytecode::rule_t::reference_mutable, 4, 0, bytecode::trap_t::none, 0, nullptr, {OPTIONAL_SLOTS, 2}, 32, 1, 1},

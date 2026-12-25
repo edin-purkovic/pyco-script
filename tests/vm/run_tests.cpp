@@ -41,7 +41,7 @@ static const test::case_t CASES[] = {
     {"each_map_allocation_refused_ends_out_of_memory", each_map_allocation_refused_ends_out_of_memory},
     {"constants_of_each_nesting_read_with_no_allocation", constants_of_each_nesting_read_with_no_allocation},
     {"a_position_naming_no_entry_traps_alike", a_position_naming_no_entry_traps_alike},
-    {"a_constant_maps_cell_is_read_in_place", a_constant_maps_cell_is_read_in_place},
+    {"a_constant_map_is_read_in_place", a_constant_map_is_read_in_place},
     {"positions_name_the_vms_entries_alike", positions_name_the_vms_entries_alike},
     {"a_shared_blocks_position_is_its_own_after_a_copy", a_shared_blocks_position_is_its_own_after_a_copy},
     {"a_found_position_is_its_own_after_a_copy", a_found_position_is_its_own_after_a_copy},
@@ -80,7 +80,7 @@ static const test::case_t CASES[] = {
     {"an_empty_optional_string_constant_keeps_its_word_zero", an_empty_optional_string_constant_keeps_its_word_zero},
     {"an_empty_optional_string_in_a_program_array_keeps_its_word_zero", an_empty_optional_string_in_a_program_array_keeps_its_word_zero},
     {"a_counted_slot_reads_zero_at_every_entry", a_counted_slot_reads_zero_at_every_entry},
-    {"a_constants_cell_is_read_in_place", a_constants_cell_is_read_in_place},
+    {"a_constants_place_is_read_in_place", a_constants_place_is_read_in_place},
     {"a_return_releases_a_slot_whose_first_word_is_zero", a_return_releases_a_slot_whose_first_word_is_zero},
     {"deep_records_compare_as_the_evaluator_compares_them", deep_records_compare_as_the_evaluator_compares_them},
     {"frames_memory_crosses_chunks_and_comes_back", frames_memory_crosses_chunks_and_comes_back},
@@ -124,6 +124,10 @@ int main(int argument_count, char **arguments)
     if (argument_count == 2 && strcmp(arguments[1], "--deliberate-past-a-frame") == 0)
     {
         return deliberate_past_a_frame();
+    }
+    if (argument_count == 2 && strcmp(arguments[1], "--deliberate-past-a-constants-place") == 0)
+    {
+        return deliberate_past_a_constants_place();
     }
     const char *deliberate = "--deliberate-";
     if (argument_count == 2 && strncmp(arguments[1], deliberate, strlen(deliberate)) == 0)

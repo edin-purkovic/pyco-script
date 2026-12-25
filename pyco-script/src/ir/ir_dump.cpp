@@ -87,6 +87,15 @@ namespace pyco_script
             return core::append(dump->out, type_name(type));
         }
 
+        // What a copied constant's marks say, after its number: ` whole`, the block holding its bytes once more, and
+        // its form when no node lists it, ` repeated`, ` zeros`, or ` filled` for one that holds a repeated one.
+        static bool _constant_marks(const _dump_t *dump, uint32_t constant)
+        {
+            uint32_t marks = constant < dump->program->constants.count ? dump->program->constants.data[constant].marks : 0;
+            const char *form = (marks & CONSTANT_ZEROS) != 0 ? " zeros" : (marks & CONSTANT_REPEATED) != 0 ? " repeated" : (marks & CONSTANT_FILLED) != 0 ? " filled" : "";
+            return _append(dump, form) && ((marks & CONSTANT_WHOLE) == 0 || _append(dump, " whole"));
+        }
+
         static bool _constant(const _dump_t *dump, type_t type, uint64_t bits)
         {
             bool written = core::append(dump->out, type_name(type)) && _append(dump, " ");
@@ -324,7 +333,7 @@ namespace pyco_script
                 written = written && _append(dump, " ") && _accesses(dump, row, 0) && _append(dump, ", ") && _value(dump, operands[0]);
                 break;
             case form_t::copy_constant:
-                written = written && _append(dump, " ") && _accesses(dump, row, 0) && _append(dump, ", constant ") && _number(dump, row.immediate);
+                written = written && _append(dump, " ") && _accesses(dump, row, 0) && _append(dump, ", constant ") && _number(dump, row.immediate) && _constant_marks(dump, row.immediate);
                 break;
             case form_t::make_case:
             case form_t::unpack_case:

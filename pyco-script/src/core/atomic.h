@@ -1,8 +1,8 @@
 #pragma once
-// core/atomic.h - relaxed atomic loads, stores and adds on 32- and 64-bit unsigned integers, the one place their
-// platform branches are written: a value another thread writes, which must be seen and needs no order with anything
-// else, such as the VM's interrupt flag (plans/003 09 R9). Each is __atomic_* under clang and gcc, and under MSVC a
-// volatile read or the _Interlocked* family. MSVC's branch is written from the reading and not yet built
+// core/atomic.h - relaxed atomic loads, stores, adds and raises on 32- and 64-bit unsigned integers, the one place
+// their platform branches are written: a value another thread writes, which must be seen and needs no order with
+// anything else, such as the VM's interrupt flag (plans/003 09 R9). Each is __atomic_* under clang and gcc, and under
+// MSVC a volatile read or the _Interlocked* family. MSVC's branch is written from the reading and not yet built
 // (docs/claude/verification.md, by hand).
 //
 // A volatile read of an aligned uint64_t is single-copy atomic only on a 64-bit target. Pyco Script builds only for
@@ -72,6 +72,26 @@ namespace pyco_script
 #else
             return __atomic_fetch_add(value, amount, __ATOMIC_RELAXED);
 #endif
+        }
+
+        // Raises the value to `least` when it is less, and returns what it then holds: of values that several threads
+        // give, the most so far.
+        inline uint64_t raise_relaxed(uint64_t *value, uint64_t least)
+        {
+            uint64_t held = load_relaxed(value);
+            while (held < least)
+            {
+#if defined(_MSC_VER)
+                uint64_t found = static_cast<uint64_t>(_InterlockedCompareExchange64(reinterpret_cast<volatile long long *>(value), static_cast<long long>(least), static_cast<long long>(held)));
+                held = found == held ? least : found;
+#else
+                if (__atomic_compare_exchange_n(value, &held, least, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+                {
+                    held = least;
+                }
+#endif
+            }
+            return held;
         }
     } // namespace core
 } // namespace pyco_script

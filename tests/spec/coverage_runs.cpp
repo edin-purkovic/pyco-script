@@ -796,16 +796,16 @@ void a_block_that_lost_its_verdict_fails(test::context_t *context)
         fclose(opened);
     }
     PYCO_SCRIPT_REQUIRE(context, kept && text.count > 0);
-    // The header's magic and version, `50 59 43 42 11` (006/05-1-3's version, 17), its version's last digit made 5, so
-    // 21.
-    const char *version_now = "50 59 43 42 11";
+    // The header's magic, `50 59 43 42`, then the two digits of its version's first byte, the last made another.
+    const char *magic = "50 59 43 42 ";
     uint32_t at = 0;
-    while (at + strlen(version_now) <= text.count && memcmp(text.data + at, version_now, strlen(version_now)) != 0)
+    while (at + strlen(magic) + 2 <= text.count && memcmp(text.data + at, magic, strlen(magic)) != 0)
     {
         at++;
     }
-    PYCO_SCRIPT_REQUIRE(context, at + strlen(version_now) <= text.count);
-    text.data[at + strlen(version_now) - 1] = '5';
+    PYCO_SCRIPT_REQUIRE(context, at + strlen(magic) + 2 <= text.count);
+    uint8_t *digit = text.data + at + strlen(magic) + 1;
+    *digit = *digit == '5' ? '6' : '5';
     PYCO_SCRIPT_CHECK(context, !_replays(context, text, true, fuzz_block, "a block that lost its verdict", path));
     core::destroy(&text);
 }

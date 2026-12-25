@@ -8,6 +8,7 @@
 #include <pyco-script/src/internal.h>
 
 #include <string.h>
+#include <time.h>
 
 using namespace pyco_script;
 
@@ -257,6 +258,35 @@ void room_past_a_count_is_closed(test::context_t *context)
     }
     core::destroy(&map);
     PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(buffer, sizeof(buffer), sizeof(buffer)), sizeof(buffer));
+}
+
+// Room asked for by one more element each time, `count` times, in an array that has it all.
+static bool _measure_asking(test::context_t *context, void *user_data, uint32_t count, double *seconds)
+{
+    PYCO_SCRIPT_UNUSED(user_data);
+    core::array_t<uint32_t> array = {.allocator = context->allocator};
+    bool asked = true;
+    for (uint32_t index = 0; index < count && asked; index++)
+    {
+        asked = core::push(&array, index);
+    }
+    core::clear(&array);
+    clock_t start = clock();
+    for (uint32_t index = 1; index <= count && asked; index++)
+    {
+        asked = core::reserve(&array, index);
+    }
+    seconds[0] = static_cast<double>(clock() - start) / CLOCKS_PER_SEC;
+    core::destroy(&array);
+    return asked;
+}
+
+void asking_for_room_grows_linearly(test::context_t *context)
+{
+    // Where a build closes the room past a count, asking for one more opens that one, never the whole room again, so a
+    // caller that asks before each push pays for what it asks (RMC10).
+    const char *name = "reserve by one more each time";
+    PYCO_SCRIPT_CHECK(context, test::grows_linearly(context, &name, 1, _measure_asking, nullptr, 1u << 20));
 }
 
 void small_containers_move_when_the_build_says(test::context_t *context)

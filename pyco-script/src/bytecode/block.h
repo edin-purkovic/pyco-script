@@ -28,8 +28,10 @@ namespace pyco_script
         // 16 from 006/02-1: the interface record and its slot of two words (plans/006-abstraction 02 R1, R2); 17 from
         // 006/05-1-3: `optional_value_mutable`, last on the extended page (AQ626); a counted slot's record holds at
         // least one counted word, so one whose only counted field is a fixed array of no element is counted nowhere
-        // (AQ651).
-        constexpr uint32_t _VERSION = 17;
+        // (AQ651); 18 from 006/05-2: `constant_address` names any struct constant with no reference, which its
+        // references read, bind an element of and pass, and a struct constant with none may hold a wide field's own
+        // bytes (006/05 R16).
+        constexpr uint32_t _VERSION = 18;
         constexpr uint32_t _HAS_DEBUG = 1u << 0;
         // A record's words in the `records` section.
         constexpr uint32_t _RECORD_WORDS = 4;

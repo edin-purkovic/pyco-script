@@ -444,6 +444,10 @@ namespace pyco_script
             constant_work_text,     // floats written at a precision
             constant_work_parse,    // integers or floats read from text
             constant_work_step,     // an optional's value written through `?.` (006/05, AQ626)
+            constant_table,         // a constant that is a table of rows, read by the run's index (006/05 R16)
+            constant_table_wide,    // one whose row is past 1,024 bytes, each a node of its own
+            constant_table_filled,  // one with two filled rows or more, the others zero (AQ589)
+            constant_table_repeated, // one whose rows are all the row's default, which is not zero
             reversed_declarations,  // a program whose files hold their declarations last first, so uses stand above (02)
             shuffled_declarations,  // one whose files hold them in a drawn order
             place_use,              // one use of one place or value, `pairs` counting which (006/05)

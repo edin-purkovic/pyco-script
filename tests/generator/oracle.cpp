@@ -12,8 +12,8 @@
 
 using namespace pyco_script;
 
-static const char *const _CHECK_NAMES[] = {"none", "diagnostic", "unsupported", "verifier", "passes", "interpreter", "optimized", "bytecode", "ladder", "twins", "bounds", "refused", "holds", "generics", "faulted"};
-static_assert(PYCO_SCRIPT_COUNT_OF(_CHECK_NAMES) == static_cast<uint32_t>(oracle_check_t::faulted) + 1, "a name for each check");
+static const char *const _CHECK_NAMES[] = {"none", "diagnostic", "unsupported", "verifier", "passes", "interpreter", "optimized", "bytecode", "ladder", "twins", "bounds", "refused", "holds", "generics", "faulted", "made"};
+static_assert(PYCO_SCRIPT_COUNT_OF(_CHECK_NAMES) == static_cast<uint32_t>(oracle_check_t::made) + 1, "a name for each check");
 
 static const char *const _TWIN_OUTCOME_NAMES[] = {"alike", "E0308 integer_overflow", "E0304 conversion_out_of_range", "E0306 division_by_zero", "E0307 shift_out_of_range", "E0309 an infinity or NaN", "E0309 inside"};
 static_assert(PYCO_SCRIPT_COUNT_OF(_TWIN_OUTCOME_NAMES) == TWIN_OUTCOMES, "a name for each twin outcome");
@@ -30,7 +30,7 @@ const char *twin_outcome_name(twin_outcome_t outcome)
 
 oracle_report_t empty_report(const allocator_t *allocator)
 {
-    return {.check = oracle_check_t::none, .code = 0, .codes = {.allocator = allocator}, .places = {.allocator = allocator}, .pressure_limited = false, .trap = ir::trap_t::none, .steps = 0, .deepest = 0, .frame_most = 0, .bound_most = {}, .runs = 0, .capped = false, .work = differential::input_work(), .work_capped = false, .unpaid = false, .results = {.allocator = allocator}, .twin_types = {}, .twin_outcomes = {}, .constants_trapped = 0, .constants_limited = 0, .constant_steps = 0, .detail = {.bytes = {.allocator = allocator}}};
+    return {.check = oracle_check_t::none, .code = 0, .codes = {.allocator = allocator}, .places = {.allocator = allocator}, .pressure_limited = false, .trap = ir::trap_t::none, .steps = 0, .deepest = 0, .frame_most = 0, .bound_most = {}, .runs = 0, .capped = false, .work = differential::input_work(), .work_capped = false, .unpaid = false, .results = {.allocator = allocator}, .twin_types = {}, .twin_outcomes = {}, .constants_trapped = 0, .constants_limited = 0, .constant_steps = 0, .made = 0, .detail = {.bytes = {.allocator = allocator}}};
 }
 
 // The runs' limits: deeper and longer than a generated program goes but for a planted trap's, whose budget then costs
@@ -945,7 +945,7 @@ static bool _add_quiet_constants(const generator::program_t *program, core::arra
 // `judge`, for a program or for the twin of one whose constants trapped (`of_constants`). In a twin, the trap is
 // placed by `_place_constants_trapped`, not by `_judge_constants_returned`: an assertion after the trapping constant's
 // is never reached there.
-static void _judge(const allocator_t *allocator, const generator::program_t *program, oracle_report_t *report, oracle_fault_t fault, bool of_constants);
+static void _judge(const allocator_t *allocator, const generator::program_t *program, oracle_report_t *report, oracle_fault_t fault, bool of_constants, bool made);
 
 // Judges the program whose constants `trapped` met E1802, or E9903 for their work (AQ593), by its twin with them
 // written as their calls, into `report`: the twin's report, a constant run counted each, and `holds` when the twin's O0
@@ -992,7 +992,7 @@ static void _judge_constants_trapped(const allocator_t *allocator, const generat
     }
     oracle_report_t judged = {};
     bool own = fault == oracle_fault_t::constant_trap || fault == oracle_fault_t::constant_place || fault == oracle_fault_t::constant_limit;
-    _judge(allocator, &twin, &judged, own ? oracle_fault_t::none : fault, true);
+    _judge(allocator, &twin, &judged, own ? oracle_fault_t::none : fault, true, false);
     generator::destroy(&twin);
     destroy(report);
     *report = judged;
@@ -1017,12 +1017,64 @@ static void _judge_constants_trapped(const allocator_t *allocator, const generat
     }
 }
 
-void judge(const allocator_t *allocator, const generator::program_t *program, oracle_report_t *report, oracle_fault_t fault)
+// A program whose block holds a constant whole (plans/006-abstraction 05 R16), judged again with none held, so code
+// makes each before the outermost loop that reads it: it ends as `held` did, at O0 and optimized. No generated
+// constant comes near the library's own limits, so nothing else that is drawn takes that path. One that a limit or its
+// work ends then is passed over, and `made` says that it was held.
+static void _judge_made(const allocator_t *allocator, const generator::program_t *program, core::view_t<const ir_file_t> files, const interpreter::outcome_t *held, oracle_report_t *report, oracle_fault_t fault)
 {
-    _judge(allocator, program, report, fault, false);
+    oracle_report_t made = empty_report(allocator);
+    built_program_t built = {};
+    build_program(allocator, files.data, files.count, true, &built, {.alone = 0, .base = 0, .total = 1, .walk = 0});
+    interpreter::outcome_t first = {.allocator = allocator};
+    interpreter::outcome_t optimized = {.allocator = allocator};
+    core::string_builder_t difference = {.bytes = {.allocator = allocator}};
+    bool compared = false;
+    if (!built.built)
+    {
+        _fail(&made, built.violation.bytes.count > 0 ? oracle_check_t::verifier : oracle_check_t::refused, core::view(&built.violation));
+    }
+    else if (_level(allocator, program, &built, "at O0, no constant held whole", &first, &made, oracle_fault_t::none) && !_limit_trap(first.trap))
+    {
+        if (fault == oracle_fault_t::made_results)
+        {
+            _tamper(&first);
+        }
+        if (!interpreter::same(held, &first, &difference))
+        {
+            _fail(&made, oracle_check_t::made, core::view(&difference));
+        }
+        else if (!optimize_program(&built))
+        {
+            _fail(&made, oracle_check_t::passes, core::view(&built.violation));
+        }
+        else if (_level(allocator, program, &built, "optimized, no constant held whole", &optimized, &made, oracle_fault_t::none))
+        {
+            compared = interpreter::same(&first, &optimized, &difference);
+            if (!compared)
+            {
+                _fail(&made, oracle_check_t::optimized, core::view(&difference));
+            }
+        }
+    }
+    report->made = compared && built.ir._whole_bytes == 0 ? 1 : 0; // no constant held whole, as asked
+    if (made.check != oracle_check_t::none && made.check != oracle_check_t::refused)
+    {
+        _fail(report, made.check, core::view(&made.detail));
+    }
+    core::destroy(&difference.bytes);
+    interpreter::destroy(&optimized);
+    interpreter::destroy(&first);
+    destroy(&built);
+    destroy(&made);
 }
 
-static void _judge(const allocator_t *allocator, const generator::program_t *program, oracle_report_t *report, oracle_fault_t fault, bool of_constants)
+void judge(const allocator_t *allocator, const generator::program_t *program, oracle_report_t *report, oracle_fault_t fault, bool made)
+{
+    _judge(allocator, program, report, fault, false, made);
+}
+
+static void _judge(const allocator_t *allocator, const generator::program_t *program, oracle_report_t *report, oracle_fault_t fault, bool of_constants, bool made)
 {
     *report = empty_report(allocator);
     core::array_t<char> texts = {.allocator = allocator};
@@ -1129,9 +1181,14 @@ static void _judge(const allocator_t *allocator, const generator::program_t *pro
     {
         report->trap = built_run.trap;
     }
+    bool whole = made && built.built && built.ir._whole_bytes > 0;
+    destroy(&built);
+    if (whole && report->check == oracle_check_t::none && !report->pressure_limited && !_limit_trap(built_run.trap))
+    {
+        _judge_made(allocator, program, {.data = files.data, .count = files.count}, &built_run, report, fault);
+    }
     interpreter::destroy(&optimized_run);
     interpreter::destroy(&built_run);
-    destroy(&built);
     core::destroy(&files);
     core::destroy(&texts);
     if (constants_trapped)
@@ -1464,7 +1521,7 @@ bool fuzz_one(const allocator_t *allocator, const uint8_t *data, size_t size, ge
         return false;
     }
     destroy(report);
-    judge(allocator, program, report);
+    judge(allocator, program, report, oracle_fault_t::none, (seed >> 32) % MADE_EVERY == 0);
     return true;
 }
 

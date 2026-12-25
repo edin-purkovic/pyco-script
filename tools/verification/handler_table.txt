@@ -62,7 +62,7 @@ add_int32 0 0 0 arrays,boundary,constants,counted,fib,loops,states
 add_int64 0 0 0 loops
 address_field 0 0 0 matrices,nbody,particles,states
 address_of 0 0 0 arrays,built,constants,counted,matrices,nbody,particles,sorted,states,words
-array_element 1 0 0 nbody,particles,sorted,states         # adrp 0 since 1a6e633 (1d), better, held
+array_element 1 0 0 nbody,particles,sorted,states,words         # adrp 0 since 1a6e633 (1d), better, held
 array_element_mutable 1 0 0 nbody,particles               # adrp 0 since 1a6e633 (1d), better, held
 array_load 1 0 0 arrays,sorted
 array_load_record 5 3 1 matrices,words                    # adrp 1 since 1a6e633 (1d): table base rebuilt
@@ -72,11 +72,11 @@ array_store 4 1 0 arrays
 bit_and 0 0 0 constants,hash
 bit_cast_float32_to_uint32 0 0 0 matrices,nbody,particles
 bit_xor 0 0 0 built,hash,matrices,nbody,particles,sorted,states,words
-constant_address 0 0 0 counted
+constant_address 0 0 0 counted,states
 convert_checked_signed_to_uint32 0 0 0 built,hash,sorted,states
 convert_signed_to_float32 0 0 0 matrices,nbody,particles
 copy 3 0 1 counted,matrices,nbody,particles,states        # since 1a6e633 (1d): stack 0 (better, held), adrp 1
-copy_constant 3 0 0 built,constants,states
+copy_constant 3 0 0 built,constants
 divide_int64 0 0 0 collatz
 fixed_load 1 0 0 arrays
 fixed_store 3 1 0 arrays

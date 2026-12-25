@@ -72,7 +72,7 @@ void items_grouped_through_a_binding_grow_their_list_by_doubling(pyco_script::te
 void each_map_allocation_refused_ends_out_of_memory(pyco_script::test::context_t *context);
 void constants_of_each_nesting_read_with_no_allocation(pyco_script::test::context_t *context);
 void a_position_naming_no_entry_traps_alike(pyco_script::test::context_t *context);
-void a_constant_maps_cell_is_read_in_place(pyco_script::test::context_t *context);
+void a_constant_map_is_read_in_place(pyco_script::test::context_t *context);
 void positions_name_the_vms_entries_alike(pyco_script::test::context_t *context);
 void a_shared_blocks_position_is_its_own_after_a_copy(pyco_script::test::context_t *context);
 void a_found_position_is_its_own_after_a_copy(pyco_script::test::context_t *context);
@@ -117,7 +117,7 @@ void runs_to(pyco_script::test::context_t *context, const char *name, const char
 void an_empty_optional_string_constant_keeps_its_word_zero(pyco_script::test::context_t *context);
 void an_empty_optional_string_in_a_program_array_keeps_its_word_zero(pyco_script::test::context_t *context);
 void a_counted_slot_reads_zero_at_every_entry(pyco_script::test::context_t *context);
-void a_constants_cell_is_read_in_place(pyco_script::test::context_t *context);
+void a_constants_place_is_read_in_place(pyco_script::test::context_t *context);
 void a_return_releases_a_slot_whose_first_word_is_zero(pyco_script::test::context_t *context);
 void deep_records_compare_as_the_evaluator_compares_them(pyco_script::test::context_t *context);
 void frames_memory_crosses_chunks_and_comes_back(pyco_script::test::context_t *context);
@@ -175,3 +175,6 @@ void a_float64_past_float32s_range_narrows_to_an_infinity(pyco_script::test::con
 int deliberate_vm_assert(const char *what);
 // What `--deliberate-past-a-frame` runs (AQ586, memory_tests.cpp): a frame's memory read one byte past its last slot.
 int deliberate_past_a_frame();
+// What `--deliberate-past-a-constants-place` runs (R16's ruling 9, memory_tests.cpp): a struct constant's place read
+// one byte past the constant, where the block holds the next one's.
+int deliberate_past_a_constants_place();

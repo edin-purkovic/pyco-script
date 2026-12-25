@@ -14,6 +14,10 @@ static const test::case_t CASES[] = {
     {"the_deepest_nodes_copy_whole", the_deepest_nodes_copy_whole},
     {"constants_holding_wide_arrays_are_built_once", constants_holding_wide_arrays_are_built_once},
     {"wide_arrays_run_alike", wide_arrays_run_alike},
+    {"large_constants_run_alike", large_constants_run_alike},
+    {"whole_constants_count_at_both_levels", whole_constants_count_at_both_levels},
+    {"a_programs_bound_holds_parts_of_no_scalar", a_programs_bound_holds_parts_of_no_scalar},
+    {"a_constant_the_optimizer_drops_counts_at_both_levels", a_constant_the_optimizer_drops_counts_at_both_levels},
     {"empty_strings_and_arrays_are_zero_words", empty_strings_and_arrays_are_zero_words},
     {"fixed_arrays_cost_nothing_by_their_length", fixed_arrays_cost_nothing_by_their_length},
     {"an_empty_wide_array_is_a_program_array", an_empty_wide_array_is_a_program_array},
@@ -94,6 +98,7 @@ static const test::case_t CASES[] = {
     {"e9909_is_met_at_its_number", e9909_is_met_at_its_number},
     {"e9910_is_met_at_its_number", e9910_is_met_at_its_number},
     {"e9916_is_met_at_its_number", e9916_is_met_at_its_number},
+    {"e9916_counts_made_constants_alike", e9916_counts_made_constants_alike},
     {"e9917_is_met_at_its_number", e9917_is_met_at_its_number},
     {"e9917_counts_every_place_a_reference_reaches", e9917_counts_every_place_a_reference_reaches},
     {"a_functions_length_alone_never_meets_e9917", a_functions_length_alone_never_meets_e9917},
@@ -113,6 +118,8 @@ static const test::case_t CASES[] = {
     {"generating_struct_temporaries_scales_linearly", generating_struct_temporaries_scales_linearly, true},
     {"generating_structs_live_at_once_scales_linearly", generating_structs_live_at_once_scales_linearly, true},
     {"generating_field_paths_scales_linearly", generating_field_paths_scales_linearly, true},
+    {"tables_held_whole_scale_linearly", tables_held_whole_scale_linearly, true},
+    {"constants_of_no_scalar_scale_linearly", constants_of_no_scalar_scale_linearly, true},
 };
 
 int main(int argument_count, char **arguments)

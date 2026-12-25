@@ -87,41 +87,46 @@ void entry_zeros_stand_in_for_zero_rows(test::context_t *context)
     }
 }
 
-// R41's constants read in place: each program's `copy_constant` rows at O0 and optimized, and its `constant_address`
-// rows optimized. A temporary written whole by a string's or an array's constant and then only read in its block is
-// the constant's cell, loaded as a constant is, so before a loop; one passed as a `&` argument keeps its temporary. A
-// loop over a literal reads its cell in blocks the copy dominates, and a string pushed or stored as an element is only
-// read, its row writing the array alone (06-3, R41's two kept temporaries).
+// Constants read in place (R41; plans/006-abstraction 05 R16): each program's `copy_constant` rows at O0 and optimized,
+// and its `constant_address` rows optimized. A temporary written whole by a constant that has a place, of any type, and
+// then only read is the constant itself, its reference loaded as a constant is, so before a loop: read by a path or an
+// index into it, whole, by a comparison, and through a `&` argument, a receiver or a span. A loop over a literal reads
+// it in blocks the copy dominates, and a string pushed or stored as an element is only read, its row writing the array
+// alone (06-3, R41's two kept temporaries). A variable made from a constant is a copy, and so is a temporary written
+// after.
 struct _in_place_t
 {
     const char *name;
     const char *text;
     uint32_t o0;        // copy_constant at O0
     uint32_t optimized; // copy_constant optimized
-    uint32_t cells;     // constant_address optimized
+    uint32_t places;    // constant_address optimized
 };
 
+#define TILES "tile :: struct { kind uint8, height int }\n\nmade_of :: function() [2][3]tile {\n    made := [2][3]tile{}\n    for y in 0 ..< 2 {\n        for x in 0 ..< 3 {\n            made[y][x] = tile { .kind = uint8(x + y), .height = 10 * y + x }\n        }\n    }\n    return made\n}\n\nGRID :: made_of()\n\n"
+#define MAIN_OF_3 "\n\nmain :: function() int {\n    return f(3)\n}\n"
+#define LOOPED(body) "f :: function(n int) int {\n    total := 0\n    for i in 0 ..< n {\n" body "    }\n    return total\n}" MAIN_OF_3
 static const _in_place_t IN_PLACE[] = {
-    {"an append in a loop, the cell before it",
+    {"an append in a loop, the reference loaded before it",
      "f :: function(n int) int {\n    text := \"\"\n    for _ in 0 ..< n {\n        text += \"x\"\n    }\n    return text.length()\n}\n\nmain :: function() int {\n    return f(3)\n}\n", 1, 0, 1},
     {"a comparison, a search and a find",
      "f :: function(word string) int {\n    total := 0\n    if word == \"abc\" {\n        total += 1\n    }\n    if word.contains(\"b\") {\n        total += 2\n    }\n    if word < \"m\" {\n        total += 4\n    }\n"
      "    found := word.find(\"c\")\n    if found != none {\n        total += 8\n    }\n    return total\n}\n\nmain :: function() int {\n    return f(\"abc\") + f(\"zz\")\n}\n",
-     6, 0, 6}, // main's two arguments by value too, each copied from its cell
+     6, 0, 6}, // main's two arguments by value too, each copied from its place
     {"a split's separator", "f :: function(word string) int {\n    pieces := word.split(\",\")\n    return pieces.length()\n}\n\nmain :: function() int {\n    return f(\"a,b,c\")\n}\n", 2, 0, 2},
-    {"a by-value argument copied from the cell",
+    {"a by-value argument copied from its place",
      "take :: function(text string) int {\n    return text.length()\n}\n\nf :: function(n int) int {\n    total := 0\n    for _ in 0 ..< n {\n        total += take(\"abc\")\n    }\n    return total\n}\n\nmain :: function() int {\n    return f(3)\n}\n", 1, 0, 1},
-    {"a `&` argument keeps its temporary",
-     "look :: function(&text string) int {\n    return text.length()\n}\n\nf :: function(n int) int {\n    total := 0\n    for _ in 0 ..< n {\n        total += look(\"de\")\n    }\n    return total\n}\n\nmain :: function() int {\n    return f(3)\n}\n", 1, 1, 0},
+    {"a `&` argument read in place",
+     "look :: function(&text string) int {\n    return text.length()\n}\n\nf :: function(n int) int {\n    total := 0\n    for _ in 0 ..< n {\n        total += look(\"de\")\n    }\n    return total\n}\n\nmain :: function() int {\n    return f(3)\n}\n", 1, 0, 1},
     {"an array compared with a literal and searched in one",
      "f :: function(x int) int {\n    total := 0\n    values := [1, 2, 3]\n    if values == [1, 2, 3] {\n        total += 1\n    }\n    if [4, 5, 6].contains(x) {\n        total += 2\n    }\n    return total\n}\n\nmain :: function() int {\n    return f(5)\n}\n", 3, 1, 2},
-    {"a loop over a literal reads its cell",
+    {"a loop over a literal reads it in place",
      "f :: function() int {\n    total := 0\n    for v in [7, 8] {\n        total += v\n    }\n    return total\n}\n\nmain :: function() int {\n    return f()\n}\n", 1, 0, 2}, // the length and the element each read it
     {"an interpolation's buffer keeps its temporary",
      "f :: function(x int) int {\n    return \"n={x}\".length()\n}\n\nmain :: function() int {\n    return f(42)\n}\n", 1, 1, 0}, // a temporary, written by `text` after its copy
-    {"a string pushed reads its cell",
-     "f :: function(word string) int {\n    parts := [\"a\", word]\n    return parts.length()\n}\n\nmain :: function() int {\n    return f(\"b\")\n}\n", 2, 0, 2}, // main's argument a cell too
-    {"a pool constant and cells of low indexes, hoisted apart in one loop",
+    {"a string pushed is read in place",
+     "f :: function(word string) int {\n    parts := [\"a\", word]\n    return parts.length()\n}\n\nmain :: function() int {\n    return f(\"b\")\n}\n", 2, 0, 2}, // main's argument too
+    {"a pool constant and program constants of low indexes, hoisted apart in one loop",
      "f :: function(word string, n int) int {\n    big := int64(0)\n    for _ in 0 ..< n {\n        big += 10000000000\n"
      "        if word.contains(\"a\") {\n            big += 1\n        }\n        if word.contains(\"b\") {\n"
      "            big += 1\n        }\n        if word.contains(\"c\") {\n            big += 1\n        }\n        if word.contains(\"d\") {\n"
@@ -138,17 +143,32 @@ static const _in_place_t IN_PLACE[] = {
      "            big += 1\n        }\n        if word.contains(\"y\") {\n            big += 1\n        }\n        if word.contains(\"z\") {\n"
      "            big += 1\n        }\n    }\n    return int(big % 1000)\n}\n\nmain :: function() int {\n    return f(\"abc\", 3)\n"
      "}\n",
-     27, 0, 27}, // the hoisting key's kind bit (R41): a pool constant is keyed by its value's index and a cell by
-                  // its program constant's, so 26 cells under one loop meet the pool constant's index
+     27, 0, 27}, // the hoisting key's kind bit (R41): a pool constant is keyed by its value's index and a
+                  // reference by its program constant's, so 26 of them under one loop meet the pool constant's index
     // A read span's make reads its source in place (005/07 R28): a constant's array, whole or a part, and a literal's.
-    {"a `&` span over a constant array reads its cell",
+    {"a `&` span over a constant array reads it in place",
      "PRIMES :: [2, 3, 5]\n\ntotal :: function(&values span[int]) int {\n    return values.length()\n}\n\nmain :: function() int {\n    return total(PRIMES)\n}\n", 1, 0, 1},
-    {"a part of a constant array reads its cell",
+    {"a part of a constant array reads it in place",
      "PRIMES :: [2, 3, 5]\n\ntotal :: function(&values span[int]) int {\n    return values.length()\n}\n\nmain :: function() int {\n    return total(PRIMES[1 ..< 3])\n}\n", 1, 0, 1},
-    {"a span of a literal reads its cell",
+    {"a span of a literal reads it in place",
      "total :: function(&values span[int]) int {\n    return values.length()\n}\n\nmain :: function() int {\n    return total([4, 5])\n}\n", 1, 0, 1},
-    {"a string stored as an element reads its cell",
-     "f :: function(word string) int {\n    parts := [word, word]\n    parts[1] = \"cd\"\n    return parts[0].length() + parts[1].length()\n}\n\nmain :: function() int {\n    return f(\"b\")\n}\n", 2, 0, 2}, // main's argument a cell too
+    {"a string stored as an element is read in place",
+     "f :: function(word string) int {\n    parts := [word, word]\n    parts[1] = \"cd\"\n    return parts[0].length() + parts[1].length()\n}\n\nmain :: function() int {\n    return f(\"b\")\n}\n", 2, 0, 2}, // main's argument too
+    // Any record (006/05 R16): a fixed array of fixed arrays of structs, and a struct that holds one.
+    {"an element of a fixed array's by two indexes", TILES LOOPED("        total += GRID[i % 2][i].height\n"), 1, 0, 1},
+    {"a struct's field, then an index into it", TILES "world :: struct { name string, tiles [2][3]tile }\n\nmade_world :: function() world {\n    return world { .name = \"north\", .tiles = made_of() }\n}\n\nWORLD :: made_world()\n\n" LOOPED("        total += WORLD.tiles[i % 2][i].height\n"), 2, 0, 2}, // and `made_world`'s name
+    // The field of a place inside a constant, its reference loaded where it is read and not before a loop: a step's
+    // presence and its receiver.
+    {"a method by a step from a constant's optional, outside a loop", "room :: struct { name string, tiles [3]int }\n\nroom.at :: function(index int) int {\n    return this.tiles[index] + this.name.length()\n}\n\nhouse :: struct { number int, room ?room }\n\n"
+     "HOUSE :: house { .number = 2, .room = room { .name = \"north\" } }\n\nf :: function(n int) int {\n    return HOUSE.room?.at(n - 1) ?? 0\n}" MAIN_OF_3, 1, 0, 2},
+    {"an element copied out whole", TILES LOOPED("        one := GRID[i % 2][i]\n        one.height += 1\n        total += one.height\n"), 1, 0, 1},
+    {"an element passed by `&`", TILES "height_of :: function(&one tile) int {\n    return one.height\n}\n\n" LOOPED("        total += height_of(GRID[i % 2][i])\n"), 1, 0, 1},
+    {"an element that is a receiver", TILES "tile.score :: function(times int) int {\n    return this.height * times\n}\n\n" LOOPED("        total += GRID[i % 2][i].score(i)\n"), 1, 0, 1},
+    {"two elements compared", TILES LOOPED("        if GRID[i % 2][i] == GRID[0][1] {\n            total += 1\n        }\n"), 2, 0, 1}, // one constant, its reference loaded once
+    {"a loop over a row", TILES LOOPED("        for one in GRID[i % 2] {\n            total += one.height\n        }\n"), 1, 0, 1},
+    {"a span of a fixed array's constant", "primes :: function() [3]int {\n    return [2, 3, 5]\n}\n\nPRIMES :: primes()\n\nat :: function(&values span[int], index int) int {\n    return values[index]\n}\n\n" LOOPED("        total += at(PRIMES, i)\n"), 2, 1, 1}, // and `primes`' result
+    {"a match on an element that holds a string", "phase :: enum { waiting, running(count int, text string) }\n\nphases :: function() [3]phase {\n    return [phase.waiting, phase.running(5, \"five\"), phase.running(6, \"\")]\n}\n\nPHASES :: phases()\n\n" LOOPED("        total += match PHASES[i] {\n            .waiting => 1\n            .running(count, text) => count + text.length()\n        }\n"), 2, 1, 1}, // and `phases`' result, written whole
+    {"a variable made from a constant, which is a copy", TILES LOOPED("        mine := GRID\n        mine[1][i].height = i\n        total += mine[i % 2][i].height\n"), 1, 1, 0},
 };
 
 void constants_are_read_in_place(test::context_t *context)
@@ -158,15 +178,19 @@ void constants_are_read_in_place(test::context_t *context)
         const _in_place_t &shape = IN_PLACE[index];
         uint32_t o0 = opcodes_in(context, shape.text, false, bytecode::opcode_t::copy_constant);
         uint32_t optimized = opcodes_in(context, shape.text, true, bytecode::opcode_t::copy_constant);
-        uint32_t cells = opcodes_in(context, shape.text, true, bytecode::opcode_t::constant_address);
-        uint32_t cells_o0 = opcodes_in(context, shape.text, false, bytecode::opcode_t::constant_address);
-        if (o0 != shape.o0 || optimized != shape.optimized || cells != shape.cells || cells_o0 != 0)
+        uint32_t places = opcodes_in(context, shape.text, true, bytecode::opcode_t::constant_address);
+        uint32_t places_o0 = opcodes_in(context, shape.text, false, bytecode::opcode_t::constant_address);
+        if (o0 != shape.o0 || optimized != shape.optimized || places != shape.places || places_o0 != 0)
         {
-            printf("%s: %u copy_constant at O0 and %u optimized, %u constant_address optimized and %u at O0; %u, %u and %u expected\n", shape.name, o0, optimized, cells, cells_o0, shape.o0, shape.optimized, shape.cells);
+            printf("%s: %u copy_constant at O0 and %u optimized, %u constant_address optimized and %u at O0; %u, %u and %u expected\n", shape.name, o0, optimized, places, places_o0, shape.o0, shape.optimized, shape.places);
         }
-        PYCO_SCRIPT_CHECK(context, o0 == shape.o0 && optimized == shape.optimized && cells == shape.cells && cells_o0 == 0 && runs_alike(context, shape.text, shape.name));
+        PYCO_SCRIPT_CHECK(context, o0 == shape.o0 && optimized == shape.optimized && places == shape.places && places_o0 == 0 && runs_alike(context, shape.text, shape.name));
     }
 }
+
+#undef LOOPED
+#undef MAIN_OF_3
+#undef TILES
 
 void values_live_through_loops_keep_their_registers(test::context_t *context)
 {

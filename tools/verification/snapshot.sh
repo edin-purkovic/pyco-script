@@ -156,7 +156,7 @@ vm_inputs=$(printf '%s\n' $vm_inputs $(printf '%s\n' $files $deleted | grep -Fxf
 # HEAD before AQ301) counts none past it.
 _dispatch() {
     if ! (cd "$1" && cmake --preset $4 > "$3_configure_$4.log" 2>&1) ||
-        ! bash tools/verification/gated.sh "$D/gate_$NAME.log" "$NAME's $2 $4 VM object (dispatch check)" dev 1 cmake --build "$1/build/$4" -j 4 --target pyco-script-vm-stamp > "$3_build_$4.log" 2>&1; then
+        ! bash tools/verification/gated.sh "$D/gate_$NAME.log" "$NAME's $2 $4 VM object (dispatch check)" dev 2 cmake --build "$1/build/$4" -j 4 --target pyco-script-vm-stamp > "$3_build_$4.log" 2>&1; then
         echo "unbuilt"
         return
     fi
@@ -275,7 +275,7 @@ rm -rf "${X:?}" && mkdir -p "$X/tree" || exit 1
 git archive HEAD | tar -x -C "$X/tree" && tar -xf "$B/$NAME.tar" -C "$X/tree" || { echo "the exhaustive check's copy could not be made: the cut is refused"; exit 1; }
 for path in $deleted; do rm -f "$X/tree/$path"; done
 if ! (cd "$X/tree" && cmake --preset release > "$X/configure.log" 2>&1) ||
-    ! bash tools/verification/gated.sh "$D/gate_$NAME.log" "$NAME's exhaustive objects (release)" dev 1 cmake --build "$X/tree/build/release" -j 4 --target pyco-script-exhaustive > "$X/build.log" 2>&1; then
+    ! bash tools/verification/gated.sh "$D/gate_$NAME.log" "$NAME's exhaustive objects (release)" dev 2 cmake --build "$X/tree/build/release" -j 4 --target pyco-script-exhaustive > "$X/build.log" 2>&1; then
     exhaustive="exhaustive: owed: its objects did not build ($X/build.log)"
 else
     exhaustive=$(python3 -I "$X/tree/tools/verification/exhaustive.py" check "$X/tree/build/release")
@@ -296,7 +296,7 @@ fi
 # the table was found stale only by a stage preset's ctest): a whole cut it fails is refused, as the dispatch check's.
 rows_inputs=$(printf '%s\n' $files $deleted | grep -E '^pyco-script/|^benchmarks/|^tools/kernel_listing\.cpp$|^tools/verification/handler_(table\.txt|rows\.py|check\.py)$|^tools/verification/dispatch_check\.py$' || true)
 if [ -n "$rows_inputs" ]; then
-    if ! bash tools/verification/gated.sh "$D/gate_$NAME.log" "$NAME's kernel listing (release)" dev 1 cmake --build "$X/tree/build/release" -j 4 --target pyco-script-kernel-listing > "$X/listing_build.log" 2>&1; then
+    if ! bash tools/verification/gated.sh "$D/gate_$NAME.log" "$NAME's kernel listing (release)" dev 2 cmake --build "$X/tree/build/release" -j 4 --target pyco-script-kernel-listing > "$X/listing_build.log" 2>&1; then
         rows="handler rows: not run: the kernel listing did not build ($X/listing_build.log)"
     else
         rows="handler rows: $(cd "$X/tree" && python3 -I tools/verification/handler_rows.py --lldb="$(command -v lldb)" build/release/bin/pyco-script-kernel-listing benchmarks tools/verification/handler_table.txt 2>&1 | grep -v self-test | tail -1 | sed 's/^handler_rows: //')"

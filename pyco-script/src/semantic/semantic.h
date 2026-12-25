@@ -884,6 +884,7 @@ namespace pyco_script
             optional, // present when `count` is 1, its value the node at `first`
             variant,  // an enum's case, `bits` its tag (the case's index), its payload's fields `count` nodes from `first`;
                       // and a result's, RESULT_OK or RESULT_FAILED, its success values or its error
+            interface, // an interface value, which no constant holds: its place alone, what it holds left out (E1803)
         };
 
         struct run_value_t

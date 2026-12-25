@@ -146,7 +146,7 @@ namespace pyco_script
         // Clocks, POSIX's or Win32's (unbuilt here, by hand), in nanoseconds from an origin of each clock's own, so
         // only the difference of two readings means anything (plans/003 11 R4): the wall clock, monotonic and not
         // stopped or slewed by the system's time (CLOCK_UPTIME_RAW on macOS, CLOCK_MONOTONIC elsewhere, the
-        // performance counter on Windows), and the process's processor time, every thread's.
+        // performance counter on Windows), and the process's processor time, every thread's, never less than it gave.
         uint64_t wall_nanoseconds();
         uint64_t process_nanoseconds();
         // One thread's processor time, user and system, which another thread can read: a hang bound measured so ends

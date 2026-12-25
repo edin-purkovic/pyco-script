@@ -55,7 +55,7 @@ bool bytecode_runs_alike(test::context_t *context, built_program_t *built, const
     return alike;
 }
 
-bool runs_alike(test::context_t *context, const char *text, const interpreter::limits_t &limits, const char *name)
+static bool _runs_alike(test::context_t *context, const char *text, const interpreter::limits_t &limits, const ir::whole_limits_t &whole, const char *name)
 {
     bool alike = true;
     core::string_builder_t difference = {.bytes = {.allocator = context->allocator}};
@@ -64,7 +64,7 @@ bool runs_alike(test::context_t *context, const char *text, const interpreter::l
     for (uint32_t level = 0; level < 2 && alike; level++)
     {
         built_program_t built = {};
-        build_text(context->allocator, text, &built);
+        build_text(context->allocator, text, &built, whole);
         if (level == 1 && built.built)
         {
             optimize_program(&built);
@@ -92,9 +92,19 @@ bool runs_alike(test::context_t *context, const char *text, const interpreter::l
     return alike;
 }
 
+bool runs_alike(test::context_t *context, const char *text, const interpreter::limits_t &limits, const char *name)
+{
+    return _runs_alike(context, text, limits, {}, name);
+}
+
 bool runs_alike(test::context_t *context, const char *text, const char *name)
 {
-    return runs_alike(context, text, LIMITS, name);
+    return _runs_alike(context, text, LIMITS, {}, name);
+}
+
+bool runs_alike(test::context_t *context, const char *text, const ir::whole_limits_t &whole, const char *name)
+{
+    return _runs_alike(context, text, LIMITS, whole, name);
 }
 
 bool disassembles_as(test::context_t *context, const char *text, bool optimized, const char *expected, const char *name)

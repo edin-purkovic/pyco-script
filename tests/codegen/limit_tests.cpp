@@ -719,3 +719,34 @@ void e9916_is_met_at_its_number(test::context_t *context)
         core::destroy(&text.bytes);
     }
 }
+
+void e9916_counts_made_constants_alike(test::context_t *context)
+{
+    // A constant past the budget of the whole form is made by code, once before the outermost loop that reads it
+    // (006/05 R16), into a place that lives as long as the loop. Two of 2^30 bytes one loop reads are E9916 at both
+    // levels; one alone, or each read by a loop of its own, compiles at both: the two are of
+    // one type, whose places a frame shares.
+    struct program_t
+    {
+        const char *name;
+        const char *text;
+        const char *listed;
+    };
+#define TABLES                                                                                                                   \
+    "big :: struct {\n    cells [268435455]int,\n    n int,\n}\n\nLOW :: big { .n = 1 }\n\nHIGH :: big { .n = 2 }\n\n"              \
+    "of :: function(&held big, at int) int {\n    return held.cells[at] + held.n\n}\n\nmain :: function(n int) int {\n    sum := 0\n"
+    static const program_t PROGRAMS[] = {
+        {"one constant of 2^30 bytes", TABLES "    for at in 0 ..< n {\n        sum += of(LOW, at)\n    }\n    return sum\n}\n", ""},
+        {"two in one loop", TABLES "    for at in 0 ..< n {\n        sum += of(LOW, at) + of(HIGH, at)\n    }\n    return sum\n}\n", "E9916 main.pyco 14:1\n"},
+        {"two in a loop in a loop", TABLES "    for at in 0 ..< n {\n        sum += of(LOW, at)\n        for other in 0 ..< at {\n            sum += of(HIGH, other)\n        }\n    }\n    return sum\n}\n", "E9916 main.pyco 14:1\n"},
+        {"two, each in a loop of its own", TABLES "    for at in 0 ..< n {\n        sum += of(LOW, at)\n    }\n    for at in 0 ..< n {\n        sum += of(HIGH, at)\n    }\n    return sum\n}\n", ""},
+    };
+#undef TABLES
+    for (const program_t &program : PROGRAMS)
+    {
+        for (uint32_t level = 0; level < 2; level++)
+        {
+            PYCO_SCRIPT_CHECK(context, generates_as(context, program.text, false, level == 1, DEFAULTS, program.listed[0] == '\0' ? codegen::generated_t::generated : codegen::generated_t::limited, program.listed, program.name));
+        }
+    }
+}

@@ -15,6 +15,10 @@ void nested_constants_run_alike(pyco_script::test::context_t *context);
 void the_deepest_nodes_copy_whole(pyco_script::test::context_t *context);
 void constants_holding_wide_arrays_are_built_once(pyco_script::test::context_t *context);
 void wide_arrays_run_alike(pyco_script::test::context_t *context);
+void large_constants_run_alike(pyco_script::test::context_t *context);
+void whole_constants_count_at_both_levels(pyco_script::test::context_t *context);
+void a_programs_bound_holds_parts_of_no_scalar(pyco_script::test::context_t *context);
+void a_constant_the_optimizer_drops_counts_at_both_levels(pyco_script::test::context_t *context);
 void empty_strings_and_arrays_are_zero_words(pyco_script::test::context_t *context);
 void fixed_arrays_cost_nothing_by_their_length(pyco_script::test::context_t *context);
 void an_empty_wide_array_is_a_program_array(pyco_script::test::context_t *context);
@@ -72,6 +76,7 @@ void immediates_are_taken_on_the_sides_r2_allows(pyco_script::test::context_t *c
 void e9909_is_met_at_its_number(pyco_script::test::context_t *context);
 void e9910_is_met_at_its_number(pyco_script::test::context_t *context);
 void e9916_is_met_at_its_number(pyco_script::test::context_t *context);
+void e9916_counts_made_constants_alike(pyco_script::test::context_t *context);
 void e9917_is_met_at_its_number(pyco_script::test::context_t *context);
 void e9917_counts_every_place_a_reference_reaches(pyco_script::test::context_t *context);
 void a_functions_length_alone_never_meets_e9917(pyco_script::test::context_t *context);
@@ -108,6 +113,8 @@ void verifying_a_full_frame_over_many_blocks_scales_linearly(pyco_script::test::
 void generating_struct_temporaries_scales_linearly(pyco_script::test::context_t *context);
 void generating_structs_live_at_once_scales_linearly(pyco_script::test::context_t *context);
 void generating_field_paths_scales_linearly(pyco_script::test::context_t *context);
+void tables_held_whole_scale_linearly(pyco_script::test::context_t *context);
+void constants_of_no_scalar_scale_linearly(pyco_script::test::context_t *context);
 
 // codegen/check_tests.cpp: R5's structural check against wrong code.
 void the_check_finds_wrong_code(pyco_script::test::context_t *context);

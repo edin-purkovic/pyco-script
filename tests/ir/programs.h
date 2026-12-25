@@ -23,6 +23,7 @@ struct built_program_t
     pyco_script::semantic::program_t program;
     pyco_script::semantic::model_t model;
     pyco_script::ir::program_t ir;
+    pyco_script::ir::whole_limits_t whole_limits;  // the IR's, none lowered unless a case does before `build_ir`
     uint64_t constant_steps;                       // its constants' runs' steps, summed (compile_time::state_t)
     bool compiled;                                 // checked, with no error
     bool built;                                    // and built, every function verified
@@ -39,10 +40,10 @@ void compile_program(const pyco_script::allocator_t *allocator, const pyco_scrip
 // Builds a compiled program's IR, then finishes its diagnostics, E9908's included. False when an allocator refused.
 bool build_ir(built_program_t *built);
 // Compiles and builds `files`, `main` the required entry when `entry`, every function verified. Each step runs only if
-// the one before it held.
-void build_program(const pyco_script::allocator_t *allocator, const ir_file_t *files, uint32_t count, bool entry, built_program_t *built);
-// One file, main.pyco, with `main` required.
-void build_text(const pyco_script::allocator_t *allocator, const char *text, built_program_t *built);
+// the one before it held. Their constants are held whole within `limits`, when given.
+void build_program(const pyco_script::allocator_t *allocator, const ir_file_t *files, uint32_t count, bool entry, built_program_t *built, const pyco_script::ir::whole_limits_t &limits = {});
+// One file, main.pyco, with `main` required; its constants held whole within `limits`, when given.
+void build_text(const pyco_script::allocator_t *allocator, const char *text, built_program_t *built, const pyco_script::ir::whole_limits_t &limits = {});
 void destroy(built_program_t *built);
 
 // R36's constants held by their structure, every builder path of them (programs.cpp), for the IR's and codegen's

@@ -271,9 +271,9 @@ namespace pyco_script
             optional_at,       // extended: a written, a mutable reference to the value of b's optional; b a mutable
                                // reference read; the optional's record above the second word's low byte, which is zero
                                // (plans/006-abstraction 05, AQ626)
-            constant_address,  // extended: a written, a reference to a program constant, read-only; the second word its
-                               // cell's index (005/06 R41): the cell holds the constant's word, as a slot of its record
-                               // would, and no row writes, moves or passes it
+            constant_address,  // extended: a written, a reference to a program constant's place, read-only; the second
+                               // word its index (005/06 R41, 006/05 R16): the place holds the constant as a slot of its
+                               // record would, and no row writes it or moves from it
             // Maps (plans/005-data 07 R1): each map reference a map slot's, a record of kind `map`, which the verifier
             // holds; a key or a value a register of its scalar type, or a reference read to a slot of its record. Each
             // names the map's record above the second word's low byte, whose fields are its key's and value's types.
@@ -1228,8 +1228,13 @@ namespace pyco_script
             return false;
         }
 
-        // Whether a constant may be of `shape`: any but a span's, a caller's temporary alone (07 R23), and a function
-        // value's (006/01 R1). Every shape named (AQ295).
+        // Whether a constant may be of `shape`: any but a span's, a caller's temporary alone (07 R23), a function
+        // value's (006/01 R1) and an interface value's (006/02 R1). Every shape named (AQ295). Memory safety rests on
+        // the last: `member_call` reads a constant's place as it reads a slot (006/05 R16), so an interface's two words
+        // there would be a block's address and a table's index from the block's bytes. The verifier's walk of a
+        // constant, and of a program array's and map's elements, refuses the shape wherever it enters one
+        // (`_canonical_fields`), so the only interface slot a constant holds is an absent optional's, all zero, and the
+        // call traps `empty_interface`.
         constexpr bool record_may_be_constant(record_shape_t shape)
         {
             switch (shape)
@@ -1434,6 +1439,15 @@ namespace pyco_script
         // it, covering it exactly; nothing else is either. 1,024 by the auditor's ruling on 06-2a's two timed windows.
         // The IR's CONSTANT_INLINE_BYTES is this.
         constexpr uint64_t CONSTANT_INLINE_BYTES = 1024;
+        // Whether a struct constant has a place, where a reference reads it with no copy (`constant_address`,
+        // plans/006-abstraction 05 R16): it names no node and no zero run, so its bytes are its record's, whole. They
+        // begin at a multiple of 8 from the block's start, itself one (`block_size`), so at its record's alignment
+        // wherever a host loads the block. The one predicate for the verifier's rule (`constant_place`), the verified
+        // program's places and codegen.
+        inline bool constant_placed(const memory_constant_t &constant)
+        {
+            return constant.references.count == 0;
+        }
 
         // An array of the program's (plans/005-data 06 R1): its element's type, a scalar or RECORD_BASE plus a record,
         // its length, and its elements' bytes, each laid out by its type one after another, a string's word there a
@@ -1802,6 +1816,10 @@ namespace pyco_script
             const source::registry_t *registry; // with debug info, the sources the ranges are in, which the positions are of
             uint32_t function_words_maximum;    // a function's code words, at most FUNCTION_WORDS_MAXIMUM
             uint64_t program_bytes_maximum;     // the block's bytes, at most PROGRAM_BYTES_MAXIMUM
+            // Bytes `finish` counts to that limit though the block doesn't hold them: a struct constant's whole form,
+            // which the optimized level alone reads, so both levels refuse a program alike (plans/006-abstraction 05
+            // R16). Set by codegen.
+            uint64_t counted_bytes;
             core::array_t<_function_record_t> functions;
             core::array_t<uint8_t> types;
             core::array_t<uint8_t> modes;
@@ -1914,6 +1932,8 @@ namespace pyco_script
         // A struct constant of `record`, a node (06 R36): its own bytes and its references, three words each, as
         // memory_constant_t holds them; and its index, interned by record, bytes and references.
         [[nodiscard]] bool add_memory_constant(builder_t *builder, uint32_t record, core::view_t<const uint8_t> bytes, core::view_t<const uint32_t> references, uint32_t *index);
+        // Whether a struct constant added has a place, as `constant_placed` of it in the program.
+        bool constant_placed(const builder_t *builder, uint32_t index);
         // A string of the program's, valid UTF-8 within STRING_BYTES_MAXIMUM bytes, and its index, interned by its
         // bytes.
         [[nodiscard]] bool add_string(builder_t *builder, core::string_view_t bytes, uint32_t *index);
@@ -2170,14 +2190,17 @@ namespace pyco_script
             // `_array_bytes` bytes; `_array_headers` each array's, or null for an empty one, whose word is 0.
             uint8_t *_arrays;
             array_header_t **_array_headers;
-            // Each struct constant's cell (plans/005-data 06 R41): for a string's, an array's or a map's constant, the
-            // word a `copy_constant` of it leaves in a slot, its program string's, array's or map's address, or 0; for
-            // any other, 0.
-            uint64_t *_constant_cells;
             // Each struct constant's place, what `constant_address` gives, a read-only reference the verifier lets no
-            // row write (AQ286): a string's, an array's or a map's cell; a vector's own bytes in the block (005/08
-            // R23); null for any other, which the verifier lets no `constant_address` name.
+            // row write (AQ286, plans/006-abstraction 05 R16): its own bytes in the block when nothing in it is
+            // counted; else, for one a `constant_address` names, a copy of them as a `copy_constant` leaves them in a
+            // slot, each word its program string's, array's or map's address; null for one with no place
+            // (`constant_placed`) and for a counted one no row names. The copies stand side by side in
+            // `_constant_copies`, `_constant_copy_bytes` bytes, at most the block's own constants', and a growth's in
+            // an allocation of their own, so no place moves while the program lives. With the address sanitizer every
+            // place is a copy's, poisoned bytes around it, so a read outside a constant stops the program.
             const uint8_t **_constant_places;
+            uint8_t *_constant_copies;
+            uint64_t _constant_copy_bytes;
             // The block's struct constants and strings as the run reads them, inline (06 R27): each constant's record,
             // offset and size, three words, and their bytes; each string's offset in `_strings`.
             const uint32_t *_constant_entries;
@@ -2239,8 +2262,9 @@ namespace pyco_script
         uint8_t *grown_block(verified_program_t *verified);
         // Whether two verified programs of one block, one verified from nothing and one grown to it, hold the same
         // tables (plans/006-abstraction 04 R19's equality): every record's layout, offsets, marks, counting, shape and
-        // payloads, every function's call record, and every array, map and cell as the run reads them, each word that
-        // names a program's array or map compared by the one it names. On a difference its text is in `message`.
+        // payloads, every function's call record, and every array, map and constant's place as the run reads them, each
+        // word that names a program's array or map compared by the one it names. On a difference its text is in
+        // `message`.
         [[nodiscard]] bool verified_alike(const verified_program_t *whole, const verified_program_t *grown, core::string_builder_t *message);
         // The verified program's block, which the accessors above read.
         const program_t *program(const verified_program_t *verified);
@@ -2268,15 +2292,9 @@ namespace pyco_script
             return {.record = entry[0], .bytes = {.data = verified->_constant_bytes + entry[1], .count = entry[2]}, .references = {.data = verified->_constant_references + 3 * entry[3], .count = 3 * entry[4]}};
         }
 
-        // A struct constant's cell (R41): a string's, an array's or a map's word, as a slot of its record holds it.
-        inline const uint64_t *constant_cell(const verified_program_t *verified, uint32_t index)
-        {
-            PYCO_SCRIPT_ASSERT(index < verified->_constant_count, "a struct constant of the program");
-            return verified->_constant_cells + index;
-        }
-
-        // A struct constant's place (AQ286), the address `constant_address` puts in its register: its cell, or a
-        // vector's own bytes.
+        // A struct constant's place (AQ286), the address `constant_address` puts in its register: its own bytes, or its
+        // copy where it is counted or the address sanitizer watches the reads. Null for a constant no
+        // `constant_address` may name, or for a counted one that none does.
         inline const uint8_t *constant_place(const verified_program_t *verified, uint32_t index)
         {
             PYCO_SCRIPT_ASSERT(index < verified->_constant_count, "a struct constant of the program");

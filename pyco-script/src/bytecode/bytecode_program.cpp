@@ -911,6 +911,12 @@ namespace pyco_script
             return true;
         }
 
+        bool constant_placed(const builder_t *builder, uint32_t index)
+        {
+            PYCO_SCRIPT_ASSERT(index < builder->memory_constants.count / 5, "a struct constant added");
+            return builder->memory_constants.data[5 * index + 4] == 0;
+        }
+
         builder_t make_builder(const allocator_t *allocator, bool debug, const source::registry_t *registry, uint32_t function_words_maximum, uint64_t program_bytes_maximum, uint64_t map_seed)
         {
             return {.allocator = allocator,
@@ -919,6 +925,7 @@ namespace pyco_script
                     .registry = registry,
                     .function_words_maximum = function_words_maximum,
                     .program_bytes_maximum = program_bytes_maximum,
+                    .counted_bytes = 0,
                     .functions = {.allocator = allocator},
                     .types = {.allocator = allocator},
                     .modes = {.allocator = allocator},
@@ -1383,7 +1390,7 @@ namespace pyco_script
                 static_cast<uint64_t>(builder->method_table_functions.count) * sizeof(uint32_t),
             };
             block_layout_t layout = {};
-            if (!lay_out_block(sizes, &layout) || layout.size > program_bytes_maximum(builder))
+            if (!lay_out_block(sizes, &layout) || layout.size + builder->counted_bytes > program_bytes_maximum(builder))
             {
                 core::destroy(&paths);
                 return built_t::limited;

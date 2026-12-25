@@ -1,6 +1,6 @@
 // tests/vm/map_tests.cpp - a map's block on the VM (plans/005-data 07 R1, R2, R8, R14, R22): its growth and a queue's
 // counted by the allocator's calls, a refusal at each of its allocations, the program's constants read with none, a
-// position naming no entry trapping as the evaluator traps it, and a constant map read through its cell.
+// position naming no entry trapping as the evaluator traps it, and a constant map read in its place.
 
 #include "cases.h"
 
@@ -634,10 +634,10 @@ void a_shared_blocks_value_is_bound_after_a_copy(test::context_t *context)
 
 namespace
 {
-    // The map program's constant map read through a constant's cell (R41, 07), and through a copy of it: its length,
-    // whether it holds "c" (that key's own cell or slot), its first live position and that position's value.
-    const type_t CELL_RESULTS[] = {type_t::int32, type_t::boolean, type_t::int32, type_t::int32};
-    const instruction_t CELL_READS[] = {
+    // The map program's constant map read in place (R41, 07), and through a copy of it: its length, whether it holds
+    // "c" (that key's own place or slot), its first live position and that position's value.
+    const type_t PLACE_RESULTS[] = {type_t::int32, type_t::boolean, type_t::int32, type_t::int32};
+    const instruction_t PLACE_READS[] = {
         {.opcode = opcode_t::constant_address, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
         {.opcode = opcode_t::constant_address, .a = 1, .b = 0, .c = 0, .d = 0, .word = 1},
         {.opcode = opcode_t::map_length, .a = 2, .b = 0, .c = 0, .d = 0, .word = 1u << 8},
@@ -660,25 +660,25 @@ namespace
         {.opcode = opcode_t::map_value_at, .a = 5, .b = 0, .c = 4, .d = 0, .word = static_cast<uint32_t>(type_t::int32) | 1u << 8},
         {.opcode = opcode_t::return_values, .a = 2, .b = 4, .c = 0, .d = 0, .word = 0},
     };
-    const hand_function_t CELL_FUNCTIONS[1] = {
-        {.name = "main", .parameters = {}, .results = {CELL_RESULTS, 4}, .write_back_count = 0, .frame_size = 7, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
-         .code = {CELL_READS, PYCO_SCRIPT_COUNT_OF(CELL_READS)}, .name_range = {}, .modes = {}, .slots = {}, .memory_size = 0, .counted_first = 0, .counted_count = 0},
+    const hand_function_t PLACE_FUNCTIONS[1] = {
+        {.name = "main", .parameters = {}, .results = {PLACE_RESULTS, 4}, .write_back_count = 0, .frame_size = 7, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+         .code = {PLACE_READS, PYCO_SCRIPT_COUNT_OF(PLACE_READS)}, .name_range = {}, .modes = {}, .slots = {}, .memory_size = 0, .counted_first = 0, .counted_count = 0},
     };
     const hand_function_t COPY_FUNCTIONS[1] = {
-        {.name = "main", .parameters = {}, .results = {CELL_RESULTS, 4}, .write_back_count = 0, .frame_size = 7, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
+        {.name = "main", .parameters = {}, .results = {PLACE_RESULTS, 4}, .write_back_count = 0, .frame_size = 7, .constants = {}, .table = {}, .table_low = 0, .table_default = 0,
          .code = {COPY_READS, PYCO_SCRIPT_COUNT_OF(COPY_READS)}, .name_range = {}, .modes = {}, .slots = {COPY_SLOTS, 2}, .memory_size = 16, .counted_first = 0, .counted_count = 2},
     };
 } // namespace
 
-void a_constant_maps_cell_is_read_in_place(test::context_t *context)
+void a_constant_map_is_read_in_place(test::context_t *context)
 {
-    // R41, 07: the verifier and the loader make a map's constant a cell, as a string's and an array's, so every row
-    // that reads a map takes its read-only reference. The map program's map read through its cell and through a copy
-    // gives the same on the VM and the evaluator, the latter in checking mode, where a cell it does not hold is a
-    // broken assumption (the bytecode fuzz's map mutation, 005/07 Q18): 2 entries, "c" held, position 0, value 3.
+    // R41, 07: the verifier and the loader give a map's constant a place, as every other's, so every row that reads a
+    // map takes its read-only reference. The map program's map read there and through a copy gives the same on the VM
+    // and the evaluator, the latter in checking mode, where a place it does not hold is a broken assumption (the
+    // bytecode fuzz's map mutation, 005/07 Q18): 2 entries, "c" held, position 0, value 3.
     const evaluator::limits_t limits = {.recursion_limit = 64, .step_budget = 1000};
-    const hand_function_t *const BASES[2] = {CELL_FUNCTIONS, COPY_FUNCTIONS};
-    const char *const NAMES[2] = {"the map read through its cell", "the map read through a copy"};
+    const hand_function_t *const BASES[2] = {PLACE_FUNCTIONS, COPY_FUNCTIONS};
+    const char *const NAMES[2] = {"the map read in place", "the map read through a copy"};
     const uint64_t EXPECTED[4] = {2, 1, 0, 3};
     for (uint32_t base = 0; base < 2; base++)
     {

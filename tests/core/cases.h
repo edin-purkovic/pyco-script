@@ -26,6 +26,7 @@ void tracking_limit_bytes_refuses_past_it(pyco_script::test::context_t *context)
 void tracking_survives_churn(pyco_script::test::context_t *context);
 void tracking_fills_freed_memory(pyco_script::test::context_t *context);
 void room_past_a_count_is_closed(pyco_script::test::context_t *context);
+void asking_for_room_grows_linearly(pyco_script::test::context_t *context);
 void a_guard_is_poisoned_to_the_byte(pyco_script::test::context_t *context);
 void an_arenas_bytes_are_poisoned_but_its_blocks(pyco_script::test::context_t *context);
 void case_allocator_is_tracked(pyco_script::test::context_t *context);

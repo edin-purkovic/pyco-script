@@ -3165,8 +3165,11 @@ namespace pyco_script
             uint32_t element = shape.element - bytecode::RECORD_BASE;
             uint64_t size = shape.stride;
             uint8_t *from = const_cast<uint8_t *>(fixed) + index * size;
-            _count_record(context, element, from, _counting_t::retain);
-            _count_record(context, element, to, _counting_t::release);
+            if (_counted(context, element))
+            {
+                _count_record(context, element, from, _counting_t::retain);
+                _count_record(context, element, to, _counting_t::release);
+            }
             memmove(to, from, size);
             return bytecode::trap_t::none;
         }
@@ -3324,8 +3327,11 @@ namespace pyco_script
             uint32_t element = shape.element - bytecode::RECORD_BASE;
             uint64_t size = shape.stride;
             uint8_t *to = fixed + index * size;
-            _count_record(context, element, const_cast<uint8_t *>(from), _counting_t::retain);
-            _count_record(context, element, to, _counting_t::release);
+            if (_counted(context, element))
+            {
+                _count_record(context, element, const_cast<uint8_t *>(from), _counting_t::retain);
+                _count_record(context, element, to, _counting_t::release);
+            }
             memmove(to, from, size);
             return bytecode::trap_t::none;
         }
@@ -3393,12 +3399,20 @@ namespace pyco_script
             bytecode::array_header_t *header = _array(from);
             uint8_t *element = header->elements + index * size;
             // R29's order (06 R25): the element retained, the storage held, the slot released, the copy, the storage
-            // let go, since the slot may have held the storage last (`tree = tree.children[0]`).
-            _count_record(context, record, element, _counting_t::retain);
-            _hold_storage(header);
-            _count_record(context, record, to, _counting_t::release);
+            // let go, since the slot may have held the storage last (`tree = tree.children[0]`). A record with no count
+            // releases nothing, so its element is copied alone (AQ644).
+            bool counted = _counted(context, record);
+            if (counted)
+            {
+                _count_record(context, record, element, _counting_t::retain);
+                _hold_storage(header);
+                _count_record(context, record, to, _counting_t::release);
+            }
             memcpy(to, element, size);
-            _drop_storage(context, header);
+            if (counted)
+            {
+                _drop_storage(context, header);
+            }
             return bytecode::trap_t::none;
         }
 
@@ -3419,8 +3433,11 @@ namespace pyco_script
             }
             uint64_t size = bytecode::record_layout(context->program, record).size;
             uint8_t *element = header->elements + index * size;
-            _count_record(context, record, const_cast<uint8_t *>(from), _counting_t::retain);
-            _count_record(context, record, element, _counting_t::release);
+            if (_counted(context, record))
+            {
+                _count_record(context, record, const_cast<uint8_t *>(from), _counting_t::retain);
+                _count_record(context, record, element, _counting_t::release);
+            }
             memmove(element, from, size);
             return bytecode::trap_t::none;
         }
@@ -3437,7 +3454,10 @@ namespace pyco_script
                 return bytecode::trap_t::out_of_memory;
             }
             uint64_t size = bytecode::record_layout(context->program, record).size;
-            _count_record(context, record, const_cast<uint8_t *>(from), _counting_t::retain);
+            if (_counted(context, record))
+            {
+                _count_record(context, record, const_cast<uint8_t *>(from), _counting_t::retain);
+            }
             memcpy(header->elements + uint64_t{length} * size, from, size);
             header->length = length + 1;
             return bytecode::trap_t::none;
@@ -3462,10 +3482,18 @@ namespace pyco_script
             }
             uint64_t size = bytecode::record_layout(context->program, record).size;
             header->length = length - 1;
-            _hold_storage(header);
-            _count_record(context, record, to, _counting_t::release);
-            memcpy(to, header->elements + uint64_t{header->length} * size, size);
-            _drop_storage(context, header);
+            const uint8_t *last = header->elements + uint64_t{header->length} * size;
+            // The counted copy is a path of its own: with one copy for both, asked twice, `_execute`, where this stands
+            // inline, spills in nine other rows' handlers (handler_table.txt).
+            if (_counted(context, record))
+            {
+                _hold_storage(header);
+                _count_record(context, record, to, _counting_t::release);
+                memcpy(to, last, size);
+                _drop_storage(context, header);
+                return bytecode::trap_t::none;
+            }
+            memcpy(to, last, size);
             return bytecode::trap_t::none;
         }
 
@@ -4062,17 +4090,25 @@ namespace pyco_script
         {
             _elements_t elements = _dynamic_elements(context, word);
             uint8_t *last = elements.length > 0 ? elements.at + uint64_t{elements.length - 1} * elements.stride : nullptr;
-            if (last != nullptr)
+            bool counted = _counted(context, record);
+            bool held = counted && last != nullptr;
+            if (held)
             {
                 _count_elements(context, elements.element, last, 1, _counting_t::retain);
                 _hold_storage(_array(word));
             }
-            _count_record(context, record, to, _counting_t::release);
+            if (counted)
+            {
+                _count_record(context, record, to, _counting_t::release);
+            }
             memset(to, 0, static_cast<size_t>(bytecode::record_layout(context->program, record).size));
             if (last != nullptr)
             {
                 memcpy(to, last, static_cast<size_t>(elements.stride));
                 to[bytecode::presence_offset(context->program, record)] = 1;
+            }
+            if (held)
+            {
                 _drop_storage(context, _array(word));
             }
         }
@@ -4266,8 +4302,11 @@ namespace pyco_script
                 }
                 return;
             }
-            _count_elements(context, elements.element, elements.at, elements.length, _counting_t::retain);
-            _count_record(context, record, to, _counting_t::release);
+            if (_counted(context, record))
+            {
+                _count_elements(context, elements.element, elements.at, elements.length, _counting_t::retain);
+                _count_record(context, record, to, _counting_t::release);
+            }
             for (uint32_t index = 0; index < elements.length; index++)
             {
                 memcpy(to + uint64_t{index} * elements.stride, elements.at + uint64_t{elements.length - 1 - index} * elements.stride, static_cast<size_t>(elements.stride));
@@ -4418,12 +4457,19 @@ namespace pyco_script
                     // Moved out, its counts with it; the storage held across the slot's release and let go once the
                     // rest is closed up (R29's order, 06 R25: `tree = tree.children.remove(0)`).
                     uint8_t *to = reinterpret_cast<uint8_t *>(registers[a]);
-                    _hold_storage(header);
-                    _count_record(context, elements.element - bytecode::RECORD_BASE, to, _counting_t::release);
+                    bool counted = _counted(context, elements.element - bytecode::RECORD_BASE);
+                    if (counted)
+                    {
+                        _hold_storage(header);
+                        _count_record(context, elements.element - bytecode::RECORD_BASE, to, _counting_t::release);
+                    }
                     memcpy(to, at, static_cast<size_t>(elements.stride));
                     memmove(at, at + elements.stride, static_cast<size_t>((elements.length - index - 1) * elements.stride));
                     header->length = elements.length - 1;
-                    _drop_storage(context, header);
+                    if (counted)
+                    {
+                        _drop_storage(context, header);
+                    }
                     return bytecode::trap_t::none;
                 }
                 memmove(at, at + elements.stride, static_cast<size_t>((elements.length - index - 1) * elements.stride));
@@ -4473,7 +4519,7 @@ namespace pyco_script
             }
             else
             {
-                _count_record(context, element - bytecode::RECORD_BASE, const_cast<uint8_t *>(from), _counting_t::retain);
+                _count_elements(context, element, const_cast<uint8_t *>(from), 1, _counting_t::retain);
                 memcpy(at, from, static_cast<size_t>(stride));
             }
             header->length = length + 1;
@@ -4591,15 +4637,14 @@ namespace pyco_script
             uint64_t presence = 0;
             bytecode::layout_t optional = bytecode::lay_out_optional(value_layout, &presence);
             uint8_t *from = entry == UINT32_MAX ? nullptr : _entry_value(header, _map_entry(header, entry));
-            if (from != nullptr)
+            bool counted = _element_counted(context->program, value);
+            bool held = counted && from != nullptr;
+            if (held)
             {
-                if (_element_counted(context->program, value))
-                {
-                    _count_record(context, value - bytecode::RECORD_BASE, from, _counting_t::retain);
-                }
+                _count_record(context, value - bytecode::RECORD_BASE, from, _counting_t::retain);
                 _hold_map(header);
             }
-            if (_element_counted(context->program, value))
+            if (counted)
             {
                 _count_record(context, value - bytecode::RECORD_BASE, to, _counting_t::release);
             }
@@ -4608,6 +4653,9 @@ namespace pyco_script
             {
                 memcpy(to, from, static_cast<size_t>(value_layout.size));
                 to[presence] = 1;
+            }
+            if (held)
+            {
                 _drop_map(context, header);
             }
         }
@@ -4857,11 +4905,18 @@ namespace pyco_script
             uint32_t type = key ? types.key : types.value;
             bytecode::map_header_t *header = _map(word);
             uint8_t *from = key ? _entry_key(entry) : _entry_value(header, entry);
-            _count_record(context, type - bytecode::RECORD_BASE, from, _counting_t::retain);
-            _hold_map(header);
-            _count_record(context, type - bytecode::RECORD_BASE, to, _counting_t::release);
+            bool counted = _counted(context, type - bytecode::RECORD_BASE);
+            if (counted)
+            {
+                _count_record(context, type - bytecode::RECORD_BASE, from, _counting_t::retain);
+                _hold_map(header);
+                _count_record(context, type - bytecode::RECORD_BASE, to, _counting_t::release);
+            }
             memcpy(to, from, static_cast<size_t>(_stride(context->program, type)));
-            _drop_map(context, header);
+            if (counted)
+            {
+                _drop_map(context, header);
+            }
             return bytecode::trap_t::none;
         }
 
@@ -6204,7 +6259,10 @@ namespace pyco_script
         {                                                                                                          \
             if (to != from)                                                                                        \
             {                                                                                                      \
-                _count_record(context, record, to, _counting_t::release);                                          \
+                if (_counted(context, record))                                                                     \
+                {                                                                                                  \
+                    _count_record(context, record, to, _counting_t::release);                                      \
+                }                                                                                                  \
                 memmove(to, from, size);                                                                           \
                 memset(from, 0, size);                                                                             \
             }                                                                                                      \
@@ -6241,8 +6299,8 @@ namespace pyco_script
         pc += _WORDS<format_t::memory_constant, page_t::extended>;                                            \
         PYCO_SCRIPT_VM_NEXT();                                                                                \
     }
-// A program constant read where the program holds it (005/06 R41): a's register its cell's address, which every row
-// reads as a slot's and the verifier lets none write, move or pass.
+// A program constant read where the program holds it (005/06 R41, 006/05 R16): a's register its place's address, which
+// every row reads as a slot's and the verifier lets none write or move from.
 #define PYCO_SCRIPT_VM_BODY_constant_address(format, page, result, operands, evaluation, kind, other)                \
     {                                                                                                                \
         _check<format_t::constant_address, page_t::extended, type_class_t::none>(net, pc, registers);                \
@@ -6256,7 +6314,10 @@ namespace pyco_script
         PYCO_SCRIPT_VM_CHARGE(steps_of(_charge_record_bytes(context, pc[1] >> 8), STEPS_PER_1024_BYTE))       \
         uint32_t record = pc[1] >> 8;                                                                         \
         uint8_t *to = reinterpret_cast<uint8_t *>(registers[_a(word)]);                                       \
-        _count_record(context, record, to, _counting_t::release);                                             \
+        if (_counted(context, record))                                                                        \
+        {                                                                                                     \
+            _count_record(context, record, to, _counting_t::release);                                         \
+        }                                                                                                     \
         memset(to, 0, bytecode::record_layout(context->program, record).size);                                \
         pc += _WORDS<format_t::memory_zero, page_t::extended>;                                                \
         PYCO_SCRIPT_VM_NEXT();                                                                                \

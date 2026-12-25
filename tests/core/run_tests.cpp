@@ -10,6 +10,7 @@
 
 #include "cases.h"
 
+#include <pyco-script/src/core/atomic.h>
 #include <pyco-script/src/internal.h>
 
 #include <string.h>
@@ -199,6 +200,44 @@ static int32_t _deliberate_past_a_block()
     return read != 1 ? 3 : 4;
 }
 
+// Two threads raise one value, each by its own rising numbers: neither is ever given less than it gave, and the most of
+// both is what is left.
+struct _raising_t
+{
+    uint64_t *value;
+    uint64_t first;
+    uint32_t given_less;
+};
+
+constexpr uint64_t _RAISED_TO = 200000;
+
+static void _raise(void *argument)
+{
+    _raising_t *raising = static_cast<_raising_t *>(argument);
+    for (uint64_t least = raising->first; least <= _RAISED_TO; least += 2)
+    {
+        raising->given_less += core::raise_relaxed(raising->value, least) < least ? 1 : 0;
+    }
+}
+
+static void a_raised_value_keeps_the_most(test::context_t *context)
+{
+    uint64_t value = 7;
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::raise_relaxed(&value, 5), 7u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::raise_relaxed(&value, 7), 7u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, core::raise_relaxed(&value, uint64_t{1} << 40), uint64_t{1} << 40);
+    PYCO_SCRIPT_CHECK_EQUAL(context, value, uint64_t{1} << 40);
+    value = 0;
+    _raising_t odd = {.value = &value, .first = 1, .given_less = 0};
+    _raising_t even = {.value = &value, .first = 2, .given_less = 0};
+    test::thread_t thread = {};
+    PYCO_SCRIPT_REQUIRE(context, test::start_thread(&thread, _raise, &odd));
+    _raise(&even);
+    test::join_thread(&thread);
+    PYCO_SCRIPT_CHECK_EQUAL(context, odd.given_less + even.given_less, 0u);
+    PYCO_SCRIPT_CHECK_EQUAL(context, value, _RAISED_TO);
+}
+
 // What `--deliberate-past-an-arrays-count` runs: the byte after an array's last element read, inside its own room.
 static int32_t _deliberate_past_an_arrays_count()
 {
@@ -237,6 +276,7 @@ static const test::case_t CASES[] = {
     {"assert_setting_matches_the_build", assert_setting_matches_the_build},
     {"assert_evaluates_its_condition_only_when_on", assert_evaluates_its_condition_only_when_on},
     {"float_arithmetic_is_not_contracted", float_arithmetic_is_not_contracted},
+    {"a_raised_value_keeps_the_most", a_raised_value_keeps_the_most},
     {"heap_malloc_alignment_holds_the_default", heap_malloc_alignment_holds_the_default},
     {"heap_aligns_every_alignment", heap_aligns_every_alignment},
     {"reallocate_without_a_reallocate_copies", reallocate_without_a_reallocate_copies},
@@ -258,6 +298,7 @@ static const test::case_t CASES[] = {
     {"tracking_survives_churn", tracking_survives_churn},
     {"tracking_fills_freed_memory", tracking_fills_freed_memory},
     {"room_past_a_count_is_closed", room_past_a_count_is_closed},
+    {"asking_for_room_grows_linearly", asking_for_room_grows_linearly, true},
     {"a_guard_is_poisoned_to_the_byte", a_guard_is_poisoned_to_the_byte},
     {"an_arenas_bytes_are_poisoned_but_its_blocks", an_arenas_bytes_are_poisoned_but_its_blocks},
     {"case_allocator_is_tracked", case_allocator_is_tracked},

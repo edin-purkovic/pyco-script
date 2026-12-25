@@ -9,6 +9,7 @@
 
 #include "test/test.h"
 
+#include <pyco-script/src/core/atomic.h>
 #include <pyco-script/src/internal.h>
 
 #include <signal.h>
@@ -183,6 +184,52 @@ static void _nested_works_600_ms(test::context_t *context)
     {
     }
     PYCO_SCRIPT_CHECK(context, true);
+}
+
+// Threads that work and end, one after another, as each case's own does; `*ended` counts them to _THREADS_ENDED.
+constexpr uint32_t _THREADS_ENDED = 4000;
+
+static void _work_and_end(void *argument)
+{
+    uint32_t *worked = static_cast<uint32_t *>(argument);
+    for (uint32_t turn = 0; turn < 20000; turn++)
+    {
+        core::add_relaxed(worked, 1);
+    }
+}
+
+static void _end_threads(void *argument)
+{
+    uint32_t *ended = static_cast<uint32_t *>(argument);
+    uint32_t worked = 0;
+    for (uint32_t index = 0; index < _THREADS_ENDED; index++)
+    {
+        test::thread_t thread = {};
+        if (test::start_thread(&thread, _work_and_end, &worked))
+        {
+            test::join_thread(&thread);
+        }
+        core::add_relaxed(ended, 1);
+    }
+}
+
+static void the_processors_clock_never_goes_back(test::context_t *context)
+{
+    // On macOS the process's clock reads less for a moment as a thread ends. The watchdog takes the difference of two
+    // readings for a case's work, so one that went back was past any limit and ended the run.
+    uint32_t ended = 0;
+    test::thread_t ending = {};
+    PYCO_SCRIPT_REQUIRE(context, test::start_thread(&ending, _end_threads, &ended));
+    uint32_t back = 0;
+    uint64_t last = test::process_nanoseconds();
+    while (core::load_relaxed(&ended) < _THREADS_ENDED)
+    {
+        uint64_t reading = test::process_nanoseconds();
+        back += reading < last ? 1 : 0;
+        last = reading;
+    }
+    test::join_thread(&ending);
+    PYCO_SCRIPT_CHECK_EQUAL(context, back, 0u);
 }
 
 static void a_case_past_half_its_limit_is_said_nearing_it(test::context_t *context)
@@ -882,6 +929,7 @@ static const test::case_t CASES[] = {
     {"a_directory_is_listed_by_extension_in_order", a_directory_is_listed_by_extension_in_order},
     {"a_child_adds_to_its_parents_record", a_child_adds_to_its_parents_record},
     {"a_childs_output_is_read_past_a_signal", a_childs_output_is_read_past_a_signal},
+    {"the_processors_clock_never_goes_back", the_processors_clock_never_goes_back},
 };
 
 // What `--deliberate-failure` runs: one check that fails, so the real process's exit code and report can be checked.

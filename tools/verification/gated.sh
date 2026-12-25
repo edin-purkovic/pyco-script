@@ -7,7 +7,7 @@
 # results-only measure, so a debug build never waits behind it in `dev`'s one slot, and `long-build` for long_start.sh's
 # builds; the long fuzzes' processes are `long-fuzz`, through long_fuzzes.py.
 # Usage: bash tools/verification/gated.sh <log> <what> <group> <limit> <command...>, e.g.
-#   bash tools/verification/gated.sh $S/dev.log "build semantic" dev 1 cmake --build $PWD/build/debug -j 4 --target ...
+#   bash tools/verification/gated.sh $S/dev.log "build semantic" dev 2 cmake --build $PWD/build/debug -j 4 --target ...
 set -u
 LOG=$1
 WHAT=$2

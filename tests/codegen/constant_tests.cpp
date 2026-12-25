@@ -2,6 +2,7 @@
 // whose type is past CONSTANT_INLINE_BYTES (1,024) a node of its own, each model value's once, through the IR, the
 // block and every run.
 
+#include "../ir/constant_forms.h"
 #include "cases.h"
 #include "programs.h"
 
@@ -351,10 +352,10 @@ namespace
                         "big :: struct { a int64 = 1, b int64 = 2, c int64 = 3, w part, x part, y part, z part }\n\n";
 
     // The IR's instructions in all its functions.
-    uint32_t _instructions(test::context_t *context, const char *text)
+    uint32_t _instructions(test::context_t *context, const char *text, const ir::whole_limits_t &whole = {})
     {
         built_program_t built = {};
-        build_text(context->allocator, text, &built);
+        build_text(context->allocator, text, &built, whole);
         uint32_t count = 0;
         for (uint32_t function = 0; built.built && function < built.ir.functions.count; function++)
         {
@@ -368,12 +369,15 @@ namespace
 
 void constants_holding_wide_arrays_are_built_once(test::context_t *context)
 {
-    // An array of elements past the inline bytes is no program array (R36): code builds it where it is used, each
-    // model value once a use, every further place a counted copy. `A1 :: [big{}, big{}]`, `A2 :: [A1, A1]`, and so on:
-    // the model holds k values and the IR builds k arrays, never 2^k pushes, so its instructions grow by a few a level.
+    // An array of elements past the inline bytes is the program's own (006/05 R16), whose code reads it in as many
+    // instructions however deep it nests; and, past what the program may hold whole, one code builds where it is used,
+    // each model value once a use, every further place a counted copy (005/06 R36). `A1 :: [big{}, big{}]`,
+    // `A2 :: [A1, A1]`, and so on: the model holds k values and the IR builds k arrays, never 2^k pushes, so its
+    // instructions grow by a few a level.
     core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
     const uint32_t LEVELS[] = {2, 6, 12};
     uint32_t counts[PYCO_SCRIPT_COUNT_OF(LEVELS)] = {};
+    uint32_t held[PYCO_SCRIPT_COUNT_OF(LEVELS)] = {};
     char line[160];
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(LEVELS); index++)
     {
@@ -387,9 +391,11 @@ void constants_holding_wide_arrays_are_built_once(test::context_t *context)
         snprintf(line, sizeof(line), "main :: function() int {\n    x := A%u\n    return x.length()\n}\n", LEVELS[index]);
         made = made && core::append(&text, core::text(line)) && core::append_byte(&text, '\0');
         PYCO_SCRIPT_REQUIRE(context, made);
-        counts[index] = _instructions(context, text.bytes.data);
-        printf("wide arrays nested %u deep: %u IR instructions\n", LEVELS[index], counts[index]);
+        held[index] = _instructions(context, text.bytes.data);
+        counts[index] = _instructions(context, text.bytes.data, {.alone = 0, .base = 0, .total = 1, .walk = 0});
+        printf("wide arrays nested %u deep: %u IR instructions held whole, %u built by code\n", LEVELS[index], held[index], counts[index]);
     }
+    PYCO_SCRIPT_CHECK(context, held[1] == held[0] && held[2] == held[0] && held[0] < counts[0]);
     // Linear: the step from 6 to 12 levels at most twice the step from 2 to 6 per level, and far from doubling.
     uint32_t early = (counts[1] - counts[0]) / (LEVELS[1] - LEVELS[0]);
     uint32_t late = (counts[2] - counts[1]) / (LEVELS[2] - LEVELS[1]);
@@ -455,9 +461,10 @@ void empty_strings_and_arrays_are_zero_words(test::context_t *context)
 
 void wide_arrays_run_alike(test::context_t *context)
 {
-    // Each kind R36 builds by code, on the interpreter, the evaluator and the VM, at O0 and optimized: a literal in a
-    // body, a `::` constant used, a struct's default holding one, an enum's payload holding one, an optional's, and an
-    // outer array's element.
+    // Each place an array of elements past the inline bytes stands in, held whole (006/05 R16) and built by code past
+    // what the program may hold (005/06 R36), on the interpreter, the evaluator and the VM, at O0 and optimized: a
+    // literal in a body, a `::` constant used, a struct's default holding one, an enum's payload holding one, an
+    // optional's, and an outer array's element.
     struct program_row_t
     {
         const char *name;
@@ -481,6 +488,162 @@ void wide_arrays_run_alike(test::context_t *context)
         core::clear(&text.bytes);
         PYCO_SCRIPT_REQUIRE(context, core::append(&text, core::text(_BIG)) && core::append(&text, core::text(PROGRAMS[index].body)) && core::append_byte(&text, '\0'));
         PYCO_SCRIPT_CHECK(context, runs_alike(context, text.bytes.data, PROGRAMS[index].name));
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, text.bytes.data, {.alone = 0, .base = 0, .total = 1, .walk = 0}, PROGRAMS[index].name));
+    }
+    core::destroy(&text.bytes);
+}
+
+void large_constants_run_alike(test::context_t *context)
+{
+    // Every form of ir/constant_forms.h on the interpreter, the evaluator and the VM, at O0 and optimized: held whole,
+    // and made by code under a ceiling of a byte.
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    for (const constant_forms::form_t &form : constant_forms::FORMS)
+    {
+        core::clear(&text.bytes);
+        PYCO_SCRIPT_REQUIRE(context, core::append(&text, core::text(constant_forms::ROWS)) && core::append(&text, core::text(form.text)) && core::append_byte(&text, '\0'));
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, text.bytes.data, form.name));
+        PYCO_SCRIPT_CHECK(context, runs_alike(context, text.bytes.data, {.alone = 0, .base = 0, .total = 1, .walk = 0}, form.name));
+    }
+    core::destroy(&text.bytes);
+}
+
+// `holder` with `count` fields of `type` beside its `n`, a constant of it `HELD`, and `main`.
+static bool _holder_of(core::string_builder_t *text, uint32_t count, const char *type, const char *main)
+{
+    core::clear(&text->bytes);
+    bool written = core::append(text, core::text("holder :: struct {\n    n int = 4,\n"));
+    for (uint32_t field = 0; field < count && written; field++)
+    {
+        written = core::append(text, core::text("    cells")) && core::append_unsigned(text, field) && core::append_byte(text, ' ') && core::append(text, core::text(type)) && core::append(text, core::text(",\n"));
+    }
+    return written && core::append(text, core::text("}\n\nHELD :: holder{}\n\nof :: function(&held holder) int {\n    return held.n\n}\n\n")) && core::append(text, core::text(main)) && core::append_byte(text, '\0');
+}
+
+void a_programs_bound_holds_parts_of_no_scalar(test::context_t *context)
+{
+    // AQ136, AQ653: a program's block is within codegen's bound of its bytes, which decides whether a plain form is
+    // generated to be judged by the limits. A constant of many parts with no scalar, for which the IR holds no leaf and
+    // no reference: past the inline bytes each a run of zeros of its node, within them the node's own bytes. Nothing is
+    // held whole beside the nodes, so nothing else is counted for them.
+    constexpr uint32_t FIELDS = 1500;
+    const char *const TYPES[] = {"[1100][0]int", "[1000][0]int"};
+    const uint32_t LEAST[] = {12 * FIELDS, 1000 * FIELDS};
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    for (uint32_t which = 0; which < 2; which++)
+    {
+        PYCO_SCRIPT_REQUIRE(context, _holder_of(&text, FIELDS, TYPES[which], "main :: function() int {\n    return of(HELD)\n}\n"));
+        built_program_t built = {};
+        build_text(context->allocator, text.bytes.data, &built, {.alone = 1, .base = 1, .total = 1, .walk = 0});
+        PYCO_SCRIPT_REQUIRE(context, built.built && built.ir._whole_bytes == 0);
+        uint64_t bound = codegen::program_bytes_bound(&built.ir, &built.registry, false);
+        bytecode::verified_program_t program = {};
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        bool generated = generate_bytecode(context, &built, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = 0}, &program, &message) == codegen::generated_t::generated;
+        uint32_t block = generated ? bytecode::program(&program)->size : 0;
+        printf("a constant of %u parts of %s: a block of %u bytes, within %llu\n", FIELDS, TYPES[which], block, static_cast<unsigned long long>(bound));
+        PYCO_SCRIPT_CHECK(context, generated && block > LEAST[which] && block <= bound);
+        bytecode::destroy(&program);
+        core::destroy(&message.bytes);
+        destroy(&built);
+    }
+    core::destroy(&text.bytes);
+}
+
+namespace
+{
+    // Whether `text` is generated within `maximum` bytes of block, at O0 or optimized.
+    bool _fits(test::context_t *context, const char *text, bool optimized, uint64_t maximum, uint32_t *block)
+    {
+        built_program_t built = {};
+        build_text(context->allocator, text, &built);
+        PYCO_SCRIPT_CHECK(context, built.built && (!optimized || optimize_program(&built)));
+        bytecode::verified_program_t program = {};
+        core::string_builder_t message = {.bytes = {.allocator = context->allocator}};
+        codegen::generated_t generated = built.built ? generate_bytecode(context, &built, {.debug = false, .function_words_maximum = 0, .program_bytes_maximum = maximum}, &program, &message) : codegen::generated_t::refused;
+        PYCO_SCRIPT_CHECK(context, generated == codegen::generated_t::generated || generated == codegen::generated_t::limited);
+        *block = generated == codegen::generated_t::generated ? bytecode::program(&program)->size : 0;
+        bytecode::destroy(&program);
+        core::destroy(&message.bytes);
+        destroy(&built);
+        return generated == codegen::generated_t::generated;
+    }
+
+    // The least maximum `text` is generated within, 0 when 1 MiB is not enough, and its block's bytes there.
+    uint64_t _least_maximum(test::context_t *context, const char *text, bool optimized, uint32_t *block)
+    {
+        uint64_t low = 0; // refused, or none
+        uint64_t high = uint64_t{1} << 20;
+        bool fits = _fits(context, text, optimized, high, block);
+        PYCO_SCRIPT_CHECK(context, fits);
+        while (fits && high - low > 1)
+        {
+            uint32_t taken = 0;
+            uint64_t middle = low + (high - low) / 2;
+            (_fits(context, text, optimized, middle, &taken) ? high : low) = middle;
+        }
+        return fits ? high : 0;
+    }
+} // namespace
+
+void whole_constants_count_at_both_levels(test::context_t *context)
+{
+    // E9913 (006/05 R16): a constant held by its nodes and read where it stands is in the optimized program's block
+    // once more, whole, and in O0's never, so both levels count it: each program's least maximum is the same at both,
+    // and at least the bytes of either block and of its whole forms. The first is held by its nodes and read whole;
+    // the second is read whole by two functions, once in the block; the third's is a table's elements; the last a
+    // repeated value, which both hold.
+    struct counted_t
+    {
+        const char *name;
+        const char *text;
+        uint32_t whole;
+    };
+    static const counted_t COUNTED[] = {
+        {"a constant held by its nodes", "pair :: struct {\n    first row,\n    second row,\n}\n\nPAIR :: pair { .first = made(1), .second = made(2) }\n\nmain :: function() int {\n    at := 7\n    return PAIR.first.cells[at] + PAIR.second.cells[at]\n}\n", 2408},
+        {"one two functions read",
+         "pair :: struct {\n    first row,\n    second row,\n}\n\nPAIR :: pair { .first = made(1), .second = made(2) }\n\nof :: function(at int) int {\n    return PAIR.first.cells[at]\n}\n\nmain :: function() int {\n    at := 7\n    return of(at) + PAIR.second.cells[at]\n}\n",
+         2408},
+        {"a table's elements", "TABLE :: [made(1), made(1), made(1), made(1)]\n\nmain :: function() int {\n    at := 3\n    return TABLE[at].cells[at]\n}\n", 4816},
+        {"a repeated value", "TABLE :: [40][300]unit{}\n\nmain :: function() int {\n    at := 39\n    return TABLE[at][at].x\n}\n", 48000},
+    };
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    for (const counted_t &counted : COUNTED)
+    {
+        core::clear(&text.bytes);
+        PYCO_SCRIPT_REQUIRE(context, core::append(&text, core::text(constant_forms::ROWS)) && core::append(&text, core::text(counted.text)) && core::append_byte(&text, '\0'));
+        uint64_t least[2] = {};
+        uint32_t blocks[2] = {};
+        for (uint32_t level = 0; level < 2; level++)
+        {
+            least[level] = _least_maximum(context, text.bytes.data, level == 1, &blocks[level]);
+        }
+        bool right = least[0] == least[1] && least[0] >= blocks[0] && least[0] >= blocks[1] && blocks[1] > counted.whole && blocks[1] < 2 * counted.whole + 8192;
+        printf("%s: blocks of %u bytes at O0 and %u optimized, the least maximum %llu and %llu\n", counted.name, blocks[0], blocks[1], static_cast<unsigned long long>(least[0]), static_cast<unsigned long long>(least[1]));
+        PYCO_SCRIPT_CHECK(context, right);
+    }
+    core::destroy(&text.bytes);
+}
+
+void a_constant_the_optimizer_drops_counts_at_both_levels(test::context_t *context)
+{
+    // E9913 (006/05 R16, AQ653): a constant that only a branch never taken reads is in O0's program and not in the
+    // optimized one, so the optimized program's own bytes don't say what O0's take; its plain form does, generated when
+    // the bound says that it may not fit. Each program's least maximum is the same at both levels: a constant of
+    // scalars, and one as large of parts with none.
+    const char *const TYPES[] = {"[250]int", "[1000][0]int"};
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    for (const char *type : TYPES)
+    {
+        PYCO_SCRIPT_REQUIRE(context, _holder_of(&text, 40, type, "main :: function() int {\n    never := false\n    if never {\n        return of(HELD)\n    }\n    return 1\n}\n"));
+        uint64_t least[2] = {};
+        uint32_t blocks[2] = {};
+        for (uint32_t level = 0; level < 2; level++)
+        {
+            least[level] = _least_maximum(context, text.bytes.data, level == 1, &blocks[level]);
+        }
+        printf("40 parts of %s: blocks of %u bytes at O0 and %u optimized, the least maximum %llu and %llu\n", type, blocks[0], blocks[1], static_cast<unsigned long long>(least[0]), static_cast<unsigned long long>(least[1]));
+        PYCO_SCRIPT_CHECK(context, least[0] == least[1] && least[0] >= blocks[0] && blocks[0] > 40000 && blocks[1] < 8192);
     }
     core::destroy(&text.bytes);
 }

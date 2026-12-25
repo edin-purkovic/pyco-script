@@ -130,3 +130,12 @@ void a_function_builds_alone(pyco_script::test::context_t *context);
 // vector_tests.cpp (plans/005-data 08)
 void vectors_run_as_15_says(pyco_script::test::context_t *context);
 void a_vectors_text_takes_no_specifier(pyco_script::test::context_t *context);
+
+// ir/constant_tests.cpp: constants past the inline bytes: tables of nodes, repeated values and zeros, what is held
+// whole by limits a case lowers, and the verifier's rules for their marks and leaves.
+void constant_tables_hold_large_elements(pyco_script::test::context_t *context);
+void constants_past_the_limits_are_made_by_code(pyco_script::test::context_t *context);
+void a_tables_read_costs_the_same_whatever_its_size(pyco_script::test::context_t *context);
+void judgements_visit_nodes_within_their_limit(pyco_script::test::context_t *context);
+void the_verifier_holds_large_constants(pyco_script::test::context_t *context);
+void the_dump_shows_large_constants(pyco_script::test::context_t *context);

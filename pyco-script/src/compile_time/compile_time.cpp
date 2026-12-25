@@ -107,13 +107,6 @@ namespace pyco_script
             return true;
         }
 
-        // The way back (R4, R18): the result walked out of the context into the checker's tree, every kind a constant
-        // can hold, by one loop over a stack of its own (K3), so a value that holds an array of itself costs no
-        // native stack however deep its data. Shared storage comes back as its own copy, which is charged: every node
-        // and every string's byte made counts against 18's memory limit, so a value small in the context and large
-        // unfolded ends E9903 `memory`. A value nested past E9907's 256 levels, deeper than a literal can write, ends
-        // E9903 `nesting`, so every later walk of a constant's value is bounded. A kind no constant holds (a span, a
-        // function value, an interface value, each refused by its type first) is a fault of ours.
         // Charges `units` of the copy, in 18's terms, against what stays alive once the run ends: the compile's
         // constants and the copy so far. The run's storage and what it grew of the context are given back as it ends,
         // so neither is beside it: the value is counted once, as its copy (AQ481).
@@ -128,6 +121,14 @@ namespace pyco_script
             return true;
         }
 
+        // The way back (R4, R18): the result walked out of the context into the checker's tree, every kind a constant
+        // can hold, by one loop over a stack of its own (K3), so a value that holds an array of itself costs no
+        // native stack however deep its data. Shared storage comes back as its own copy, which is charged: every node
+        // and every string's byte made counts against 18's memory limit, so a value small in the context and large
+        // unfolded ends E9903 `memory`. A value nested past E9907's 256 levels, deeper than a literal can write, ends
+        // E9903 `nesting`, so every later walk of a constant's value is bounded. An interface value is
+        // a node that says so, which the checker refuses (AQ531). A kind refused by its type first, a span and a
+        // function value, is a fault of ours.
         static semantic::run_end_t _walk_out(const bytecode::verified_program_t *verified, const bytecode::function_t &made, const uint64_t *results, uint32_t record, const uint8_t *area, const vm::counter_t *counter,
                                              uint64_t *charged, semantic::run_values_t *values, semantic::run_report_t *report)
         {
@@ -292,11 +293,15 @@ namespace pyco_script
                     }
                     break;
                 }
+                case bytecode::record_kind_t::interface:
+                    // No constant holds one, and the checker reports it where it stands in the value (AQ531): the place
+                    // alone goes back, never what it holds.
+                    values->nodes.data[top.node].kind = semantic::run_kind_t::interface;
+                    break;
                 case bytecode::record_kind_t::span:
                 case bytecode::record_kind_t::function:
-                case bytecode::record_kind_t::interface:
                     // Every kind named, no default (AQ295): a kind added is a compile error here.
-                    PYCO_SCRIPT_ASSERT(false, "a constant holds no span, function value or interface value (each refused by its type)");
+                    PYCO_SCRIPT_ASSERT(false, "a constant holds no span and no function value (each refused by its type)");
                     end = semantic::run_end_t::faulted;
                     break;
                 }

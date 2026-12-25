@@ -498,6 +498,102 @@ void runs_end_at_their_limits(test::context_t *context)
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
 }
 
+void a_run_gives_what_a_written_constant_may_hold(test::context_t *context)
+{
+    // AQ531: a call may give a constant any value one can write for it: an absent optional interface, an empty array or
+    // map of them, another case of an enum, a failed result held as data, no element at all. A value that holds an
+    // interface value is E1803 at the expression, its note naming the place in the value the run gave; before the run,
+    // which would trap here, where every value of the type holds one.
+    const char *const TYPES = "measured :: interface {\n    size :: function() int,\n}\n\n"
+                              "line :: struct { length int }\n\n"
+                              "line.size :: function() int {\n    return this.length\n}\n\n"
+                              "holder :: struct { item ?measured, tag int }\n\n"
+                              "kept :: struct { item measured, tag int }\n\n"
+                              "choice :: enum { one(item measured), empty, several(items []measured, tag int) }\n\n"
+                              "either :: enum { first(item measured), second(tag int, item measured) }\n\n"
+                              "twice :: enum { first(inner kept), second(inner kept) }\n\n"
+                              "problem :: enum { bad }\n\n"
+                              "attempt :: struct { outcome measured or problem, tag int }\n\n"
+                              "found :: function(tag int) measured or problem {\n    if tag > 9 {\n        fail problem.bad\n    }\n    return measured(line { .length = tag })\n}\n\n"
+                              "missing :: function() int {\n    values := []int{}\n    return values[3]\n}\n\n";
+    struct given_t
+    {
+        const char *name;
+        const char *result;
+        const char *value;
+        const char *path; // the place that holds one, or null where none does
+    };
+    const given_t GIVEN[] = {
+        {"an absent optional", "holder", "holder { .tag = tag }", nullptr},
+        {"a present one", "holder", "holder { .item = measured(line { .length = tag }), .tag = tag }", ".item"},
+        {"an empty array", "[]measured", "[]measured{}", nullptr},
+        {"an array of one", "[]measured", "[measured(line { .length = tag })]", "[_]"},
+        {"an empty map", "[string: measured]", "[string: measured]{}", nullptr},
+        {"a map of one", "[string: measured]", "[\"a\": measured(line { .length = tag })]", "[_]"},
+        {"another case", "choice", "choice.empty", nullptr},
+        {"a case of an empty array", "choice", "choice.several([]measured{}, tag)", nullptr},
+        {"a case that holds one", "choice", "choice.one(measured(line { .length = tag }))", ".one.item"},
+        {"a case whose array does", "choice", "choice.several([measured(line { .length = tag })], tag)", ".several.items[_]"},
+        {"an array whose second element does", "[]holder", "[holder { .tag = 1 }, holder { .item = measured(line { .length = tag }), .tag = tag }]", "[_].item"},
+        {"a failed result, held", "attempt", "attempt { .outcome = found(tag + 10), .tag = tag }", nullptr},
+        {"a result's success, held", "attempt", "attempt { .outcome = found(tag), .tag = tag }", ".outcome"},
+        {"a fixed array of no element", "[0]measured", "[0]measured{}", nullptr},
+        {"every value, by a field, before the run", "kept", "kept { .item = measured(line { .length = tag }), .tag = missing() }", ".item"},
+        {"every value, by each case, before the run", "either", "either.second(missing(), measured(line { .length = tag }))", ".first.item"},
+        // Two cases of one type, which the type's walk opens once: the run's value says which.
+        {"every value, by the run's own", "twice", "twice.second(kept { .item = measured(line { .length = tag }), .tag = tag })", ".second.inner.item"},
+    };
+    for (const given_t &given : GIVEN)
+    {
+        for (uint32_t place = 0; place < 2; place++)
+        {
+            // A module's constant, then a field's default.
+            core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+            core::string_builder_t listing = {.bytes = {.allocator = context->allocator}};
+            bool written = core::append(&text, core::text(TYPES)) && core::append(&text, core::text("made :: function(tag int) ")) && core::append(&text, core::text(given.result)) &&
+                           core::append(&text, core::text(" {\n    return ")) && core::append(&text, core::text(given.value)) && core::append(&text, core::text("\n}\n\n")) &&
+                           core::append(&text, core::text(place == 0 ? "KEPT :: made(3)\n\nmain :: function() int {\n    one := KEPT\n    return 1\n}\n" : "board :: struct { inner "));
+            if (place == 1)
+            {
+                written = written && core::append(&text, core::text(given.result)) && core::append(&text, core::text(" = made(3), tag int = 1 }\n\nmain :: function() int {\n    return board{}.tag\n}\n"));
+            }
+            if (given.path != nullptr)
+            {
+                // The line of `made(3)`: TYPES', `made`'s four and its own.
+                uint32_t line = 1;
+                for (uint32_t at = 0; at < text.bytes.count && !core::equal({.data = text.bytes.data + at, .length = 7}, core::text("made(3)")); at++)
+                {
+                    line += text.bytes.data[at] == '\n' ? 1 : 0;
+                }
+                written = written && core::append(&listing, core::text("E1803 main.pyco:")) && core::append_unsigned(&listing, line) && core::append(&listing, core::text(" `made(3)`\n  note `")) &&
+                          core::append(&listing, core::text(given.result)) && core::append(&listing, core::text("` holds `measured` at `")) && core::append(&listing, core::text(given.path)) &&
+                          core::append(&listing, core::text("`, and an interface value has no constant form\n"));
+            }
+            PYCO_SCRIPT_REQUIRE(context, written && core::append_byte(&text, '\0') && core::append_byte(&listing, '\0'));
+            if (given.path != nullptr)
+            {
+                const program_case_t PROGRAMS[] = {_one(given.name, text.bytes.data, listing.bytes.data)};
+                run_programs(context, PROGRAMS, 1, "main", __FILE__, __LINE__);
+            }
+            else
+            {
+                // A program with no error lists its unused types, which say nothing here: it is held to compile.
+                const program_file_t FILES[] = {{"main.pyco", text.bytes.data}};
+                compiled_program_t compiled = {};
+                compile_program(context->allocator, context->allocator, FILES, 1, "main", &compiled);
+                if (!compiled.checked || compiled.model.status != semantic::status_t::compiled)
+                {
+                    lists_as(context, &compiled, "", given.name);
+                    test::fail_at(context, __FILE__, __LINE__, given.name);
+                }
+                destroy_program(&compiled);
+            }
+            core::destroy(&text.bytes);
+            core::destroy(&listing.bytes);
+        }
+    }
+}
+
 void instances_are_complete_where_they_are_read(test::context_t *context)
 {
     // AQ474, AQ475 (AQ472's condition a): an instance asked for inside another instance's field's type, its completion
@@ -1059,7 +1155,7 @@ void unwrapping_forms_run_to_their_values(test::context_t *context)
 {
     // U4: `must`, `?.` and `??` are constant where their operands are, by the run (R9): an optional's and a result's
     // value unwrapped, a field read through `?.` from a value and from `none`, and a moved table read by a later run,
-    // in place at the optimized level (GR4: string constants' cells, read after later growths moved the cells).
+    // in place at the optimized level (string constants, read after later growths, which move no place).
     struct ran_t
     {
         const char *name;
@@ -1071,7 +1167,7 @@ void unwrapping_forms_run_to_their_values(test::context_t *context)
         {"`must` on a result", "error_kind :: enum { bad }\n\nparse :: function(v int) int or error_kind {\n    if v > 0 {\n        return v\n    }\n    fail error_kind.bad\n}\n\nX :: must(parse(3))\n\nmain :: function() int {\n    return X\n}\n", 3},
         {"`?.` on a value", "box :: struct { side int }\n\nfind :: function() ?box {\n    return box{ .side = 5 }\n}\n\nX :: find()?.side ?? 0\n\nmain :: function() int {\n    return X\n}\n", 5},
         {"`?.` on `none`", "box :: struct { side int }\n\nfind :: function() ?box {\n    return none\n}\n\nX :: find()?.side ?? 9\n\nmain :: function() int {\n    return X\n}\n", 9},
-        {"string constants' cells read after later growths moved them", "S0 :: \"xxx\"\n\nf0 :: function() int {\n    return S0.length() + S0.length()\n}\n\nC0 :: f0()\n\nS1 :: \"xxxx\"\n\nf1 :: function() int {\n    return S1.length() + S0.length()\n}\n\nC1 :: f1()\n\nS2 :: \"xxxxx\"\n\nf2 :: function() int {\n    return S2.length() + S0.length()\n}\n\nC2 :: f2()\n\nS3 :: \"xxxxxx\"\n\nf3 :: function() int {\n    return S3.length() + S0.length()\n}\n\nC3 :: f3()\n\nS4 :: \"xxxxxxx\"\n\nf4 :: function() int {\n    return S4.length() + S0.length()\n}\n\nC4 :: f4()\n\nS5 :: \"xxxxxxxx\"\n\nf5 :: function() int {\n    return S5.length() + S0.length()\n}\n\nC5 :: f5()\n\nS6 :: \"xxxxxxxxx\"\n\nf6 :: function() int {\n    return S6.length() + S0.length()\n}\n\nC6 :: f6()\n\nS7 :: \"xxxxxxxxxx\"\n\nf7 :: function() int {\n    return S7.length() + S0.length()\n}\n\nC7 :: f7()\n\nX :: C0 + C1 + C2 + C3 + C4 + C5 + C6 + C7\n\nmain :: function() int {\n    return X\n}\n", 76},
+        {"string constants read in place after later growths", "S0 :: \"xxx\"\n\nf0 :: function() int {\n    return S0.length() + S0.length()\n}\n\nC0 :: f0()\n\nS1 :: \"xxxx\"\n\nf1 :: function() int {\n    return S1.length() + S0.length()\n}\n\nC1 :: f1()\n\nS2 :: \"xxxxx\"\n\nf2 :: function() int {\n    return S2.length() + S0.length()\n}\n\nC2 :: f2()\n\nS3 :: \"xxxxxx\"\n\nf3 :: function() int {\n    return S3.length() + S0.length()\n}\n\nC3 :: f3()\n\nS4 :: \"xxxxxxx\"\n\nf4 :: function() int {\n    return S4.length() + S0.length()\n}\n\nC4 :: f4()\n\nS5 :: \"xxxxxxxx\"\n\nf5 :: function() int {\n    return S5.length() + S0.length()\n}\n\nC5 :: f5()\n\nS6 :: \"xxxxxxxxx\"\n\nf6 :: function() int {\n    return S6.length() + S0.length()\n}\n\nC6 :: f6()\n\nS7 :: \"xxxxxxxxxx\"\n\nf7 :: function() int {\n    return S7.length() + S0.length()\n}\n\nC7 :: f7()\n\nX :: C0 + C1 + C2 + C3 + C4 + C5 + C6 + C7\n\nmain :: function() int {\n    return X\n}\n", 76},
     };
     for (uint32_t index = 0; index < PYCO_SCRIPT_COUNT_OF(RUNS); index++)
     {
@@ -1306,6 +1402,81 @@ void a_function_with_a_syntax_error_is_never_run(test::context_t *context)
              "E0121 main.pyco:6 `--`\n"),
     };
     run_programs(context, PROGRAMS, PYCO_SCRIPT_COUNT_OF(PROGRAMS), "main", __FILE__, __LINE__);
+}
+
+void a_run_reaches_no_type_in_error(test::context_t *context)
+{
+    // AQ655: a type the checker reported on is in error for a constant's run wherever the run meets it, so the constant
+    // ends in error quietly beside the one report, and nothing is built of the type: an interface with a field (E1303),
+    // which may be left with no member, and a map whose key can't be one (E0904), which keeps its type so that nothing
+    // else is reported of it; its key's struct declared after it too, whose fields have no type when it is written; and
+    // an enum with a case in error, which has no value for a text form to find it by (E0701, E0703).
+    struct reported_t
+    {
+        const char *name;
+        const char *text; // `bad` and what it is written from
+        diagnostics::code_t code;
+    };
+    const reported_t REPORTED[] = {
+        {"an interface of a field", "bad :: interface {\n    area int,\n}\n\n", diagnostics::code_t::e1303},
+        {"an interface of a field and a member", "bad :: interface {\n    side int,\n    area :: function() int,\n}\n\n", diagnostics::code_t::e1303},
+        {"a struct of such an interface", "shape :: interface {\n    area int,\n}\n\nbad :: struct { held ?shape, n int }\n\n", diagnostics::code_t::e1303},
+        {"a map in a field", "bad :: struct { held [[]int: int] }\n\n", diagnostics::code_t::e0904},
+        {"in a field's elements", "bad :: struct { held [][[]int: int] }\n\n", diagnostics::code_t::e0904},
+        {"in another map's values", "bad :: struct { held [string: [[]int: int]] }\n\n", diagnostics::code_t::e0904},
+        {"by an alias", "bad :: [[]int: int]\n\n", diagnostics::code_t::e0904},
+        {"in a case", "bad :: enum { empty, one(held [[]int: int]) }\n\n", diagnostics::code_t::e0904},
+        {"in a generic's argument", "box[T] :: struct { held T }\n\nbad :: box[[[]int: int]]\n\n", diagnostics::code_t::e0904},
+        {"whose key is declared below it", "bad :: struct { held [key: int] }\n\nkey :: struct { list []int }\n\n", diagnostics::code_t::e0904},
+        {"an enum of one case twice", "bad :: enum { one, one }\n\n", diagnostics::code_t::e0701},
+        {"an enum of a case past its integer", "bad :: enum int8 { one = 300, two = 2 }\n\n", diagnostics::code_t::e0703},
+    };
+    struct reach_t
+    {
+        const char *name;
+        const char *text;
+        bool texts; // it writes one's text, which an interface has none of
+    };
+    const reach_t REACHES[] = {
+        {"an array of it", "work :: function() int {\n    all := []bad{}\n    return all.length()\n}\n\nMADE :: work()\n\nmain :: function() int {\n    return MADE\n}\n", false},
+        {"an absent one", "maybe :: function() ?bad {\n    return none\n}\n\nwork :: function() int {\n    return if maybe() == none then 1 else 0\n}\n\nMADE :: work()\n\nmain :: function() int {\n    return MADE\n}\n", false},
+        {"a parameter's", "taken :: function(&at []bad) int {\n    return 1\n}\n\nMADE :: taken([]bad{})\n\nmain :: function() int {\n    return MADE\n}\n", false},
+        {"the constant's own", "make :: function() []bad {\n    return []bad{}\n}\n\nMADE :: make()\n\nmain :: function() int {\n    return MADE.length()\n}\n", false},
+        {"its text", "work :: function() int {\n    all := []bad{}\n    return \"{all}\".length()\n}\n\nMADE :: work()\n\nmain :: function() int {\n    return MADE\n}\n", true},
+    };
+    core::string_builder_t text = {.bytes = {.allocator = context->allocator}};
+    for (const reported_t &reported : REPORTED)
+    {
+        for (const reach_t &reach : REACHES)
+        {
+            if (reach.texts && reported.code == diagnostics::code_t::e1303)
+            {
+                continue;
+            }
+            core::clear(&text.bytes);
+            PYCO_SCRIPT_REQUIRE(context, core::append(&text, core::text(reported.text)) && core::append(&text, core::text(reach.text)) && core::append_byte(&text, '\0'));
+            const program_file_t FILES[] = {{"main.pyco", text.bytes.data}};
+            compiled_program_t compiled = {};
+            compile_program(context->allocator, context->allocator, FILES, 1, "main", &compiled);
+            uint32_t errors = 0;
+            bool alone = true;
+            for (uint32_t index = 0; index < diagnostics::count(&compiled.diagnostics); index++)
+            {
+                const diagnostics::diagnostic_t &shown = diagnostics::diagnostic(&compiled.diagnostics, index);
+                bool error = diagnostics::code_severity(shown.code) == diagnostics::severity_t::error;
+                errors += error ? 1 : 0;
+                alone = alone && (!error || shown.code == reported.code);
+            }
+            if (!compiled.checked || compiled.model.status != semantic::status_t::failed || compiled.model.run_faulted || errors != 1 || !alone)
+            {
+                printf("%s, %s: status %u\n", reported.name, reach.name, static_cast<uint32_t>(compiled.model.status));
+                lists_as(context, &compiled, "", reported.name);
+                test::fail_at(context, __FILE__, __LINE__, reported.name);
+            }
+            destroy_program(&compiled);
+        }
+    }
+    core::destroy(&text.bytes);
 }
 
 void a_traps_label_stands_at_its_own_row(test::context_t *context)

@@ -1871,23 +1871,39 @@ void a_counted_slot_reads_zero_at_every_entry(test::context_t *context)
     bytecode::destroy(&program);
 }
 
-void a_constants_cell_is_read_in_place(test::context_t *context)
+void a_constants_place_is_read_in_place(test::context_t *context)
 {
-    // R41 (plans/005-data 06): `constant_address` gives a program constant's cell, a read-only reference, which every
-    // reading row takes as it takes a slot's: "héllo"'s length (6), [1, 2, 3]'s (3), the string copied out of it and
-    // appended to with it ("héllohéllo", 12 bytes), and compared with that (true). Twice on the VM in
-    // both stack modes, the cells unchanged after; and the evaluator in checking mode alike.
+    // R41 (plans/005-data 06) and R16 (plans/006-abstraction 05): `constant_address` gives a program constant's place,
+    // a read-only reference, which every reading row takes as it takes a slot's: "héllo"'s length (6), [1, 2, 3]'s
+    // (3), the string copied out of it and appended to with it (12 bytes), and compared with that (true); then of a
+    // struct, { "héllo", 7 }, its string through its field's reference (6) and its int32 (7); and of a [2]point,
+    // [1, 2] and [3, 4], the second element's second field (4) through the element's reference. Twice on the VM in both
+    // stack modes, the places' bytes unchanged after; and the evaluator in checking mode alike. A constant with nothing
+    // counted in it stands in the block itself, one with a string or an array has a copy with its words translated,
+    // aligned as its record, and one that no `constant_address` names has none. With the address sanitizer the first
+    // has a copy too, and every place is open to its last byte and closed on both sides of it (R16's ruling 9), for as
+    // many bytes after it as it holds, so a read past a constant stops the program and finds no other constant's bytes.
     using bytecode::instruction_t;
     using bytecode::opcode_t;
     using bytecode::type_t;
+    constexpr uint8_t INT32 = static_cast<uint8_t>(type_t::int32);
+    constexpr uint32_t CONSTANTS = 5;
     const uint32_t INT32_ELEMENT[] = {static_cast<uint32_t>(type_t::int32)};
-    const hand_record_t records[] = {{{nullptr, 0}, bytecode::record_kind_t::string}, {{INT32_ELEMENT, 1}, bytecode::record_kind_t::array}};
+    const uint32_t NAMED_FIELDS[] = {bytecode::RECORD_BASE + 0, static_cast<uint32_t>(type_t::int32)};
+    const uint32_t POINT_FIELDS[] = {static_cast<uint32_t>(type_t::int32), static_cast<uint32_t>(type_t::int32)};
+    const uint32_t POINT_ELEMENT[] = {bytecode::RECORD_BASE + 3};
+    const hand_record_t records[] = {
+        {{nullptr, 0}, bytecode::record_kind_t::string}, {{INT32_ELEMENT, 1}, bytecode::record_kind_t::array}, {{NAMED_FIELDS, 2}}, {{POINT_FIELDS, 2}}, {{POINT_ELEMENT, 1}, bytecode::record_kind_t::fixed, 2},
+    };
     const core::string_view_t strings[] = {core::text("h\xc3\xa9llo"), core::text("")};
     const uint8_t INT32_BYTES[] = {1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0};
     const hand_array_t arrays[] = {{static_cast<uint32_t>(type_t::int32), 3, {INT32_BYTES, 12}}};
     const uint8_t first[] = {1, 0, 0, 0, 0, 0, 0, 0}; // string 0, array 0: each index plus 1
-    const hand_constant_t constants[] = {{0, {first, 8}, {}}, {1, {first, 8}, {}}};
-    const hand_memory_t memory = {{records, 2}, {constants, 2}, {strings, 2}, {}, {}, {arrays, 1}};
+    const uint8_t named[] = {1, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t unread[] = {1, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0};
+    const uint8_t points[] = {1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0};
+    const hand_constant_t constants[CONSTANTS] = {{0, {first, 8}, {}}, {1, {first, 8}, {}}, {2, {named, 16}, {}}, {4, {points, 16}, {}}, {2, {unread, 16}, {}}};
+    const hand_memory_t memory = {{records, 5}, {constants, CONSTANTS}, {strings, 2}, {}, {}, {arrays, 1}};
     const instruction_t read[] = {
         {.opcode = opcode_t::constant_address, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
         {.opcode = opcode_t::string_length, .a = 10, .b = 0, .c = 0, .d = 0, .word = 0},
@@ -1898,48 +1914,132 @@ void a_constants_cell_is_read_in_place(test::context_t *context)
         {.opcode = opcode_t::string_append, .a = 2, .b = 0, .c = 0, .d = 0, .word = 0},
         {.opcode = opcode_t::string_length, .a = 12, .b = 2, .c = 0, .d = 0, .word = 0},
         {.opcode = opcode_t::string_compare, .a = 13, .b = 0, .c = 2, .d = 0, .word = static_cast<uint32_t>(bytecode::string_condition_t::less) << 8},
-        {.opcode = opcode_t::return_values, .a = 10, .b = 4, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::constant_address, .a = 3, .b = 0, .c = 0, .d = 0, .word = 2},
+        {.opcode = opcode_t::address_field, .a = 4, .b = 3, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::string_length, .a = 14, .b = 4, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_through, .a = 15, .b = 3, .c = INT32, .d = 0, .word = 8},
+        {.opcode = opcode_t::constant_address, .a = 5, .b = 0, .c = 0, .d = 0, .word = 3},
+        {.opcode = opcode_t::load_immediate, .a = 6, .b = INT32, .c = 0, .d = 0, .word = 1},
+        {.opcode = opcode_t::fixed_element, .a = 7, .b = 5, .c = 6, .d = 0, .word = 4u << 8},
+        {.opcode = opcode_t::load_through, .a = 16, .b = 7, .c = INT32, .d = 0, .word = 4},
+        {.opcode = opcode_t::return_values, .a = 10, .b = 7, .c = 0, .d = 0, .word = 0},
     };
-    const type_t RESULTS[] = {type_t::int32, type_t::int32, type_t::int32, type_t::boolean};
+    const type_t RESULTS[] = {type_t::int32, type_t::int32, type_t::int32, type_t::boolean, type_t::int32, type_t::int32, type_t::int32};
+    const uint64_t EXPECTED[] = {6, 3, 12, 1, 6, 7, 4};
+    constexpr uint32_t GIVEN = PYCO_SCRIPT_COUNT_OF(EXPECTED);
     const bytecode::slot_t slots[] = {{bytecode::slot_kind_t::memory, 0, 0}};
     const hand_function_t functions[] = {
-        {.name = "read", .parameters = {}, .results = {RESULTS, 4}, .write_back_count = 0, .frame_size = 14, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {read, PYCO_SCRIPT_COUNT_OF(read)},
+        {.name = "read", .parameters = {}, .results = {RESULTS, GIVEN}, .write_back_count = 0, .frame_size = 17, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {read, PYCO_SCRIPT_COUNT_OF(read)},
          .name_range = {}, .modes = {}, .slots = {slots, 1}, .memory_size = 8, .counted_first = 0, .counted_count = 1},
     };
     const evaluator::limits_t limits = {.recursion_limit = 16, .step_budget = 1000};
     bytecode::verified_program_t program = {};
     PYCO_SCRIPT_REQUIRE(context, verify_hand(context->allocator, functions, 1, false, &program, &memory));
-    PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {}, limits, "a constant's cell read in place"));
-    uint64_t cells[2] = {*bytecode::constant_cell(&program, 0), *bytecode::constant_cell(&program, 1)};
-    PYCO_SCRIPT_CHECK(context, cells[0] != 0 && cells[1] != 0);
+    PYCO_SCRIPT_CHECK(context, vm_runs_alike(context, &program, 0, {}, limits, "a constant read in place"));
+    const uint8_t *places[CONSTANTS] = {};
+    uint64_t before[CONSTANTS][2] = {};
+    for (uint32_t constant = 0; constant < CONSTANTS; constant++)
+    {
+        places[constant] = bytecode::constant_place(&program, constant);
+        core::view_t<const uint8_t> bytes = bytecode::memory_constant(bytecode::program(&program), constant).bytes;
+        bool counted = constant != 3;
+        bool held = constant == 4 ? places[constant] == nullptr : places[constant] != nullptr && (places[constant] == bytes.data) == (!counted && !PYCO_SCRIPT_ADDRESS_SANITIZED) && reinterpret_cast<uintptr_t>(places[constant]) % (counted ? 8 : 4) == 0;
+        if (!held)
+        {
+            printf("constant %u's place: %p, its bytes at %p\n", constant, static_cast<const void *>(places[constant]), static_cast<const void *>(bytes.data));
+        }
+        PYCO_SCRIPT_REQUIRE(context, held);
+        bool apart = places[constant] == nullptr || (test::open_bytes(places[constant], 2 * bytes.count, bytes.count) == bytes.count && test::closed(places[constant] - 8, 8) && test::closed(places[constant] + bytes.count, bytes.count));
+        if (!apart)
+        {
+            printf("constant %u's place is not closed around its %u bytes\n", constant, bytes.count);
+        }
+        PYCO_SCRIPT_CHECK(context, apart);
+        for (uint32_t word = 0; word < bytes.count / 8 && places[constant] != nullptr; word++)
+        {
+            memcpy(&before[constant][word], places[constant] + 8 * word, sizeof(uint64_t));
+        }
+    }
     for (uint32_t relocating = 0; relocating < 2; relocating++)
     {
         vm::context_t machine = {};
         PYCO_SCRIPT_REQUIRE(context, vm::create({.allocator = context->allocator, .recursion_limit = 16, .step_budget = 0, .register_capacity = 0, .relocate_at_every_call = relocating == 1}, &machine));
-        bool held = true;
         for (uint32_t run = 0; run < 2; run++)
         {
-            uint64_t results[4] = {99, 99, 99, 99};
-            held = held && vm::run(&machine, &program, 0, {}, results) == vm::ran_t::returned && results[0] == 6 && results[1] == 3 && results[2] == 12 && results[3] == 1;
-            if (!held)
+            uint64_t results[GIVEN] = {99, 99, 99, 99, 99, 99, 99};
+            bool returned = vm::run(&machine, &program, 0, {}, results) == vm::ran_t::returned;
+            PYCO_SCRIPT_CHECK(context, returned);
+            for (uint32_t result = 0; result < GIVEN; result++)
             {
-                printf("a constant's cell, relocating %u, run %u: (%llu, %llu, %llu, %llu)\n", relocating, run, static_cast<unsigned long long>(results[0]), static_cast<unsigned long long>(results[1]), static_cast<unsigned long long>(results[2]),
-                       static_cast<unsigned long long>(results[3]));
+                if (results[result] != EXPECTED[result])
+                {
+                    printf("a constant read in place, relocating %u, run %u: result %u is %llu\n", relocating, run, result, static_cast<unsigned long long>(results[result]));
+                }
+                PYCO_SCRIPT_CHECK(context, results[result] == EXPECTED[result]);
             }
         }
-        PYCO_SCRIPT_CHECK(context, held && *bytecode::constant_cell(&program, 0) == cells[0] && *bytecode::constant_cell(&program, 1) == cells[1]);
         vm::destroy(&machine);
+    }
+    for (uint32_t constant = 0; constant < CONSTANTS - 1; constant++)
+    {
+        PYCO_SCRIPT_CHECK(context, memcmp(before[constant], places[constant], constant < 2 ? 8 : 16) == 0);
     }
     evaluator::outcome_t outcome = {.allocator = context->allocator};
     evaluator::ran_t ran = evaluator::run(bytecode::program(&program), 0, {}, limits, &outcome, evaluator::mode_t::checking);
-    bool held = ran == evaluator::ran_t::ran && outcome.broken == evaluator::assumption_t::none && outcome.trap == bytecode::trap_t::none && outcome.results.count == 4 && outcome.results.data[0] == 6 && outcome.results.data[2] == 12;
+    bool held = ran == evaluator::ran_t::ran && outcome.broken == evaluator::assumption_t::none && outcome.trap == bytecode::trap_t::none && outcome.results.count == GIVEN;
+    for (uint32_t result = 0; result < GIVEN && held; result++)
+    {
+        held = outcome.results.data[result] == EXPECTED[result];
+    }
     if (!held)
     {
-        printf("a constant's cell, the evaluator: ran %u, broken %u, trap %u\n", static_cast<uint32_t>(ran), static_cast<uint32_t>(outcome.broken), static_cast<uint32_t>(outcome.trap));
+        printf("a constant read in place, the evaluator: ran %u, broken %u, trap %u\n", static_cast<uint32_t>(ran), static_cast<uint32_t>(outcome.broken), static_cast<uint32_t>(outcome.trap));
     }
     PYCO_SCRIPT_CHECK(context, held);
     evaluator::destroy(&outcome);
     bytecode::destroy(&program);
+    // Destroyed, the program gives its allocator the copies back open, the room between them too: an arena keeps each
+    // block as it was given back.
+    alignas(16) static uint8_t buffer[1u << 20];
+    arena_t arena = {};
+    initialize(&arena, buffer, sizeof(buffer));
+    PYCO_SCRIPT_REQUIRE(context, verify_hand(allocator_of(&arena), functions, 1, false, &program, &memory));
+    PYCO_SCRIPT_CHECK(context, !PYCO_SCRIPT_ADDRESS_SANITIZED || test::open_bytes(buffer, sizeof(buffer), 0) < sizeof(buffer));
+    bytecode::destroy(&program);
+    PYCO_SCRIPT_CHECK_EQUAL(context, test::open_bytes(buffer, sizeof(buffer), sizeof(buffer)), sizeof(buffer));
+}
+
+int deliberate_past_a_constants_place()
+{
+    // Two points of 8 bytes, side by side in the block: a read there one byte past the first is the second's 3.
+    using bytecode::instruction_t;
+    using bytecode::opcode_t;
+    using bytecode::type_t;
+    const uint32_t POINT_FIELDS[] = {static_cast<uint32_t>(type_t::int32), static_cast<uint32_t>(type_t::int32)};
+    const hand_record_t records[] = {{{POINT_FIELDS, 2}}};
+    const uint8_t FIRST[] = {1, 0, 0, 0, 2, 0, 0, 0};
+    const uint8_t SECOND[] = {3, 0, 0, 0, 4, 0, 0, 0};
+    const hand_constant_t constants[] = {{0, {FIRST, 8}, {}}, {0, {SECOND, 8}, {}}};
+    const hand_memory_t memory = {{records, 1}, {constants, 2}, {}, {}, {}, {}};
+    const instruction_t code[] = {
+        {.opcode = opcode_t::constant_address, .a = 0, .b = 0, .c = 0, .d = 0, .word = 0},
+        {.opcode = opcode_t::load_through, .a = 1, .b = 0, .c = static_cast<uint8_t>(type_t::int32), .d = 0, .word = 4},
+        {.opcode = opcode_t::return_values, .a = 1, .b = 1, .c = 0, .d = 0, .word = 0},
+    };
+    const type_t RESULT[] = {type_t::int32};
+    const hand_function_t function = {.name = "read", .parameters = {}, .results = {RESULT, 1}, .write_back_count = 0, .frame_size = 2, .constants = {}, .table = {}, .table_low = 0, .table_default = 0, .code = {code, PYCO_SCRIPT_COUNT_OF(code)},
+                                      .name_range = {}, .modes = {}};
+    bytecode::verified_program_t program = {};
+    if (!verify_hand(nullptr, &function, 1, false, &program, &memory))
+    {
+        printf("the program with two constants was not made\n");
+        return 4;
+    }
+    const uint8_t *place = bytecode::constant_place(&program, 0);
+    uint8_t last = place[4];
+    uint8_t past = place[8]; // stopped on
+    bytecode::destroy(&program);
+    return last == 2 && past != 1 ? 3 : 4;
 }
 
 void a_return_releases_a_slot_whose_first_word_is_zero(test::context_t *context)

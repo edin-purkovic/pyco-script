@@ -582,6 +582,9 @@ namespace pyco_script
             uint64_t bytes;
             uint32_t alignment;
             uint32_t depth;
+            // A field of it, a case's payload or an element it holds is held apart (`held_apart`), so a constant's node
+            // may leave it out (`node_is_whole`).
+            bool parts_apart;
             uint32_t length; // a fixed array's elements (005/06 R2), 0 for any other kind
             uint32_t signature; // a function value's, its index in the program's `signatures` (006/01 R3), 0 for any other kind
             uint32_t first_member; // an interface's, in the program's `members` (006/02 R3), 0 for any other kind
@@ -590,7 +593,9 @@ namespace pyco_script
 
         // An array the program holds (005/06 R1): its element's type, its length, and its elements' leaves from
         // `first_leaf` on in the program's `leaves`, each element's in field order, a string's leaf a string's index
-        // and an array's leaf an earlier array's index. An array's leaf in a struct constant is its index here.
+        // and an array's leaf an earlier array's index. An array's leaf in a struct constant is its index here. An
+        // element whose type is past CONSTANT_INLINE_BYTES is one leaf (`table_leaves`): its value's node, a struct
+        // constant made before it, or CONSTANT_ZERO for one all zero (plans/006-abstraction 05 R16).
         struct array_constant_t
         {
             type_t element;
@@ -600,8 +605,9 @@ namespace pyco_script
 
         // A map the program holds (005/07 R1): its type, its entries' count, and its entries' leaves from `first_leaf`
         // on in the program's `leaves`, each entry its key's then its value's in field order, as an array's elements,
-        // a string's leaf a string's index, an array's an array's and a map's an earlier map's. Its keys are distinct
-        // (E0906). A map's leaf in a struct constant is its index here plus 1, the empty map's 0.
+        // a string's leaf a string's index, an array's an array's and a map's an earlier map's, and a key or a value
+        // past CONSTANT_INLINE_BYTES one leaf, as an array's element is. Its keys are distinct (E0906). A map's leaf in
+        // a struct constant is its index here plus 1, the empty map's 0.
         struct map_constant_t
         {
             type_t map;
@@ -614,14 +620,33 @@ namespace pyco_script
         // the program's `constant_references`, in leaf order. A field whose type is past CONSTANT_INLINE_BYTES is no
         // leaves of its own here but a reference to its value's node, an earlier constant, or to zeros; so a constant
         // is held by its structure, each model value's node once, and its leaves are its own scalars and those of
-        // fields of at most CONSTANT_INLINE_BYTES. A constant of at most CONSTANT_INLINE_BYTES has no reference.
+        // fields of at most CONSTANT_INLINE_BYTES. A field past them that has no scalar (`[2000][0]int`) is neither a
+        // leaf nor a reference here (AQ190). A constant of at most CONSTANT_INLINE_BYTES has no reference.
+        // `marks` holds what its leaves alone can't tell (CONSTANT_REPEATED and the four below it).
         struct structure_constant_t
         {
             type_t type;
             uint32_t first_leaf;
             uint32_t first_reference;
             uint32_t reference_count;
+            uint32_t marks;
         };
+        // A fixed array of at least two elements, past CONSTANT_INLINE_BYTES, of one value: its leaves are one
+        // element's, or, for an element past CONSTANT_INLINE_BYTES, one reference to its node at leaf 0. So
+        // `[1000000]int{ 7 }` is one leaf.
+        constexpr uint32_t CONSTANT_REPEATED = 1u << 0;
+        // A value past CONSTANT_INLINE_BYTES whose every bit is zero: no leaf and no reference. A field or an element
+        // that is one names CONSTANT_ZERO instead, never this.
+        constexpr uint32_t CONSTANT_ZEROS = 1u << 1;
+        // It is repeated, or a node it references is filled: the block holds such a value whole or not at all, since a
+        // node of the block's lists its every element.
+        constexpr uint32_t CONSTANT_FILLED = 1u << 2;
+        // The builder's judgement of a constant that is read where it stands (plans/006-abstraction 05 R16,
+        // `whole_limits_t`), for one whose node leaves a part out (`node_is_whole`): the block may hold its bytes
+        // whole, once, or may not. Neither until a read asks. Only a WHOLE one of the filled and the zeros is ever
+        // copied.
+        constexpr uint32_t CONSTANT_WHOLE = 1u << 3;
+        constexpr uint32_t CONSTANT_PAST = 1u << 4;
 
         // A field of a constant held apart (005/06 R36): where its leaves start in the constant's leaves as a whole
         // (its own and every reference's, in field order), its type, and its node, an earlier constant of that type,
@@ -638,6 +663,28 @@ namespace pyco_script
         // timed windows (06-2a): a struct of ordinary size copies as it did before R36, and the worst block is about
         // 80 bytes a source byte. The block's rule (bytecode.h), which the verifier holds as a constant's one form.
         constexpr uint64_t CONSTANT_INLINE_BYTES = bytecode::CONSTANT_INLINE_BYTES;
+
+        // What a program's constants held whole may take (plans/006-abstraction 05 R16): the struct constants marked
+        // CONSTANT_WHOLE, and the arrays and maps whose element, key or value is past CONSTANT_INLINE_BYTES. A few
+        // hundred bytes of source can name gigabytes, so each is judged when it is first asked for, by itself: it is
+        // held when its bytes are at most `alone`, or at most twice those its nodes hold, each node once. Over the
+        // program the whole ones' bytes are at most `base` and twice every node's made so far, its own among them, and
+        // never past `total`; and the walks that count a large one's nodes visit at most `walk` nodes and references,
+        // or WALK_PER_NODE for each the program holds. Past either of those two the order of declarations may change a
+        // program's speed, never what it computes. A value refused is made by code, once a function's call before the
+        // outermost loop that reads it.
+        struct whole_limits_t
+        {
+            uint64_t alone; // 0 for the limits below, as each
+            uint64_t base;
+            uint64_t total;
+            uint64_t walk;
+        };
+        constexpr uint64_t WHOLE_ALONE_MAXIMUM = uint64_t{4} << 20;
+        constexpr uint64_t WHOLE_BASE_MAXIMUM = uint64_t{64} << 20;
+        constexpr uint64_t WHOLE_TOTAL_MAXIMUM = uint64_t{1} << 30;
+        constexpr uint64_t WHOLE_WALK_MAXIMUM = uint64_t{1} << 20;
+        constexpr uint64_t WALK_PER_NODE = 16;
 
         // A string the program holds (005/05 R1, W5): its bytes from `first` in the program's `string_bytes`. A
         // string's leaf in a struct constant is its index among the program's strings.
@@ -723,6 +770,15 @@ namespace pyco_script
             core::hash_map_t<uint32_t, uint32_t> _by_constant;  // a checker's struct value to its constant here
             core::hash_map_t<uint32_t, uint32_t> _by_array;     // a checker's array value to its array here (005/06)
             core::hash_map_t<uint32_t, uint32_t> _by_map;       // a checker's map value to its map here (005/07)
+            // A checker's value to 1 when it holds an array or a map `whole_limits_t` refuses, which code builds, or
+            // to 2 (plans/006-abstraction 05 R16): one verdict a value, whichever function asks first.
+            core::hash_map_t<uint32_t, uint32_t> _past_tables;
+            whole_limits_t whole_limits;
+            uint64_t _node_bytes;  // what the struct constants' nodes hold, each once
+            uint64_t _whole_bytes; // what the constants held whole take
+            uint64_t _walked;      // the nodes and references the walks of large ones visited
+            core::array_t<uint32_t> _visited; // the walk that last visited each struct constant
+            uint32_t _walks;
             core::hash_map_t<uint32_t, uint32_t> _by_string;    // a checker's string value to its leaf here (AQ252)
             core::hash_map_t<uint32_t, uint32_t> _by_optional;  // a checker's type to the IR's type of its optional
             core::array_t<type_t> types;                        // the signatures'
@@ -779,10 +835,11 @@ namespace pyco_script
         constexpr uint32_t FUNCTION_OPERANDS_PER_BYTE = 32;
 
         // The builder's options: the seed of every map built into the program and of the builder's own (V13, plans/003
-        // 10 R8), 0 by default.
+        // 10 R8), 0 by default, and what its constants held whole may take.
         struct build_options_t
         {
             uint64_t map_seed;
+            whole_limits_t whole_limits; // the tests' to lower
         };
 
         // Lists every function of a compiled model, with its signature, and builds none. False when the allocator
@@ -978,6 +1035,22 @@ namespace pyco_script
         uint32_t success_count(const program_t *program, type_t result);
         // The scalars a type is: 1 for a scalar, a struct's leaves.
         uint32_t leaf_count(const program_t *program, type_t type);
+        // Whether a constant holds a value of `type` apart, by its type alone (005/06 R36): a record past
+        // CONSTANT_INLINE_BYTES.
+        bool held_apart(const program_t *program, type_t type);
+        // The leaves an array's element, a map's key or its value takes among its table's: one when it is held apart,
+        // its node's index or CONSTANT_ZERO.
+        uint32_t table_leaves(const program_t *program, type_t type);
+        // What a struct constant's leaves and references are of: its type, or, a repeated one's, its one element's.
+        type_t constant_listed(const program_t *program, const structure_constant_t &constant);
+        // A struct constant's own leaves: those of what it lists less its references'; none of a zeros one.
+        uint64_t own_leaves(const program_t *program, const structure_constant_t &constant);
+        // Whether the block's node of a struct constant holds its every byte, so its place needs no other form:
+        // neither another node nor a run of zeros stands for a part of it. By its type, never by its references here,
+        // which name no field that has no scalar (AQ653): none of its parts is held apart; or, an enum's, neither its
+        // own case's payload nor what the union leaves past it is past CONSTANT_INLINE_BYTES. An absent optional whose
+        // value is held apart is never judged so: it is all zero, so its constant is a zeros one.
+        bool node_is_whole(const program_t *program, const structure_constant_t &constant);
         // The type an access reaches through its path, and the scalars before it in its slot; TYPE_NONE for a path that
         // leaves its type, which the verifier reports.
         type_t access_type(const program_t *program, const function_t *function, const access_t &access, uint32_t *leaf);

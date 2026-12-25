@@ -23,8 +23,8 @@ namespace pyco_script
             core::destroy(&state->fused);
             core::destroy(&state->dropped);
             core::destroy(&state->unzeroed);
-            core::destroy(&state->slot_cell);
-            core::destroy(&state->cell_writer);
+            core::destroy(&state->slot_constant);
+            core::destroy(&state->constant_writer);
             core::destroy(&state->feeds);
             core::destroy(&state->region_last);
             core::destroy(&state->outermost_loop);
@@ -92,6 +92,7 @@ namespace pyco_script
             core::destroy(&state->structure_layouts);
             core::destroy(&state->field_offsets);
             core::destroy(&state->constant_indices);
+            core::destroy(&state->whole_indices);
             core::destroy(&state->array_indices);
             core::destroy(&state->map_indices);
             core::destroy(&state->string_indices);
@@ -137,8 +138,8 @@ namespace pyco_script
                     .fused = {.allocator = allocator},
                     .dropped = {.allocator = allocator},
                     .unzeroed = {.allocator = allocator},
-                    .slot_cell = {.allocator = allocator},
-                    .cell_writer = {.allocator = allocator},
+                    .slot_constant = {.allocator = allocator},
+                    .constant_writer = {.allocator = allocator},
                     .feeds = {.allocator = allocator},
                     .region_last = {.allocator = allocator},
                     .outermost_loop = {.allocator = allocator},
@@ -220,6 +221,7 @@ namespace pyco_script
                     .structure_layouts = {.allocator = allocator},
                     .field_offsets = {.allocator = allocator},
                     .constant_indices = {.allocator = allocator},
+                    .whole_indices = {.allocator = allocator},
                     .array_indices = {.allocator = allocator},
                     .map_indices = {.allocator = allocator},
                     .string_indices = {.allocator = allocator},
@@ -480,22 +482,64 @@ namespace pyco_script
             return true;
         }
 
+        // A value's bytes in an array's or a map's, at most.
+        static uint64_t _part_bytes(const ir::program_t *ir, ir::type_t type)
+        {
+            return ir::is_structure(type) ? ir::structure(ir, type).bytes : sizeof(uint64_t);
+        }
+
+        // A struct constant's node in the block, at most (005/06 R36, AQ653): five words and the bytes to the next
+        // multiple of 8, its own bytes, its record's less those of its parts held apart, and three words for each of
+        // those, a node or a run of zeros. By its type alone, since a part with no scalar has neither leaf nor
+        // reference in the IR; an enum's two parts are its own case's payload and what the union leaves past it, each
+        // its own bytes only within CONSTANT_INLINE_BYTES. A repeated one or one of zeros is never a node.
+        static uint64_t _node_bytes_bound(const ir::program_t *ir, const ir::structure_constant_t &node)
+        {
+            if ((node.marks & (ir::CONSTANT_REPEATED | ir::CONSTANT_ZEROS)) != 0)
+            {
+                return 0;
+            }
+            const ir::structure_t &type = ir::structure(ir, node.type);
+            uint64_t own = type.bytes;
+            uint64_t parts = 0;
+            if (type.parts_apart && type.kind == ir::structure_kind_t::enumeration)
+            {
+                own = type.alignment + 2 * ir::CONSTANT_INLINE_BYTES;
+                parts = 2;
+            }
+            else if (type.parts_apart)
+            {
+                uint64_t times = type.kind == ir::structure_kind_t::fixed ? type.length : 1;
+                for (uint32_t field = 0; field < type.field_count; field++)
+                {
+                    ir::type_t held = ir->fields.data[type.first_field + field];
+                    own -= ir::held_apart(ir, held) ? times * ir::structure(ir, held).bytes : 0;
+                    parts += ir::held_apart(ir, held) ? times : 0;
+                }
+            }
+            return 5 * sizeof(uint32_t) + 8 + own + 3 * sizeof(uint32_t) * parts;
+        }
+
         uint64_t program_bytes_bound(const ir::program_t *ir, const source::registry_t *registry, bool debug)
         {
             uint64_t bytes = 4096 + 64 * uint64_t{bytecode::SECTION_COUNT};
             bytes += 12 * (uint64_t{ir->structures.count} + 2) + 4 * (uint64_t{ir->fields.count} + 2);
-            // Each constant's node (005/06 R36): its own leaves, each at most 8 bytes and 16 of padding, and an enum's
-            // union tail of at most CONSTANT_INLINE_BYTES kept inline, so 24 bytes and CONSTANT_INLINE_BYTES a leaf
-            // bound its own bytes; five words, and three a reference.
+            // Each constant's node, and its bytes whole where the builder judged it.
             for (uint32_t index = 0; index < ir->constants.count; index++)
             {
                 const ir::structure_constant_t &node = ir->constants.data[index];
-                uint64_t own = ir::leaf_count(ir, node.type);
-                for (uint32_t reference = 0; reference < node.reference_count; reference++)
-                {
-                    own -= ir::leaf_count(ir, ir->constant_references.data[node.first_reference + reference].type);
-                }
-                bytes += 20 + 12 * uint64_t{node.reference_count} + (8 + 16 + ir::CONSTANT_INLINE_BYTES) * (own + 1) + 8;
+                bytes += _node_bytes_bound(ir, node);
+                bytes += (node.marks & ir::CONSTANT_WHOLE) != 0 ? _WHOLE_ROW_BYTES + ir::structure(ir, node.type).bytes : 0;
+            }
+            // Each array's elements and each map's keys and values, at multiples of 8, and their directories' rows.
+            for (uint32_t index = 0; index < ir->arrays.count; index++)
+            {
+                bytes += 16 + 8 + ir->arrays.data[index].length * _part_bytes(ir, ir->arrays.data[index].element);
+            }
+            for (uint32_t index = 0; index < ir->maps.count; index++)
+            {
+                const ir::map_constant_t &map = ir->maps.data[index];
+                bytes += 20 + 16 + map.length * (_part_bytes(ir, ir::map_key(ir, map.map)) + _part_bytes(ir, ir::map_value(ir, map.map)));
             }
             bytes += 4 + 4 * uint64_t{ir->strings.count} + ir->string_bytes.count + 24 * uint64_t{ir->strings.count};
             // The text forms, their children and names, one for each of the IR's, and the formats (005/05 R27).
@@ -519,7 +563,10 @@ namespace pyco_script
             core::array_t<bytecode::type_t> results;
             core::string_builder_t name;
             uint64_t bytes_bound; // a plain generation's: its functions' shares of the program's bytes bound
-            bool optimized;       // the optimized level's own generation: entry zeros dropped, constants read in place (R41)
+            bool optimized;       // the optimized level's own generation: entry zeros dropped (R41)
+            // Constants read in place (R41, plans/006-abstraction 05 R16): in the optimized level's own generation, and
+            // in the compile-time program's under every option, whose constants' steps are then the program's alone.
+            bool reads_constants;
         };
 
         // Every container on `allocator` (AQ128: the records', slots' and struct constants' were the heap's); false
@@ -541,7 +588,7 @@ namespace pyco_script
             state->slots_maximum = options.slots_maximum != 0 && options.slots_maximum < bytecode::SLOTS_MAXIMUM ? options.slots_maximum : bytecode::SLOTS_MAXIMUM;
             // The program's records and struct constants, each made once, on first use.
             if (!_fill(&state->structure_records, ir->structures.count, _NONE) || !_fill(&state->record_waited, ir->structures.count, 0u) || !_fill(&state->structure_layouts, ir->structures.count, bytecode::layout_t{}) || !_fill(&state->field_offsets, ir->fields.count, uint64_t{0}) ||
-                !_fill(&state->constant_indices, ir->constants.count, _NONE) || !_fill(&state->array_indices, ir->arrays.count, _NONE) || !_fill(&state->map_indices, ir->maps.count, _NONE) ||
+                !_fill(&state->constant_indices, ir->constants.count, _NONE) || !_fill(&state->whole_indices, ir->constants.count, _NONE) || !_fill(&state->array_indices, ir->arrays.count, _NONE) || !_fill(&state->map_indices, ir->maps.count, _NONE) ||
                 !_fill(&state->string_indices, ir->strings.count, _NONE) ||
                 !_fill(&state->text_forms, ir->text_types.count, _NONE) || !_fill(&state->text_waited, ir->text_types.count, 0u) || !_fill(&state->method_tables, ir->method_tables.count, _NONE))
             {
@@ -585,10 +632,10 @@ namespace pyco_script
             bool measured = false;
             state->registers_bounded = false;
             // The entry's zeroing stands in for a `zero`, and a constant is read in place, in the optimized program
-            // alone (plans/005-data 06 R41): O0's program, and the plain program each limit is measured on, keep every
+            // and never in O0's or the plain one each limit is measured on (plans/005-data 06 R41): those keep every
             // `zero` and every constant's copy, so the two levels' runs compare.
             state->drops_entry_zeros = generation->optimized && !plain;
-            state->reads_constants_in_place = generation->optimized && !plain;
+            state->reads_constants_in_place = generation->reads_constants && !plain;
             if (plain)
             {
                 uint64_t words_maximum = state->builder->function_words_maximum > 0 && state->builder->function_words_maximum < bytecode::FUNCTION_WORDS_MAXIMUM ? state->builder->function_words_maximum : bytecode::FUNCTION_WORDS_MAXIMUM;
@@ -640,6 +687,7 @@ namespace pyco_script
                     return result == _function_result_t::refused ? generated_t::refused : (result == _function_result_t::limited ? generated_t::limited : generated_t::faulted);
                 }
             }
+            plain->builder.counted_bytes = _whole_bytes_left(&plain->state);
             bytecode::built_t finished = bytecode::finish(&plain->builder, built);
             return finished == bytecode::built_t::kept ? generated_t::generated : (finished == bytecode::built_t::limited ? generated_t::limited : generated_t::refused);
         }
@@ -722,6 +770,7 @@ namespace pyco_script
             _generation_t plain = {};
             generated_t generated = _begin_generation(&real, allocator, ir, registry, message, options) && (!plain_level || _begin_generation(&plain, allocator, ir, registry, message, options)) ? generated_t::generated : generated_t::refused;
             real.optimized = plain_level;
+            real.reads_constants = plain_level;
             real.state.places = options.places;
             generated = generated == generated_t::generated ? _interfaces_first(&real) : generated;
             generated = generated == generated_t::generated && plain_level ? _interfaces_first(&plain) : generated;
@@ -771,6 +820,7 @@ namespace pyco_script
             }
             if (generated == generated_t::generated)
             {
+                real.builder.counted_bytes = _whole_bytes_left(&real.state);
                 bytecode::built_t finished = bytecode::finish(&real.builder, &built);
                 if (finished == bytecode::built_t::limited && plain_level)
                 {
@@ -850,6 +900,7 @@ namespace pyco_script
             // Every instruction of the compile-time program can trap by the budget, each counted as a step (006/04
             // R30), so each has a debug entry, which `verify_resumable` holds.
             (*generation)->generation.builder.every_row = true;
+            (*generation)->generation.reads_constants = true;
             if (grown.member_signatures_maximum > 0 && grown.member_signatures_maximum < bytecode::MEMBER_SIGNATURES_MAXIMUM)
             {
                 (*generation)->generation.state.member_signatures_maximum = grown.member_signatures_maximum;
@@ -976,7 +1027,7 @@ namespace pyco_script
             }
             // The tables of what the growth added, each made on first use.
             if (!_fill_grown(&state->structure_records, ir->structures.count, _NONE) || !_fill_grown(&state->record_waited, ir->structures.count, 0u) || !_fill_grown(&state->structure_layouts, ir->structures.count, bytecode::layout_t{}) ||
-                !_fill_grown(&state->field_offsets, ir->fields.count, uint64_t{0}) || !_fill_grown(&state->constant_indices, ir->constants.count, _NONE) || !_fill_grown(&state->array_indices, ir->arrays.count, _NONE) ||
+                !_fill_grown(&state->field_offsets, ir->fields.count, uint64_t{0}) || !_fill_grown(&state->constant_indices, ir->constants.count, _NONE) || !_fill_grown(&state->whole_indices, ir->constants.count, _NONE) || !_fill_grown(&state->array_indices, ir->arrays.count, _NONE) ||
                 !_fill_grown(&state->map_indices, ir->maps.count, _NONE) || !_fill_grown(&state->string_indices, ir->strings.count, _NONE) || !_fill_grown(&state->text_forms, ir->text_types.count, _NONE) || !_fill_grown(&state->text_waited, ir->text_types.count, 0u) ||
                 !_fill_grown(&state->method_tables, ir->method_tables.count, _NONE))
             {

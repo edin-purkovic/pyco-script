@@ -301,6 +301,8 @@ void unwrapping_forms_run_to_their_values(pyco_script::test::context_t *context)
 void a_runs_literals_start_from_their_defaults(pyco_script::test::context_t *context);
 void constant_matches_bind_their_parts(pyco_script::test::context_t *context);
 void a_function_with_a_syntax_error_is_never_run(pyco_script::test::context_t *context);
+void a_run_reaches_no_type_in_error(pyco_script::test::context_t *context);
 void defaults_and_cases_run_their_calls(pyco_script::test::context_t *context);
+void a_run_gives_what_a_written_constant_may_hold(pyco_script::test::context_t *context);
 void instances_are_complete_where_they_are_read(pyco_script::test::context_t *context);
 void exported_constants_are_places(pyco_script::test::context_t *context);

@@ -910,6 +910,11 @@ namespace pyco_script
         // names the place and says an interface value has no `lacking` (`` `==` ``, "text form"). True when reported
         // (expressions.cpp).
         bool _interface_held(_checker_t *checker, type_t type, diagnostics::code_t code, source::range_t range, core::string_view_t lacking);
+        // Its report for a value of `type` that holds an interface value of `found` at `path`, empty for the value
+        // itself; and one step of such a path, `.field` for a field, `.case.field` for a payload's, then `place`, `[_]`
+        // for an element or a map's value, `{key}` for a map's key: false when refused.
+        void _report_interface_held(_checker_t *checker, type_t type, type_t found, core::string_view_t path, diagnostics::code_t code, source::range_t range, core::string_view_t lacking);
+        bool _held_step_written(_checker_t *checker, symbol_t one, symbol_t field, core::string_view_t place, core::string_builder_t *path);
         // E1301 at `node`, a value written as `target`'s conversion that converts to nothing, an optional, a result or
         // an untyped constant (AQ433): labelled with its type, an untyped constant's the one it takes with none
         // expected, its notes the members it lacks (expressions.cpp).

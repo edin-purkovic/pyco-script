@@ -80,15 +80,16 @@ void compile_program(const allocator_t *allocator, const allocator_t *ir_allocat
 
 bool build_ir(built_program_t *built)
 {
-    bool constructed = built->compiled && ir::build_program(&built->model, &built->program, &built->registry, &built->diagnostics, &built->ir) == ir::built_t::built;
+    bool constructed = built->compiled && ir::build_program(&built->model, &built->program, &built->registry, &built->diagnostics, &built->ir, {.map_seed = 0, .whole_limits = built->whole_limits}) == ir::built_t::built;
     // E9908 is the builder's, reported before the list is finished.
     bool kept = diagnostics::finish(&built->diagnostics, &built->registry);
     return kept && !built->model.run_faulted && (!built->compiled || constructed);
 }
 
-void build_program(const allocator_t *allocator, const ir_file_t *files, uint32_t count, bool entry, built_program_t *built)
+static void _build(const allocator_t *allocator, const ir_file_t *files, uint32_t count, bool entry, const ir::whole_limits_t &limits, built_program_t *built)
 {
     compile_program(allocator, allocator, files, count, entry, built);
+    built->whole_limits = limits;
     built->built = build_ir(built) && built->compiled;
     built->built = built->built && ir::verify_program(&built->ir, &built->violation) == ir::verified_t::held;
     for (uint32_t function = 0; function < built->ir.functions.count && built->built; function++)
@@ -97,10 +98,15 @@ void build_program(const allocator_t *allocator, const ir_file_t *files, uint32_
     }
 }
 
-void build_text(const allocator_t *allocator, const char *text, built_program_t *built)
+void build_program(const allocator_t *allocator, const ir_file_t *files, uint32_t count, bool entry, built_program_t *built, const ir::whole_limits_t &limits)
+{
+    _build(allocator, files, count, entry, limits, built);
+}
+
+void build_text(const allocator_t *allocator, const char *text, built_program_t *built, const ir::whole_limits_t &limits)
 {
     const ir_file_t file = {"main.pyco", text};
-    build_program(allocator, &file, 1, true, built);
+    _build(allocator, &file, 1, true, limits, built);
 }
 
 void destroy(built_program_t *built)

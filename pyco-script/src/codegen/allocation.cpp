@@ -298,33 +298,37 @@ namespace pyco_script
                    form == ir::form_t::interface_make || form == ir::form_t::member_call;
         }
 
-        // Whether access `access` of `row` only reads its slot, through a reference that a program constant's
-        // read-only one may be (plans/005-data 06 R41): a whole slot's, of a row that takes references and reads it by
-        // the closed table (`_slot_effect`), never a call's argument (the verifier's `argument_reference`) or a move's
-        // source. A row that wrote through it would be the verifier's `reference_mutable`. A read span's make reads its
-        // source in place too (005/07 R28): it binds a writable one alone, and the verifier pins no constant's cell.
-        static bool _reads_in_place(const ir::instruction_t &row, uint32_t access, const ir::access_t &taken)
+        // Whether access `access` of `row` only reads its place, so a program constant's read-only reference serves it
+        // (plans/005-data 06 R41, plans/006-abstraction 05 R16): it reads it or copies out of it, passes it by `&` or
+        // by value, whose parameter no callee writes, or binds an element of it for reading. By the IR's one table of
+        // what an access does (`ir::touch_of`), which the element pins are held to; the verifier holds each row this
+        // lets through to its own (`reference_mutable`, `argument_reference`). A function value's make and a call
+        // through one take their value's and their captures' slots, a frame's alone (006/01 R1, R5).
+        static bool _reads_in_place(const _function_state_t *state, const ir::instruction_t &row, uint32_t access)
         {
             ir::form_t form = ir::operation_info(row.opcode).form;
-            // A function value's make holds its captures' address for a call, and a call through one passes its
-            // value's: a frame slot's whole, never a constant's (006/01 R5). A member call passes its arguments as a
-            // call does, and an interface value's make copies its held struct from a place of its own (006/02 R2).
-            if (taken.index_count != 0 || !_takes_references(form) || form == ir::form_t::call || form == ir::form_t::call_indirect || form == ir::form_t::function_make || form == ir::form_t::move ||
-                form == ir::form_t::member_call || form == ir::form_t::interface_make)
+            if (form == ir::form_t::function_make || (form == ir::form_t::call_indirect && access == 0))
             {
                 return false;
             }
-            if (row.opcode == ir::opcode_t::span_make)
+            switch (ir::touch_of(state->ir, state->function, row, access))
             {
-                return access == 1 && row.immediate == 0;
+            case ir::touch_t::reads:
+            case ir::touch_t::copies:
+            case ir::touch_t::refers:
+            case ir::touch_t::binds:
+                return true;
+            case ir::touch_t::writes:
+            case ir::touch_t::refers_mutable:
+            case ir::touch_t::binds_mutable:
+                return false;
             }
-            _slot_effect_t effect = _slot_effect(row.opcode);
-            return effect == _slot_effect_t::reads || (effect == _slot_effect_t::writes_first && access > 0);
+            return false;
         }
 
         // Each candidate temporary whose `copy_constant` some read of it is outside the copy's block, and not dominated
-        // by it, made `broken` (`_cells`' second paragraph). Its scratch: a candidate's number by slot, in
-        // `slot_cell`, and the blocks' bits, a block's words in turn, in `unzeroed`, which `_entry_zeros` fills
+        // by it, made `broken` (`_constants_in_place`'s second paragraph). Its scratch: a candidate's number by slot,
+        // in `slot_constant`, and the blocks' bits, a block's words in turn, in `unzeroed`, which `_entry_zeros` fills
         // afresh. False when an allocator refused.
         [[nodiscard]] static bool _copies_dominate(_function_state_t *state, uint32_t broken)
         {
@@ -334,8 +338,8 @@ namespace pyco_script
             uint32_t candidates = 0;
             for (uint32_t slot = 0; slot < slots; slot++)
             {
-                uint32_t writer = state->cell_writer.data[slot];
-                state->slot_cell.data[slot] = writer == _NONE || writer == broken ? _NONE : candidates++;
+                uint32_t writer = state->constant_writer.data[slot];
+                state->slot_constant.data[slot] = writer == _NONE || writer == broken ? _NONE : candidates++;
             }
             if (candidates == 0)
             {
@@ -365,8 +369,8 @@ namespace pyco_script
                     for (uint32_t access = 0; access < held.access_count; access++)
                     {
                         uint32_t slot = function->accesses.data[held.first_access + access].slot;
-                        uint32_t candidate = state->slot_cell.data[slot];
-                        if (candidate != _NONE && state->cell_writer.data[slot] == row.first_instruction + index)
+                        uint32_t candidate = state->slot_constant.data[slot];
+                        if (candidate != _NONE && state->constant_writer.data[slot] == row.first_instruction + index)
                         {
                             walk[candidate / 64] |= 1ull << (candidate % 64);
                         }
@@ -393,42 +397,43 @@ namespace pyco_script
                 for (uint32_t access = 0; access < held.access_count; access++)
                 {
                     uint32_t slot = function->accesses.data[held.first_access + access].slot;
-                    uint32_t candidate = state->slot_cell.data[slot];
-                    if (candidate == _NONE || _instruction(state, state->cell_writer.data[slot]).block == held.block)
+                    uint32_t candidate = state->slot_constant.data[slot];
+                    if (candidate == _NONE || _instruction(state, state->constant_writer.data[slot]).block == held.block)
                     {
                         continue;
                     }
                     if ((state->unzeroed.data[held.block * words + candidate / 64] & (1ull << (candidate % 64))) == 0)
                     {
-                        state->cell_writer.data[slot] = broken;
+                        state->constant_writer.data[slot] = broken;
                     }
                 }
             }
             for (uint32_t slot = 0; slot < slots; slot++)
             {
-                state->slot_cell.data[slot] = _NONE;
+                state->slot_constant.data[slot] = _NONE;
             }
             return true;
         }
 
-        // The temporaries read in place (R41), at the optimized level: each IR temporary whose first access in the
-        // layout is a whole `copy_constant` of a string, an array or a vector (005/08 R23: a scalar's splat in `min`,
-        // `max` and `clamp`, its components the constant's bytes), whose every other access reads it in place
-        // (`_reads_in_place`), and whose every read the copy dominates. Nothing else writes it, so the constant's cell,
-        // the word that copy leaves, is what each read finds: the slot takes no frame slot, its `copy_constant` is
-        // dropped, and its reads take a `constant_address` load (`_plan_accesses`). False when an allocator refused.
+        // The temporaries read in place (R41, 006/05 R16), at the optimized level: each IR temporary whose first access
+        // in the layout is a whole `copy_constant`, whose every other access only reads it (`_reads_in_place`), whose
+        // every read the copy dominates, and whose constant the block holds whole, in its node or once more
+        // (`_whole_of`), so that it has a place (`bytecode::constant_placed`). Nothing else writes it, so the
+        // constant's place, which holds what that copy leaves, is what each read finds: the slot takes no frame slot,
+        // its `copy_constant` is dropped, and its reads take a `constant_address` load (`_plan_accesses`). False when
+        // an allocator refused.
         //
         // Dominance, for a read outside the copy's block: a forward pass over the layout, each block's bits the
         // temporaries copied on every path to its start, the entry's none and a join's the intersection of its forward
         // predecessors'. The layout puts dominators first and only a back edge goes backward (`_lay_out`); a back
         // edge's source is dominated by its target, and nothing clears a bit, so it would add nothing to the
         // intersection, and one pass is exact.
-        [[nodiscard]] static bool _cells(_function_state_t *state)
+        [[nodiscard]] static bool _constants_in_place(_function_state_t *state)
         {
             const ir::function_t *function = state->function;
             uint32_t slots = function->slots.count;
             constexpr uint32_t broken = UINT32_MAX - 1; // a temporary that is not read in place
-            if (!_fill(&state->slot_cell, slots, _NONE) || !_fill(&state->cell_writer, slots, _NONE))
+            if (!_fill(&state->slot_constant, slots, _NONE) || !_fill(&state->constant_writer, slots, _NONE))
             {
                 return false;
             }
@@ -446,19 +451,17 @@ namespace pyco_script
                     for (uint32_t access = 0; access < row.access_count; access++)
                     {
                         const ir::access_t &taken = function->accesses.data[row.first_access + access];
-                        uint32_t *writer = &state->cell_writer.data[taken.slot];
+                        uint32_t *writer = &state->constant_writer.data[taken.slot];
                         if (function->slots.data[taken.slot].kind != ir::slot_kind_t::temporary || *writer == broken)
                         {
                             continue;
                         }
                         if (*writer == _NONE)
                         {
-                            ir::type_t type = function->slots.data[taken.slot].type;
-                            bool copies = row.opcode == ir::opcode_t::copy_constant && taken.index_count == 0 && (ir::is_string(state->ir, type) || ir::is_array(state->ir, type) || ir::is_vector(state->ir, type));
-                            *writer = copies ? instruction : broken;
+                            *writer = row.opcode == ir::opcode_t::copy_constant && taken.index_count == 0 ? instruction : broken;
                             continue;
                         }
-                        if (!_reads_in_place(row, access, taken))
+                        if (!_reads_in_place(state, row, access))
                         {
                             *writer = broken;
                         }
@@ -471,15 +474,24 @@ namespace pyco_script
             }
             for (uint32_t slot = 0; slot < slots; slot++)
             {
-                uint32_t writer = state->cell_writer.data[slot];
+                uint32_t writer = state->constant_writer.data[slot];
                 if (writer == _NONE || writer == broken)
                 {
                     continue;
                 }
-                if (!_constant_of(state, _instruction(state, writer).immediate, &state->slot_cell.data[slot]))
+                uint32_t copied = _instruction(state, writer).immediate;
+                const ir::structure_constant_t &held = state->ir->constants.data[copied];
+                if (!ir::node_is_whole(state->ir, held) && (held.marks & ir::CONSTANT_WHOLE) == 0)
+                {
+                    continue; // past what the program may hold whole: copied, once before the loop that reads it
+                }
+                uint32_t constant = 0;
+                if (!_whole_of(state, copied, &constant))
                 {
                     return false;
                 }
+                PYCO_SCRIPT_ASSERT(bytecode::constant_placed(state->builder, constant), "a whole constant has a place");
+                state->slot_constant.data[slot] = constant;
                 state->dropped.data[writer] = 1;
             }
             return true;
@@ -538,12 +550,15 @@ namespace pyco_script
             {
                 return false;
             }
-            if (state->slot_cell.data[taken.slot] != _NONE)
+            if (state->slot_constant.data[taken.slot] != _NONE)
             {
                 place->writable = false;
-                return _intern_target(state, slots, _CONSTANT_BASE, 0, root, place);
+                if (!_intern_target(state, slots, _CONSTANT_BASE, 0, root, place)) // its parts are targets beside it
+                {
+                    return false;
+                }
             }
-            if (slot.kind == ir::slot_kind_t::element)
+            else if (slot.kind == ir::slot_kind_t::element)
             {
                 *place = state->element_places.data[taken.slot];
                 PYCO_SCRIPT_ASSERT(place->target != _NONE, "an element slot's binding before its uses in the layout");
@@ -605,15 +620,22 @@ namespace pyco_script
                 {
                     uint32_t instruction = block.first_instruction + index;
                     const ir::instruction_t &row = _instruction(state, instruction);
-                    if (state->dropped.data[instruction] || !_takes_references(ir::operation_info(row.opcode).form))
+                    if (state->dropped.data[instruction])
                     {
-                        continue; // a constant's copy whose reads take its cell (R41), or a row of a slot's own offsets
+                        continue; // a constant's copy whose reads take its place (R41)
                     }
+                    bool references = _takes_references(ir::operation_info(row.opcode).form);
                     bool binds = row.opcode == ir::opcode_t::element_reference;
                     _place_t held = {};
                     for (uint32_t access = binds ? 1 : 0; access < row.access_count; access++)
                     {
-                        if (!_place_of(state, slots, function->accesses.data[row.first_access + access], &held))
+                        ir::access_t taken = function->accesses.data[row.first_access + access];
+                        if (!references && state->slot_constant.data[taken.slot] == _NONE)
+                        {
+                            continue; // a slot's own offsets, or an element's own address
+                        }
+                        taken.index_count = references ? taken.index_count : 0; // a constant's part, at its offset
+                        if (!_place_of(state, slots, taken, &held))
                         {
                             return false;
                         }
@@ -681,7 +703,7 @@ namespace pyco_script
                     {
                         uint32_t slot = function->accesses.data[row.first_access + access].slot;
                         bool element = function->slots.data[slot].kind == ir::slot_kind_t::element;
-                        if ((!_is_memory_slot(function, slot) && !element) || state->slot_cell.data[slot] != _NONE)
+                        if ((!_is_memory_slot(function, slot) && !element) || state->slot_constant.data[slot] != _NONE)
                         {
                             continue; // a constant read in place is no frame slot (R41); an element slot's interval is its address's
                         }
@@ -703,7 +725,7 @@ namespace pyco_script
                     {
                         uint32_t slot = function->accesses.data[row.first_access + access].slot;
                         bool element = function->slots.data[slot].kind == ir::slot_kind_t::element;
-                        if ((!_is_memory_slot(function, slot) && !element) || state->slot_cell.data[slot] != _NONE)
+                        if ((!_is_memory_slot(function, slot) && !element) || state->slot_constant.data[slot] != _NONE)
                         {
                             continue;
                         }
@@ -718,7 +740,9 @@ namespace pyco_script
                 }
             }
             // A binding's container after what is bound in it, the last binding first, so an outer container takes the
-            // end an inner one was given.
+            // end an inner one was given (AQ641): a call's result, or a constant's element, which is read where it
+            // stands (006/05 R16). An element's own end stays as it is, since its address is read no later: the end
+            // goes on through `slot_next`, which the scan below reads for memory slots alone, to what it is bound in.
             for (uint32_t place = state->order.count; place > 0; place--)
             {
                 const ir::block_t &block = function->blocks.data[state->order.data[place - 1]];
@@ -730,11 +754,11 @@ namespace pyco_script
                         continue;
                     }
                     uint32_t bound = function->accesses.data[row.first_access].slot;
-                    uint32_t container = function->accesses.data[row.first_access + 1].slot;
-                    if (state->slot_first.data[container] != _NONE && state->slot_last.data[bound] > state->slot_last.data[container])
-                    {
-                        state->slot_last.data[container] = state->slot_last.data[bound];
-                    }
+                    uint32_t base = function->accesses.data[row.first_access + 1].slot;
+                    uint32_t through = state->slot_next.data[bound];
+                    uint32_t end = through != _NONE && through > state->slot_last.data[bound] ? through : state->slot_last.data[bound];
+                    uint32_t *held = function->slots.data[base].kind == ir::slot_kind_t::element ? &state->slot_next.data[base] : &state->slot_last.data[base];
+                    *held = *held == _NONE || end > *held ? end : *held;
                 }
             }
             // The scan, by position: the intervals starting there take a frame slot, then those ending there free
@@ -921,10 +945,10 @@ namespace pyco_script
                     return true;
                 }
                 *load = values + state->loads.count;
-                return core::push(&state->loads, _load_t{.constant = constant, .loop = loop, .use = _NONE, .kind = kind, .slot = _NONE}) && core::insert(&state->hoisted, key, *load);
+                return core::push(&state->loads, _load_t{.constant = constant, .loop = loop, .use = _NONE, .kind = kind, .slot = _NONE, .base = _NONE}) && core::insert(&state->hoisted, key, *load);
             }
             *load = values + state->loads.count;
-            return core::push(&state->loads, _load_t{.constant = constant, .loop = _NONE, .use = instruction, .kind = kind, .slot = _NONE});
+            return core::push(&state->loads, _load_t{.constant = constant, .loop = _NONE, .use = instruction, .kind = kind, .slot = _NONE, .base = _NONE});
         }
 
         // What feeds an operand that must be in a register, in `feed`: its value, or a constant's load.
@@ -939,7 +963,8 @@ namespace pyco_script
         }
 
         // An instruction's accesses' feeds: a memory slot's reference loaded right before it, when its operation takes
-        // references, or a parameter's or result's address.
+        // references, or a parameter's or result's address, or a constant's read in place, which a load of a scalar in
+        // it reads through too.
         [[nodiscard]] static bool _plan_accesses(_function_state_t *state, uint32_t instruction)
         {
             const ir::function_t *function = state->function;
@@ -950,12 +975,24 @@ namespace pyco_script
             {
                 const ir::access_t &taken = function->accesses.data[row.first_access + access];
                 uint32_t slot = taken.slot;
-                if (state->slot_cell.data[slot] != _NONE)
+                if (state->slot_constant.data[slot] != _NONE)
                 {
-                    // A constant read in place (R41): its read-only reference, hoisted as a constant is.
-                    if (!_load(state, state->slot_cell.data[slot], instruction, &state->access_feeds.data[row.first_access + access], _load_kind_t::constant_address))
+                    // A constant read in place (R41): its read-only reference, hoisted as a constant is; for a field's
+                    // reference, that one and then `address_field` from it, into a register of its own.
+                    uint32_t *feed = &state->access_feeds.data[row.first_access + access];
+                    uint32_t base = _NONE;
+                    if (!_load(state, state->slot_constant.data[slot], instruction, &base, _load_kind_t::constant_address))
                     {
                         return false;
+                    }
+                    *feed = base;
+                    if (references && taken.index_count > 0)
+                    {
+                        *feed = values + state->loads.count;
+                        if (!core::push(&state->loads, _load_t{.constant = row.first_access + access, .loop = _NONE, .use = instruction, .kind = _load_kind_t::address, .slot = slot, .base = base}))
+                        {
+                            return false;
+                        }
                     }
                 }
                 else if (references && (taken.index_count > 0 || (access == 0 && (row.opcode == ir::opcode_t::span_load || row.opcode == ir::opcode_t::span_store))))
@@ -965,7 +1002,7 @@ namespace pyco_script
                     // own for the instruction, which its element's reference is made into, the span read from the
                     // slot's reference or address.
                     state->access_feeds.data[row.first_access + access] = values + state->loads.count;
-                    if (!core::push(&state->loads, _load_t{.constant = row.first_access + access, .loop = _NONE, .use = instruction, .kind = _load_kind_t::address, .slot = slot}))
+                    if (!core::push(&state->loads, _load_t{.constant = row.first_access + access, .loop = _NONE, .use = instruction, .kind = _load_kind_t::address, .slot = slot, .base = _NONE}))
                     {
                         return false;
                     }
@@ -977,7 +1014,7 @@ namespace pyco_script
                 else if (references)
                 {
                     state->access_feeds.data[row.first_access + access] = values + state->loads.count;
-                    if (!core::push(&state->loads, _load_t{.constant = row.first_access + access, .loop = _NONE, .use = instruction, .kind = _load_kind_t::address, .slot = slot}))
+                    if (!core::push(&state->loads, _load_t{.constant = row.first_access + access, .loop = _NONE, .use = instruction, .kind = _load_kind_t::address, .slot = slot, .base = _NONE}))
                     {
                         return false;
                     }
@@ -1032,7 +1069,7 @@ namespace pyco_script
             {
                 uint32_t slot = state->parameter_slots.data[place];
                 state->slot_address.data[slot] = function->values.count + state->loads.count;
-                if (!core::push(&state->loads, _load_t{.constant = _NONE, .loop = _NONE, .use = _NONE, .kind = _load_kind_t::parameter, .slot = slot}))
+                if (!core::push(&state->loads, _load_t{.constant = _NONE, .loop = _NONE, .use = _NONE, .kind = _load_kind_t::parameter, .slot = slot, .base = _NONE}))
                 {
                     return false;
                 }
@@ -1052,7 +1089,7 @@ namespace pyco_script
                 uint32_t slot = function->accesses.data[row.first_access].slot;
                 PYCO_SCRIPT_ASSERT(state->slot_address.data[slot] == _NONE, "an element slot bound by one instruction");
                 state->slot_address.data[slot] = function->values.count + state->loads.count;
-                if (!core::push(&state->loads, _load_t{.constant = _NONE, .loop = _NONE, .use = instruction, .kind = _load_kind_t::element, .slot = slot}))
+                if (!core::push(&state->loads, _load_t{.constant = _NONE, .loop = _NONE, .use = instruction, .kind = _load_kind_t::element, .slot = slot, .base = _NONE}))
                 {
                     return false;
                 }
@@ -2149,7 +2186,7 @@ namespace pyco_script
             {
                 return false;
             }
-            if (!_lay_out(state) || !_count_uses(state) || !_number(state) || !_loops(state) || !_cells(state) || !_frame_slots(state))
+            if (!_lay_out(state) || !_count_uses(state) || !_number(state) || !_loops(state) || !_constants_in_place(state) || !_frame_slots(state))
             {
                 return false;
             }

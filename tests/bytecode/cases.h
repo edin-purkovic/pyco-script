@@ -255,7 +255,7 @@ void a_compile_time_program_notes_every_row(pyco_script::test::context_t *contex
 void a_fixed_array_of_none_is_counted_nowhere(pyco_script::test::context_t *context);
 void a_payload_is_a_structure_record(pyco_script::test::context_t *context);
 void counted_slots_are_written_at_the_entry(pyco_script::test::context_t *context);
-void no_writer_takes_a_constants_cell(pyco_script::test::context_t *context);
+void no_writer_takes_a_constants_place(pyco_script::test::context_t *context);
 void a_refusal_anywhere_in_the_verifier_ends_clean(pyco_script::test::context_t *context);
 void a_constant_map_loads_whole_or_refused_clean(pyco_script::test::context_t *context);
 void the_programs_arrays_are_made_at_verify(pyco_script::test::context_t *context);
@@ -298,6 +298,7 @@ void verifying_pins_is_linear(pyco_script::test::context_t *context);
 // R43: the pass at the ladder's top, flat and nested to the depth's most, for the auditor's figures.
 void the_pins_cost_at_the_top(pyco_script::test::context_t *context);
 void struct_constant_nodes_are_held(pyco_script::test::context_t *context);
+void a_flat_constant_is_read_to_its_last_byte(pyco_script::test::context_t *context);
 void struct_constant_forms_are_one(pyco_script::test::context_t *context);
 
 // layout_tests.cpp: the layout routine against C++'s sizeof, alignof and offsetof.

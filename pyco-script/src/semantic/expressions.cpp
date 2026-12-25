@@ -272,6 +272,13 @@ namespace pyco_script
             }
         }
 
+        bool _held_step_written(_checker_t *checker, symbol_t one, symbol_t field, core::string_view_t place, core::string_builder_t *path)
+        {
+            bool kept = one._value == 0 || (core::append(path, core::text(".")) && core::append(path, core::text_of(checker->interner, _row(checker, one).name)));
+            kept = kept && (field._value == 0 || (core::append(path, core::text(".")) && core::append(path, core::text_of(checker->interner, _row(checker, field).name))));
+            return kept && core::append(path, place);
+        }
+
         // The path to the part at `at`, from the walk's first.
         static bool _path_written(_checker_t *checker, const core::array_t<_held_part_t> *parts, uint32_t at, core::string_builder_t *path)
         {
@@ -284,9 +291,7 @@ namespace pyco_script
             for (uint32_t index = steps.count; index > 0 && kept; index--)
             {
                 const _held_part_t &part = parts->data[steps.data[index - 1]];
-                kept = part.one._value == 0 || (core::append(path, core::text(".")) && core::append(path, core::text_of(checker->interner, _row(checker, part.one).name)));
-                kept = kept && (part.field._value == 0 || (core::append(path, core::text(".")) && core::append(path, core::text_of(checker->interner, _row(checker, part.field).name))));
-                kept = kept && core::append(path, core::text(part.place));
+                kept = _held_step_written(checker, part.one, part.field, core::text(part.place), path);
             }
             core::destroy(&steps);
             return kept;
@@ -360,6 +365,22 @@ namespace pyco_script
             return _walk_holds_nothing(checker, type, CONSTRAINT_PRINTABLE);
         }
 
+        void _report_interface_held(_checker_t *checker, type_t type, type_t found, core::string_view_t path, code_t code, source::range_t range, core::string_view_t lacking)
+        {
+            const type_table_t *types = &checker->model->types;
+            diagnostics::report(checker->diagnostics, code, range);
+            core::string_builder_t *note = _scratch(checker);
+            bool written = core::append(note, core::text("`")) && append_type_name(note, types, type);
+            written = written && (path.length == 0 ? core::append(note, core::text("` is an interface value, which has no "))
+                                                   : core::append(note, core::text("` holds `")) && append_type_name(note, types, found) && core::append(note, core::text("` at `")) && core::append(note, path) &&
+                                                         core::append(note, core::text("`, and an interface value has no ")));
+            if (!written || !core::append(note, lacking))
+            {
+                _refused(checker);
+            }
+            diagnostics::note(checker->diagnostics, core::view(note));
+        }
+
         bool _interface_held(_checker_t *checker, type_t type, code_t code, source::range_t range, core::string_view_t lacking)
         {
             const type_table_t *types = &checker->model->types;
@@ -376,17 +397,7 @@ namespace pyco_script
             }
             else if (held)
             {
-                diagnostics::report(checker->diagnostics, code, range);
-                core::string_builder_t *note = _scratch(checker);
-                bool written = core::append(note, core::text("`")) && append_type_name(note, types, type);
-                written = written && (path.bytes.count == 0 ? core::append(note, core::text("` is an interface value, which has no "))
-                                                            : core::append(note, core::text("` holds `")) && append_type_name(note, types, found) && core::append(note, core::text("` at `")) &&
-                                                                  core::append(note, core::view(&path)) && core::append(note, core::text("`, and an interface value has no ")));
-                if (!written || !core::append(note, lacking))
-                {
-                    _refused(checker);
-                }
-                diagnostics::note(checker->diagnostics, core::view(note));
+                _report_interface_held(checker, type, found, core::view(&path), code, range, lacking);
             }
             core::destroy(&path);
             return held;

@@ -29,6 +29,7 @@ enum class oracle_check_t : uint32_t
     holds,       // the program's own check failed: an assertion trapped where no assertion trap was planted (AQ442)
     generics,    // an instance's bytecode is not its twin's written by hand (plans/006-abstraction 03 X7, R10)
     faulted,     // a constant's run broke on a fault of ours, whatever the compile reported beside it (AQ577)
+    made,        // the program ran unlike itself with no constant held whole, each made by code (006/05 R16)
 };
 
 // How a twin's side programs ended (R15), for the census: its folded copies alike with its run, or an error of the
@@ -79,6 +80,7 @@ struct oracle_report_t
     uint32_t constants_trapped;                 // Q11's constants met E1802, each held to its call's run (R11)
     uint32_t constants_limited;                 // and those met E9903 for their work, each held to its call's (AQ593)
     uint64_t constant_steps;                    // its constants' runs' steps at compile time, summed (006/05 R4)
+    uint32_t made;                              // 1 when it was held to itself with no constant held whole (006/05 R16)
     pyco_script::core::string_builder_t detail; // what failed, for the report
 };
 
@@ -92,14 +94,19 @@ enum class oracle_fault_t : uint32_t
     constant_trap,     // a Q11 constant's E1802 read as naming another trap than it does
     constant_place,    // a trapped Q11 constant's own marker written before its assertion, not after it (AQ498)
     constant_limit,    // the run of a Q11 constant's call that met E9903 read as having done nothing (AQ593)
+    made_results,      // the interpreter's run with no constant held whole, a result bit flipped
 };
 
 const char *oracle_check_name(oracle_check_t check);
 // A report with nothing in it yet, its arrays and detail on `allocator`.
 oracle_report_t empty_report(const pyco_script::allocator_t *allocator);
 const char *twin_outcome_name(twin_outcome_t outcome);
-// Judges `program` into `report`, whose `detail` takes `allocator` and which the caller destroys.
-void judge(const pyco_script::allocator_t *allocator, const pyco_script::generator::program_t *program, oracle_report_t *report, oracle_fault_t fault = oracle_fault_t::none);
+// A case that draws its programs has one in this many judged with `made`. A program that holds a constant whole is
+// among the longest to judge, so with every one judged twice 400 programs took 56 s on `release`, and 22 s before.
+constexpr uint32_t MADE_EVERY = 4;
+// Judges `program` into `report`, whose `detail` takes `allocator` and which the caller destroys. With `made`, one
+// whose block holds a constant whole is judged again with none held, each made by code (006/05 R16).
+void judge(const pyco_script::allocator_t *allocator, const pyco_script::generator::program_t *program, oracle_report_t *report, oracle_fault_t fault = oracle_fault_t::none, bool made = true);
 void destroy(oracle_report_t *report);
 // Judges one folded twin of `type` (R15), its two copies `literal` and `opaque`, into `report`, as judge() does each
 // of a program's: its folded side program compiled and run, X, the local and the opaque twin's run one value; or an
@@ -107,8 +114,9 @@ void destroy(oracle_report_t *report);
 // the side program in the corpus's form (`# twins: T`); else its outcome is counted.
 void judge_twin(const pyco_script::allocator_t *allocator, pyco_script::ir::type_t type, pyco_script::core::string_view_t literal, pyco_script::core::string_view_t opaque, oracle_report_t *report);
 // One input of the generator's fuzz (R6, R13): `data`'s bytes seed the generator, which draws a program into `program`
-// under a mask of its own, and the oracle judges it into `report`; the caller destroys both. The step is pure, so the
-// same bytes are the same program and the same verdict, for the suite's loop and for a coverage-guided engine alike.
+// under a mask of its own, and the oracle judges it into `report`, one in MADE_EVERY with `made`, by the bytes; the
+// caller destroys both. The step is pure, so the same bytes are the same program and the same verdict, for the suite's
+// loop and for a coverage-guided engine alike.
 // False when an allocator refused the program.
 bool fuzz_one(const pyco_script::allocator_t *allocator, const uint8_t *data, size_t size, pyco_script::generator::program_t *program, oracle_report_t *report);
 // Whether two reports fail alike, for the reducer: the same check, and for a diagnostic the same code.

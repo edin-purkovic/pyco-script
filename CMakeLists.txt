@@ -50,8 +50,8 @@ option(PYCO_SCRIPT_FUZZ "Instrument the library's modules for the fuzzer of Pyco
 # A test case's limit in seconds of the processor's time when `--case-seconds=N` is not given: the preset's, compiled
 # into the test runner by tests/CMakeLists.txt and benchmarks/CMakeLists.txt (a test's setting, never on the library's
 # compile line: AQ225), at least twice its slowest case's on that preset (docs/claude/verification.md, "The case limit
-# by preset"; AQ220). The presets set it; 60 is dev's and release's.
-set(PYCO_SCRIPT_CASE_SECONDS 60 CACHE STRING "A test case's limit in seconds of processor time without --case-seconds=N: the preset's, at least twice its slowest case's (docs/claude/verification.md)")
+# by preset"; AQ220). The presets set it; 90 is dev's and release's.
+set(PYCO_SCRIPT_CASE_SECONDS 90 CACHE STRING "A test case's limit in seconds of processor time without --case-seconds=N: the preset's, at least twice its slowest case's (docs/claude/verification.md)")
 set(PYCO_SCRIPT_CONFIG_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/pyco-script/config" CACHE PATH
     "The directory holding pyco_script_config.h: point it at a copy of your own to change Pyco Script's constants")
 

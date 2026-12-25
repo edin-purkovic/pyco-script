@@ -1306,6 +1306,8 @@ namespace pyco_script
             diagnostics::edit(checker->diagnostics, range, core::view(converted));
         }
 
+        static bool _no_constant_form(_checker_t *checker, type_t type, bool runs, source::range_t range);
+
         // What a constant, a default and a case's value in a generic take in place of a parameter's value (U5).
         static const char *const _CONSTANT_RULE = "a constant in a generic names none, and a variable (`:=`) holds it";
         static const char *const _DEFAULT_RULE = "a default in a generic names none";
@@ -1358,9 +1360,11 @@ namespace pyco_script
             if (!same(operand.type, TYPE_ERROR) && operand.value._value == 0)
             {
                 // An interface value, or one held in the value, has no constant form (18, AQ436): E1803, its note
-                // naming the place, before any run (04 R4); any other value that is not constant E0209, unless the
-                // expression calls, when its value is its run's.
-                if (_interface_held(checker, operand.type, code_t::e1803, _range(context, right), core::text("constant form")))
+                // naming the place; before any run when every value of the type holds one (AQ531), else by the value
+                // the run gives. Any other value that is not constant E0209, unless the expression calls, when its
+                // value is its run's.
+                bool runs = checker->run_owed && checker->parameter_named._value == 0;
+                if (_no_constant_form(checker, operand.type, runs, _range(context, right)))
                 {
                     return ERROR_OPERAND;
                 }
@@ -1377,7 +1381,7 @@ namespace pyco_script
                     diagnostics::note(checker->diagnostics, core::view(note));
                     return ERROR_OPERAND;
                 }
-                if (checker->run_owed && checker->parameter_named._value == 0)
+                if (runs)
                 {
                     return operand;
                 }
@@ -1636,12 +1640,19 @@ namespace pyco_script
             return value;
         }
 
-        static bool _lacking_default(_checker_t *checker, type_t type, core::string_builder_t *path, type_t *found);
+        // Which of a type's values `_lacking_default`'s walk asks about: its default, or every one.
+        enum class _values_t : uint8_t
+        {
+            its_default,
+            every,
+        };
+
+        static bool _lacking_default(_checker_t *checker, type_t type, core::string_builder_t *path, type_t *found, _values_t values = _values_t::its_default);
 
         // One step of `_lacking_default`'s walk: the path cut back to `mark`, `first` and `second` written after it,
         // then `inner` walked.
         static bool _lacking_step(_checker_t *checker, uint32_t mark, core::string_view_t first, core::string_view_t second, type_t inner, core::string_builder_t *path,
-                                  type_t *found)
+                                  type_t *found, _values_t values)
         {
             path->bytes.count = mark;
             if (!core::append(path, first) || !core::append(path, second))
@@ -1649,7 +1660,7 @@ namespace pyco_script
                 _refused(checker);
                 return false;
             }
-            return _lacking_default(checker, inner, path, found);
+            return _lacking_default(checker, inner, path, found, values);
         }
 
         // Whether a value of `type` has no default (plans/006-abstraction 02 R10, AQ428): an interface value, or a type
@@ -1658,8 +1669,14 @@ namespace pyco_script
         // optional, an array and a map keep theirs, `none` and empty. The first such place's path is written to
         // `path`, `.field` for a field, `.case.field` for a payload's and `[_]` for an element, and its interface to
         // `*found`.
-        static bool _lacking_default(_checker_t *checker, type_t type, core::string_builder_t *path, type_t *found)
+        //
+        // Or, asked of `every` value (18, AQ531), whether each of them holds an interface value: the same walk, through
+        // a struct's every field, an enum's every case and a result's error as well as its success. A type met before
+        // in the walk, as two cases may hold one, is taken not to: the answer may be no where it is yes, never yes
+        // where it is no, and a value a run makes is then judged itself (`_run_value`).
+        static bool _lacking_default(_checker_t *checker, type_t type, core::string_builder_t *path, type_t *found, _values_t values)
         {
+            bool every = values == _values_t::every;
             const type_table_t *types = &checker->model->types;
             if (same(type, TYPE_ERROR) || type._value < BUILT_IN_TYPE_COUNT || checker->refused)
             {
@@ -1667,7 +1684,7 @@ namespace pyco_script
             }
             // A type parameter has a default under `defaulted` alone (14, plans/006-abstraction 03 R7), and its caller
             // reports E1404 for one that lacks it.
-            if (is_interface(types, type) || (is_parameter(types, type) && !_parameter_has(checker, type, CONSTRAINT_DEFAULTED)))
+            if (is_interface(types, type) || (is_parameter(types, type) && !every && !_parameter_has(checker, type, CONSTRAINT_DEFAULTED)))
             {
                 *found = type;
                 return true;
@@ -1684,17 +1701,22 @@ namespace pyco_script
             switch (kind_of(types, type))
             {
             case type_kind_t::distinct:
-                return _lacking_step(checker, mark, {}, {}, distinct_base(types, type), path, found);
+                return _lacking_step(checker, mark, {}, {}, distinct_base(types, type), path, found, values);
             case type_kind_t::fixed:
-                return fixed_length(types, type) > 0 && _lacking_step(checker, mark, core::text("[_]"), {}, fixed_element(types, type), path, found);
+                return fixed_length(types, type) > 0 && _lacking_step(checker, mark, core::text("[_]"), {}, fixed_element(types, type), path, found, values);
             case type_kind_t::result:
             {
                 type_t success = result_success(types, type);
                 bool several = kind_of(types, success) == type_kind_t::results;
                 uint32_t count = several ? result_count(types, success) : 1;
+                // Every value's: the error asked first, so the place named is the success's.
+                if (every && !_lacking_step(checker, mark, {}, {}, result_error(types, type), path, found, values))
+                {
+                    return false;
+                }
                 for (uint32_t index = 0; index < count; index++)
                 {
-                    if (_lacking_step(checker, mark, {}, {}, several ? result_at(types, success, index) : success, path, found))
+                    if (_lacking_step(checker, mark, {}, {}, several ? result_at(types, success, index) : success, path, found, values))
                     {
                         return true;
                     }
@@ -1709,7 +1731,7 @@ namespace pyco_script
                 {
                     symbol_t field = {structure._value + 1 + index};
                     const symbol_row_t &row = _row(checker, field);
-                    if (_default_node(checker, field) == 0 && _lacking_step(checker, mark, core::text("."), core::text_of(checker->interner, row.name), row.type, path, found))
+                    if ((every || _default_node(checker, field) == 0) && _lacking_step(checker, mark, core::text("."), core::text_of(checker->interner, row.name), row.type, path, found, values))
                     {
                         return true;
                     }
@@ -1718,31 +1740,52 @@ namespace pyco_script
             }
             case type_kind_t::enumeration:
             {
+                // Its first case, the default's; or each, from the last, so the place named is the first's.
                 symbol_t enumeration = {enumeration_symbol(types, type)};
-                if (_row(checker, enumeration).field_count == 0)
+                uint32_t cases = _row(checker, enumeration).field_count;
+                bool lacking = cases > 0;
+                for (uint32_t one = every || cases == 0 ? cases : 1; one > 0 && lacking; one--)
                 {
-                    return false;
-                }
-                const symbol_row_t &first = _row(checker, {enumeration._value + 1});
-                if (!core::append(path, core::text(".")) || !core::append(path, core::text_of(checker->interner, first.name)))
-                {
-                    _refused(checker);
-                    return false;
-                }
-                uint32_t named = path->bytes.count;
-                for (uint32_t field = first.first_field; field < first.first_field + first.field_count; field++)
-                {
-                    const symbol_row_t &payload = _row(checker, {field});
-                    if (_lacking_step(checker, named, core::text("."), core::text_of(checker->interner, payload.name), payload.type, path, found))
+                    const symbol_row_t &taken = _row(checker, {enumeration._value + one});
+                    path->bytes.count = mark;
+                    if (!core::append(path, core::text(".")) || !core::append(path, core::text_of(checker->interner, taken.name)))
                     {
-                        return true;
+                        _refused(checker);
+                        return false;
+                    }
+                    uint32_t named = path->bytes.count;
+                    lacking = false;
+                    for (uint32_t field = taken.first_field; field < taken.first_field + taken.field_count && !lacking; field++)
+                    {
+                        const symbol_row_t &payload = _row(checker, {field});
+                        lacking = _lacking_step(checker, named, core::text("."), core::text_of(checker->interner, payload.name), payload.type, path, found, values);
                     }
                 }
-                return false;
+                return lacking;
             }
             default:
                 return false;
             }
+        }
+
+        // Whether a constant or a default of `type` whose value is not known is refused for the interface value it
+        // holds, E1803 reported at `range`: by the type, where every value of it holds one or its expression makes no
+        // call, or, with `runs`, left to the value its run gives (18, AQ531).
+        static bool _no_constant_form(_checker_t *checker, type_t type, bool runs, source::range_t range)
+        {
+            if (!runs)
+            {
+                return _interface_held(checker, type, code_t::e1803, range, core::text("constant form"));
+            }
+            core::string_builder_t path = {.bytes = {.allocator = checker->allocator}};
+            type_t found = TYPE_NONE;
+            bool held = _type_walk(checker) && _lacking_default(checker, type, &path, &found, _values_t::every);
+            if (held)
+            {
+                _report_interface_held(checker, type, found, core::view(&path), code_t::e1803, range, core::text("constant form"));
+            }
+            core::destroy(&path);
+            return held;
         }
 
         bool _lacks_default(_checker_t *checker, type_t type)
@@ -2191,7 +2234,7 @@ namespace pyco_script
                 {
                     diagnostics::report(checker->diagnostics, _mismatch_code(checker, operand.type, row.type, code_t::e0316), _range(context, node));
                 }
-                else if (adapted == _adapted_t::adapted && operand.value._value == 0 && run_owed && !_interface_held(checker, operand.type, code_t::e1803, _range(context, node), core::text("constant form")))
+                else if (adapted == _adapted_t::adapted && operand.value._value == 0 && run_owed && !_no_constant_form(checker, operand.type, true, _range(context, node)))
                 {
                     // Its value is its run's, at its component's end; set there (R4, R16).
                     _run_marked_owed(checker, field, inner);
@@ -2204,7 +2247,7 @@ namespace pyco_script
                 else if (adapted == _adapted_t::adapted && operand.value._value == 0)
                 {
                     // A default holding an interface value has no constant form (06, 18, AQ436): E1803.
-                    if (!_interface_held(checker, operand.type, code_t::e1803, _range(context, node), core::text("constant form")))
+                    if (!_no_constant_form(checker, operand.type, false, _range(context, node)))
                     {
                         diagnostics::report(checker->diagnostics, code_t::e0209, _range(context, node));
                     }
@@ -2836,9 +2879,10 @@ namespace pyco_script
         // type an earlier run met was closed over then. It holds an error when a function of it is erroneous, the lexer
         // or the parser reported one in its text (AQ566), a node or a member is typed in error, which every error the
         // check reported and every construct beyond the subset leaves there, or a record it reaches is erroneous or not
-        // typed whole (an instance E9923 cut off): the constant is then in error quietly, the error's own report where
-        // it stands, since the builder takes a compiled program's code alone (AQ89). What an earlier run sent held
-        // none, or it was not kept. False when refused, or when it holds an error.
+        // typed whole (an instance E9923 cut off), or a map it meets has a key E0904 refuses (AQ655): the constant is
+        // then in error quietly, the error's own report where it stands, since the builder takes a compiled program's
+        // code alone (AQ89). What an earlier run sent held none, or it was not kept. False when refused, or when it
+        // holds an error.
         static bool _closure_reached(_checker_t *checker, symbol_t constant, _growth_t *growth)
         {
             const model_t *model = checker->model;
@@ -2913,7 +2957,7 @@ namespace pyco_script
                 case type_kind_t::interface:
                 {
                     // Its definition, then its fields' types, each case's payload's, or each member's signature, every
-                    // one typed.
+                    // one typed; a case by its enum, and in error with no value of its own (E0701, E0703).
                     symbol_t definition = {operands[0]};
                     const symbol_row_t &defined = _row(checker, definition);
                     reach.sound = !(defined.flags & SYMBOL_ERRONEOUS);
@@ -2921,8 +2965,7 @@ namespace pyco_script
                     for (uint32_t member = 0; member < defined.field_count && reach.sound && reach.kept; member++)
                     {
                         const symbol_row_t &named = _row(checker, {definition._value + 1 + member});
-                        bool typed = !_field_in_error(named) && !same(named.type, TYPE_NONE);
-                        reach.sound = typed || row.kind == type_kind_t::enumeration; // a case's own type is its enum's
+                        reach.sound = !_field_in_error(named) && (row.kind == type_kind_t::enumeration || !same(named.type, TYPE_NONE));
                         _meet(&reach, types, named.type);
                         for (uint32_t field = 0; row.kind == type_kind_t::enumeration && field < named.field_count && reach.sound; field++)
                         {
@@ -2954,8 +2997,15 @@ namespace pyco_script
                     break;
                 case type_kind_t::parameter:
                     break; // a generic's own code, which no run reaches
+                case type_kind_t::map:
+                    // Its key one that can be a map's: a type whose key E0904 refuses, now or once the keys written
+                    // before containment are checked, stands all the same, so that nothing else is reported of it.
+                    reach.sound = _is_hashable(checker, {operands[0]});
+                    _meet(&reach, types, {operands[0]});
+                    _meet(&reach, types, {operands[1]});
+                    break;
                 default:
-                    // An optional, a result, several results, an array, a map, a span: every operand a type.
+                    // An optional, a result, several results, an array, a span: every operand a type.
                     for (uint32_t operand = 0; operand < row.count; operand++)
                     {
                         _meet(&reach, types, {operands[operand]});
@@ -3000,14 +3050,33 @@ namespace pyco_script
             }
         }
 
-        // The model's value of a run's (R4's way back, R18 (1)): the tree held to the type it expects, its kind, its
-        // count and a case's or an optional's presence, a mismatch a fault of ours behind an assert (false, `*faulted`
-        // set). A struct, a payload enum's case, an optional, a result, an array, a fixed array, a map and a vector,
-        // `quat` or matrix are made as a literal of them is; a distinct type's value is its representation's (005/02
-        // R4). Its recursion is the tree's nesting, which the walk out bounds at E9907's 256 levels (R18 (2)). False
-        // when refused too.
-        static bool _run_value(_checker_t *checker, type_t type, const run_values_t &values, uint32_t node, value_t *value, bool *faulted)
+        // One step from a run's value into the part of it that holds an interface value (`_held_step_written`).
+        struct _held_step_t
         {
+            symbol_t one;
+            symbol_t field;
+            const char *place;
+        };
+
+        // How `_run_value` ended when it gave no value: a fault of ours; an interface value met, its interface and the
+        // steps to it, the innermost first (E1803, AQ531); or neither, an allocator's refusal.
+        struct _run_way_t
+        {
+            bool faulted;
+            type_t interface;
+            core::array_t<_held_step_t> steps;
+        };
+
+        // The model's value of a run's (R4's way back, R18 (1)): the tree held to the type it expects, its kind, its
+        // count and a case's or an optional's presence, a mismatch a fault of ours behind an assert (false,
+        // `way->faulted` set). The first interface value it meets, in the value's order, ends it (`way->interface`). A
+        // struct, a payload enum's case, an optional, a result, an array, a fixed array, a map and a vector, `quat` or
+        // matrix are made as a literal of them is; a distinct type's value is its representation's (005/02 R4). Its
+        // recursion is the tree's nesting, which the walk out bounds at E9907's 256 levels (R18 (2)). False when
+        // refused too.
+        static bool _run_value(_checker_t *checker, type_t type, const run_values_t &values, uint32_t node, value_t *value, _run_way_t *way)
+        {
+            bool *faulted = &way->faulted;
             const type_table_t *types = &checker->model->types;
             const run_value_t &made = core::at(&values.nodes, node);
             type_t held = lowered(types, type);
@@ -3027,6 +3096,13 @@ namespace pyco_script
                 PYCO_SCRIPT_ASSERT(!*faulted, "a scalar comes back as a scalar");
                 *value = *faulted ? value_t{0} : _typed_value(checker, held, made.bits);
                 return value->_value != 0;
+            }
+            if (is_interface(types, representation(types, held)))
+            {
+                *faulted = made.kind != run_kind_t::interface;
+                PYCO_SCRIPT_ASSERT(!*faulted, "an interface value comes back as its place");
+                way->interface = *faulted ? TYPE_NONE : representation(types, held);
+                return false;
             }
             held = representation(types, held);
             // Each member's type, and the members' first value before them (a case's tag), by the kind expected.
@@ -3083,7 +3159,7 @@ namespace pyco_script
             }
             else
             {
-                // A function value, an interface value: each refused by its type before any run (R4).
+                // A function value: refused by its type before any run (R4).
                 *faulted = true;
             }
             *faulted = *faulted || made.kind != expected || (expected != run_kind_t::map && made.count != count);
@@ -3119,7 +3195,18 @@ namespace pyco_script
                     member = is_vector(types, held) ? vector_component(types, held) : is_quaternion(types, held) ? TYPE_FLOAT32 : matrix_column(types, held);
                 }
                 value_t made_member = {0};
-                kept = _run_value(checker, member, values, made.first + index, &made_member, faulted) && core::push(&members, made_member);
+                kept = _run_value(checker, member, values, made.first + index, &made_member, way) && core::push(&members, made_member);
+                if (!same(way->interface, TYPE_NONE))
+                {
+                    bool payload = expected == run_kind_t::variant && first_field._value != 0;
+                    const _held_step_t step = {.one = {payload ? enumeration_symbol(types, held) + 1 + static_cast<uint32_t>(made.bits) : 0},
+                                               .field = {first_field._value != 0 ? first_field._value + index : 0},
+                                               .place = expected == run_kind_t::array ? "[_]" : expected != run_kind_t::map ? "" : index % 2 == 0 ? "{key}" : "[_]"};
+                    if (!core::push(&way->steps, step))
+                    {
+                        _refused(checker);
+                    }
+                }
             }
             if (kept)
             {
@@ -3142,7 +3229,7 @@ namespace pyco_script
                     *value = _structure_value(checker, held, {.data = members.data, .count = members.count});
                 }
             }
-            else if (!*faulted)
+            else if (!*faulted && same(way->interface, TYPE_NONE))
             {
                 _refused(checker);
             }
@@ -3280,12 +3367,30 @@ namespace pyco_script
             const symbol_row_t &defined = _row(checker, constant);
             _context_t context = _context(checker, defined.file);
             source::range_t expression = _range(context, run_expression(context.tree, defined));
-            bool faulted = false;
+            _run_way_t way = {.faulted = false, .interface = TYPE_NONE, .steps = {.allocator = checker->allocator}};
             value_t value = {0};
-            if (end == run_end_t::ran && !_run_value(checker, _run_type(checker, constant), values, 0, &value, &faulted))
+            if (end == run_end_t::ran && !_run_value(checker, _run_type(checker, constant), values, 0, &value, &way))
             {
-                end = faulted ? run_end_t::faulted : run_end_t::refused;
+                bool held = !same(way.interface, TYPE_NONE) && !checker->refused;
+                end = way.faulted ? run_end_t::faulted : held ? run_end_t::erroneous : run_end_t::refused;
+                core::string_builder_t path = {.bytes = {.allocator = checker->allocator}};
+                for (uint32_t step = way.steps.count; step > 0 && held; step--)
+                {
+                    const _held_step_t &taken = core::at(&way.steps, step - 1);
+                    held = _held_step_written(checker, taken.one, taken.field, core::text(taken.place), &path);
+                }
+                if (held)
+                {
+                    // The value holds an interface value (18, AQ531): what the type alone could not say.
+                    _report_interface_held(checker, _run_type(checker, constant), way.interface, core::view(&path), code_t::e1803, expression, core::text("constant form"));
+                }
+                else if (end == run_end_t::erroneous)
+                {
+                    end = run_end_t::refused;
+                }
+                core::destroy(&path);
             }
+            core::destroy(&way.steps);
             if (end == run_end_t::ran)
             {
                 _row(checker, constant).value = value;
@@ -3324,7 +3429,7 @@ namespace pyco_script
                 else
                 {
                     // Quiet (`erroneous`): the closure's error is reported where it stands, its construct is the
-                    // compile's feature (R1), or the run reported a limit beneath it (R18).
+                    // compile's feature (R1), the run reported a limit beneath it (R18), or E1803 is reported above.
                     PYCO_SCRIPT_ASSERT(end == run_end_t::erroneous, "every end of a run named");
                 }
                 // A constant's type is its value's, in error with it; a field's and a case's are their definition's,

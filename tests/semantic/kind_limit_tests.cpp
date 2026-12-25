@@ -5,11 +5,10 @@
 // where every kind's count is quick; the step option held to the language's own on one kind, and the language's limit
 // itself held by `pyco-script-step-limit-edge` on release.
 //
-// A kind's steps are counted exactly first, on the compile-time VM, from its `work` compiled with no constant,
-// unoptimized as a constant's functions are, and run at 1, 2 and 3 iterations: its setup's steps and its steps an
-// iteration, which are the same at each. A kind whose setup alone passes the limit reaches it at one iteration, and
-// the case says so: its E9903 is its setup's. Each kind's steps an iteration are held to what it states
-// (constant_kind_check), as the measure holds them.
+// A kind's steps are counted exactly first, by the compiles that run its constant at 1, 2 and 3 iterations, less what
+// the program's other constants take: its setup's steps and its steps an iteration, which are the same at each. A kind
+// whose setup alone passes the limit reaches it at one iteration, and the case says so: its E9903 is its setup's. Each
+// kind's steps an iteration are held to what it states (constant_kind_check), as the measure holds them.
 //
 // R30's reading is held in code (AQ515): every row and every table's selecting value has its kinds or its reason
 // (tools/constant_rows.inc), so a row added without a measure fails here.
@@ -42,13 +41,13 @@ namespace
         uint32_t errors;
     };
 
-    // `text` compiled as a host compiles it, or, with `counting`, as constant_kind_steps counts it; at the tests'
-    // lowered step limit, or at `limit` when it is given (0 the language's).
-    _compiled_t _compile(compiler_t *compiler, const char *text, program_t **program, bool counting, const uint64_t *limit = nullptr)
+    // `text` compiled as a host compiles it, but at the step limit `limit`, the tests' lowered one when not given (0
+    // the language's).
+    _compiled_t _compile(compiler_t *compiler, const char *text, uint64_t limit = compile_time::TEST_STEPS)
     {
         compile_options_t options = constant_kind_counting_options();
-        options.unoptimized = counting;
-        options.compile_time_steps = limit != nullptr ? *limit : options.compile_time_steps;
+        options.unoptimized = false;
+        options.compile_time_steps = limit;
         program_t *made = nullptr;
         compiled_t ended = compile_text(compiler, {.data = text, .length = static_cast<uint32_t>(strlen(text))}, options, &made);
         _compiled_t result = {.compiled = ended == compiled_t::compiled, .limits = 0, .errors = 0};
@@ -70,11 +69,7 @@ namespace
                 printf("%.*s\n", static_cast<int>(listing.length), listing.data);
             }
         }
-        if (program != nullptr)
-        {
-            *program = made;
-        }
-        else if (made != nullptr)
+        if (made != nullptr)
         {
             destroy(made);
         }
@@ -89,22 +84,25 @@ void each_kind_of_work_reaches_the_step_limit(test::context_t *context)
     uint32_t by_setup = 0;
     for (const constant_kind_t &kind : CONSTANT_KINDS)
     {
-        PYCO_SCRIPT_REQUIRE(context, constant_kind_program(kind, 0, true, _text, sizeof _text));
-        program_t *program = nullptr;
-        _compiled_t counting = _compile(compiler, _text, &program, true);
-        PYCO_SCRIPT_CHECK(context, counting.compiled);
-        if (!counting.compiled)
+        PYCO_SCRIPT_REQUIRE(context, constant_kind_program(kind, UINT32_MAX, false, _text, sizeof _text)); // its longest text
+        uint64_t others = constant_kind_steps(compiler, kind, 0, true, _text, sizeof _text);
+        uint64_t counted[3] = {};
+        bool compiled = others != UINT64_MAX;
+        for (uint32_t steps = 1; compiled && steps <= 3; steps++)
         {
+            uint64_t taken = constant_kind_steps(compiler, kind, steps, false, _text, sizeof _text);
+            compiled = taken != UINT64_MAX;
+            counted[steps - 1] = taken - others;
+        }
+        PYCO_SCRIPT_CHECK(context, compiled);
+        if (!compiled)
+        {
+            text_t listing = diagnostics_text(compiler);
+            printf("%s: not compiled: %.*s\n", kind.name, static_cast<int>(listing.length), listing.data);
             continue;
         }
-        uint64_t counted[3] = {};
-        for (uint32_t steps = 1; steps <= 3; steps++)
-        {
-            counted[steps - 1] = constant_kind_steps(program, steps);
-        }
-        destroy(program);
         uint64_t iteration = counted[1] - counted[0];
-        bool linear = counted[0] != UINT64_MAX && counted[2] != UINT64_MAX && counted[1] > counted[0] && counted[2] - counted[1] == iteration;
+        bool linear = counted[1] > counted[0] && counted[2] - counted[1] == iteration;
         if (!linear)
         {
             printf("%s: its steps at 1, 2 and 3 iterations %llu, %llu, %llu\n", kind.name, static_cast<unsigned long long>(counted[0]), static_cast<unsigned long long>(counted[1]), static_cast<unsigned long long>(counted[2]));
@@ -131,7 +129,7 @@ void each_kind_of_work_reaches_the_step_limit(test::context_t *context)
         by_setup += setup_passes ? 1 : 0;
         PYCO_SCRIPT_REQUIRE(context, within < UINT32_MAX);
         PYCO_SCRIPT_REQUIRE(context, constant_kind_program(kind, static_cast<uint32_t>(within + 1), false, _text, sizeof _text));
-        _compiled_t past = _compile(compiler, _text, nullptr, false);
+        _compiled_t past = _compile(compiler, _text);
         bool limited = !past.compiled && past.limits == 1 && past.errors == 1;
         printf("pyco-script-semantic-tests: %-17s setup %llu steps, %llu an iteration; %llu iterations %s%s\n", kind.name, static_cast<unsigned long long>(setup), static_cast<unsigned long long>(iteration),
                static_cast<unsigned long long>(within + 1), limited ? "E9903" : "NOT E9903", setup_passes ? ", by its setup alone" : "");
@@ -140,7 +138,7 @@ void each_kind_of_work_reaches_the_step_limit(test::context_t *context)
         if (kind.charges[0].rate == nullptr)
         {
             PYCO_SCRIPT_REQUIRE(context, constant_kind_program(kind, static_cast<uint32_t>(within), false, _text, sizeof _text));
-            _compiled_t edge = _compile(compiler, _text, nullptr, false);
+            _compiled_t edge = _compile(compiler, _text);
             printf("pyco-script-semantic-tests: the loop at %llu iterations, %llu steps: %s\n", static_cast<unsigned long long>(within), static_cast<unsigned long long>(setup + within * iteration), edge.compiled ? "compiled" : "NOT COMPILED");
             PYCO_SCRIPT_CHECK(context, edge.compiled);
         }
@@ -157,12 +155,11 @@ void the_step_option_at_the_languages_limit_is_the_language(test::context_t *con
     PYCO_SCRIPT_REQUIRE(context, compiler != nullptr);
     const constant_kind_t &kind = CONSTANT_KINDS[0];
     PYCO_SCRIPT_REQUIRE(context, kind.charges[0].rate == nullptr);
-    PYCO_SCRIPT_REQUIRE(context, constant_kind_program(kind, 0, true, _text, sizeof _text));
-    program_t *program = nullptr;
-    PYCO_SCRIPT_REQUIRE(context, _compile(compiler, _text, &program, true).compiled);
-    uint64_t one = constant_kind_steps(program, 1);
-    uint64_t iteration = constant_kind_steps(program, 2) - one;
-    destroy(program);
+    uint64_t others = constant_kind_steps(compiler, kind, 0, true, _text, sizeof _text);
+    uint64_t one = constant_kind_steps(compiler, kind, 1, false, _text, sizeof _text);
+    uint64_t two = constant_kind_steps(compiler, kind, 2, false, _text, sizeof _text);
+    PYCO_SCRIPT_REQUIRE(context, others == 0 && one != UINT64_MAX && two != UINT64_MAX && two > one);
+    uint64_t iteration = two - one;
     uint64_t past = (compile_time::TEST_STEPS - (one - iteration)) / iteration + 1;
     PYCO_SCRIPT_REQUIRE(context, past < UINT32_MAX);
     const uint64_t LIMITS[] = {0, compile_time::STEPS, compile_time::TEST_STEPS};
@@ -174,7 +171,7 @@ void the_step_option_at_the_languages_limit_is_the_language(test::context_t *con
         uint64_t steps[3] = {};
         for (uint32_t index = 0; index < 3; index++)
         {
-            verdicts[index] = _compile(compiler, _text, nullptr, false, &LIMITS[index]);
+            verdicts[index] = _compile(compiler, _text, LIMITS[index]);
             steps[index] = compiler->constant_steps;
         }
         bool alike = verdicts[0].compiled == verdicts[1].compiled && verdicts[0].limits == verdicts[1].limits && verdicts[0].errors == verdicts[1].errors && steps[0] == steps[1];

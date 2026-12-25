@@ -285,6 +285,7 @@ struct _census_t
     uint64_t constants_trapped; // Q11's constants met E1802, each held to its call's run
     uint64_t constants_limited; // and those met E9903 for their work, each held to its call's (AQ593)
     uint64_t constant_steps_most; // the most a program's constants ran at compile time (006/05 R4)
+    uint64_t made;                // programs held to themselves with no constant held whole (006/05 R16)
 };
 
 // A program's pairs and texts of the places family added to a run's; how many pairs it had.
@@ -358,6 +359,7 @@ static void _add(_census_t *census, const generator::program_t *program, const o
     }
     census->constants_trapped += report->constants_trapped;
     census->constants_limited += report->constants_limited;
+    census->made += report->made;
     census->constant_steps_most = report->constant_steps > census->constant_steps_most ? report->constant_steps : census->constant_steps_most;
     census->steps_most = report->trap == ir::trap_t::none && !report->pressure_limited && report->steps > census->steps_most ? report->steps : census->steps_most;
     census->slowest = milliseconds > census->slowest ? milliseconds : census->slowest;
@@ -372,6 +374,7 @@ enum class _mix_gate_t : uint32_t
     returns,  // R2: guarded, most runs return, the planted traps the rest; a guard lost makes most of them trap
     refusals, // R7: refusals land in each part of a run, the compile's, the context's making and the call's
     twins,    // R15: twins fold alike with their runs, and twins err at both copies and run to the paired trap
+    made,     // 006/05 R16: programs are held to themselves with their constants made by code
 };
 
 // Whether a run's mix passes `gate`. Each gate needs a sample, so a run of fewer than MIX_PROGRAMS_LEAST programs, one
@@ -396,6 +399,8 @@ static bool _mix_holds(const _census_t &census, _mix_gate_t gate)
         return census.refusals[1] > 0 && census.refusals[2] > 0 && census.refusals[3] > 0;
     case _mix_gate_t::twins:
         return census.twin_outcomes[static_cast<uint32_t>(twin_outcome_t::alike)] > 0 && trapping_twins > 0;
+    case _mix_gate_t::made:
+        return census.programs < MADE_PROGRAMS_LEAST || census.made > 0;
     }
     return false;
 }
@@ -471,8 +476,9 @@ static void _print_census(const char *program_name, const _census_t *census)
         core::string_view_t name = generator::construct_name(static_cast<generator::construct_t>(index));
         printf("%s %.*s %llu", index > 0 ? "," : "", static_cast<int>(name.length), name.data, static_cast<unsigned long long>(census->constructs[index]));
     }
-    printf("\n%s: the generator's census, Q11's constants that met E1802, each held to its call's run trapping alike: %llu, and E9903, each held to its call's work (AQ593): %llu; the most steps a program's constants ran, %llu of the tests' %llu", program_name,
-           static_cast<unsigned long long>(census->constants_trapped), static_cast<unsigned long long>(census->constants_limited), static_cast<unsigned long long>(census->constant_steps_most), static_cast<unsigned long long>(compile_time::TEST_STEPS));
+    printf("\n%s: the generator's census, Q11's constants that met E1802, each held to its call's run trapping alike: %llu, and E9903, each held to its call's work (AQ593): %llu; the most steps a program's constants ran, %llu of the tests' %llu; held again with their constants made by code (R16): %llu", program_name,
+           static_cast<unsigned long long>(census->constants_trapped), static_cast<unsigned long long>(census->constants_limited), static_cast<unsigned long long>(census->constant_steps_most), static_cast<unsigned long long>(compile_time::TEST_STEPS),
+           static_cast<unsigned long long>(census->made));
     printf("\n");
     PYCO_SCRIPT_UNUSED(_print_pairs(program_name, census->pairs, census->cycles)); // a run may draw too few to meet each
     printf("%s: the generator's census, the values by type:", program_name);
@@ -855,6 +861,7 @@ void generated_programs_run_alike(test::context_t *context)
     PYCO_SCRIPT_CHECK(context, !sound || _mix_holds(census, _mix_gate_t::returns));
     PYCO_SCRIPT_CHECK(context, !sound || _mix_holds(census, _mix_gate_t::refusals));
     PYCO_SCRIPT_CHECK(context, !sound || _mix_holds(census, _mix_gate_t::twins));
+    PYCO_SCRIPT_CHECK(context, !sound || _mix_holds(census, _mix_gate_t::made));
     // AQ25: most pressure functions keep 129 to 254 values live, past r127 inside the frame, over a sample of them.
     uint32_t pressured = census.pressure_values[0] + census.pressure_values[1] + census.pressure_values[2];
     PYCO_SCRIPT_CHECK(context, !sound || pressured < PRESSURE_SAMPLE_LEAST || census.pressure_values[1] * 2 > pressured);
@@ -890,6 +897,12 @@ void the_mix_needs_a_sample(test::context_t *context)
     {
         PYCO_SCRIPT_CHECK(context, _mix_holds(*census, gate));
     }
+    // The constants' gate, whose sample is larger.
+    PYCO_SCRIPT_CHECK(context, _mix_holds(*census, _mix_gate_t::made));
+    census->programs = MADE_PROGRAMS_LEAST;
+    PYCO_SCRIPT_CHECK(context, !_mix_holds(*census, _mix_gate_t::made));
+    census->made = 1;
+    PYCO_SCRIPT_CHECK(context, _mix_holds(*census, _mix_gate_t::made));
     core::free(context->allocator, census, sizeof(_census_t), alignof(_census_t));
 }
 
@@ -1122,11 +1135,12 @@ static _production_t _take_production(_census_t *census, _passed_over_t *passed,
 // programs, for the census's shares, and then until every production and construct has been written, to
 // PRODUCTIONS_BOUND (AQ292): a rare one written late is a figure on the end line, not a failure. At a fixed 400, seed
 // 13207895163034105976 wrote no bound index. A program whose run a cap ended is passed over and counts for nothing
-// (AQ358, `_production_judged`). With `new_alone`, a program is judged only when it writes a production or a construct
-// no compared program has (`_writes_unwritten`), and the rest are drawn and counted unjudged: every production and
-// construct is still written by a program that compiles and runs alike, which is all the drawn seeds' case holds
+// (AQ358, `_production_judged`). Past `count` a program is judged only when it writes a production or a construct no
+// compared program has (`_writes_unwritten`), and the rest are drawn and counted unjudged: every production and
+// construct is still written by a program that compiles and runs alike, so a seed that writes a rare one late costs
+// what it draws and not what it would judge (AQ650). The drawn seeds' case holds that alone, with a `count` of 0
 // (AQ417: judging all 705 programs of its seed was 99.5% of its time); the shares are every_production_compiles'.
-static void _every_production(test::context_t *context, uint64_t seed, uint32_t count, bool new_alone)
+static void _every_production(test::context_t *context, uint64_t seed, uint32_t count)
 {
     test::random_t random = {.state = seed};
     generator::options_t options = generator::DEFAULT_OPTIONS;
@@ -1137,26 +1151,31 @@ static void _every_production(test::context_t *context, uint64_t seed, uint32_t 
     uint32_t needed = 0;
     uint32_t input = 0;
     uint32_t judged = 0;
+    uint32_t left = _unwritten(&census, false, nullptr);
     for (; input < PRODUCTIONS_BOUND && sound && (input < count || needed == 0); input++)
     {
         generator::program_t program = {.allocator = context->allocator};
         PYCO_SCRIPT_REQUIRE(context, generator::generate(&random, options, &program));
-        if (new_alone && !_writes_unwritten(&census, &program))
+        if (input >= count && !_writes_unwritten(&census, &program))
         {
             generator::destroy(&program);
             continue;
         }
         judged++;
         oracle_report_t report = {};
-        judge(context->allocator, &program, &report);
-        if (_take_production(&census, &passed, &program, &report, seed, input) == _production_t::faulted)
+        judge(context->allocator, &program, &report, oracle_fault_t::none, input % MADE_EVERY == 0);
+        _production_t taken = _take_production(&census, &passed, &program, &report, seed, input);
+        if (taken == _production_t::faulted)
         {
             _report_failure(context, seed, input, &program, &report);
             sound = false;
         }
         destroy(&report);
         generator::destroy(&program);
-        needed = needed == 0 && _unwritten(&census, false, nullptr) == 0 ? input + 1 : needed;
+        uint32_t before = left;
+        left = _unwritten(&census, false, nullptr);
+        PYCO_SCRIPT_REQUIRE(context, input < count || taken != _production_t::compared || left < before);
+        needed = needed == 0 && left == 0 ? input + 1 : needed;
     }
     printf("pyco-script-generator-tests: every production: programs passed over at the interpreter's cap (AQ198) %u, at their work (AQ200) %u, at their unpaid work (AQ201) %u\n", passed.capped, passed.work_capped, passed.unpaid);
     // Each construct's count, so a share near none is seen before a seed misses it (005/06-2a).
@@ -1169,14 +1188,14 @@ static void _every_production(test::context_t *context, uint64_t seed, uint32_t 
     printf("\n");
     if (sound)
     {
-        printf("pyco-script-generator-tests: every production and construct written by program %u of %u drawn, %u of them judged (at least %u, the bound %u)\n", needed, input, judged, count,
-               PRODUCTIONS_BOUND);
+        printf("pyco-script-generator-tests: every production and construct written by program %u of %u drawn, %u of them judged (at least %u, the bound %u), %llu again with their constants made by code\n", needed, input, judged,
+               count, PRODUCTIONS_BOUND, static_cast<unsigned long long>(census.made));
         if (_unwritten(&census, true, nullptr) > 0)
         {
             test::fail_at(context, __FILE__, __LINE__, "every production and construct written within the bound");
         }
     }
-    PYCO_SCRIPT_CHECK(context, sound);
+    PYCO_SCRIPT_CHECK(context, sound && (count < MADE_PROGRAMS_LEAST || census.made > 0));
 }
 
 // AQ292, AQ321: the census reached within PRODUCTIONS_BOUND on every one of 40 seeds drawn from 20261119 (as
@@ -1187,8 +1206,8 @@ static void _every_production(test::context_t *context, uint64_t seed, uint32_t 
 // drawn as every_production_compiles draws them, each judged that writes what no compared program has (AQ417: judging
 // every one of 705 was 99.5% of the case's time, past half the limit on debug, sanitize and fuzz). No seed is held to a
 // figure: the generator's draws move with each production added (09-1's and 09-3's math moved the earlier witness from
-// 452 to 229), so the case finds its own. PN1, the fixed 400 back in that loop, is caught while the most is over 400
-// (705 at 006-02-1).
+// 452 to 229), so the case finds its own. PN1, the count alone in that loop, is caught by its first program, which a
+// count of 0 never draws.
 void the_drawn_seeds_write_every_production(test::context_t *context)
 {
     generator::options_t options = generator::DEFAULT_OPTIONS;
@@ -1244,7 +1263,7 @@ void the_drawn_seeds_write_every_production(test::context_t *context)
            static_cast<unsigned long long>(least_seed));
     core::destroy(&before);
     core::destroy(&after);
-    _every_production(context, most_seed, 400, true);
+    _every_production(context, most_seed, 0);
 }
 
 // 005/11 R3 (AQ321): every construct of the census written over CENSUS_SEEDS seeds drawn from the run's seed, each
@@ -1629,7 +1648,7 @@ void every_production_compiles(test::context_t *context)
         _measure_production_needs(context, options);
         return;
     }
-    _every_production(context, test::seed(context), test::iterations(context, 400), false);
+    _every_production(context, test::seed(context), test::iterations(context, 400));
 }
 
 void a_pressure_function_meets_e9909_or_compiles(test::context_t *context)
@@ -2215,6 +2234,16 @@ void the_oracle_reports_each_fault(test::context_t *context)
     PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::text("main :: function() int {\n    return missing\n}\n"), &wrong));
     PYCO_SCRIPT_CHECK(context, _judged(context, &wrong, oracle_fault_t::none, &code) == oracle_check_t::diagnostic && code == static_cast<uint32_t>(diagnostics::code_t::e0202));
     generator::destroy(&wrong);
+    // 006/05 R16: a program whose block holds a table whole is held to itself with the table made by code.
+    generator::program_t whole = {};
+    PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator,
+                                                 core::text("unit :: struct {\n    x int = 7\n}\n\nTABLE :: [300]unit{}\n\nmain :: function() int {\n    at := 4\n    return TABLE[at].x\n}\n"), &whole));
+    oracle_report_t twice = {};
+    judge(context->allocator, &whole, &twice);
+    PYCO_SCRIPT_CHECK(context, twice.check == oracle_check_t::none && twice.made == 1);
+    destroy(&twice);
+    PYCO_SCRIPT_CHECK(context, _judged(context, &whole, oracle_fault_t::made_results, &code) == oracle_check_t::made);
+    generator::destroy(&whole);
     generator::program_t beyond = {};
     PYCO_SCRIPT_REQUIRE(context, program_of_text(context->allocator, core::text("pending :: async[int]\n\nmain :: function() int {\n    return 0\n}\n"), &beyond));
     PYCO_SCRIPT_CHECK(context, _judged(context, &beyond, oracle_fault_t::none, &code) == oracle_check_t::unsupported);
